@@ -2,53 +2,145 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::envelope::{Failure, Reply};
-use crate::registry::{self, Command, Effect};
+use crate::registry::{self, Command, Effect, Kind};
 use crate::request::{self, Request};
 
-pub const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with the battleplan-cli JSON envelope. Values that weren't recorded are objects naming why, never 0.
-Arguments many tools share: confirm (true only after the user agreed to the tool's effect: writing a file, recording, or changing the user's window); session (window, or a headless session id; app tools default to the window when open, else the session default); recording (a .battleplan path); hour, from, to (a game hour or date YEAR.MONTH.DAY[.HOUR]); branch and join (history numbers and CHILD:PARENT runs from recording_branches); limit and after (page size, 0 = all, and the next cursor of a cut reply); target (an exact accessible name, ref:eN from app_ui, at:X,Y or map:X,Z), narrowed by role and within; timeout, noSettle, state, ui, shot (how long a change may take to be pictured, reply at once, and add the state, UI tree or a screenshot to the reply).
-`schema` gives any tool's full contract.";
+pub const PROTOCOL: &str = "2026-07-28";
+pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.
+Values that weren't recorded are objects naming why, never 0. A time is a game hour or a date YEAR.MONTH.DAY[.HOUR].
+App tools use the user's window when it is open, else a hidden session; session: \"default\" always means the hidden one.
+Start with library_list, recording_info and data_datasets. `schema` gives any tool's full contract: its reply, errors and notes.";
 
-const SHARED: [&str; 18] = ["confirm", "session", "recording", "hour", "from", "to", "branch", "join", "limit", "after", "target", "role", "within", "timeout", "noSettle", "state", "ui", "shot"];
+const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const SERVER: &str = "io.modelcontextprotocol/serverInfo";
+const NOTE_EVERY: Duration = Duration::from_millis(100);
+const LIST_KEPT_MS: u64 = 3_600_000;
+
+const BRIEF: [(&str, &str); 18] = [
+    ("overwrite", "replace out if it exists"),
+    ("session", "window, or a headless session id"),
+    ("recording", "a .battleplan path"),
+    ("hour", "game hour or date"),
+    ("from", "first game hour or date"),
+    ("to", "last game hour or date"),
+    ("branch", "history number"),
+    ("join", "CHILD:PARENT runs"),
+    ("limit", "page size; 0 = all"),
+    ("after", "next cursor of a cut reply"),
+    ("target", "exact name, ref:eN, at:X,Y or map:X,Z"),
+    ("role", "only nodes of this role"),
+    ("within", "only inside the node with this name"),
+    ("timeout", "seconds to wait"),
+    ("noSettle", "reply at once"),
+    ("state", "add the app's state"),
+    ("ui", "add the UI nodes"),
+    ("shot", "add a screenshot path"),
+];
 
 fn effect(command: &Command) -> &'static str {
     match command.effect {
         Effect::Read => "Read-only.",
-        Effect::WritesFile => "Writes --out; needs confirm, so ask the user first.",
-        Effect::Records => "Records the game; needs confirm, so ask the user first.",
+        Effect::WritesFile => "Writes --out.",
+        Effect::Records => "Records the game.",
         Effect::Sessions => "Starts or stops headless sessions.",
-        Effect::DrivesApp if command.actions.is_empty() => "Changes the app; on the user's window it needs confirm, so ask first.",
-        Effect::DrivesApp => "Changes the app when an action is given; on the user's window that needs confirm, so ask first.",
+        Effect::DrivesApp if command.actions.is_empty() => "Changes the app.",
+        Effect::DrivesApp => "Changes the app when an action is given.",
     }
 }
 
 fn input_schema(command: &Command) -> Value {
     let mut schema = request::args_schema(command);
-    if let Some(object) = schema.as_object_mut() {
-        object.remove("additionalProperties");
-        if object.get("required").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-            object.remove("required");
-        }
-        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
-            for (name, property) in properties.iter_mut() {
-                if SHARED.contains(&name.as_str())
-                    && let Some(property) = property.as_object_mut()
-                {
-                    property.remove("description");
-                }
+    if schema["required"].as_array().is_some_and(Vec::is_empty)
+        && let Some(object) = schema.as_object_mut()
+    {
+        object.remove("required");
+    }
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        for (name, property) in properties.iter_mut() {
+            let own = match command.name {
+                "render" | "export" | "app shot" => name == "target",
+                "app drag" => name == "to",
+                name => name == "dev widgets",
+            };
+            if let Some((_, brief)) = BRIEF.iter().find(|(brief, _)| !own && brief == name) {
+                property["description"] = json!(brief);
+            } else if let Some(help) = property["description"].as_str() {
+                property["description"] = json!(in_tool_words(help));
             }
+        }
+        if command.name == "session start" {
+            properties.insert("data".into(), json!({ "type": "string", "description": "the BattlePlan data folder fromProfile copies (default the user's own)" }));
         }
     }
     schema
 }
 
+fn in_tool_words(text: &str) -> String {
+    let pieces: Vec<&str> = text.split('`').collect();
+    if pieces.len() % 2 == 0 {
+        return flags_as_arguments(text);
+    }
+    pieces.iter().enumerate().map(|(at, piece)| if at % 2 == 1 { call_in_tool_words(piece) } else { flags_as_arguments(piece) }).collect()
+}
+
+fn call_in_tool_words(code: &str) -> String {
+    let line = code.strip_prefix("battleplan-cli ").unwrap_or(code);
+    let words = request::words_of(line);
+    let named = registry::COMMANDS.iter().filter(|command| words.len() >= command.words().len() && command.words().iter().zip(&words).all(|(part, word)| part == word)).max_by_key(|command| command.words().len());
+    let Some(command) = named else {
+        return if line == "--help" || line == "dev --help" { "tools/list".into() } else { format!("`{}`", flags_as_arguments(line)) };
+    };
+    let mut rest = words[command.words().len()..].iter().peekable();
+    if rest.peek().is_some_and(|word| word.as_str() == "--help") {
+        return format!("`schema` with command: [\"{}\"]", command.name);
+    }
+    let mut positional = command.args.iter().filter(|arg| arg.positional);
+    let mut given = Vec::new();
+    while let Some(word) = rest.next() {
+        let Some(flag) = word.strip_prefix("--") else {
+            given.push(positional.next().map_or_else(|| word.clone(), |arg| format!("{}: {word}", arg.key())));
+            continue;
+        };
+        match command.arg(flag) {
+            Some(arg) if arg.kind == Kind::Switch => given.push(format!("{}: true", arg.key())),
+            Some(arg) => given.push(format!("{}: {}", arg.key(), rest.next().map_or("…", String::as_str))),
+            None => given.push(registry::camel(flag)),
+        }
+    }
+    if given.is_empty() { format!("`{}`", command.tool()) } else { format!("`{}` with {}", command.tool(), given.join(", ")) }
+}
+
+fn flags_as_arguments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("--") {
+        let (before, flagged) = (&rest[..at], &rest[at + 2..]);
+        let name: String = flagged.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+        out.push_str(before);
+        if name.is_empty() || before.ends_with(|c: char| c.is_alphanumeric() || c == '-') {
+            out.push_str("--");
+            rest = flagged;
+            continue;
+        }
+        out.push_str(&registry::camel(name.trim_end_matches('-')));
+        rest = &flagged[name.trim_end_matches('-').len()..];
+        if before.ends_with("add ") && registry::COMMANDS.iter().filter_map(|command| command.arg(&name)).any(|arg| arg.kind == Kind::Switch) {
+            out.push_str(": true");
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub trait Executor: Send + Sync {
     fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply;
+    fn stack_bytes(&self) -> usize;
     fn finish(&self);
 }
 
@@ -61,9 +153,10 @@ pub fn tool(command: &Command) -> Value {
     let destructive = matches!(command.effect, Effect::WritesFile) || command.name == "record stop";
     json!({
         "name": command.tool(),
-        "description": format!("{} {}", command.summary, effect(command)),
+        "title": command.name,
+        "description": in_tool_words(&format!("{} {}", command.summary, effect(command))),
         "inputSchema": input_schema(command),
-        "annotations": { "title": command.name, "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
+        "annotations": { "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
     })
 }
 
@@ -71,14 +164,20 @@ pub fn tools(groups: &[String]) -> Value {
     json!({ "tools": offered(groups).into_iter().map(tool).collect::<Vec<_>>() })
 }
 
-pub fn result(command: &Command, reply: &Reply) -> Value {
-    let mut envelope = reply.envelope(command.name);
-    let mut content = Vec::new();
-    if let Some(png) = envelope.get_mut("result").and_then(|result| result.as_object_mut()).and_then(|result| result.remove("png")) {
+pub fn result(command: &Command, reply: Reply) -> Value {
+    let failed = reply.result.is_err();
+    let mut envelope = reply.into_envelope(command.name);
+    for field in ["message", "hint"] {
+        if let Some(text) = envelope["error"][field].as_str() {
+            envelope["error"][field] = json!(in_tool_words(text));
+        }
+    }
+    let png = envelope.get_mut("result").and_then(Value::as_object_mut).and_then(|result| result.remove("png"));
+    let mut content = vec![json!({ "type": "text", "text": envelope.to_string() })];
+    if let Some(png) = png {
         content.push(json!({ "type": "image", "data": png, "mimeType": "image/png" }));
     }
-    content.insert(0, json!({ "type": "text", "text": envelope.to_string() }));
-    json!({ "content": content, "isError": reply.result.is_err() })
+    json!({ "content": content, "isError": failed })
 }
 
 struct Out<W>(Mutex<W>);
@@ -99,103 +198,184 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-pub fn initialize(params: &Value, build: &str) -> Value {
-    let asked = params["protocolVersion"].as_str().unwrap_or(PROTOCOLS[0]);
-    let version = PROTOCOLS.iter().find(|known| **known == asked).copied().unwrap_or(PROTOCOLS[0]);
-    json!({ "protocolVersion": version, "capabilities": { "tools": { "listChanged": false } }, "serverInfo": { "name": "battleplan", "version": build }, "instructions": INSTRUCTIONS })
+struct Server<W> {
+    out: Out<W>,
+    groups: Vec<String>,
+    executor: Arc<dyn Executor>,
+    build: String,
+    cwd: PathBuf,
+    data: Option<PathBuf>,
 }
 
-pub fn call(params: &Value, groups: &[String], cwd: &Path) -> Result<(&'static Command, Request), Value> {
-    let name = params["name"].as_str().unwrap_or_default();
-    let command = offered(groups).into_iter().find(|command| command.tool() == name).ok_or_else(|| json!({ "code": -32602, "message": format!("No tool is named {name}.") }))?;
-    let arguments = params["arguments"].as_object().cloned().unwrap_or_default();
-    request::from_json(command, &arguments, cwd).map(|request| (command, request)).map_err(|failure| json!({ "failure": failure.to_json(), "command": command.name }))
+struct Worker {
+    id: Value,
+    cancel: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
 }
 
-pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: PathBuf) -> io::Result<()> {
-    serve_io(io::stdin().lock(), io::stdout(), groups, executor, build, cwd)
+struct Call {
+    command: &'static Command,
+    request: Request,
+    token: Value,
 }
 
-fn serve_io(input: impl BufRead, output: impl Write + Send + 'static, groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: PathBuf) -> io::Result<()> {
-    struct Worker {
-        id: Value,
-        cancel: Arc<AtomicBool>,
-        handle: std::thread::JoinHandle<()>,
+enum Refused {
+    Protocol(String),
+    Command(&'static Command, Failure),
+}
+
+impl<W: Write + Send + 'static> Server<W> {
+    fn complete(&self, mut result: Value) -> Value {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({ SERVER: { "name": "battleplan", "title": "BattlePlan", "version": self.build } });
+        result
     }
 
-    let out = Arc::new(Out(Mutex::new(output)));
-    let mut status = Ok(());
-    let mut workers = Vec::new();
-    for line in input.lines() {
-        let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                status = Err(error);
-                break;
-            }
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
-            out.send(&error(&Value::Null, -32700, "The message isn't JSON."));
-            continue;
-        };
+    fn kept(&self, mut result: Value) -> Value {
+        result["ttlMs"] = json!(LIST_KEPT_MS);
+        result["cacheScope"] = json!("public");
+        self.complete(result)
+    }
+
+    fn receive(self: &Arc<Self>, message: &Value, workers: &mut Vec<Worker>) {
         let id = message.get("id").cloned();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        match (message["method"].as_str().unwrap_or_default(), id) {
-            ("initialize", Some(id)) => out.send(&reply(&id, initialize(&params, build))),
-            ("ping", Some(id)) => out.send(&reply(&id, json!({}))),
-            ("tools/list", Some(id)) => out.send(&reply(&id, tools(&groups))),
-            ("tools/call", Some(id)) => match call(&params, &groups, &cwd) {
-                Err(protocol) if protocol.get("code").is_some() => out.send(&error(&id, protocol["code"].as_i64().unwrap_or(-32602), protocol["message"].as_str().unwrap_or_default())),
-                Err(refused) => {
-                    let command = registry::find(refused["command"].as_str().unwrap_or_default()).expect("a named command");
-                    let failure = Failure::from_json(&refused["failure"]).unwrap_or_else(|| Failure::internal("unreadable refusal"));
-                    out.send(&reply(&id, result(command, &Reply::failed(failure))));
-                }
-                Ok((command, request)) => {
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    let (out, executor) = (Arc::clone(&out), Arc::clone(&executor));
-                    let (request_id, cancelled) = (id.clone(), Arc::clone(&cancel));
-                    let token = params["_meta"]["progressToken"].clone();
-                    let handle = std::thread::spawn(move || {
-                        let progress = |value: Value| {
-                            if !token.is_null() {
-                                let mut note = Map::new();
-                                note.insert("progressToken".into(), token.clone());
-                                note.insert("progress".into(), value.get("done").or(value.get("progress")).cloned().unwrap_or(json!(0)));
-                                if let Some(total) = value.get("of") {
-                                    note.insert("total".into(), total.clone());
-                                }
-                                if let Some(what) = value.get("what") {
-                                    note.insert("message".into(), what.clone());
-                                }
-                                out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": note }));
-                            }
-                        };
-                        let done = executor.execute(request, &progress, &cancelled);
-                        out.send(&reply(&request_id, result(command, &done)));
-                    });
-                    workers.push(Worker { id, cancel, handle });
-                }
-            },
-            ("notifications/cancelled", None) => {
+        let Some(method) = message["method"].as_str() else {
+            if message.get("result").is_none() && message.get("error").is_none() {
+                self.out.send(&error(&Value::Null, -32600, "Send one request or notification a line; it names a method."));
+            }
+            return;
+        };
+        let params = &message["params"];
+        let Some(id) = id else {
+            if method == "notifications/cancelled" {
                 for worker in workers.iter().filter(|worker| worker.id == params["requestId"]) {
                     worker.cancel.store(true, Ordering::Release);
                 }
             }
-            (_, None) => {}
-            (method, Some(id)) => out.send(&error(&id, -32601, &format!("BattlePlan's MCP server has no method {method}."))),
+            return;
+        };
+        if !(id.is_string() || id.is_number()) {
+            return self.out.send(&error(&Value::Null, -32600, "A request's id is a string or a number."));
+        }
+        let (version, capabilities) = (&params["_meta"][VERSION], &params["_meta"][CAPABILITIES]);
+        let asked = if method == "initialize" { &params["protocolVersion"] } else { version };
+        if method == "initialize" || version.as_str().is_some_and(|version| version != PROTOCOL) {
+            let mut refused = error(&id, -32022, &format!("BattlePlan's MCP server speaks protocol version {PROTOCOL}. Update this MCP client to one that does."));
+            refused["error"]["data"] = json!({ "supported": [PROTOCOL], "requested": asked });
+            return self.out.send(&refused);
+        }
+        if !version.is_string() || !capabilities.is_object() {
+            return self.out.send(&error(&id, -32602, &format!("Each request's _meta names its {VERSION} and {CAPABILITIES}.")));
+        }
+        let answered = match method {
+            "server/discover" => reply(&id, self.kept(json!({ "supportedVersions": [PROTOCOL], "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS }))),
+            "tools/list" => reply(&id, self.kept(tools(&self.groups))),
+            "tools/call" => match self.call(params) {
+                Ok(call) => return self.start(id, call, workers),
+                Err(Refused::Protocol(message)) => error(&id, -32602, &message),
+                Err(Refused::Command(command, failure)) => reply(&id, self.complete(result(command, Reply::failed(failure)))),
+            },
+            method => error(&id, -32601, &format!("BattlePlan's MCP server has no method {method}.")),
+        };
+        self.out.send(&answered);
+    }
+
+    fn call(&self, params: &Value) -> Result<Call, Refused> {
+        let name = params["name"].as_str().unwrap_or_default();
+        let offered = offered(&self.groups);
+        let Some(command) = offered.iter().copied().find(|command| command.tool() == name) else {
+            let names: Vec<String> = offered.iter().map(|command| command.tool()).collect();
+            let nearest = request::nearest(name, names.iter().map(String::as_str));
+            return Err(Refused::Protocol(format!("No tool is named {name:?}. {}", request::suggest(&nearest, "", "tools/list lists them."))));
+        };
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(arguments)) => arguments.clone(),
+            Some(_) => return Err(Refused::Protocol("arguments must be an object.".into())),
+        };
+        let mut request = request::from_json(command, &arguments, &self.cwd).map_err(|failure| {
+            let failure = if failure.code == "args.missing" { failure.hint(format!("Example arguments: {}", request::example_args(command))) } else { failure };
+            Refused::Command(command, failure)
+        })?;
+        request.data = request.data.or_else(|| self.data.clone());
+        Ok(Call { command, request, token: params["_meta"]["progressToken"].clone() })
+    }
+
+    fn start(self: &Arc<Self>, id: Value, call: Call, workers: &mut Vec<Worker>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (server, cancelled, asked) = (Arc::clone(self), Arc::clone(&cancel), id.clone());
+        let worker = std::thread::Builder::new().name("battleplan tool".into()).stack_size(self.executor.stack_bytes()).spawn(move || {
+            let finished = server.complete(server.run(call, &cancelled));
+            if !cancelled.load(Ordering::Acquire) {
+                server.out.send(&reply(&asked, finished));
+            }
+        });
+        match worker {
+            Ok(handle) => workers.push(Worker { id, cancel, handle }),
+            Err(why) => self.out.send(&error(&id, -32603, &format!("The tool couldn't start: {why}"))),
+        }
+    }
+
+    fn run(&self, call: Call, cancel: &Arc<AtomicBool>) -> Value {
+        let noted: Mutex<Option<(Instant, f64)>> = Mutex::new(None);
+        let progress = |value: Value| {
+            if call.token.is_null() || cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let (done, total) = (value["done"].as_f64().unwrap_or(0.0), value["of"].as_f64());
+            let mut noted = noted.lock().unwrap_or_else(PoisonError::into_inner);
+            if noted.as_ref().is_some_and(|(at, before)| done <= *before || (at.elapsed() < NOTE_EVERY && total != Some(done))) {
+                return;
+            }
+            *noted = Some((Instant::now(), done));
+            let mut note = json!({ "progressToken": call.token, "progress": done });
+            if let Some(total) = total {
+                note["total"] = json!(total);
+            }
+            if let Some(message) = value["reason"].as_str().or(value["what"].as_str()) {
+                note["message"] = json!(message);
+            }
+            self.out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": note }));
+        };
+        result(call.command, self.executor.execute(call.request, &progress, cancel))
+    }
+}
+
+pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: &Path, data: Option<PathBuf>) -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let server = Arc::new(Server {
+        out: Out(Mutex::new(io::stdout())),
+        groups,
+        executor,
+        build: build.to_owned(),
+        cwd: cwd.to_owned(),
+        data,
+    });
+    let mut workers: Vec<Worker> = Vec::new();
+    let mut line = Vec::new();
+    let status = loop {
+        line.clear();
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => break Ok(()),
+            Ok(_) => {}
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => continue,
+            Err(why) => break Err(why),
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&line) {
+            Ok(message) => server.receive(&message, &mut workers),
+            Err(_) => server.out.send(&error(&Value::Null, -32700, "The message isn't JSON.")),
         }
         workers.retain(|worker| !worker.handle.is_finished());
-    }
+    };
     for worker in &workers {
         worker.cancel.store(true, Ordering::Release);
     }
     for worker in workers {
         let _ = worker.handle.join();
     }
-    executor.finish();
+    server.executor.finish();
     status
 }

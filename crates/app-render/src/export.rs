@@ -805,6 +805,7 @@ pub enum Fault {
     Gpu,
     Encoder,
     HourOutside,
+    Target,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2079,6 +2080,13 @@ fn run_export_with_profile(
     };
     let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
     active()?;
+    if let Target::Page(page) | Target::Widget(page, _) = &args.target {
+        let unknown = |why: String| Unfinished { fault: Fault::Target, why };
+        let held = pages.placements_of(page).ok_or_else(|| unknown(format!("{NO_PAGE}: {}", page.0)))?;
+        if let Target::Widget(_, placement) = &args.target && !held.iter().any(|held| held.id == *placement) {
+            return Err(unknown(format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0)));
+        }
+    }
     let mut job = job_of(args, &recording)?;
     job.framed.map.fog = settings.map.fog;
     let (role, follow) = match header {

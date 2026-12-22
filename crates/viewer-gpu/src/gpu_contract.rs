@@ -485,7 +485,16 @@ pub fn select_adapter(
     adapters: &[wgpu::Adapter],
     surface: Option<&wgpu::Surface<'_>>,
 ) -> io::Result<wgpu::Adapter> {
-    let candidates = adapters
+    let wanted = std::env::var("WGPU_ADAPTER_NAME").ok().map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty());
+    let named = adapters
+        .iter()
+        .filter(|adapter| wanted.as_ref().is_none_or(|wanted| adapter.get_info().name.to_lowercase().contains(wanted)))
+        .collect::<Vec<_>>();
+    if let (Some(wanted), true) = (&wanted, named.is_empty()) {
+        let held = adapters.iter().map(|adapter| adapter.get_info().name).collect::<Vec<_>>().join(", ");
+        return Err(unsupported(format!("no graphics adapter is named like WGPU_ADAPTER_NAME ({wanted}); this machine has: {held}")));
+    }
+    let candidates = named
         .iter()
         .map(|adapter| AdapterCandidate::of(adapter, surface))
         .collect::<Vec<_>>();
@@ -498,7 +507,7 @@ pub fn select_adapter(
             chosen.name, chosen.backend
         );
     }
-    Ok(adapters[index].clone())
+    Ok(named[index].clone())
 }
 
 pub fn is_software(adapter: &wgpu::Adapter) -> bool {

@@ -517,7 +517,7 @@ function Start-Candidate($candidate, [string]$runDir) {
     $previousSampler = $env:BATTLEPLAN_WORKER_SAMPLER
     try {
         if ($WorkerSampler) { $env:BATTLEPLAN_WORKER_SAMPLER = $WorkerSampler }
-        $arguments = @('dev', 'record', '--once', '--confirm', '--out', ('"' + $recording + '"'), '--user-dir', ('"' + $userPath + '"'))
+        $arguments = @('dev', 'record', '--once', '--out', ('"' + $recording + '"'), '--user-dir', ('"' + $userPath + '"'))
         if ($candidate.PSObject.Properties['capture_mode']) { $arguments += @('--capture-mode', [string]$candidate.capture_mode) }
         if ($candidate.PSObject.Properties['recorder_args']) { $arguments += @($candidate.recorder_args | ForEach-Object { [string]$_ }) }
         $process = Invoke-WithRecorderCache $runDir {

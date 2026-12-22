@@ -6,13 +6,13 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-struct Dir {
-    path: PathBuf,
+pub(crate) struct Dir {
+    pub(crate) path: PathBuf,
     draw: bool,
 }
 
 impl Dir {
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = program();
         command.env("BATTLEPLAN_AGENT_DIR", self.path.join("agent"));
         if !self.draw {
@@ -21,7 +21,7 @@ impl Dir {
         command
     }
 
-    fn recording(&self) -> PathBuf {
+    pub(crate) fn recording(&self) -> PathBuf {
         let path = self.path.join("campaign.battleplan");
         common::cached_fixture_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48);
         path
@@ -35,14 +35,14 @@ impl Drop for Dir {
     }
 }
 
-fn dir(name: &str) -> Dir {
+pub(crate) fn dir(name: &str) -> Dir {
     let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     Dir { path: root, draw: true }
 }
 
-fn state_only(name: &str) -> Dir {
+pub(crate) fn state_only(name: &str) -> Dir {
     let mut root = dir(name);
     root.draw = false;
     root
@@ -56,13 +56,23 @@ fn program() -> Command {
     command
 }
 
-fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
+pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
     let output = root.command().args(args).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    declared(&reply);
     (output, reply)
 }
 
-fn ok(root: &Dir, args: &[&str]) -> Value {
+pub(crate) fn declared(reply: &Value) {
+    let error = &reply["error"];
+    if let (Some(code), Some(command)) = (error["code"].as_str(), reply["command"].as_str().and_then(app_agent::registry::find)) {
+        let known = command.known_errors();
+        let (_, class, _) = known.iter().find(|(known, ..)| *known == code).unwrap_or_else(|| panic!("`{}` answers {code}, which its schema doesn't list: {reply}", command.name));
+        assert_eq!(error["class"], class.name(), "{code}'s class is the one its schema gives");
+    }
+}
+
+pub(crate) fn ok(root: &Dir, args: &[&str]) -> Value {
     let (output, reply) = cli(root, args);
     assert!(output.status.success() && reply["ok"] == true, "{args:?}: {reply}");
     let defs = app_agent::registry::defs();
@@ -586,7 +596,7 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);
     let help = program().args(["render", "--help"]).output().unwrap();
     assert!(help.status.success(), "help is not an error");
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Needs --confirm: ask the user"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Effect: writes the --out file."));
     let overview = String::from_utf8_lossy(&program().arg("--help").output().unwrap().stdout).into_owned();
     assert!(overview.contains("Developer (unstable"), "the overview lists the developer tools under their own heading");
     let (gone, reply) = cli(&root, &["export-video", "a.battleplan"]);
@@ -603,6 +613,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {
+        let params = crate::agent_contract::carried(&params);
         writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).unwrap();
         loop {
             let line = lines.next().expect("a reply").unwrap();
@@ -612,12 +623,12 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
             }
         }
     };
-    let init = ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }));
-    assert_eq!(init["result"]["serverInfo"]["name"], "battleplan");
+    let found = ask(1, "server/discover", json!({}));
+    assert_eq!(found["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "battleplan");
     let listed = ask(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "data_read") && !tools.iter().any(|tool| tool["name"].as_str().unwrap().starts_with("dev_")), "developer tools only when asked");
-    assert!(listed["result"].to_string().len() <= 28 * 1024, "the tool list keeps to its budget");
+    assert!(listed["result"].to_string().len() <= 34 * 1024, "the tool list keeps to its budget");
     let read = ask(3, "tools/call", json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 30 } }));
     let text: Value = serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let (_, direct) = cli(&root, &["data", "read", recording.to_str().unwrap(), "world.factories", "--hour", "30"]);
@@ -1048,7 +1059,7 @@ fn a_data_export_protects_both_the_session_and_the_callers_folders() {
     ok(&root, &["session", "start", "guarded", "--data", source.to_str().unwrap(), "--from-profile"]);
     let export = |path: &std::path::Path| cli(&root, &[
         "data", "export", recording.to_str().unwrap(), "world.factories", "--hour", "20", "--out", path.to_str().unwrap(),
-        "--session", "guarded", "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
+        "--session", "guarded", "--data", caller.to_str().unwrap(), "--overwrite",
     ]).1;
     for protected in [session_game, caller_game, session_user, caller_user] {
         let dest = protected.join("prior.csv");
@@ -1102,7 +1113,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let csv = root.path.join("results.csv");
     let export = |path: &std::path::Path| cli(&root, &[
         "data", "export", path.to_str().unwrap(), &dataset, "--hour", "0", "--data", caller.to_str().unwrap(),
-        "--session", "guarded", "--out", csv.to_str().unwrap(), "--confirm", "--overwrite",
+        "--session", "guarded", "--out", csv.to_str().unwrap(), "--overwrite",
     ]).1;
     clear_caches();
     let guarded = user.join("stale.battleplan");
@@ -1161,7 +1172,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let rendered = root.path.join("overview.png");
     let render = |path: &std::path::Path, target: &str| cli(&root, &[
         "render", path.to_str().unwrap(), "--target", target, "--hour", "0", "--size", "640x360",
-        "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
+        "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--overwrite",
     ]).1;
     clear_caches();
     let reply = render(&protected, "page:overview");
@@ -1196,7 +1207,7 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
     pages.pages[0].id = pages.shown.clone();
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
     let out = root.path.join("overview.png");
-    let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm"];
+    let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap()];
     let (_, direct) = cli(&root, &args);
     assert!(direct["error"]["message"].as_str().unwrap().contains(app_shell::export::NO_PAGE), "{direct}");
     ok(&root, &["session", "start", "render-profile", "--size", "960x600"]);
@@ -1246,7 +1257,7 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
         let target = format!("widget:overview/{widget}");
         let mut args = vec![
             "render", path.to_str().unwrap(), "--target", &target, "--hour", "10", "--size", "640x360",
-            "--out", out.to_str().unwrap(), "--overwrite", "--confirm", "--session", "default",
+            "--out", out.to_str().unwrap(), "--overwrite", "--session", "default",
         ];
         args.extend_from_slice(history);
         ok(&root, &args);
@@ -1281,7 +1292,7 @@ fn a_size_limited_export_reports_the_dimensions_encoded_in_the_file() {
     let data = root.path.join("data");
     let result = ok(&root, &[
         "export", recording.to_str().unwrap(), "--target", "page:overview", "--from", "20", "--to", "21",
-        "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(), "--confirm",
+        "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(),
     ]);
     let gif = std::fs::read(out).unwrap();
     let width = u16::from_le_bytes([gif[6], gif[7]]);
@@ -1306,6 +1317,18 @@ fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
     ok(&root, &["app", "open", file, "--session", "history"]);
     let opened = ok(&root, &["app", "open", file, "--session", "history", "--join", "2:0", "--branch", &branch]);
     assert_eq!(opened["recording"]["branch"], added["number"]);
+    let held = ok(&root, &["app", "open", file, "--session", "history", "--branch", &branch, "--hour", &added["end"]["hour"].to_string()]);
+    assert_eq!(held["recording"]["branch"], added["number"], "a recording that is open keeps the history chosen for it");
+    let profile = root.path.join("chosen");
+    let config = platform::Folders::under(&profile, &profile).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let (recording, _) = app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap();
+    let joins = [(format!("{}:2", recording.origin), "0".to_owned()), (format!("{}:1", recording.origin), "999".to_owned())].into();
+    let notes = app_state::session::CampaignNotes { campaigns: [(recording.id, app_state::session::Notes { joins, ..Default::default() })].into(), ..Default::default() };
+    std::fs::write(config.join("campaign-notes.json"), serde_json::to_vec(&app_state::document::Stored(notes)).unwrap()).unwrap();
+    ok(&root, &["session", "start", "saved", "--from-profile", "--data", profile.to_str().unwrap()]);
+    let saved = ok(&root, &["app", "open", file, "--session", "saved", "--branch", &branch]);
+    assert_eq!(saved["recording"]["branch"], added["number"], "a history choice the user saved is the one checked and opened");
     let other = root.path.join("other.battleplan");
     common::cached_fixture_recording(&other, b"agent-switch", 48);
     ok(&root, &["app", "open", other.to_str().unwrap(), "--session", "history", "--hour", "23"]);
@@ -1340,7 +1363,7 @@ fn app_open_checks_only_its_requested_recording_and_retries_a_repaired_file() {
 }
 
 #[cfg(windows)]
-fn crash(pid: u32) -> Result<(), String> {
+pub(crate) fn crash(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     // SAFETY: the handle is opened for this pid only, used once and closed.
@@ -1357,7 +1380,7 @@ fn crash(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn crash(pid: u32) -> Result<(), String> {
+pub(crate) fn crash(pid: u32) -> Result<(), String> {
     let ended = Command::new("kill").args(["-9", &pid.to_string()]).output().map_err(|error| error.to_string())?;
     if ended.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&ended.stderr).into_owned()) }
 }
@@ -1426,7 +1449,6 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
             recording.to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
-            "--confirm",
             "--widget",
             "overview/1",
             "--widget",
