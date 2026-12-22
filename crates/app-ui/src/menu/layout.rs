@@ -285,7 +285,7 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
         let Ok(l) = tree.layout(ids[at]) else { continue };
         let (ox, oy) = node.parent.map_or((0.0, 0.0), |p| (laid.items[p].rect.x0 + shift_x[p], laid.items[p].rect.y0 + shift[p]));
         let rect = match (&node.kind, node.parent) {
-            (Kind::Span { .. }, Some(p)) => laid.items[p].rect.translate(shift_x[p], shift[p]),
+            (Kind::Span { .. } | Kind::Line(_), Some(p)) => laid.items[p].rect.translate(shift_x[p], shift[p]),
             _ => Rect::new(ox + l.location.x, oy + l.location.y, ox + l.location.x + l.size.width, oy + l.location.y + l.size.height),
         };
         let clip = node.parent.and_then(|p| clips[p]);

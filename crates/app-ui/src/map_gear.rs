@@ -8,7 +8,7 @@ use crate::menu::build::Height;
 
 pub const MAP_SETTINGS: &str = "Map Settings";
 pub const FOG_OF_WAR: &str = "Fog Of War";
-pub const ALL_MAP_SETTINGS: &str = "All Map Settings…";
+pub const ALL_MAP_SETTINGS: &str = "All Map Settings";
 
 pub const SWITCHES: &[(Switch, &str)] = &[
     (Switch::DayNight, "Day/Night Cycle"),

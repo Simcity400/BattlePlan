@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use app_capture::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
-use app_state::export::{Framing, Job, Output, Phase, Progress, Target};
+use app_state::export::{Board, Job, Output, Phase, Progress, Target};
 use app_state::layout::{Catalogue, GridMetrics, Placement, PlacementId, TimeMode};
 use app_state::session::Role;
 use app_state::settings::{ExportBackend, Settings};
@@ -45,8 +45,7 @@ pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
-pub const NO_PAGE: &str = "The page to export is not among the pages";
-pub const NO_PLACEMENT: &str = "The widget to export is not on its page";
+pub use app_state::export::{NO_PAGE, NO_PLACEMENT};
 pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
@@ -168,14 +167,7 @@ pub struct Chosen<'a> {
 
 impl Inputs {
     pub fn of(job: &Job, chosen: &Chosen<'_>) -> Result<Self, String> {
-        let placements = match &job.target {
-            Target::Map => slot_placements(job, chosen.pages)?,
-            Target::Page(page) => chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?.to_vec(),
-            Target::Widget(page, placement) => {
-                let held = chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
-                vec![job.widget(held, *placement).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0))?]
-            }
-        };
+        let placements = job.placements();
         let destination = job.destination.clone().ok_or("The export has no destination")?;
         let (backend, ffmpeg) = backend(chosen.settings);
         let mut job = job.clone();
@@ -229,38 +221,12 @@ pub struct Composed {
     pub stamp_left: bool,
 }
 
-pub fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec<Placement>, String> {
-    let layout = &job.framed.layout;
-    let mut placements: Vec<Placement> = Vec::new();
-    for (page, id) in layout.slots.iter().take(layout.template.slots()).flatten() {
-        let held = pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
-        let mut placement = held.iter().find(|held| held.id == *id).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, id.0))?;
-        if placements.iter().any(|taken| taken.id == placement.id) {
-            placement.id = PlacementId(placements.iter().map(|taken| taken.id.0).max().unwrap_or(0) + 1);
-        }
-        placements.push(placement);
-    }
-    Ok(placements)
-}
-
 pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> f32 {
-    app_state::export::auto_scale(size) * config.interface.factor()
+    app_state::export::stamp_scale(size, config.interface)
 }
 
 fn stack_least(inputs: &Inputs) -> f32 {
     widget_core::natural::stack_least(&Tokens::resolve(&inputs.theme, Scale::ONE).styles())
-}
-
-fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
-    if !inputs.job.config.date_stamp {
-        return 0.0;
-    }
-    let tokens = Tokens::resolve(&inputs.theme, Scale::new(stamp_scale(&inputs.job.config, size)).unwrap_or(Scale::ONE));
-    widget_core::states::date_stamp_band(&tokens, &tokens.styles())
-}
-
-pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
-    app_state::export::page_widgets(placements, wanted, shape).into_iter().cloned().collect()
 }
 
 pub struct Recipe {
@@ -453,10 +419,6 @@ pub fn presented<'a>(
     (effective_options, presentations, unavailable, waiting)
 }
 
-fn placed(rect: app_state::layout::Rect, scale: f32, left: f32) -> Rect {
-    Rect::new((left + rect.x * scale).round(), (rect.y * scale).round(), (left + (rect.x + rect.w) * scale).round(), ((rect.y + rect.h) * scale).round())
-}
-
 pub fn freeze(mut inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, String> {
     let config = inputs.job.config;
     let size = [config.width, config.height];
@@ -473,10 +435,7 @@ pub fn freeze(mut inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, 
             }
         }
     }
-    let drawing = match &inputs.job.target {
-        Target::Page(page) | Target::Widget(page, _) => drawn_page(&inputs, page.clone(), reader, size),
-        Target::Map => composed(&inputs, reader, size),
-    };
+    let drawing = drawn_board(&inputs, reader);
     let media = match config.output {
         Output::Picture => Media::Picture { hour: config.at.floor() as i32, fraction: config.at.fract(), hours_per_second: config.hours_per_second },
         Output::Video => Media::Video {
@@ -578,52 +537,27 @@ fn stacked(catalogue: &app_state::layout::Catalogue, placements: Vec<Placement>,
     (placements.into_iter().chain(panes).collect(), rects)
 }
 
-fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, reader: &crate::io::Reader, size: [u32; 2]) -> Drawing {
+fn drawn_board(inputs: &Inputs, reader: &crate::io::Reader) -> Drawing {
     let job = &inputs.job;
-    let config = job.config;
-    let reflow = app_state::export::widget_scale(config.shape, size, config.interface);
-    let band = stamp_band(inputs, size);
-    let room = (size[1] as f32 - band).max(0.0);
-    let (placements, rects, scale) = match &job.target {
-        Target::Widget(..) => (inputs.placements.clone(), inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, room))).collect(), reflow),
-        _ => {
-            let chosen = chosen_widgets(&inputs.placements, &job.framed.layout.widgets, config.shape);
-            let width = (size[0] as f32 / reflow).floor().max(1.0);
-            let arrangement = app_state::layout::arranged(&chosen, width as u32, inputs.grid, |placement| inputs.catalogue.least_rows(&placement.view));
-            let fits = config.shape.widget_limit().is_some() || config.framing == Framing::FullPage;
-            let scale = if fits && arrangement.height * reflow > room { room / arrangement.height } else { reflow };
-            let left = (size[0] as f32 - width * scale).max(0.0) / 2.0;
-            (chosen, arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect, scale, left))).collect(), scale)
-        }
-    };
-    let (placements, rects) = stacked(&inputs.catalogue, placements, rects, stack_least(inputs) * scale);
-    let content = content_of(inputs, page, &placements, reader);
-    Drawing::Page { content: Box::new(content), rects, scale }
-}
-
-fn composed(inputs: &Inputs, reader: &crate::io::Reader, size: [u32; 2]) -> Drawing {
-    let job = &inputs.job;
-    let layout = &job.framed.layout;
-    if layout.template == app_state::export::Template::MapOnly || inputs.placements.is_empty() {
+    let laid = app_base::export_meta::laid(&inputs.theme, &inputs.catalogue, job);
+    let place = |at: app_state::layout::Rect| Rect::new(at.x, at.y, at.x + at.w, at.y + at.h);
+    let rects: BTreeMap<PlacementId, Rect> = laid.widgets.iter().map(|(id, at)| (*id, place(*at))).collect();
+    let order = |placement: &Placement| laid.widgets.iter().position(|(id, _)| *id == placement.id);
+    let mut placements: Vec<Placement> = inputs.placements.iter().filter(|placement| rects.contains_key(&placement.id)).cloned().collect();
+    placements.sort_by_key(order);
+    if job.map() && placements.is_empty() {
         return Drawing::Map(None);
     }
-    let regions = app_state::export::regions(layout, job.config.shape, size);
-    let scale = app_state::export::widget_scale(job.config.shape, size, job.config.interface);
-    let rect = |at: app_state::layout::Rect| Rect::new(at.x.round(), at.y.round(), (at.x + at.w).round(), (at.y + at.h).round());
-    let mut held = inputs.placements.iter();
-    let mut rects = BTreeMap::new();
-    for (slot, region) in layout.slots.iter().take(layout.template.slots()).zip(regions.widgets) {
-        if slot.is_some()
-            && let Some(placement) = held.next()
-            && let Some(region) = region
-        {
-            rects.insert(placement.id, rect(region));
-        }
-    }
-    let page = layout.slots.iter().flatten().next().map(|(page, _)| page.clone()).unwrap_or_else(|| app_state::layout::PageId(String::new()));
-    let (placements, rects) = stacked(&inputs.catalogue, inputs.placements.clone(), rects, stack_least(inputs) * scale);
+    let page = match &job.target {
+        Target::Page(page) | Target::Widget(page, _) => page.clone(),
+        Target::Map => app_state::layout::PageId(String::new()),
+    };
+    let (placements, rects) = stacked(&inputs.catalogue, placements, rects, stack_least(inputs) * laid.scale);
     let content = content_of(inputs, page, &placements, reader);
-    Drawing::Map(Some(Box::new(Composed { content, rects, scale, map: rect(regions.map), stamp_left: regions.stamp_left })))
+    match laid.map {
+        Some(map) => Drawing::Map(Some(Box::new(Composed { content, rects, scale: laid.scale, map: place(map), stamp_left: laid.stamp_left }))),
+        None => Drawing::Page { content: Box::new(content), rects, scale: laid.scale },
+    }
 }
 
 fn time(mode: TimeMode) -> ParticipantTime {
@@ -644,13 +578,13 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
         Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time))).collect(),
         Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
-            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time)))))
+            .chain(composed.iter().flat_map(|composed| composed.content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time)))))
             .collect(),
     };
     let coverage = match &recipe.inputs.job.target {
-        Target::Widget(_, placement) => CoverageScope::SingleWidget { placement: PlacementKey(u64::from(placement.0)) },
-        Target::Map => CoverageScope::SingleWidget { placement: MAP },
-        Target::Page(_) => CoverageScope::Page { fallback_tracks: vec![TRACK] },
+        _ if recipe.inputs.job.map() => CoverageScope::SingleWidget { placement: MAP },
+        Target::Widget(_, placement) if matches!(&recipe.drawing, Drawing::Page { rects, .. } if rects.len() == 1 && rects.contains_key(placement)) => CoverageScope::SingleWidget { placement: PlacementKey(u64::from(placement.0)) },
+        Target::Widget(..) | Target::Page(_) | Target::Map => CoverageScope::Page { fallback_tracks: vec![TRACK] },
     };
     let reduced_motion = recipe.inputs.reduced;
     let follow_pinned = recipe.inputs.job.config.follow_pinned;
@@ -868,6 +802,7 @@ pub struct Finished {
     pub frames: u64,
     pub samples: Option<u64>,
     pub warnings: Vec<String>,
+    pub left_out: Vec<String>,
     pub backend: Option<String>,
 }
 
@@ -913,16 +848,16 @@ impl Painter {
 
 impl Painter {
     fn new(run: &Run<'_>, plan: &FramePlan) -> Result<Self, String> {
-        Self::new_with_usage(run, plan, wgpu::TextureUsages::empty())
+        Self::new_with_usage(run, plan, wgpu::TextureUsages::empty(), None)
     }
 
-    fn new_with_usage(run: &Run<'_>, plan: &FramePlan, usage: wgpu::TextureUsages) -> Result<Self, String> {
+    fn new_with_usage(run: &Run<'_>, plan: &FramePlan, usage: wgpu::TextureUsages, loaded: Option<map::Surface>) -> Result<Self, String> {
         let (subject, left) = match &run.recipe.drawing {
             Drawing::Page { content, rects, scale } => (Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)), false),
             Drawing::Map(composed) => {
                 let widgets = composed.as_ref().map(|composed| Page::new(run, &composed.content, &composed.rects, composed.scale).map(Box::new)).transpose()?;
                 let region = composed.as_ref().map(|composed| composed.map);
-                (Subject::Map(Box::new(map::Map::new(run, region)?), widgets), composed.as_ref().is_some_and(|composed| composed.stamp_left))
+                (Subject::Map(Box::new(map::Map::new(run, region, loaded)?), widgets), composed.as_ref().is_some_and(|composed| composed.stamp_left))
             }
         };
         let device = run.device;
@@ -1312,6 +1247,8 @@ pub struct PreviewTexture {
     pub hour: i32,
     pub counts: (u64, f64),
     pub bands: Vec<app_base::ui_types::Band>,
+    pub place: Option<app_state::map::Place>,
+    pub facts: Vec<crate::dashboard::Facts>,
 }
 
 #[derive(PartialEq)]
@@ -1332,7 +1269,6 @@ pub(crate) struct PreviewKey {
     fps: app_state::export::Fps,
     loop_fps: u32,
     seam: app_state::export::Seam,
-    framing: Framing,
     date_stamp: bool,
     follow_pinned: bool,
     header: app_state::export::Header,
@@ -1348,7 +1284,7 @@ pub(crate) struct PreviewKey {
     camera_country_slot: Option<u32>,
     camera_unit: Option<app_state::export::UnitRef>,
     camera_zoom_bits: u32,
-    layout: app_state::export::LayoutSpec,
+    board: Board,
     theme: Theme,
     reduced: bool,
     follow: Follow,
@@ -1364,6 +1300,11 @@ pub(crate) struct PreviewKey {
 }
 
 impl PreviewKey {
+    fn loads_same_map(&self, other: &Self) -> bool {
+        let made = |key: &Self| (key.branch, key.reader_ptr, map::graphics([key.width, key.height], key.map_settings.graphics));
+        made(self) == made(other) && self.recording == other.recording && self.game == other.game && self.user == other.user && self.map_settings == other.map_settings
+    }
+
     pub(crate) fn of(inputs: &Inputs, reader: &Arc<crate::io::Reader>) -> Self {
         let job = &inputs.job;
         let config = job.config;
@@ -1385,7 +1326,6 @@ impl PreviewKey {
             fps: config.fps,
             loop_fps: config.loop_fps,
             seam: config.seam,
-            framing: config.framing,
             date_stamp: config.date_stamp,
             follow_pinned: config.follow_pinned,
             header: config.header,
@@ -1401,7 +1341,7 @@ impl PreviewKey {
             camera_country_slot: camera.country_slot,
             camera_unit: camera.unit,
             camera_zoom_bits: camera.zoom.to_bits(),
-            layout: (*job.framed.layout).clone(),
+            board: (*job.framed.board).clone(),
             theme: inputs.theme.clone(),
             reduced: inputs.reduced,
             follow: inputs.follow.clone(),
@@ -1436,7 +1376,7 @@ pub(crate) struct PreviewSession {
 
 impl PreviewSession {
     #[expect(clippy::too_many_arguments, reason = "preview session keeps the persistent export painter inputs for instant scrubbing")]
-    pub(crate) fn new(
+    fn new(
         key: PreviewKey,
         inputs: Inputs,
         reader: Arc<crate::io::Reader>,
@@ -1446,6 +1386,7 @@ impl PreviewSession {
         published: Arc<Published>,
         control: &Control,
         work: Work,
+        loaded: Option<map::Surface>,
     ) -> Result<Self, String> {
         let recipe = freeze(inputs, &reader)?;
         let frame_plan = plan(&recipe, &reader)?;
@@ -1456,13 +1397,20 @@ impl PreviewSession {
             Media::Picture { .. } => 0.0,
         };
         let run = Run { recipe: &recipe, reader: &reader, device: &device, text: Arc::clone(&text), art: art.clone(), published: &published, worker: None, control, work };
-        let painter = Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING)?;
+        let painter = Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING, loaded)?;
         let swap = RenderTarget::new(&device.device, recipe.size, device.format, wgpu::TextureUsages::TEXTURE_BINDING).map_err(|error| format!("{error:?}"))?;
         Ok(Self { key, generation: work.generation, recipe, plan: frame_plan, painter, swap, reader, device, text, art, published, counts, output_seconds })
     }
 
     pub(crate) fn matches(&self, key: &PreviewKey) -> bool {
         self.key == *key
+    }
+
+    fn into_loaded_map(self, key: &PreviewKey) -> Option<map::Surface> {
+        match self.painter.subject {
+            Subject::Map(map, _) if self.key.loads_same_map(key) => Some(map.into_surface()),
+            _ => None,
+        }
     }
 
     pub(crate) fn update_dynamic(&mut self, job: &Job) {
@@ -1497,12 +1445,22 @@ impl PreviewSession {
             Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
             Subject::Page(_) => Vec::new(),
         };
+        let place = match &self.painter.subject {
+            Subject::Map(map, _) => map.place(),
+            Subject::Page(_) => None,
+        };
+        let facts = match &self.painter.subject {
+            Subject::Map(_, Some(page)) | Subject::Page(page) => page.page.facts(),
+            Subject::Map(_, None) => Vec::new(),
+        };
         Ok(PreviewTexture {
             texture: self.painter.target.texture().clone(),
             size: self.recipe.size,
             hour: frame.key.axis_hour.ok_or(EMPTY)?,
             counts: self.counts,
             bands,
+            place,
+            facts,
         })
     }
 }
@@ -1645,7 +1603,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
         file.read_exact(&mut header).map_err(unreadable)?;
         if header.starts_with(magic) && file.metadata().map_err(unreadable)?.len() == bytes { Ok(()) } else { Err(format!("{} did not read back as the loop that was written", path.display())) }
     }).map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, size, fps: Some(fps), frames: u64::from(total), samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), backend: None })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: u64::from(total), samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), left_out: Vec::new(), backend: None })
 }
 
 fn hour_of(frame: &PlannedFrame) -> i32 {
@@ -1671,7 +1629,7 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
             if [read.width, read.height] == [width, height] && read.rgba == shot.rgba { Ok(()) } else { Err(format!("{} did not read back as the frame that was drawn", path.display())) }
         })
         .map_err(|why| run.control.stopped(why))?;
-    Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), backend: None })
+    Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), left_out: Vec::new(), backend: None })
 }
 
 fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpectation {
@@ -1821,7 +1779,7 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap):
     if !selection.skipped.is_empty() {
         warnings.push(selection.report());
     }
-    Ok(Finished { path: published.path, size, fps: Some(fps), frames: accepted, samples, warnings: painter.finished_warnings(warnings), backend: Some(backend) })
+    Ok(Finished { path: published.path, size, fps: Some(fps), frames: accepted, samples, warnings: painter.finished_warnings(warnings), left_out: Vec::new(), backend: Some(backend) })
 }
 
 pub fn reveal(path: &Path) -> Result<(), String> {
@@ -1902,7 +1860,6 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     let mut config = app_state::export::ExportConfig::new(extent);
     config.width = args.size[0];
     config.height = args.size[1];
-    config.framing = args.framing;
     config.quality = args.quality;
     config.audio = args.audio;
     config.date_stamp = args.date_stamp;
@@ -1961,16 +1918,47 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
         return Err(why.into());
     }
-    let widgets = match &args.target {
-        Target::Page(page) => args.slots.iter().filter(|(held, ..)| held == page).map(|(_, id, _)| *id).collect(),
-        _ => Vec::new(),
-    };
-    let map = matches!(args.target, Target::Map);
-    let slots = if map { args.slots.iter().map(|(page, id, _)| Some((page.clone(), *id))).collect() } else { Vec::new() };
-    let placed = if map { args.slots.iter().map(|(.., placed)| *placed).collect() } else { Vec::new() };
-    let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets, placed };
-    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), layout: Box::new(layout), ..app_state::export::Framed::default() };
+    let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
+}
+
+pub fn board_of(args: &crate::args::Export, job: &Job, pages: &app_state::pages::Pages) -> Result<Board, String> {
+    let mut board = Board::opening(&args.target, pages)?;
+    let size = job.size();
+    let mut hand = Vec::new();
+    match &args.target {
+        Target::Map => {
+            board.arrange = args.layout.arrange.unwrap_or(board.arrange);
+            for (page, id, placed) in &args.slots {
+                let held = pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
+                let placement = held.iter().find(|held| held.id == *id).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, id.0))?;
+                let (next, id) = board.with(size, app_state::export::Tile::of(placement, Some(page.clone())));
+                board = next;
+                hand.push((id, *placed));
+            }
+        }
+        Target::Page(_) => {
+            board.arrange = args.page.unwrap_or_default();
+            hand.extend(args.slots.iter().map(|(_, id, placed)| (*id, *placed)));
+            if !hand.is_empty() {
+                board.shown = Some(hand.iter().map(|(id, _)| *id).collect());
+            }
+        }
+        Target::Widget(..) => {}
+    }
+    let cornered = matches!(hand[..], [(_, None)]) && board.arrange == app_state::export::Arrange::Corners;
+    if cornered || hand.iter().any(|(_, placed)| placed.is_some()) {
+        let mut places = board.places(job.config.shape, size);
+        for (id, at) in &mut places {
+            match hand.iter().find(|(held, _)| held == id) {
+                Some((_, Some(placed))) => *at = *placed,
+                Some((_, None)) if cornered => (at.x, at.y) = (args.corner[0] * (1.0 - at.w), args.corner[1] * (1.0 - at.h)),
+                _ => {}
+            }
+        }
+        board.hand.insert(job.config.shape, places);
+    }
+    Ok(board)
 }
 
 pub struct SessionProfile {
@@ -2098,6 +2086,7 @@ fn run_export_with_profile(
     }
     let mut job = job_of(args, &recording)?;
     job.framed.map.fog = settings.map.fog;
+    *job.framed.board = board_of(args, &job, &pages)?;
     let (role, follow) = match header {
         Some((role, shown, follow)) if shown.branch == job.branch && reader.holds(&shown.recording, &shown.revision, &shown.joins) => (Some(role), follow),
         _ => (standalone.then_some(Role(0)), Follow::Player),
@@ -2155,10 +2144,37 @@ fn run_export_with_profile(
     let art = setup.art(&reader, &settings, &cache);
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch)?;
+    if let Target::Page(page) = &job.target {
+        let laid = app_base::export_meta::laid(&recipe.inputs.theme, pages.catalogue(), &job);
+        finished.left_out = job.framed.board.left_out(&laid, job.size()).into_iter().map(|id| format!("{}/{}", page.0, id.0)).collect();
+    }
     finished.warnings.extend(unshown);
     finished.warnings.extend(recording.notices.into_iter().filter_map(|notice| match notice {
         app_state::session::Notice::Damaged { detail, .. } => Some(detail),
         _ => None,
     }));
     Ok(finished)
+}
+
+pub fn open(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let opener = "explorer.exe";
+    #[cfg(not(windows))]
+    let opener = "xdg-open";
+    let started = std::process::Command::new(opener).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let mut child = started.map_err(|error| format!("{} could not be opened: {error}", path.display()))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+pub fn copy(path: &Path) -> Result<(), String> {
+    let refused = |error: arboard::Error| format!("{} could not be copied: {error}", path.display());
+    let mut clipboard = arboard::Clipboard::new().map_err(refused)?;
+    #[cfg(target_os = "linux")]
+    {
+        use arboard::SetExtLinux;
+        clipboard.set().wait().file_list(&[path]).map_err(refused)
+    }
+    #[cfg(not(target_os = "linux"))]
+    clipboard.set().file_list(&[path]).map_err(refused)
 }

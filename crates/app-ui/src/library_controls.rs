@@ -75,8 +75,8 @@ impl Failure {
     pub fn label(self) -> &'static str {
         match self {
             Self::Unreadable => crate::chrome::TRY_AGAIN,
-            Self::Gone => "Locate file…",
-            Self::Choose => "Choose a replay…",
+            Self::Gone => "Locate File",
+            Self::Choose => "Choose A Replay",
             Self::Check => crate::update_entry::CHECK,
             Self::Download => "Download update",
             Self::Reopen => "Update and reopen",
