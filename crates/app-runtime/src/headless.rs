@@ -381,12 +381,12 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     return Err(format!("{at} is {now} after {seconds} seconds of rest, not {is}."));
                 }
             }
-            Some(Step::UntilMapParts { seen, seconds }) => {
+            Some(Step::UntilMap { held, seen, seconds }) => {
                 let began = std::time::Instant::now();
                 let mut last = began;
-                while !seen.seen() {
+                while !held.has(seen) {
                     if (last - began).as_secs_f64() > seconds {
-                        return Err(format!("The map’s held parts were not {seen:?} within {seconds} seconds."));
+                        return Err(format!("The map’s held {held:?} were not {seen:?} within {seconds} seconds."));
                     }
                     std::thread::sleep(WAIT_FRAME);
                     let now = std::time::Instant::now();

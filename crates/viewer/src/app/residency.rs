@@ -76,6 +76,7 @@ pub(super) enum TreesWork {
     Idle,
     Building(super::content_load::Load<viewer_world::scene::parts::Prepared>),
     Finished,
+    Failed(String),
 }
 
 pub(super) fn note_undrawn(refusals: &mut Vec<String>, part: &str, why: impl std::fmt::Display) {
@@ -86,6 +87,13 @@ pub(super) fn note_undrawn(refusals: &mut Vec<String>, part: &str, why: impl std
 }
 
 impl TreesWork {
+    pub(super) fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     pub(super) fn shutdown(self) {
         if let Self::Building(load) = self {
             load.shutdown();
@@ -278,7 +286,7 @@ impl Viewer {
             return;
         }
         let resolved = match &self.trees_work {
-            TreesWork::Finished => return,
+            TreesWork::Finished | TreesWork::Failed(_) => return,
             TreesWork::Building(load) => match load.try_recv() {
                 Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -311,7 +319,7 @@ impl Viewer {
                 self.full_rendered = None;
                 crate::perf_log::mark("scene_part", serde_json::json!({ "part": "trees" }));
             }
-            Err(error) => note_undrawn(&mut self.scene_part_refusals, super::Part::Trees.name(), error),
+            Err(error) => self.trees_work = TreesWork::Failed(error),
         }
     }
 

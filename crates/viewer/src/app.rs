@@ -1412,7 +1412,7 @@ impl Viewer {
             opening_east: None,
             known_pane_size: None,
             uploaded: Uploaded::default(),
-            dropper: None,
+            dropper: Dropper::new().ok().map(Arc::new),
             worker_pool: None,
             raid_tick: None,
             convoys_sailing: false,
@@ -1541,7 +1541,7 @@ impl Viewer {
         if let Some(pool) = &self.worker_pool {
             return Ok(Arc::clone(pool));
         }
-        let pool = crate::worker_pool::WorkerPool::new()?;
+        let pool = crate::worker_pool::WorkerPool::new(self.dropper.clone())?;
         self.dropper.get_or_insert_with(|| Arc::clone(pool.dropper()));
         self.worker_pool = Some(Arc::clone(&pool));
         Ok(pool)
@@ -1791,24 +1791,19 @@ impl Viewer {
                     scene.withhold_map_buildings(None);
                 }
             }
-            self.drop_later(side);
+            self.retire(side);
         }
         self.frame_head.forget();
         if let Some(hosted) = &mut self.hosted {
             hosted.reader = None;
             hosted.generations.clear();
         }
-        self.playhead_opening = None;
+        if let Some(opening) = self.playhead_opening.take() {
+            self.retire(opening);
+        }
         self.playhead_refused = None;
         self.playhead_opened = false;
         self.playhead_for = None;
-    }
-
-    fn drop_later(&self, side: viewer_playback::side::SideThread) {
-        match &self.dropper {
-            Some(dropper) => dropper.drop_later(side),
-            None => drop(side),
-        }
     }
 
     fn tick_playhead(&mut self, seconds: f64, last: i32) {
@@ -4916,7 +4911,7 @@ impl Viewer {
             };
             match made.and_then(|side| viewer_playback::side::SideThread::new(side, wake)) {
                 Ok(side) if self.playhead.is_some_and(|clock| side.branch().is_some_and(|branch| branch != clock.branch)) => {
-                    self.drop_later(side);
+                    self.retire(side);
                     self.playhead_opened = false;
                 }
                 Ok(side) => {
@@ -7552,10 +7547,20 @@ impl Viewer {
                 document.content.rail_assets.warm(repaint());
                 document.rail_geometry.warm(repaint());
             }
-            if sync_scenery && !scene.has_trees() && camera.height <= defines.tree_fade[1] {
-                match document.trees.try_load() {
-                    Ok(trees) => apply(scene, SceneInput::SetTrees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field })?,
-                    Err(why) => residency::note_undrawn(&mut self.scene_part_refusals, Part::Trees.name(), why),
+            if !scene.has_trees() && camera.height <= defines.tree_fade[1] {
+                let undrawn = if sync_scenery {
+                    match document.trees.try_load() {
+                        Ok(trees) => {
+                            apply(scene, SceneInput::SetTrees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field })?;
+                            None
+                        }
+                        Err(why) => Some(why.to_string()),
+                    }
+                } else {
+                    self.trees_work.failure().map(str::to_owned)
+                };
+                if let Some(why) = undrawn.filter(|_| graphics.trees) {
+                    residency::note_undrawn(&mut self.scene_part_refusals, Part::Trees.name(), why);
                 }
             }
             if !scene.has_sprawl()
@@ -7566,7 +7571,10 @@ impl Viewer {
                 let loaded = if sync_scenery { Some(document.sprawl.get()) } else { document.sprawl.try_get() };
                 match loaded {
                     Some(Ok(sprawl)) => apply(scene, SceneInput::SetSprawl(sprawl))?,
-                    Some(Err(why)) => residency::note_undrawn(&mut self.scene_part_refusals, "city sprawl", why),
+                    Some(Err(why)) if graphics.city_sprawl && viewer_models::draws_city_sprawl(&camera) => {
+                        residency::note_undrawn(&mut self.scene_part_refusals, "city sprawl", why);
+                    }
+                    Some(Err(_)) => {}
                     None => document.sprawl.warm(repaint()),
                 }
             }

@@ -10,7 +10,7 @@ use std::{
 };
 
 pub use viewer_playback::{on_reader, reader_frames};
-pub use viewer_world::late_work::{hold as hold_late_parts, seen as late_parts_seen};
+pub use viewer_world::late_work::{Gate, LAYERS, TRAINS};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
