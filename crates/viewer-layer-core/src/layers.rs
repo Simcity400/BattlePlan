@@ -12,7 +12,6 @@ use std::{
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
 };
-use viewer_engagements::engagement_history::History;
 use viewer_gpu::{camera::MapSize, province_admission::Admission};
 use viewer_foundation::perspective;
 use viewer_map_modes::map_mode::MapMode;
@@ -892,20 +891,16 @@ pub enum KeptAt {
 }
 
 impl KeptAt {
-    pub fn of(index: Option<(&Arc<History>, replay_data::BranchId)>, head: Option<Hour>, viewer: u32) -> Self {
-        match (index, head) {
-            (Some((history, branch)), Some(head)) => Self::At(head, history.provenance(branch, head, viewer)),
-            _ => Self::Unindexed,
-        }
+    pub fn of(index: &crate::engagements::Index, head: Option<Hour>, viewer: u32) -> Self {
+        head.map_or(Self::Unindexed, |head| Self::At(head, index.history.provenance(index.branch, head, viewer)))
     }
 
-    pub fn advance(self, now: Self, index: Option<(&Arc<History>, replay_data::BranchId)>, kind: usize, viewer: u32) -> Option<Vec<u64>> {
+    pub fn advance(self, now: Self, index: &crate::engagements::Index, kind: usize, viewer: u32) -> Option<Vec<u64>> {
         match (self, now) {
             (Self::Unindexed, Self::Unindexed) => Some(Vec::new()),
             (Self::At(from, held), Self::At(head, found)) if held == found => match found {
                 viewer_engagements::engagement_history::Provenance::Indexed => {
-                    let (history, branch) = index?;
-                    history.icons_changed(kind, branch, from, head, viewer)
+                    index.history.icons_changed(kind, index.branch, from, head, viewer)
                 }
                 _ => Some(Vec::new()),
             },

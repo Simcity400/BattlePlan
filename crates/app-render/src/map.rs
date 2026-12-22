@@ -167,7 +167,19 @@ impl MapView {
         Ok(())
     }
 
-    pub fn end_parked(&mut self) {
+    pub fn take_engaged(&mut self, shows: impl Fn(&app_state::map::Showing) -> bool, read: impl FnOnce() -> Option<Arc<embed::on_reader::OnReader>>) {
+        let parked = self.parked.as_mut().map(|parked| (&parked.given, &mut parked.held));
+        let mut maps = self.given.as_ref().zip(self.held.as_mut()).into_iter().chain(parked).filter(|(given, _)| shows(&given.showing)).peekable();
+        if maps.peek().is_some()
+            && let Some(on) = read()
+        {
+            for (_, held) in maps {
+                held.map.take_engaged(Arc::clone(&on));
+            }
+        }
+    }
+
+    fn end_parked(&mut self) {
         if let Some(parked) = self.parked.take() {
             self.destroyed += 1;
             self.teardowns.push(parked.held.map.into_teardown());
@@ -250,6 +262,10 @@ impl MapView {
 
     pub fn mode_shown(&self) -> Option<String> {
         self.held.as_ref()?.map.mode_shown()
+    }
+
+    pub fn land_battles(&self) -> Option<(usize, bool)> {
+        self.held.as_ref()?.map.land_battles().map(|battles| (battles.count, battles.indexed))
     }
 
     pub fn has_province(&self, id: u32) -> bool {
