@@ -178,6 +178,9 @@ impl Ship {
     }
 
     pub fn maximum_organisation(&self, stats: &Stats, factors: &Factors) -> i64 {
+        if self.role == Role::Convoy {
+            return stats.organisation.max(100);
+        }
         let share = factors[Factor::OrganisationFactor] + factors[Factor::MaximumOrganisation] + SCALE;
         scaled(share, stats.organisation + factors[Factor::Organisation]).max(100)
     }

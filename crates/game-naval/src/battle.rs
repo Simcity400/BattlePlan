@@ -338,9 +338,11 @@ impl<'a> Battle<'a> {
     fn survey(&mut self) {
         let darkness = self.darkness();
         for side in 0..2 {
-            for member in &mut self.members[side] {
+            for (member, ship) in self.members[side].iter_mut().zip(&self.plan.sides[side].ships) {
                 member.now = member.base;
-                member.now.add_scaled(&self.plan.night, darkness);
+                if ship.role != Role::Convoy {
+                    member.now.add_scaled(&self.plan.night, darkness);
+                }
             }
             let mut might = Might::default();
             let mut fleet = Fleet::default();

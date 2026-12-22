@@ -801,6 +801,9 @@ fn convoys(
     let composed = bonuses.of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;
     let stats = variant_stats(&composed.stats, scenery.rules.minimum_speed).map_err(io::Error::other)?;
     let first = force.ships.len();
+    let mut factors = force.country;
+    factors.add(&force.setting);
+    factors.add(&force.leader);
     for number in 0..held.convoys {
         force.ships.push(Ship {
             name: format!("Convoy {}", number + 1),
@@ -809,7 +812,7 @@ fn convoys(
             role: Role::Convoy,
             pride: false,
             stats,
-            factors: force.country,
+            factors,
             attack_bonus: 0,
             defence_bonus: 0,
             night_attack_bonus: 0,
