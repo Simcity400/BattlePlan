@@ -6972,14 +6972,19 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn content_changed(&mut self, held: &(PathBuf, PathBuf)) {
+    fn change_content(&mut self, (game, user): (PathBuf, PathBuf)) {
+        let before = content_reader_layers::install_dirs();
         let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        for (_, reader) in open.iter().filter(|(_, reader)| !reader.native().holds_complete_analytics()) {
+            reader.native().hold_content(&before);
+        }
+        content_reader_layers::set_install_dirs(game, user);
+        content_reader_layers::release_playback_caches();
         self.groups_asked.clear();
         self.countries_failed.clear();
         self.countries_asked.clear();
         for (role, reader) in open {
             if !reader.native().holds_complete_analytics() {
-                reader.native().hold_content(held);
                 self.content_changed.insert(role);
                 self.queue_analytics_refresh(role, &reader, false);
                 continue;

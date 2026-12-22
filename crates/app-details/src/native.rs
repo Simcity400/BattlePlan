@@ -488,7 +488,10 @@ impl Native {
             }
             groups
         })));
-        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        if lives.get(&branch).and_then(|held| held.as_ref().ok()).is_some_and(|(now, _)| Arc::ptr_eq(now, &live)) {
+            self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
+        }
         made
     }
 
