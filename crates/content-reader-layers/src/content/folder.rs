@@ -1,4 +1,4 @@
-use super::{Listed, Stamp, generation, link_kind};
+use super::{Listed, generation, link_kind};
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -11,7 +11,8 @@ pub(super) struct Entry {
     path: PathBuf,
     kind: Kind,
     pub size: u64,
-    pub stamp: Option<Stamp>,
+    pub modified: u64,
+    pub own: Option<[u64; 4]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,7 +20,6 @@ enum Kind {
     File,
     Directory,
     Link,
-    #[cfg(not(windows))]
     Other,
 }
 
@@ -49,17 +49,64 @@ impl Entry {
             Kind::File => Listed::File,
             Kind::Directory => Listed::Directory,
             Kind::Link => link_kind(&self.path)?,
-            #[cfg(not(windows))]
             Kind::Other => Listed::Other,
         })
     }
 }
 
-type Listing = Arc<Vec<Entry>>;
+pub(super) struct Listing {
+    stamp: generation::Stamp,
+    files: [u8; 32],
+    entries: Vec<Entry>,
+}
 
-pub(super) type Shared = Mutex<Option<HashMap<PathBuf, (generation::Stamp, Listing)>>>;
+impl std::ops::Deref for Listing {
+    type Target = [Entry];
+    fn deref(&self) -> &[Entry] {
+        &self.entries
+    }
+}
 
-pub(super) fn entries(path: &Path) -> io::Result<Listing> {
+impl Listing {
+    fn of(path: &Path) -> io::Result<Self> {
+        let (stamp, mut entries) = read(path)?;
+        entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        let mut files = blake3::Hasher::new();
+        for entry in entries.iter().filter(|entry| entry.is_file()) {
+            let name = entry.file_name().as_encoded_bytes();
+            files.update(&(name.len() as u64).to_le_bytes());
+            files.update(name);
+            for word in [entry.size, entry.modified].into_iter().chain(entry.own.into_iter().flatten()) {
+                files.update(&word.to_le_bytes());
+            }
+        }
+        Ok(Self { stamp, files: *files.finalize().as_bytes(), entries })
+    }
+
+    fn stamp(&self, files: bool) -> generation::Stamp {
+        if files { self.stamp.clone().with_files(self.files) } else { self.stamp.clone() }
+    }
+}
+
+pub(super) type Shared = Mutex<Option<HashMap<PathBuf, Arc<Listing>>>>;
+
+pub(super) fn entries(path: &Path) -> io::Result<Arc<Listing>> {
+    witnessed(path, false)
+}
+
+pub(super) fn vouching(path: &Path) -> io::Result<Arc<Listing>> {
+    witnessed(path, true)
+}
+
+pub(super) fn stamped(path: &Path) -> io::Result<Option<generation::Stamp>> {
+    match Listing::of(path) {
+        Ok(listing) => Ok(Some(listing.stamp(true))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn witnessed(path: &Path, files: bool) -> io::Result<Arc<Listing>> {
     crate::stop::check()?;
     let graph = generation::current();
     let shared = graph.as_ref().map(|graph| &graph.listings);
@@ -67,21 +114,19 @@ pub(super) fn entries(path: &Path) -> io::Result<Listing> {
         shared.lock().unwrap_or_else(|error| error.into_inner()).as_ref()?.get(path).cloned()
     });
     generation::listing(path, || {
-        let (stamp, entries) = match held {
+        let listing = match held {
             Some(held) => held,
             None => {
-                let (stamp, mut found) = read(path)?;
-                found.sort_by(|a, b| a.file_name().cmp(b.file_name()));
-                let listing = (stamp, Arc::new(found));
+                let listing = Arc::new(Listing::of(path)?);
                 if let Some(shared) = shared
                     && let Some(shared) = shared.lock().unwrap_or_else(|error| error.into_inner()).as_mut()
                 {
-                    shared.insert(path.to_owned(), listing.clone());
+                    shared.insert(path.to_owned(), Arc::clone(&listing));
                 }
                 listing
             }
         };
-        Ok((stamp, entries))
+        Ok((listing.stamp(files), listing))
     })
 }
 
@@ -109,8 +154,8 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     use windows_sys::Win32::{
         Foundation::{ERROR_DIRECTORY, ERROR_NO_MORE_FILES},
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FileFullDirectoryInfo, GetFileInformationByHandleEx,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
         },
     };
     const NAMES_ANOTHER: u32 = 0x2000_0000;
@@ -122,14 +167,17 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     if !stamp.is_directory() {
         return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY as i32));
     }
+    let volume = stamp.listing_vouches(&folder).then(|| stamp.own()[0]);
     let mut entries = Vec::new();
     let mut buffer = vec![0_u64; 8 << 10];
-    let header = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+    let header = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+    let malformed = || super::invalid(format!("{}: the folder listing is malformed", path.display()));
     loop {
+        // SAFETY: the handle is open for listing, and the buffer is live, writable, aligned to eight bytes and as long as said.
         let read = unsafe {
             GetFileInformationByHandleEx(
                 folder.as_raw_handle(),
-                FileFullDirectoryInfo,
+                FileIdBothDirectoryInfo,
                 buffer.as_mut_ptr().cast(),
                 size_of_val(buffer.as_slice()) as u32,
             )
@@ -139,15 +187,23 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
             if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
                 return Ok((stamp, entries));
             }
-            return Err(error);
+            return if entries.is_empty() { read_plainly(path) } else { Err(error) };
         }
         let mut at = 0;
         loop {
-            let (info, name) = unsafe {
-                let start = buffer.as_ptr().add(at / size_of::<u64>());
-                let info = &*start.cast::<FILE_FULL_DIR_INFO>();
-                (info, std::slice::from_raw_parts(start.cast::<u16>().add(header / size_of::<u16>()), info.FileNameLength as usize / 2))
-            };
+            let held = size_of_val(buffer.as_slice());
+            if at % size_of::<u64>() != 0 || at + size_of::<FILE_ID_BOTH_DIR_INFO>() > held {
+                return Err(malformed());
+            }
+            // SAFETY: the record starts on an eight-byte boundary and lies whole inside the buffer, whose bytes are all initialised
+            // and are not written again while the reference lives; its fields are plain integers.
+            let info = unsafe { &*buffer.as_ptr().add(at / size_of::<u64>()).cast::<FILE_ID_BOTH_DIR_INFO>() };
+            let length = info.FileNameLength as usize;
+            if length % size_of::<u16>() != 0 || length > held - at - header {
+                return Err(malformed());
+            }
+            // SAFETY: the name starts on a two-byte boundary and its whole length was just checked to lie inside the same buffer.
+            let name = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u16>().add((at + header) / size_of::<u16>()), length / size_of::<u16>()) };
             if !matches!(name, [0x2e] | [0x2e, 0x2e]) {
                 let has = |attribute| info.FileAttributes & attribute != 0;
                 let kind = if has(FILE_ATTRIBUTE_REPARSE_POINT) && info.EaSize & NAMES_ANOTHER != 0 {
@@ -161,7 +217,10 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
                     path: path.join(OsString::from_wide(name)),
                     kind,
                     size: info.EndOfFile as u64,
-                    stamp: (kind == Kind::File).then(|| Stamp::at(info.EndOfFile as u64, info.LastWriteTime)).transpose()?,
+                    modified: info.LastWriteTime as u64,
+                    own: volume
+                        .filter(|_| kind == Kind::File && ![0, -1].contains(&info.FileId) && info.LastWriteTime > 0 && info.ChangeTime > 0)
+                        .map(|volume| [volume, info.FileId as u64, info.LastWriteTime as u64, info.ChangeTime as u64]),
                 });
             }
             if info.NextEntryOffset == 0 {
@@ -174,6 +233,10 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
 
 #[cfg(not(windows))]
 fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
+    read_plainly(path)
+}
+
+fn read_plainly(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     let missing = || io::Error::new(io::ErrorKind::NotFound, path.display().to_string());
     let stamp = generation::Stamp::path(path)?.ok_or_else(missing)?;
     let entries = std::fs::read_dir(path)?
@@ -187,11 +250,13 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
                 () => Kind::Other,
             };
             let metadata = entry.metadata()?;
+            let since = metadata.modified().ok().and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok());
             Ok(Entry {
                 path: entry.path(),
                 kind,
                 size: metadata.len(),
-                stamp: (kind == Kind::File).then(|| Stamp::of(&metadata)).transpose()?,
+                modified: since.map_or(0, |since| since.as_nanos() as u64),
+                own: None,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;

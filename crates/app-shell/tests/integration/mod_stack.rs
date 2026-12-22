@@ -81,6 +81,46 @@ fn the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached(
     assert_eq!(kinds, ["Air ace event", "Country event"], "both events say what they are: {result}");
 }
 
+struct Installed {
+    options: content_reader_layers::content::ResolveOptions,
+    identity: replay_recording::identity::Identity,
+    pack: std::sync::Arc<Vec<u8>>,
+}
+
+impl Installed {
+    fn new(root: &Path, files: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Self {
+        use content_reader_layers::content::facts::{Source, write_manifest_only};
+
+        app_shell::install();
+        dashboard_base::test_fixtures::game::enter();
+        let _ = std::fs::remove_dir_all(root);
+        let game = root.join("game");
+        for (file, text) in files {
+            std::fs::create_dir_all(game.join(file).parent().unwrap()).unwrap();
+            std::fs::write(game.join(file), text).unwrap();
+        }
+        prepare(&game);
+        let user: Vec<(&str, &str)> = files.iter().copied().filter(|(file, _)| file.starts_with("user/")).collect();
+        let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &user);
+        let options = options.options;
+        let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
+            game_dir: options.game_dir.clone(),
+            user_dir: options.user_dir.clone(),
+            cache_dir: options.cache_dir.clone(),
+            dlc_order: Some(Vec::new()),
+        })
+        .unwrap();
+        let source = Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
+        let (pack, _) = write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap();
+        Self { options, identity, pack: std::sync::Arc::new(pack) }
+    }
+
+    fn mount(&self) -> content_reader_layers::content::ResolvedContent {
+        let pack = content_reader_layers::content::facts::Pack::open(self.pack.clone(), 0, self.pack.len() as u64).unwrap();
+        content_reader_layers::playback(&self.identity, Ok(std::sync::Arc::new(pack)), &self.options).unwrap()
+    }
+}
+
 #[test]
 fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
     app_shell::install();
@@ -163,34 +203,15 @@ fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
 
 #[test]
 fn content_read_again_is_refused_only_when_its_files_changed() {
-    use content_reader_layers::content::facts::{Pack, Source, write_manifest_only};
-    use std::sync::Arc;
-
-    app_shell::install();
-    dashboard_base::test_fixtures::game::enter();
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-reread-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&root.0);
-    let game = root.0.join("game");
     let (first, second) = ("common/ideas/zz_first.txt", "common/ideas/zz_second.txt");
     let files = [(first, "ideas = { }"), (second, "ideas = { hidden_ideas = { } }")];
-    let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &files);
-    let options = options.options;
-    let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
-        game_dir: options.game_dir.clone(),
-        user_dir: options.user_dir.clone(),
-        cache_dir: options.cache_dir.clone(),
-        dlc_order: Some(Vec::new()),
-    })
-    .unwrap();
-    let source = Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
-    let (pack, _) = write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap();
-    let length = pack.len() as u64;
-    let pack = Arc::new(pack);
+    let installed = Installed::new(&root.0, &files, |_| {});
     for (last, changed) in [(&[first][..], first), (&[first, second], second)] {
         for (file, text) in files {
-            std::fs::write(options.game_dir.join(file), text).unwrap();
+            std::fs::write(installed.options.game_dir.join(file), text).unwrap();
         }
-        let content = content_reader_layers::playback(&identity, Ok(Arc::new(Pack::open(pack.clone(), 0, length).unwrap())), &options).unwrap();
+        let content = installed.mount();
         let layers = &content.layers;
         layers.release_caches();
         let again = |files: &[&str]| {
@@ -202,8 +223,85 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
         assert_eq!(again(&[first, second]).unwrap(), 2, "a build that also reads another unchanged file is no change");
         assert_eq!(again(&[first]).unwrap(), 1, "nor is one that reads fewer");
         assert_eq!(again(last).unwrap(), last.len());
-        std::fs::write(options.game_dir.join(changed), "ideas = { changed = { } }").unwrap();
+        std::fs::write(installed.options.game_dir.join(changed), "ideas = { changed = { } }").unwrap();
         let refused = again(&[first]).expect_err("a file that changed since the last build is refused, even one this build does not read");
         assert!(refused.to_string().contains("changed"), "{refused}");
+    }
+}
+
+const MOD_IDEAS: &str = "mods/zz/common/ideas/zz_ideas.txt";
+
+fn mod_files(root: &Path) -> [(&'static str, String); 3] {
+    let folder = root.join("game/mods/zz").display().to_string().replace('\\', "/");
+    [
+        ("user/mod/zz.mod", format!("name=\"zz\"\npath=\"{folder}\"\n")),
+        ("user/dlc_load.json", r#"{"enabled_mods":["mod/zz.mod"],"disabled_dlcs":[]}"#.to_owned()),
+        (MOD_IDEAS, "ideas = { zz_a = { } }".to_owned()),
+    ]
+}
+
+fn dated(file: &Path, date: std::time::SystemTime) {
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(date).unwrap();
+}
+
+#[test]
+fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-replaced-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let file = root.0.join("game").join(MOD_IDEAS);
+    let changed = || installed.mount().changed.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(changed(), [""; 0], "nothing changed since the recording");
+    assert_eq!(changed(), [""; 0], "and the saved hashes still say so");
+
+    let before = std::fs::metadata(&file).unwrap();
+    let replace: [fn(&Path, &str); 2] = [
+        |file, text| {
+            let other = file.with_extension("other");
+            std::fs::write(&other, text).unwrap();
+            std::fs::rename(other, file).unwrap();
+        },
+        |file, text| std::fs::write(file, text).unwrap(),
+    ];
+    for (way, replace) in replace.iter().enumerate() {
+        let standing = installed.mount();
+        standing.layers.validate_generation().expect("a mount stands while nothing changes");
+        replace(&file, "ideas = { zz_b = { } }");
+        dated(&file, before.modified().unwrap());
+        standing.layers.validate_generation().expect_err("and no longer once a file it took on trust has changed");
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.len(), after.modified().unwrap()), (before.len(), before.modified().unwrap()), "size and date give nothing away");
+        let found = changed();
+        assert!(matches!(&found[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "way {way}: the mod is named as changed: {found:?}");
+        replace(&file, "ideas = { zz_a = { } }");
+        dated(&file, before.modified().unwrap());
+        assert_eq!(changed(), [""; 0], "way {way}: the recorded bytes are back");
+    }
+
+    let other = root.0.join("game/another-name.txt");
+    std::fs::hard_link(&file, &other).unwrap();
+    assert_eq!(changed(), [""; 0], "a second name changes nothing");
+    std::fs::write(&other, "ideas = { zz_b = { } }").unwrap();
+    dated(&other, before.modified().unwrap());
+    let found = changed();
+    assert!(matches!(&found[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "written through its other name: {found:?}");
+}
+
+#[test]
+fn a_file_with_an_impossible_date_leaves_its_mod_mounted() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-dates-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let before_unix = std::time::Duration::from_secs(if cfg!(windows) { 11_644_473_599 } else { 315_619_200 });
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |game| {
+        std::fs::write(game.join("mods/zz/readme.txt"), "unpacked").unwrap();
+        for file in [MOD_IDEAS, "mods/zz/readme.txt"] {
+            dated(&game.join(file), std::time::UNIX_EPOCH - before_unix);
+        }
+    });
+    for mount in ["first", "second"] {
+        let content = installed.mount();
+        assert!(content.changed.is_empty(), "{mount} mount: nothing changed");
+        assert!(content.layers.unproven_paths().is_empty(), "{mount} mount: nothing is withheld");
+        assert_eq!(&content.layers.read("common/ideas/zz_ideas.txt").unwrap()[..], b"ideas = { zz_a = { } }", "{mount} mount: the mod's own file answers");
     }
 }

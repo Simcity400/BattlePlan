@@ -383,17 +383,22 @@ fn source_bytes(
     Ok(product)
 }
 
-pub(super) fn digest_file(path: &Path) -> io::Result<([u8; 32], u64)> {
-    let Some(graph) = current() else {
-        return super::digest_reader(&mut File::open(path)?);
-    };
-    graph.witnesses.directory(path)?;
+pub(super) fn digest_file(path: &Path) -> io::Result<([u8; 32], Stamp)> {
+    let graph = current();
+    if let Some(graph) = &graph {
+        graph.witnesses.directory(path)?;
+    }
     let mut file = File::open(path)?;
-    graph.witnesses.file(path, &file)?;
+    let stamp = Stamp::file(&file)?;
     let (hash, size) = super::digest_reader(&mut file)?;
-    graph.witnesses.file(path, &file)?;
+    if size != stamp.length || Stamp::file(&file)? != stamp {
+        return Err(super::invalid(format!("content file changed while hashing: {}", path.display())));
+    }
+    if let Some(graph) = &graph {
+        graph.witnesses.file(path, &file)?;
+    }
     super::io_counts::external_digest(path, hash, size);
-    Ok((hash, size))
+    Ok((hash, stamp))
 }
 
 pub(super) fn document(path: &Path) -> io::Result<super::Document> {
@@ -446,7 +451,21 @@ pub(super) fn listing<T>(path: &Path, read: impl FnOnce() -> io::Result<(Stamp, 
 pub(super) struct Stamp {
     directory: bool,
     length: u64,
+    one_name: bool,
     identity: Vec<u64>,
+    files: Option<[u8; 32]>,
+}
+
+#[cfg(windows)]
+pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
+    let ticks = raw.checked_sub(116_444_736_000_000_000)?;
+    Some((ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+}
+
+#[cfg(not(windows))]
+pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
+    let nanos = u64::try_from(raw as i64).ok()?;
+    Some((nanos / 1_000_000_000, (nanos % 1_000_000_000) as u32))
 }
 
 impl Stamp {
@@ -457,9 +476,10 @@ impl Stamp {
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FileBasicInfo,
             GetFileInformationByHandle, GetFileInformationByHandleEx,
         };
-        let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
-        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: both structures are plain integers, for which all zeroes is a valid value.
+        let (mut basic, mut information): (FILE_BASIC_INFO, BY_HANDLE_FILE_INFORMATION) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
         let handle = file.as_raw_handle();
+        // SAFETY: the handle is borrowed from an open file, and each call fills one live local structure of the size it is told.
         if unsafe { GetFileInformationByHandle(handle, &raw mut information) } == 0
             || unsafe {
                 GetFileInformationByHandleEx(
@@ -475,12 +495,14 @@ impl Stamp {
         Ok(Self {
             directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
             length: u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow),
+            one_name: information.nNumberOfLinks == 1,
             identity: vec![
                 u64::from(information.dwVolumeSerialNumber),
                 u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow),
                 basic.LastWriteTime as u64,
                 basic.ChangeTime as u64,
             ],
+            files: None,
         })
     }
 
@@ -490,13 +512,12 @@ impl Stamp {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
+            let nanos = |seconds: i64, part: i64| seconds.wrapping_mul(1_000_000_000).wrapping_add(part) as u64;
             vec![
                 metadata.dev(),
                 metadata.ino(),
-                metadata.mtime() as u64,
-                metadata.mtime_nsec() as u64,
-                metadata.ctime() as u64,
-                metadata.ctime_nsec() as u64,
+                nanos(metadata.mtime(), metadata.mtime_nsec()),
+                nanos(metadata.ctime(), metadata.ctime_nsec()),
             ]
         };
         #[cfg(not(unix))]
@@ -508,12 +529,45 @@ impl Stamp {
         Ok(Self {
             directory: metadata.is_dir(),
             length: metadata.len(),
+            one_name: !metadata.is_dir() && std::os::unix::fs::MetadataExt::nlink(&metadata) == 1,
             identity,
+            files: None,
         })
     }
 
     pub(super) fn is_directory(&self) -> bool {
         self.directory
+    }
+
+    pub(super) fn existing(path: &Path) -> io::Result<Self> {
+        Self::path(path)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+    }
+
+    pub(super) fn has_one_name(&self) -> bool {
+        self.one_name
+    }
+
+    pub(super) fn length(&self) -> u64 {
+        self.length
+    }
+
+    pub(super) fn words(&self) -> [u64; 5] {
+        let [volume, identity, modified, changed] = self.own();
+        [self.length, volume, identity, modified, changed]
+    }
+
+    pub(super) fn own(&self) -> [u64; 4] {
+        self.identity[..4].try_into().expect("a stamp names its volume, identity and two dates")
+    }
+
+    pub(super) fn with_files(mut self, files: [u8; 32]) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    #[cfg(windows)]
+    pub(super) fn listing_vouches(&self, folder: &File) -> bool {
+        directory_change_time(folder, self.identity[0])
     }
 
     pub(super) fn folder(folder: &File, path: &Path) -> io::Result<Self> {
@@ -807,7 +861,9 @@ impl Witnesses {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         for (path, expected) in &witnesses {
-            if Stamp::path(path)?.as_ref() != expected.as_ref() {
+            let listed = expected.as_ref().is_some_and(|stamp| stamp.files.is_some());
+            let now = if listed { super::folder::stamped(path)? } else { Stamp::path(path)? };
+            if now.as_ref() != expected.as_ref() {
                 return Err(changed(path));
             }
         }

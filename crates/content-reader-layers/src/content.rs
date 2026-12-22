@@ -733,40 +733,6 @@ impl FolderMap {
     }
 }
 
-#[derive(Clone, Debug)]
-struct ListedNames {
-    slots: Box<[u64]>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ListedName(u64);
-
-impl ListedName {
-    fn of(lower: &[u8]) -> Option<Self> {
-        let below_root = COVERAGE_ROOTS
-            .iter()
-            .chain(std::iter::once(&DESCRIPTOR_ROOT))
-            .any(|root| lower.len() > root.len() + 1 && below(lower, root.as_bytes()));
-        (below_root && lower.split(|byte| *byte == b'/').all(Self::ordinary)).then(|| Self::hashed(lower))
-    }
-
-    fn ordinary(part: &[u8]) -> bool {
-        let stem = part.split(|byte| *byte == b'.').next().unwrap_or_default().trim_ascii_end();
-        let device = match stem {
-            b"con" | b"prn" | b"aux" | b"nul" | b"conin$" | b"conout$" => true,
-            [name @ .., _] => matches!(name, b"com" | b"lpt"),
-            [] => false,
-        };
-        !device
-            && !matches!(part.last(), None | Some(b'.' | b' '))
-            && part.iter().all(|byte| matches!(byte, b' '..=b'}') && !b"\"*/:<>?\\|".contains(byte))
-    }
-
-    fn hashed(lower: &[u8]) -> Self {
-        Self(path_hash(lower).max(1))
-    }
-}
-
 fn path_hash(path: &[u8]) -> u64 {
     const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut hash = path.len() as u64;
@@ -777,35 +743,6 @@ fn path_hash(path: &[u8]) -> u64 {
     }
     hash = (hash ^ hash >> 32).wrapping_mul(FACTOR);
     hash ^ hash >> 29
-}
-
-impl ListedNames {
-    fn of(paths: &PathList) -> Self {
-        let bits = (paths.ends.len() * 2 + 1).next_power_of_two();
-        let mut names = Self { slots: vec![0; bits].into_boxed_slice() };
-        let mut lower = Vec::new();
-        for path in paths.iter() {
-            lower.clear();
-            lower.extend(path.iter().map(u8::to_ascii_lowercase));
-            let ListedName(hash) = ListedName::hashed(&lower);
-            let at = names.slot(hash);
-            names.slots[at] = hash;
-        }
-        names
-    }
-
-    fn slot(&self, hash: u64) -> usize {
-        let mask = self.slots.len() - 1;
-        let mut at = (hash >> 20) as usize & mask;
-        while self.slots[at] != 0 && self.slots[at] != hash {
-            at = (at + 1) & mask;
-        }
-        at
-    }
-
-    fn lack(&self, ListedName(hash): ListedName) -> bool {
-        self.slots[self.slot(hash)] != hash
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -862,7 +799,7 @@ pub struct ResolvedLayer {
     files: std::sync::Arc<BTreeMap<InventoryPath, Member>>,
     lookup: std::sync::Arc<LookupIndex>,
     hashes: std::sync::Arc<BTreeMap<LayerPath, [u8; 32]>>,
-    archive_stamp: Option<Stamp>,
+    archive_stamp: Option<generation::Stamp>,
     descriptor_hash: Option<DescriptorHash>,
     overlay: Option<Overlay>,
     pub display_name: Option<String>,
@@ -907,13 +844,13 @@ struct Overlay {
 struct Member {
     archive_entry: Option<physfs_zip::Entry>,
     size: u64,
-    stamp: Option<Stamp>,
+    modified: u64,
+    own: Option<[u64; 4]>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct LookupIndex {
     folders: FolderMap,
-    listed: Option<ListedNames>,
     folder_aliases: Arc<std::sync::Mutex<BTreeMap<LayerPath, LayerPath>>>,
     #[cfg(windows)]
     short_names: BTreeMap<(String, String), String>,
@@ -1863,7 +1800,8 @@ fn collect_folder_with(
                 Member {
                     archive_entry: None,
                     size: entry.size,
-                    stamp: entry.stamp.clone(),
+                    modified: entry.modified,
+                    own: entry.own,
                 },
             );
         }
@@ -2053,7 +1991,7 @@ fn walk_below(
             below
         }
     };
-    for entry in folder::entries(directory)?.iter() {
+    for entry in folder::vouching(directory)?.iter() {
         let full_path = entry.path();
         let listed = kind(entry)?;
         if !overlay && matches!(listed, Listed::LinkedFile | Listed::LinkedDirectory) {
@@ -2371,11 +2309,11 @@ impl ResolvedLayer {
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
-                let stamp = Stamp::read(path)?;
+                let stamp = generation::Stamp::existing(path)?;
                 let mut archive = physfs_zip::Archive::open(path)?;
                 let mounted = archive.mount()?;
                 let index = archive.index(mounted)?;
-                if Stamp::read(path)? != stamp {
+                if generation::Stamp::existing(path)? != stamp {
                     return Err(invalid("archive changed during inventory"));
                 }
                 let mut entries_to_insert = Vec::new();
@@ -2395,7 +2333,8 @@ impl ResolvedLayer {
                             Member {
                                 size: entry.size,
                                 archive_entry: Some(entry.clone()),
-                                stamp: None,
+                                modified: 0,
+                                own: None,
                             },
                         ));
                     }
@@ -2436,11 +2375,6 @@ impl ResolvedLayer {
             let verifies = self.verifies();
             let lookup = std::sync::Arc::make_mut(&mut self.lookup);
             lookup.folders = FolderMap::from_sorted_pairs(pairs);
-            lookup.listed = self
-                .inventory_paths
-                .as_ref()
-                .filter(|_| !verifies && self.facts.as_ref().is_none_or(|facts| facts.pack.is_install_backed()))
-                .map(|paths| ListedNames::of(paths));
             #[cfg(windows)]
             if verifies {
                 lookup.short_names = collect_folder_short_names(root, &self.files)?;
@@ -2471,11 +2405,11 @@ impl ResolvedLayer {
                         }
                         path.push_str(part);
                     }
-                    let known = member.stamp.as_ref().and_then(|stamp| Some((stamp, cache.listed(&path, stamp)?)));
-                    match known {
-                        Some((stamp, hash)) => {
+                    let words = member.own.map(|[volume, identity, modified, changed]| [member.size, volume, identity, modified, changed]);
+                    match words.and_then(|words| cache.listed(&path, words)) {
+                        Some(hash) => {
                             stats.files += 1;
-                            stats.bytes += stamp.size;
+                            stats.bytes += member.size;
                             stats.cache_hits += 1;
                             settled.push((relative.to_vec(), hash));
                         }
@@ -2493,7 +2427,7 @@ impl ResolvedLayer {
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
-                let stamp = Stamp::read(path)?;
+                let stamp = generation::Stamp::existing(path)?;
                 if self.archive_stamp.as_ref() != Some(&stamp) {
                     return Err(invalid("archive changed since inventory"));
                 }
@@ -2507,8 +2441,11 @@ impl ResolvedLayer {
                     );
                     stats.files += 1;
                     stats.bytes += member.size;
-                    let digest = if let Some(digest) = cache.get(&key, &stamp) {
+                    let digest = if let Some((digest, settled)) = cache.known(&key, &stamp) {
                         stats.cache_hits += 1;
+                        if !settled {
+                            cache.insert(key, &stamp, digest);
+                        }
                         digest
                     } else {
                         let entry = member.archive_entry.as_ref().unwrap();
@@ -2516,12 +2453,12 @@ impl ResolvedLayer {
                             .map_err(|error| invalid(format!("{}: {error}", display(relative))))?;
                         stats.files_read += 1;
                         stats.bytes_read += size;
-                        cache.insert(key, stamp.clone(), digest, true);
+                        cache.insert(key, &stamp, digest);
                         digest
                     };
                     hashes.insert(relative.to_vec(), digest);
                 }
-                if Stamp::read(path)? != stamp {
+                if generation::Stamp::existing(path)? != stamp {
                     return Err(invalid("archive changed while hashing"));
                 }
             }
@@ -2606,10 +2543,6 @@ impl ResolvedLayer {
         None
     }
 
-    fn lacks(&self, name: Option<ListedName>) -> bool {
-        name.zip(self.lookup.listed.as_ref()).is_some_and(|(name, listed)| listed.lack(name))
-    }
-
     fn folder_lookup(&self, relative: &[u8]) -> io::Result<Option<(LayerPath, OpenedFile)>> {
         let LayerSource::Folder(root) = &self.source else {
             return Err(invalid(format!("layer {} is not a folder", self.id)));
@@ -2687,7 +2620,7 @@ impl ResolvedLayer {
             return Err(invalid(format!("layer {} is not an archive", self.id)));
         };
         let unchanged =
-            Stamp::read(path).is_ok_and(|stamp| self.archive_stamp.as_ref() == Some(&stamp));
+            generation::Stamp::existing(path).is_ok_and(|stamp| self.archive_stamp.as_ref() == Some(&stamp));
         if !unchanged && self.verifies() {
             return Err(invalid(format!(
                 "archive changed since verification: {}",
@@ -3676,9 +3609,9 @@ impl ResolvedLayers {
                 hash.update(&[0]);
             }
             if let Some(stamp) = &layer.archive_stamp {
-                hash.update(&stamp.size.to_le_bytes());
-                hash.update(&stamp.modified_seconds.to_le_bytes());
-                hash.update(&stamp.modified_nanos.to_le_bytes());
+                for word in stamp.words() {
+                    hash.update(&word.to_le_bytes());
+                }
             }
             for (path, digest) in layer.hashes.iter() {
                 field(&mut hash, path);
@@ -3687,10 +3620,11 @@ impl ResolvedLayers {
             for (path, member) in layer.files.iter() {
                 field(&mut hash, path);
                 hash.update(&member.size.to_le_bytes());
-                if let Some(stamp) = member.stamp.as_ref().filter(|_| !layer.listed_as_game()) {
-                    hash.update(&stamp.size.to_le_bytes());
-                    hash.update(&stamp.modified_seconds.to_le_bytes());
-                    hash.update(&stamp.modified_nanos.to_le_bytes());
+                if layer.hashes.is_empty() {
+                    hash.update(&member.modified.to_le_bytes());
+                    if let Some([_, _, _, changed]) = member.own {
+                        hash.update(&changed.to_le_bytes());
+                    }
                 }
             }
             *hash.finalize().as_bytes()
@@ -5435,7 +5369,6 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
-        let name = ListedName::of(lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
                 continue;
@@ -5486,7 +5419,6 @@ impl ResolvedLayers {
                 }
             }
             let hit = match &layer.source {
-                LayerSource::Folder(_) if layer.lacks(name) => None,
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     layer
@@ -5575,14 +5507,12 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let name = ListedName::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             observed.at(index);
             match &layer.source {
-                LayerSource::Folder(_) if layer.lacks(name) => {}
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     if let Some((path, file)) = layer.folder_lookup(relative)? {
@@ -5628,13 +5558,11 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let name = ListedName::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             match &layer.source {
-                LayerSource::Folder(_) if layer.lacks(name) => {}
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     if let Some((path, _)) = layer.folder_lookup(relative)? {
@@ -6020,55 +5948,9 @@ struct Stamp {
     modified_nanos: u32,
 }
 
-#[cfg(windows)]
-const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
-
 impl Stamp {
     fn read(path: &Path) -> io::Result<Self> {
         Self::of(&fs::metadata(path)?)
-    }
-
-    #[cfg(windows)]
-    fn read_named(path: &Path) -> io::Result<(Self, bool)> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
-        };
-        let file = fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)?;
-        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut information) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let wide = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
-        let modified = information.ftLastWriteTime;
-        Ok((
-            Self::at(
-                wide(information.nFileSizeHigh, information.nFileSizeLow),
-                wide(modified.dwHighDateTime, modified.dwLowDateTime) as i64,
-            )?,
-            information.nNumberOfLinks == 1,
-        ))
-    }
-
-    #[cfg(not(windows))]
-    fn read_named(path: &Path) -> io::Result<(Self, bool)> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(path)?;
-        Ok((Self::of(&metadata)?, metadata.nlink() == 1))
-    }
-
-    #[cfg(windows)]
-    fn at(size: u64, modified: i64) -> io::Result<Self> {
-        let ticks = u64::try_from(modified - UNIX_EPOCH_TICKS)
-            .map_err(|_| invalid("content timestamp predates Unix epoch"))?;
-        Ok(Self {
-            size,
-            modified_seconds: ticks / 10_000_000,
-            modified_nanos: (ticks % 10_000_000) as u32 * 100,
-        })
     }
 
     fn of(metadata: &fs::Metadata) -> io::Result<Self> {
@@ -6084,48 +5966,129 @@ impl Stamp {
     }
 }
 
+#[derive(Clone, PartialEq)]
+enum Vouch {
+    Stamp { words: [u64; 5], one_name: bool },
+    Dated { size: u64, modified: (u64, u32), hashed_by: (u64, u32) },
+}
+
+impl Vouch {
+    fn of(stamp: &generation::Stamp) -> Self {
+        Self::Stamp { words: stamp.words(), one_name: stamp.has_one_name() }
+    }
+
+    fn holds(&self, words: [u64; 5], listed: bool) -> bool {
+        match *self {
+            Self::Stamp { words: held, one_name } => held == words && (one_name || !listed),
+            Self::Dated { .. } if listed => false,
+            Self::Dated { size, modified, hashed_by } => {
+                let [length, _, _, now_modified, changed] = words;
+                size == length
+                    && generation::dated(now_modified) == Some(modified)
+                    && generation::dated(changed).is_none_or(|changed| changed <= hashed_by)
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CachedHash {
-    stamp: Stamp,
+    vouch: Vouch,
     hash: [u8; 32],
-    sole: bool,
 }
 
 const HASH_CACHE: &str = "content-hashes-v3.bin";
-const HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x03";
-const UNNAMED_HASH_CACHE: &str = "content-hashes-v2.bin";
-const UNNAMED_HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x02";
+const HASH_CACHE_VERSION: u32 = 3;
+const HASH_CACHE_LOCK: &str = "content-hashes.lock";
+const DATED_HASH_CACHE: &str = "content-hashes-v2.bin";
+const DATED_HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x02";
+
+fn hash_cache_key() -> crate::disk_cache::Digest {
+    let mut key = crate::disk_cache::KeyHasher::new();
+    key.update_str("content hashes");
+    key.finish()
+}
 
 #[derive(Default)]
 struct HeldHashes {
     bytes: Vec<u8>,
     slots: Box<[u32]>,
-    count: u64,
-    named: bool,
+    dated: bool,
 }
 
 impl HeldHashes {
+    const HEAD: usize = 8;
+    const TAIL: usize = 1 + 40 + 32;
+
     fn read(path: &Path) -> Option<Self> {
-        let older = || path.with_file_name(UNNAMED_HASH_CACHE);
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| Self::over(bytes, HASH_CACHE_MAGIC, true))
-            .or_else(|| Self::over(fs::read(older()).ok()?, UNNAMED_HASH_CACHE_MAGIC, false))
+        crate::disk_cache::read_verified(path, HASH_CACHE_VERSION, hash_cache_key())
+            .and_then(|bytes| Self::over(bytes, false))
+            .or_else(|| Self::carried(&path.with_file_name(DATED_HASH_CACHE)))
     }
 
-    fn over(bytes: Vec<u8>, magic: &[u8; 8], named: bool) -> Option<Self> {
-        let head = bytes.strip_prefix(magic)?;
-        let count = u64::from_le_bytes(head.get(..8)?.try_into().ok()?);
-        let slots = usize::try_from(count).ok()?.checked_mul(2)?.checked_add(1)?.checked_next_power_of_two()?;
-        if slots > bytes.len().checked_next_power_of_two()? {
+    fn carried(path: &Path) -> Option<Self> {
+        let hashed_by = fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        let hashed_by = (hashed_by.as_secs(), hashed_by.subsec_nanos());
+        let bytes = fs::read(path).ok()?;
+        let mut rest = bytes.strip_prefix(DATED_HASH_CACHE_MAGIC)?;
+        let mut take = |count: usize| {
+            let (head, tail) = rest.split_at_checked(count)?;
+            rest = tail;
+            Some(head)
+        };
+        let count = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let mut records = Self::head();
+        for _ in 0..count {
+            let length = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let key = std::str::from_utf8(take(length as usize)?).ok()?;
+            let size = u64::from_le_bytes(take(8)?.try_into().ok()?);
+            let seconds = u64::from_le_bytes(take(8)?.try_into().ok()?);
+            let nanos = u32::from_le_bytes(take(4)?.try_into().ok()?);
+            let hash = take(32)?.try_into().ok()?;
+            Self::put(&mut records, key, &CachedHash { vouch: Vouch::Dated { size, modified: (seconds, nanos), hashed_by }, hash });
+        }
+        if !take(1).is_none() {
             return None;
         }
-        let mut held = Self { bytes, slots: vec![0; slots].into_boxed_slice(), count, named };
-        let mut at = 16;
+        Self::over(records, true)
+    }
+
+    fn head() -> Vec<u8> {
+        vec![0; Self::HEAD]
+    }
+
+    fn put(records: &mut Vec<u8>, key: &str, entry: &CachedHash) {
+        let (kind, words) = match entry.vouch {
+            Vouch::Stamp { words, one_name } => (if one_name { 0 } else { 2 }, words),
+            Vouch::Dated { size, modified, hashed_by } => {
+                (1, [size, modified.0, u64::from(modified.1), hashed_by.0, u64::from(hashed_by.1)])
+            }
+        };
+        records.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        records.extend_from_slice(key.as_bytes());
+        records.push(kind);
+        for word in words {
+            records.extend_from_slice(&word.to_le_bytes());
+        }
+        records.extend_from_slice(&entry.hash);
+        let count = u64::from_le_bytes(records[..Self::HEAD].try_into().expect("a head")) + 1;
+        records[..Self::HEAD].copy_from_slice(&count.to_le_bytes());
+    }
+
+    fn over(bytes: Vec<u8>, dated: bool) -> Option<Self> {
+        let count = usize::try_from(u64::from_le_bytes(bytes.get(..Self::HEAD)?.try_into().ok()?)).ok()?;
+        if count > bytes.len() / Self::TAIL {
+            return None;
+        }
+        let mut held = Self { bytes, slots: vec![0; (count * 2 + 1).next_power_of_two()].into_boxed_slice(), dated };
+        let mut at = Self::HEAD;
         for _ in 0..count {
             let (key, _, end) = held.record(at)?;
             std::str::from_utf8(key).ok()?;
             let slot = held.slot(key);
+            if held.slots[slot] != 0 {
+                return None;
+            }
             held.slots[slot] = u32::try_from(at).ok()?;
             at = end;
         }
@@ -6133,20 +6096,18 @@ impl HeldHashes {
     }
 
     fn record(&self, at: usize) -> Option<(&[u8], CachedHash, usize)> {
-        let word = |at: usize| Some(u64::from_le_bytes(self.bytes.get(at..at + 8)?.try_into().ok()?));
-        let half = |at: usize| Some(u32::from_le_bytes(self.bytes.get(at..at + 4)?.try_into().ok()?));
-        let key_end = at.checked_add(4)?.checked_add(half(at)? as usize)?;
-        let key = self.bytes.get(at + 4..key_end)?;
-        let entry = CachedHash {
-            stamp: Stamp {
-                size: word(key_end)?,
-                modified_seconds: word(key_end + 8)?,
-                modified_nanos: half(key_end + 16)?,
-            },
-            hash: self.bytes.get(key_end + 20..key_end + 52)?.try_into().ok()?,
-            sole: self.named && *self.bytes.get(key_end + 52)? == 1,
+        let length = u32::from_le_bytes(self.bytes.get(at..at.checked_add(4)?)?.try_into().ok()?);
+        let key_end = at.checked_add(4)?.checked_add(length as usize)?;
+        let end = key_end.checked_add(Self::TAIL)?;
+        let (key, tail) = (self.bytes.get(at + 4..key_end)?, self.bytes.get(key_end..end)?);
+        let word = |at: usize| u64::from_le_bytes(tail[1 + at * 8..9 + at * 8].try_into().expect("a word"));
+        let half = |at: usize| u32::try_from(word(at)).ok();
+        let vouch = match tail[0] {
+            kind @ (0 | 2) => Vouch::Stamp { words: std::array::from_fn(word), one_name: kind == 0 },
+            1 => Vouch::Dated { size: word(0), modified: (word(1), half(2)?), hashed_by: (word(3), half(4)?) },
+            _ => return None,
         };
-        Some((key, entry, key_end + 52 + usize::from(self.named)))
+        Some((key, CachedHash { vouch, hash: tail[41..].try_into().ok()? }, end))
     }
 
     fn slot(&self, key: &[u8]) -> usize {
@@ -6169,8 +6130,8 @@ impl HeldHashes {
     }
 
     fn records(&self) -> impl Iterator<Item = (&str, CachedHash)> {
-        let mut at = 16;
-        (0..self.count).map_while(move |_| {
+        let mut at = Self::HEAD;
+        std::iter::from_fn(move || {
             let (key, entry, end) = self.record(at)?;
             at = end;
             Some((std::str::from_utf8(key).ok()?, entry))
@@ -6189,56 +6150,40 @@ struct HashCache<'a> {
 impl HashCache<'_> {
     fn load(path: Option<&Path>) -> Self {
         let held = path.and_then(HeldHashes::read);
-        Self { dirty: held.is_none(), held: held.unwrap_or_default(), ..Self::default() }
+        Self { dirty: held.as_ref().is_none_or(|held| held.dated), held: held.unwrap_or_default(), ..Self::default() }
     }
 
     fn encode(&self, published: &HeldHashes) -> Vec<u8> {
-        let mut bytes = HASH_CACHE_MAGIC.to_vec();
-        bytes.extend_from_slice(&[0; 8]);
-        let mut count = 0_u64;
-        let mut put = |key: &str, entry: &CachedHash| {
-            count += 1;
-            bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
-            bytes.extend_from_slice(key.as_bytes());
-            bytes.extend_from_slice(&entry.stamp.size.to_le_bytes());
-            bytes.extend_from_slice(&entry.stamp.modified_seconds.to_le_bytes());
-            bytes.extend_from_slice(&entry.stamp.modified_nanos.to_le_bytes());
-            bytes.extend_from_slice(&entry.hash);
-            bytes.push(u8::from(entry.sole));
-        };
+        let mut records = HeldHashes::head();
         for (key, entry) in &self.entries {
-            put(key, entry);
+            HeldHashes::put(&mut records, key, entry);
         }
-        for (key, entry) in self.held.records().filter(|(key, _)| !self.entries.contains_key(*key)) {
-            put(key, &entry);
+        for (key, entry) in published.records().filter(|(key, _)| !self.entries.contains_key(*key)) {
+            HeldHashes::put(&mut records, key, &entry);
         }
-        for (key, entry) in published.records().filter(|(key, _)| self.entry(key).is_none()) {
-            put(key, &entry);
+        for (key, entry) in self.held.records() {
+            if !self.entries.contains_key(key) && published.get(key).is_none() {
+                HeldHashes::put(&mut records, key, &entry);
+            }
         }
-        bytes[8..16].copy_from_slice(&count.to_le_bytes());
-        bytes
+        records
+    }
+
+    fn listed(&self, key: &str, words: [u64; 5]) -> Option<[u8; 32]> {
+        self.entry(key).filter(|entry| entry.vouch.holds(words, true)).map(|entry| entry.hash)
+    }
+
+    fn known(&self, key: &str, stamp: &generation::Stamp) -> Option<([u8; 32], bool)> {
+        let entry = self.entry(key).filter(|entry| entry.vouch.holds(stamp.words(), false))?;
+        Some((entry.hash, entry.vouch == Vouch::of(stamp)))
     }
 
     fn entry(&self, key: &str) -> Option<CachedHash> {
         self.entries.get(key).cloned().or_else(|| self.held.get(key))
     }
 
-    fn get(&self, key: &str, stamp: &Stamp) -> Option<[u8; 32]> {
-        self.entry(key).filter(|entry| &entry.stamp == stamp).map(|entry| entry.hash)
-    }
-
-    fn listed(&self, key: &str, stamp: &Stamp) -> Option<[u8; 32]> {
-        self.entry(key).filter(|entry| entry.sole && &entry.stamp == stamp).map(|entry| entry.hash)
-    }
-
-    fn insert(&mut self, key: String, stamp: Stamp, hash: [u8; 32], sole: bool) {
-        if self
-            .entry(&key)
-            .is_some_and(|entry| entry.stamp == stamp && entry.hash == hash && entry.sole == sole)
-        {
-            return;
-        }
-        self.entries.insert(key, CachedHash { stamp, hash, sole });
+    fn insert(&mut self, key: String, stamp: &generation::Stamp, hash: [u8; 32]) {
+        self.entries.insert(key, CachedHash { vouch: Vouch::of(stamp), hash });
         self.dirty = true;
     }
 
@@ -6250,24 +6195,12 @@ impl HashCache<'_> {
     fn probe(&self, path: &Path) -> io::Result<Probe> {
         self.continuing()?;
         let key = text_path(path)?.to_owned();
-        let (stamp, sole) = Stamp::read_named(path)?;
-        if let Some(hash) = self.get(&key, &stamp) {
-            return Ok(Probe { key, stamp, hash, sole, read: false });
+        let stamp = generation::Stamp::existing(path)?;
+        if let Some((hash, settled)) = self.known(&key, &stamp) {
+            return Ok(Probe { key, stamp, hash, settled, read: false });
         }
-        let (hash, size) = if generation::current().is_some() {
-            generation::digest_file(path)?
-        } else {
-            let (hash, size) = digest_reader(&mut File::open(path)?)?;
-            io_counts::external_digest(path, hash, size);
-            (hash, size)
-        };
-        if size != stamp.size || Stamp::read(path)? != stamp {
-            return Err(invalid(format!(
-                "content file changed while hashing: {}",
-                path.display()
-            )));
-        }
-        Ok(Probe { key, stamp, hash, sole, read: true })
+        let (hash, stamp) = generation::digest_file(path)?;
+        Ok(Probe { key, stamp, hash, settled: false, read: true })
     }
 
     fn probe_all(&self, paths: &[PathBuf]) -> Vec<io::Result<Probe>> {
@@ -6295,23 +6228,25 @@ impl HashCache<'_> {
 
     fn settle(&mut self, probe: Probe, stats: &mut HashStats) -> [u8; 32] {
         stats.files += 1;
-        stats.bytes += probe.stamp.size;
+        stats.bytes += probe.stamp.length();
         if probe.read {
             stats.files_read += 1;
-            stats.bytes_read += probe.stamp.size;
+            stats.bytes_read += probe.stamp.length();
         } else {
             stats.cache_hits += 1;
         }
-        self.insert(probe.key, probe.stamp, probe.hash, probe.sole);
+        if !probe.settled {
+            self.insert(probe.key, &probe.stamp, probe.hash);
+        }
         probe.hash
     }
 }
 
 struct Probe {
     key: String,
-    stamp: Stamp,
+    stamp: generation::Stamp,
     hash: [u8; 32],
-    sole: bool,
+    settled: bool,
     read: bool,
 }
 
@@ -8062,17 +7997,20 @@ fn gather_selected(
 
 fn publish_hash_cache(path: &Path, cache: HashCache) -> io::Result<()> {
     static PUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let turn = File::create(path.with_file_name(HASH_CACHE_LOCK))?;
+    turn.lock()?;
     let published = HeldHashes::read(path).unwrap_or_default();
     let staged = path.with_file_name(format!(
         "{HASH_CACHE}.{}.{}.tmp",
         std::process::id(),
         PUBLISHED.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::write(&staged, cache.encode(&published)).and_then(|()| fs::rename(&staged, path));
+    let framed = crate::disk_cache::encode_frame(HASH_CACHE_VERSION, hash_cache_key(), &cache.encode(&published));
+    let written = fs::write(&staged, framed).and_then(|()| fs::rename(&staged, path));
     if written.is_err() {
         let _ = fs::remove_file(&staged);
     } else {
-        for older in ["content-hashes-v1.json", UNNAMED_HASH_CACHE] {
+        for older in ["content-hashes-v1.json", DATED_HASH_CACHE] {
             let _ = fs::remove_file(path.with_file_name(older));
         }
     }
