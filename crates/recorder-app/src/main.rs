@@ -51,6 +51,7 @@ fn start_exit_worker() -> std::io::Result<&'static Exiting> {
     std::thread::Builder::new().name("quitting".into()).spawn(move || {
         let exit = &replay_settings::exit::EXIT;
         exit.wait_sealed();
+        tightening::leave();
         app_update::saving::wait_until_empty(app_update::recorder_name(), &exit.notices(), &|limit| exit.empty_within(limit), &|| exit.held().map(worker::saving), &|| exiting.done.awaited());
         app_update::control::stop();
         exiting.done.set();

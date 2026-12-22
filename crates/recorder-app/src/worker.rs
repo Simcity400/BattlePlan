@@ -959,7 +959,6 @@ impl Recorder {
                 }
             }
             if self.lock().exiting() {
-                tightening.quit();
                 self.update(app, |_| {});
                 return;
             }

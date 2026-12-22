@@ -62,23 +62,14 @@ pub fn tighten(path: &Path, stop: &AtomicBool) -> io::Result<Outcome> {
         return Ok(Outcome::Unfit);
     }
     let packed = path.with_extension("tighten.tmp");
-    let file = owned(&packed)?;
+    let file = file::open_for_writing(File::options().read(true).write(true).create(true).truncate(false), &packed)?;
+    file.set_len(0)?;
     let outcome = write(src, &file, stop).and_then(|()| replace(&source, path, &packed, &file, &kept, stop));
     if outcome.is_err() {
         let _ = fs::remove_file(&packed);
     }
     recording_format::codec::release_thread_scratch();
     outcome
-}
-
-fn owned(packed: &Path) -> io::Result<File> {
-    let file = File::options().read(true).write(true).create(true).truncate(false).open(packed)?;
-    file.try_lock().map_err(|error| match error {
-        fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::ResourceBusy, "the recording is already being tightened"),
-        fs::TryLockError::Error(error) => error,
-    })?;
-    file.set_len(0)?;
-    Ok(file)
 }
 
 fn write(src: &RecordingFile, file: &File, stop: &AtomicBool) -> io::Result<()> {
@@ -112,11 +103,11 @@ fn replace(source: &Original, path: &Path, packed: &Path, file: &File, kept: &fs
     }
     let after = file.metadata()?.len();
     let _refresh = refresh_lock::acquire(path, Some(stop), || {})?;
+    refresh_lock::check_cancelled(Some(stop))?;
     let _writer = file::open_for_writing(File::options().read(true).write(true), path)?;
     if !source.still_same(path) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the recording changed while it was being tightened"));
     }
-    file.unlock()?;
     fs::rename(packed, path)?;
     Ok(Outcome::Done { before: kept.len(), after })
 }
