@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 
-pub use recording::{Changed, Field, release_scratch};
+pub use recording::{Changed, Field, read_on_the_calling_thread, release_scratch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {

@@ -59,6 +59,7 @@ impl PreparedCampaigns {
         session: &SessionStart,
         mut progress: impl FnMut(&str) -> io::Result<()>,
     ) -> io::Result<Self> {
+        replay::campaign::recorded::read_on_the_calling_thread();
         let mut paths = recordings(directory)?;
         let mut entries = BTreeMap::new();
         for (campaign, unsaved) in recording_files::unsaved_recordings(directory)? {
