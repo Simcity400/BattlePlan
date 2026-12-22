@@ -10,7 +10,12 @@ use std::{
 
 engine_allocation::counting_system_allocator!();
 
+#[cfg(not(feature = "memory-labels"))]
+#[global_allocator]
+static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
+
 fn main() -> io::Result<()> {
+    engine_heap::return_freed_memory_promptly();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file> | journal-encode --from-recording <recording> <run, from 0> <first hour, or start> <hours> <session directory to make> <facts file to make> | journal-encode --compare <recording> <run> <recording> <run> | journal-encode --tighten <copy of a recording>");
     if let [flag, directory, capture, block, file] = args.as_slice()
