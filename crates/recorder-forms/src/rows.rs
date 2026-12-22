@@ -461,9 +461,18 @@ impl Prefixed {
     }
 }
 
-pub fn file_name(name: &str, version: u32, line: &Line, kept_columns: &[usize], width: usize) -> String {
+pub type MadeFrom = [u8; 16];
+
+pub fn made_from(reader: &Reader, name: &str) -> MadeFrom {
+    let files = reader.overlay_files().iter().map(|held| held.recording_file());
+    let supplies = |file: &&recording_format::RecordingFile| file.root().forms.iter().any(|decl| decl.derived && decl.name == name);
+    files.into_iter().find(supplies).map(|file| file.revision().root).unwrap_or_default()
+}
+
+fn file_name(reader: &Reader, name: &str, version: u32, line: &Line, kept_columns: &[usize], width: usize) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"bp-form-rows-v1");
+    hasher.update(b"bp-form-rows-v2");
+    hasher.update(&made_from(reader, name));
     hasher.update(&(name.len() as u32).to_le_bytes());
     hasher.update(name.as_bytes());
     hasher.update(&version.to_le_bytes());
@@ -487,12 +496,12 @@ pub fn opened(path: &std::path::Path) -> Option<FormRows> {
 
 pub fn held(reader: &Reader, going: &Generation, line: &Line, (_, attrs): (FormId, FormId), decl: &Decl, registration: Registration, name: &str, dir: &std::path::Path) -> Option<FormRows> {
     let (kept_columns, width) = layout(reader, going, line, attrs, decl, registration).ok()?;
-    opened(&dir.join(file_name(name, crate::version_of_dataset(registration), line, &kept_columns, width)))
+    opened(&dir.join(file_name(reader, name, crate::version_of_dataset(registration), line, &kept_columns, width)))
 }
 
 pub fn stored(reader: &Reader, going: &Generation, line: &Line, (form, attrs): (FormId, FormId), decl: &Decl, registration: Registration, name: &str, dir: &std::path::Path) -> Result<FormRows, Refusal> {
     let (kept_columns, width) = layout(reader, going, line, attrs, decl, registration)?;
-    let path = dir.join(file_name(name, crate::version_of_dataset(registration), line, &kept_columns, width));
+    let path = dir.join(file_name(reader, name, crate::version_of_dataset(registration), line, &kept_columns, width));
     if let Some(held) = opened(&path) {
         return Ok(held);
     }

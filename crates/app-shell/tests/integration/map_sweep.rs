@@ -202,6 +202,106 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
 
+struct Drawn<'a> {
+    constants: &'a str,
+    inputs: &'a str,
+    position: &'a str,
+    samplers: &'a str,
+    colour: &'a str,
+    techniques: &'a [&'a str],
+}
+
+impl Drawn<'_> {
+    fn shader(&self) -> String {
+        let Self { constants, inputs, position, samplers, colour, techniques } = self;
+        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
+        format!(
+            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
+             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
+             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
+        )
+    }
+}
+
+const LAND_COLOUR: [u8; 3] = [204, 51, 153];
+const WATER_COLOUR: [u8; 3] = [51, 204, 102];
+const LAND_ON_A_QUARTER_OF_THE_SCREEN: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.8f, 0.2f, 0.6f, 0.0f )",
+    techniques: &["terrain", "terrain_low_gfx", "underwater", "terrainunlit"],
+};
+const LAND_IN_ITS_PLACE: Drawn<'static> = Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_Shadow;\n\tfloat4 ZZ_Origin_Step;\n};\n\n",
+    inputs: "\tint4 vPosition : POSITION;\n\tint2 vHeight : TEXCOORD0;\n",
+    position: "mul( ZZ_ViewProjection, float4( ZZ_Origin_Step.x + v.vPosition.x * ZZ_Origin_Step.z, v.vHeight.x * 0.01f, ZZ_Origin_Step.y + v.vPosition.y * ZZ_Origin_Step.z, 1.0f ) )",
+    ..LAND_ON_A_QUARTER_OF_THE_SCREEN
+};
+const WATER_ON_ANOTHER_QUARTER: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint2 vPosition : POSITION;\n",
+    position: "float4( -float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.2f, 0.8f, 0.4f, 0.0f )",
+    techniques: &["water", "water_no_refractions", "water_low_gfx"],
+};
+const BORDERS_OFF_THE_SCREEN: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "float4( 2.0f + v.vPosition.x * 0.0f, 2.0f, 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
+    techniques: &["border"],
+};
+const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
+    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
+    techniques: &["RestoreBloom"],
+};
+
+#[test]
+fn land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours() {
+    for (name, land) in [("map-shader-no-constants", LAND_ON_A_QUARTER_OF_THE_SCREEN), ("map-shader-no-light-grid", LAND_IN_ITS_PLACE)] {
+        let session = Session::new(name);
+        let recording = session.folder.join("map.battleplan");
+        let shaders = [land.shader(), WATER_ON_ANOTHER_QUARTER.shader(), THE_SCENE_AS_IT_IS.shader(), BORDERS_OFF_THE_SCREEN.shader()];
+        let files = [("gfx/FX/pdxmap.shader", shaders[0].as_str()), ("gfx/FX/pdxwater.shader", shaders[1].as_str()), ("gfx/FX/restorescene.shader", shaders[2].as_str()), ("gfx/FX/border.shader", shaders[3].as_str())];
+        let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
+        session.open(&game, &recording);
+        session.loaded(0, &[]);
+        session.ok(&["app", "map", "--move", WHOLE_MAP, "--timeout", "120"]);
+        session.ok(&["app", "wait", "--pictured", "--timeout", "120"]);
+        let report = session.loaded(0, &[]);
+
+        let refused: Vec<&str> = report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|warning| ["Map shader terrain:", "Map shader underwater:", "Map shader land borders:", "Map shader water:"].iter().any(|pass| warning.starts_with(pass)))
+            .collect();
+        assert!(refused.is_empty(), "{name}: land and water are drawn with what their shaders declare: {refused:#?}");
+
+        let shot = session.ok(&["app", "shot"]);
+        let picture = app_capture::Shot::read_png(Path::new(shot["path"].as_str().expect("a shot replies with its path"))).expect("the shot reads back");
+        for (what, colour) in [("land", LAND_COLOUR), ("water", WATER_COLOUR)] {
+            let shown = picture.rgba.chunks_exact(4).filter(|pixel| pixel.iter().zip(colour).all(|(&got, want)| got.abs_diff(want) <= 3)).count();
+            assert!(shown > 5_000, "{name}: the picture shows the {what} shader's own colour in {shown} pixels: {}", shot["path"]);
+        }
+
+        let (path, log) = session.log().expect("the session keeps a log");
+        for shader in ["gfx/FX/pdxmap.shader", "gfx/FX/pdxwater.shader"] {
+            let named = log.lines().filter(|line| line.contains(shader) && line.contains("runs as written")).count();
+            assert_eq!(named, 1, "{name}: {shader} is not the checked program, and {} names it once:\n{}", path.display(), session.log_tail());
+        }
+    }
+}
+
 fn counts(session: &Session) -> (u64, u64, u64, u64) {
     let reply = session.cli(&["app", "state", "--debug"]);
     assert!(reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
@@ -288,9 +388,8 @@ impl Scripted {
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
         command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
         let out = command.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "the headless run in {} failed: {said}", folder.display());
-        self.said = said;
+        self.said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "the headless run in {} failed: {}", self.folder.display(), self.told());
     }
 
     fn snapshot(&self, name: &str) -> Value {
@@ -298,8 +397,8 @@ impl Scripted {
     }
 
     fn told(&self) -> String {
-        let end = self.snapshot("end.json");
-        format!("The map at the end: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["playback"], self.said)
+        let end: Value = std::fs::read(self.folder.join("end.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        format!("The map at the end: {:#}\nIts state in the app: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["map"], end["app"]["playback"], self.said)
     }
 }
 
@@ -401,4 +500,57 @@ fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
     let dragging = run.snapshot("dragging.json");
     assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
     assert_eq!(dragging["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "the map shows the hour of the drag: {:#}\n{}", dragging["map"], run.told());
+}
+
+#[test]
+fn the_open_map_stays_when_the_analytics_finish() {
+    use serde_json::json;
+
+    let battle = |indexed: bool| json!({ "until-snapshot": { "at": "/map/landBattles", "is": { "count": 1, "indexed": indexed }, "seconds": 60.0 } });
+    let run = Scripted::run("analytics-finish", |folder| {
+        vec![
+            json!({ "app": { "Go": "Map" } }),
+            json!("settle"),
+            json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
+            json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0 } }),
+            battle(false),
+            json!({ "app": { "Playback": "ScrubEnd" } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
+            json!("settle"),
+            battle(true),
+            json!({ "snapshot": folder.join("after.json").to_string_lossy() }),
+        ]
+    });
+    let after = run.snapshot("after.json");
+    assert_eq!((after["map"]["opened"].as_u64(), after["map"]["destroyed"].as_u64()), (Some(1), Some(0)), "the map opened before the analytics finished is the one still open: {:#}\n{}", after["map"], run.told());
+    assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "it still shows its hour: {:#}\n{}", after["map"], run.told());
+}
+
+#[test]
+fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window() {
+    use serde_json::json;
+
+    let run = Scripted::run("late-trains", |folder| {
+        vec![
+            json!("settle"),
+            json!("hold-map-parts"),
+            json!({ "measure": { "name": "map_load" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "wait": 2000 }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!("release-map-parts"),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [pictured, closed, ended] = ["pictured.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert!(pictured["showing"]["shown"].is_object(), "the first picture does not wait for the trains held behind it: {pictured:#}\n{}", run.told());
+    assert_eq!(pictured["destroyed"], 0, "the map is open: {pictured:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while the trains were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
 }

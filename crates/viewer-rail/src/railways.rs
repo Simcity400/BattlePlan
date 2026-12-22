@@ -63,6 +63,10 @@ impl RailFade {
         self.alpha
     }
 
+    pub fn hold(&mut self, time: f32) {
+        *self = Self { alpha: 0.0, last: Some(time) };
+    }
+
     pub fn trains_visible(&self) -> bool {
         self.alpha >= Self::TRAINS_VISIBLE
     }

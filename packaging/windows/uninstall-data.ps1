@@ -51,6 +51,9 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
 $contentFiles = 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.\d+\.\d+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|\d+-\d+\.tmp)'
 $contentFolders = @{
     'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.\d+\.tmp)?' }
+    'form-cache' = @{ Children = @{
+        '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.\d+\.\d+\.tmp)?' }
+    } }
     'map-cache' = @{ Children = @{
         '[\w-]+' = @{ Files = '\.tmp\.\d+\.\d+'; MapEntries = $true }
     } }

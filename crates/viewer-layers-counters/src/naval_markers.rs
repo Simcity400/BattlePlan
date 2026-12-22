@@ -110,7 +110,7 @@ const WATCHED: [TableId; 5] = [TableId::Ships, TableId::TaskForces, TableId::Tas
 
 pub struct NavalMarkers {
     shore: Arc<dyn Shore>,
-    index: Option<Index>,
+    index: Index,
     columns: Option<Columns>,
     refused: Option<String>,
     values: Option<Arc<NavalMarkerValues>>,
@@ -135,7 +135,7 @@ pub struct NavalMarkers {
 }
 
 impl NavalMarkers {
-    pub fn new(shore: Arc<dyn Shore>, index: Option<Index>) -> Self {
+    pub fn new(shore: Arc<dyn Shore>, index: Index) -> Self {
         Self {
             shore,
             index,
@@ -164,8 +164,7 @@ impl NavalMarkers {
     }
 
     pub fn fresh(&self) -> Self {
-        let index = self.index.as_ref().map(|index| Index { history: Arc::clone(&index.history), branch: index.branch });
-        let fresh = Self { columns: self.columns, hidden: self.hidden, flags: self.flags.clone(), reads: self.reads.clone(), ..Self::new(Arc::clone(&self.shore), index) };
+        let fresh = Self { columns: self.columns, hidden: self.hidden, flags: self.flags.clone(), reads: self.reads.clone(), ..Self::new(Arc::clone(&self.shore), self.index.clone()) };
         if let Some((choice, vision)) = self.perspective() {
             fresh.set_vision(choice, vision);
         }
@@ -210,7 +209,7 @@ impl NavalMarkers {
     }
 
     fn release(&mut self) {
-        let empty = Self::new(Arc::clone(&self.shore), None);
+        let empty = Self::new(Arc::clone(&self.shore), self.index.clone());
         let kept = std::mem::replace(self, empty);
         (self.index, self.columns, self.hidden, self.flags, self.frame, self.made) = (kept.index, kept.columns, kept.hidden, kept.flags, kept.frame, kept.made);
         (self.vision, self.vision_new, self.reads) = (kept.vision, kept.vision_new, kept.reads);
@@ -239,10 +238,7 @@ impl NavalMarkers {
 
     fn kept_of(&self, mirrors: &Mirrors, vision: &Vision, combats: &[u64]) -> BTreeMap<u64, Kept> {
         let head = mirrors.get(TableId::NavalCombats).and_then(Mirror::head);
-        let found = match (&self.index, head) {
-            (Some(index), Some(head)) if !combats.is_empty() => index.history.lookup_icons(NAVAL_ICON, index.branch, head, vision.ours(), combats).ok(),
-            _ => None,
-        };
+        let found = head.filter(|_| !combats.is_empty()).and_then(|head| self.index.history.lookup_icons(NAVAL_ICON, self.index.branch, head, vision.ours(), combats).ok());
         match found {
             Some(found) => found,
             None => combats.iter().map(|&combat| (combat, Kept::Unindexed)).collect(),
@@ -250,9 +246,8 @@ impl NavalMarkers {
     }
 
     fn take_kept(&mut self, mirrors: &Mirrors, vision: &Vision) {
-        let index = self.index.as_ref().map(|index| (&index.history, index.branch));
-        let now = KeptAt::of(index, mirrors.get(TableId::NavalCombats).and_then(Mirror::head), vision.ours());
-        let advanced = self.kept_at.advance(now, index, NAVAL_ICON, vision.ours());
+        let now = KeptAt::of(&self.index, mirrors.get(TableId::NavalCombats).and_then(Mirror::head), vision.ours());
+        let advanced = self.kept_at.advance(now, &self.index, NAVAL_ICON, vision.ours());
         self.kept_at = now;
         let mut owed = std::mem::take(&mut self.kept_owed);
         let mut combats: Vec<u64> = match advanced {

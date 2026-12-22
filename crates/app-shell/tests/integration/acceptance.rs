@@ -2792,7 +2792,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
                 vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "down": { "x": x + 40, "y": y, "button": "secondary" } }), frames(1), json!({ "up": { "x": x + 40, "y": y, "button": "secondary" } }), json!({ "up": { "x": x + 80, "y": y } })]
             }
             16 => if random.below(2) == 0 { vec![json!("device-lost")] } else { vec![json!("hide"), frames(2), json!("unhide")] },
-            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme("theme-p"), "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
+            17 => vec![json!("hold-saves"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme("theme-p"), "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-saves")],
             _ => {
                 let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
                 settings["appearance"]["scheme"] = json!("Light");
@@ -4717,9 +4717,9 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     let chosen = run.dir.join("elsewhere");
     let steps = script([
         past_first_run(),
-        vec![json!({ "press": "Settings" }), frames(2), json!("hold-pool")],
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-saves")],
         type_folder("Paradox User Folder", &chosen.to_string_lossy()),
-        vec![frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)],
+        vec![frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-saves"), frames(1), json!("settle"), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
@@ -4861,7 +4861,7 @@ fn stopping_a_dispatched_export_before_it_runs_preserves_the_destination() {
     let run = Run::new("stopped-export");
     let to = run.dir.join("theme.json");
     std::fs::write(&to, b"previous").unwrap();
-    let steps = script([vec![frames(1), json!("hold-pool"), export_theme(&to), frames(2), json!({ "snapshot": run.path("dispatched.json") }), app(json!({ "Files": "Cancel" })), frames(1), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let steps = script([vec![frames(1), json!("hold-saves"), export_theme(&to), frames(2), json!({ "snapshot": run.path("dispatched.json") }), app(json!({ "Files": "Cancel" })), frames(1), json!("release-saves"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     assert!(run.snapshot("dispatched.json")["files"]["queued"] == 0, "the lane had dispatched the export: {:#}", run.snapshot("dispatched.json")["files"]);
     assert_eq!(std::fs::read(&to).unwrap(), b"previous", "a stopped export publishes nothing");
@@ -4974,13 +4974,51 @@ fn a_narrow_window_draws_the_transport_without_a_panic() {
 }
 
 #[test]
-fn close_finishes_with_a_named_error_when_a_worker_never_replies() {
+fn close_finishes_with_a_named_error_when_a_save_never_replies() {
     app_shell::install();
-    let run = Run::new("stuck-worker");
-    let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), frames(1)]]), &run.dir.join("end.json"), &[]);
+    let run = Run::new("stuck-save");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let out = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-saves"), app(json!({ "Settings": changed })), frames(1)]]), &run.dir.join("end.json"), &[]);
     let said = said(&out);
-    assert!(!out.status.success(), "ending with a worker that never replies is a failure: {said}");
-    assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT), "named, with what the worker was doing: {said}");
+    assert!(!out.status.success(), "ending with a save that never replies is a failure: {said}");
+    assert!(said.contains(app_shell::shell::NOT_SETTLED) && said.contains(app_shell::shell::HELD_BY_SCRIPT) && said.contains("Settings"), "named, with what was still being saved: {said}");
+}
+
+#[test]
+fn a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends() {
+    app_shell::install();
+    let run = Run::new("folder-then-close");
+    let chosen = run.dir.join("chosen game");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["folders"]["game"] = json!(chosen);
+    let stuck = run.attempt(script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-saves"), app(json!({ "Settings": changed.clone() })), frames(1)]]), &run.dir.join("stuck.json"), &[]);
+    let said = said(&stuck);
+    assert!(!stuck.status.success() && said.contains(app_shell::shell::NOT_SETTLED) && said.contains("Folders"), "a check that never replies is named, for the folder is not saved without it: {said}");
+    let closed = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), app(json!({ "Leave": "Close" })), frames(60)]]), &[]);
+    assert_eq!(closed["app"]["settings"]["folders"]["game"], json!(chosen), "the folder is taken while the app closes: {:?} {:#}", notices(&closed), closed["app"]["awaiting"]);
+    let saved: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["document"]["folders"]["game"], json!(chosen), "and saved before it ends");
+}
+
+#[test]
+fn a_read_that_never_replies_neither_holds_up_closing_nor_makes_it_a_failure() {
+    app_shell::install();
+    let run = Run::new("stuck-read");
+    let recording = run.recording("campaign");
+    let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+    changed["appearance"]["scheme"] = json!("Light");
+    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Load": recording })), app(json!({ "Settings": changed })), frames(1), app(json!({ "Files": { "Start": { "ImportTheme": { "from": run.dir.join("theme.json") } } } })), frames(1), app(json!({ "Leave": "Close" })), frames(60)]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    let said = said(&out);
+    assert!(out.status.success(), "closing waits for no read, however long it would take: {said}");
+    assert!(!said.contains(app_shell::shell::NOT_SETTLED), "and says nothing when nothing is left to save: {said}");
+    let end = run.snapshot("end.json");
+    assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
+    assert_eq!(end["app"]["campaigns"][0]["state"], "opening", "the campaign was still being read: {:#}", end["app"]["campaigns"]);
+    assert_ne!(end["app"]["files"], "idle", "and so was the theme to import");
+    let saved: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["document"]["appearance"]["scheme"], "Light", "the change made behind the stuck read was saved");
 }
 
 #[test]
@@ -4990,7 +5028,7 @@ fn native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn() {
     let mut changed = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     changed["appearance"]["scheme"] = json!("Light");
     let hidden_seconds = 11;
-    let steps = script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-pool"), app(json!({ "Settings": changed })), frames(1), app(json!({ "Leave": "Close" })), frames(1), json!("hide"), json!({ "frames": { "count": hidden_seconds * 60, "dt": 1.0 / 60.0 } })]]);
+    let steps = script([vec![frames(1), json!({ "finish-budget": 0 }), json!("hold-saves"), app(json!({ "Settings": changed })), frames(1), app(json!({ "Leave": "Close" })), frames(1), json!("hide"), json!({ "frames": { "count": hidden_seconds * 60, "dt": 1.0 / 60.0 } })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
     let said = said(&out);
     let end = run.snapshot("end.json");
@@ -5961,7 +5999,7 @@ fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
     changed["appearance"]["scheme"] = json!("Light");
     let idle = json!({ "frames": { "count": 1, "dt": app_state::leaving::FINISH_SECONDS + 1.0 } });
     let closing = run.dir.join("closing.json");
-    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": changed })), frames(5), idle, app(json!({ "Leave": "Close" })), frames(1), json!({ "snapshot": closing.to_string_lossy() }), json!("release-pool"), frames(60)]]);
+    let steps = script([vec![frames(1), json!("hold-saves"), app(json!({ "Settings": changed })), frames(5), idle, app(json!({ "Leave": "Close" })), frames(1), json!({ "snapshot": closing.to_string_lossy() }), json!("release-saves"), frames(60)]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
     assert!(closing.exists(), "the app did not leave on the turn of the request, before the save could drain: {}", said(&out));
     let at_close = run.snapshot("closing.json");
