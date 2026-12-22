@@ -1596,20 +1596,6 @@ pub fn select_movement(
     Ok(())
 }
 
-fn begin_post_load(
-    first_frame_reported: &std::sync::atomic::AtomicBool,
-    audio: &DeferredAudio,
-    queue_audio: impl FnOnce(DeferredAudio),
-) -> bool {
-    if first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return false;
-    }
-    if !audio.is_ready() {
-        queue_audio(audio.clone());
-    }
-    true
-}
-
 impl Content {
     pub fn take_prebuilt_scene(
         &self,
@@ -1649,24 +1635,35 @@ impl Content {
         shader_pipeline::artwork::release_caches();
     }
 
-    pub fn finish_loading(&self) -> bool {
-        if !begin_post_load(&self.first_frame_reported, &self.audio, |audio| {
-            let textures = self.scene_textures.clone();
-            let windows = Arc::clone(&self.icons.counters.window_cache);
-            let _ = std::thread::Builder::new()
-                .name("map audio".into())
-                .spawn(move || {
-                    let _ = audio.get();
-                    textures.release_loading_caches();
-                    windows.release_loading_caches();
-                    content_reader_layers::release_playback_caches();
-                });
-        }) {
+    fn behind_the_picture(self: &Arc<Self>, work: impl Fn(&std::sync::Weak<Self>) + Send + Sync + 'static) {
+        let work = Arc::new(work);
+        let (content, job) = (Arc::downgrade(self), Arc::clone(&work));
+        let spawned = std::thread::Builder::new().name("map release".into()).spawn(move || {
+            job(&content);
+        });
+        if spawned.is_err() {
+            work(&Arc::downgrade(self));
+        }
+    }
+
+    pub fn finish_loading(self: &Arc<Self>) -> bool {
+        if self.first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return false;
         }
-        self.release_loading();
-        self.border_meshes.release_vertices();
-        self.river_mesh.release();
+        self.behind_the_picture(|held| {
+            let Some(content) = held.upgrade() else { return };
+            content.release_loading();
+            content.border_meshes.release_vertices();
+            content.river_mesh.release();
+            let audio = content.audio.clone();
+            drop(content);
+            if !audio.is_ready() {
+                let _ = audio.get();
+                if let Some(content) = held.upgrade() {
+                    content.release_loading();
+                }
+            }
+        });
         crate::perf_log::first_complete();
         let _post_load = crate::perf_log::StartupSpan::new("content_post_load");
         if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
@@ -1822,11 +1819,12 @@ impl Document {
                 visual_revision_now(options, opening.recorded().identity(), visual_mods)
             },
         )?;
-        {
+        document.content.behind_the_picture(|held| {
+            let Some(content) = held.upgrade() else { return };
             let _sources = crate::perf_log::StartupSpan::new("source_release");
-            document.content.loading.release_sources();
-            document.content.release_loading();
-        }
+            content.loading.release_sources();
+            content.release_loading();
+        });
         Ok(document)
     }
 
