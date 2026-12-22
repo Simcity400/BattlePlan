@@ -343,6 +343,7 @@ impl CursorTable {
         Self { slots, bindings }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn from_raw_paths(
         raw: impl IntoIterator<Item = String>,
         capacity: usize,

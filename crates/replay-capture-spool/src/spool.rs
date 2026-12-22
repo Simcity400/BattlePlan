@@ -484,6 +484,7 @@ struct Placed {
     format: FormatVersion,
 }
 
+#[cfg(feature = "test-support")]
 fn recover_records<T: SpoolRecord + Send>(
     input: impl Read,
     length: usize,

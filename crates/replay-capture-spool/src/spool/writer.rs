@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(feature = "test-support")]
 use replay_frame::frame::EncodedFrame;
 
+#[cfg(feature = "test-support")]
 fn encode_frame_record(frame: EncodedFrame) -> io::Result<Vec<u8>> {
     frame.into_spool_record()
 }
@@ -550,6 +552,7 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         )
     }
 
+    #[cfg(feature = "test-support")]
     fn start_segment_with(
         &mut self,
         context: &[Record],

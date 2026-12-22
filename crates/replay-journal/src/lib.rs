@@ -13,5 +13,4 @@ pub mod multiplied;
 pub mod native_columns;
 #[cfg(any(test, feature = "journal"))]
 pub mod native_frame;
-#[cfg(any(test, feature = "test-support"))]
 pub mod schema;
