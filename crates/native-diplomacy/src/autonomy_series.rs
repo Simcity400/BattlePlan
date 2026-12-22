@@ -34,7 +34,7 @@ const INPUTS: [Input; 4] = [
     Input { table: TableId::Autonomy, columns: &["score", "lower_score", "upper_score"], keyed: false },
 ];
 
-pub static DATASET: StreamDataset = StreamDataset { descriptor: &AUTONOMY, inputs: &INPUTS, kind: Kind::Series, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &AUTONOMY, inputs: &INPUTS, kind: Kind::Series, seed: Seed::HourBefore, open, stored: dataset::Stored::Nothing };
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(AutonomySeries::default())
@@ -224,5 +224,9 @@ impl Stream for AutonomySeries {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.out.changed(handover::SERIES, out)
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        self.next_end
     }
 }

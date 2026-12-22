@@ -14,6 +14,7 @@ thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
     static ZSTD_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
     static ZSTD_SETTLED_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
+    static ZSTD_SHARD_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
     static ZSTD_SETTLED_LDM_ENC: RefCell<Option<Compressor>> = const { RefCell::new(None) };
     static ZSTD_FAST: RefCell<Option<Compressor>> = const { RefCell::new(None) };
 }
@@ -34,11 +35,13 @@ fn new_ldm_compressor(holder: &'static Holder, level: i32, window_log: u32) -> O
 }
 
 pub(crate) const SETTLED_WINDOW_LOG: u32 = 18;
+const SHARD_WINDOW_LOG: u32 = 20;
 const SETTLED_LDM_WINDOW_LOG: u32 = 22;
 const SETTLED_LDM_MIN: usize = 8 << 20;
 
 pub const ZSTD_FINAL_LEVEL: i32 = 12;
 const ZSTD_TIGHT_LEVEL: i32 = 19;
+const ZSTD_SHARD_LEVEL: i32 = 17;
 
 pub(crate) fn tight_compressor() -> std::io::Result<Compressor> {
     new_compressor(&ZSTD_WRITE, ZSTD_TIGHT_LEVEL, SETTLED_WINDOW_LOG).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
@@ -207,6 +210,11 @@ pub fn release_encoder() {
             held.take();
         }
     });
+    let _ = ZSTD_SHARD_ENC.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            held.take();
+        }
+    });
     let _ = ZSTD_SETTLED_LDM_ENC.try_with(|held| {
         if let Ok(mut held) = held.try_borrow_mut() {
             held.take();
@@ -338,6 +346,32 @@ impl Compression for Codec {
         }
         Ok(())
     }
+}
+
+pub fn compress_zstd_final(codec: Codec, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+    let stored = match codec {
+        Codec::Packed | Codec::ZstdOn => return (Codec::Packed, raw),
+        Codec::Lz4 => lz4_flex::block::compress(&raw),
+        Codec::Zstd => {
+            if raw.len() < 48 {
+                return (Codec::Packed, raw);
+            }
+            let kept = ZSTD_SHARD_ENC.try_with(|held| {
+                let mut held = held.try_borrow_mut().ok()?;
+                if held.is_none() {
+                    *held = new_compressor(&ZSTD_WRITE, ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG);
+                }
+                compress_with(held.as_mut()?, &raw)
+            });
+            match kept.ok().flatten().or_else(|| {
+                compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG)?, &raw)
+            }) {
+                Some(stored) => stored,
+                None => return (Codec::Packed, raw),
+            }
+        }
+    };
+    if stored.len() < raw.len() { (codec, stored) } else { (Codec::Packed, raw) }
 }
 
 fn compress_at(codec: Codec, raw: Vec<u8>, level: i32) -> (Codec, Vec<u8>) {

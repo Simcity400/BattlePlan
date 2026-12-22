@@ -1020,6 +1020,24 @@ fn pipeline_cache_for(device: &wgpu::Device) -> Option<Arc<DevicePipelineCache>>
     Some(entry)
 }
 
+pub fn create_compute_pipeline(
+    device: &wgpu::Device,
+    desc: &wgpu::ComputePipelineDescriptor<'_>,
+) -> wgpu::ComputePipeline {
+    let entry = desc.cache.is_none().then(|| pipeline_cache_for(device)).flatten();
+    let pipeline = if let Some(ref cache) = entry {
+        let mut with_cache = desc.clone();
+        with_cache.cache = Some(&cache.cache);
+        device.create_compute_pipeline(&with_cache)
+    } else {
+        device.create_compute_pipeline(desc)
+    };
+    if let Some(cache) = entry {
+        cache.dirty.store(true, std::sync::atomic::Ordering::Release);
+    }
+    pipeline
+}
+
 pub fn flush_pipeline_cache() {
     let entries: Vec<Arc<DevicePipelineCache>> = PIPELINE_CACHES
         .lock()

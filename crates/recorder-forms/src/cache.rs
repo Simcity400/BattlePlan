@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use recording::{Reader, Stored};
@@ -22,70 +22,92 @@ impl FormGroup {
     }
 }
 
-pub fn expected_groups() -> Vec<FormGroup> {
-    let mut groups = Vec::new();
-    for (decl, registration) in decl::written() {
-        let descriptor = registration.descriptor();
-        let version = crate::version_of_dataset(registration);
-        let kind = kind_of(decl, registration);
-        let branch_carried = carried(decl, registration);
-        for instance in instances(descriptor) {
-            let name = form_name(&instance);
-            let mut mandatory = Vec::new();
-            let mut optional = Vec::new();
-            if decl.shape == Shape::Counts {
-                mandatory.push(format!("{name}{COUNTS}"));
-            } else if decl.shape == Shape::Series {
-                let series = format!("{name}{SERIES}");
-                optional.push(format!("{series}{}", recording::GONE));
-                mandatory.push(series);
-            } else {
-                mandatory.push(name.clone());
-                if decl.not_live.is_none() {
-                    match kind {
-                        FormKind::Totals | FormKind::Points if registration.chain() => {
-                            mandatory.push(format!("{name}{TABLE}"));
-                            if registration.streams().is_some() {
-                                let series = format!("{name}{SERIES}");
-                                optional.push(format!("{series}{}", recording::GONE));
-                                mandatory.push(series);
+pub fn expected_groups() -> &'static [FormGroup] {
+    static GROUPS: OnceLock<Vec<FormGroup>> = OnceLock::new();
+    GROUPS.get_or_init(|| {
+        let mut groups = Vec::new();
+        for (decl, registration) in decl::written() {
+            let descriptor = registration.descriptor();
+            let version = crate::version_of_dataset(registration);
+            let kind = kind_of(decl, registration);
+            let branch_carried = carried(decl, registration);
+            for instance in instances(descriptor) {
+                let name = form_name(&instance);
+                let mut mandatory = Vec::new();
+                let mut optional = Vec::new();
+                if decl.shape == Shape::Counts {
+                    mandatory.push(format!("{name}{COUNTS}"));
+                } else if decl.shape == Shape::Series {
+                    let series = format!("{name}{SERIES}");
+                    optional.push(format!("{series}{}", recording::GONE));
+                    mandatory.push(series);
+                } else {
+                    mandatory.push(name.clone());
+                    if decl.not_live.is_none() {
+                        match kind {
+                            FormKind::Totals | FormKind::Points if registration.chain() => {
+                                mandatory.push(format!("{name}{TABLE}"));
+                                if registration.streams().is_some() {
+                                    let series = format!("{name}{SERIES}");
+                                    optional.push(format!("{series}{}", recording::GONE));
+                                    mandatory.push(series);
+                                }
                             }
-                        }
-                        FormKind::Totals | FormKind::Points => {
-                            optional.push(format!("{name}{}", recording::GONE));
-                        }
-                        FormKind::Spans => {}
-                        FormKind::Log => {
-                            mandatory.push(format!("{name}{CHILDREN}"));
-                            if logs::indexed(descriptor) {
-                                mandatory.push(format!("{name}{COUNTS}"));
+                            FormKind::Totals | FormKind::Points => {
+                                optional.push(format!("{name}{}", recording::GONE));
                             }
-                            optional.push(format!("{name}{}", recording::AMENDED));
+                            FormKind::Spans => {}
+                            FormKind::Log => {
+                                mandatory.push(format!("{name}{CHILDREN}"));
+                                if logs::indexed(descriptor) {
+                                    mandatory.push(format!("{name}{COUNTS}"));
+                                }
+                                optional.push(format!("{name}{}", recording::AMENDED));
+                            }
                         }
                     }
                 }
+                groups.push(FormGroup { name, version, mandatory, optional, branch_carried });
             }
-            groups.push(FormGroup { name, version, mandatory, optional, branch_carried });
         }
-    }
-    groups.push(FormGroup {
-        name: engagement_fold::form::NAME.to_owned(),
-        version: engagement_fold::form::VERSION,
-        mandatory: vec![engagement_fold::form::NAME.to_owned()],
-        optional: Vec::new(),
-        branch_carried: false,
+        groups.push(FormGroup {
+            name: engagement_fold::form::NAME.to_owned(),
+            version: engagement_fold::form::VERSION,
+            mandatory: vec![engagement_fold::form::NAME.to_owned()],
+            optional: Vec::new(),
+            branch_carried: false,
+        });
+        groups
+    })
+}
+
+pub(crate) fn is_mandatory(form: &str) -> bool {
+    static MANDATORY: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let set = MANDATORY.get_or_init(|| {
+        expected_groups()
+            .iter()
+            .flat_map(|group| group.mandatory.iter().map(String::as_str))
+            .collect()
     });
-    groups
+    set.contains(form)
+}
+
+pub(crate) fn group_by_name(name: &str) -> Option<&'static FormGroup> {
+    static BY_NAME: OnceLock<HashMap<&'static str, &'static FormGroup>> = OnceLock::new();
+    let map = BY_NAME.get_or_init(|| {
+        expected_groups().iter().map(|group| (group.name.as_str(), group)).collect()
+    });
+    map.get(name).copied()
 }
 
 pub fn version_of(form: &str) -> Option<u32> {
-    static VERSIONS: OnceLock<HashMap<String, u32>> = OnceLock::new();
+    static VERSIONS: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
     let versions = VERSIONS.get_or_init(|| {
         expected_groups()
-            .into_iter()
+            .iter()
             .flat_map(|group| {
                 let version = group.version;
-                group.mandatory.into_iter().chain(group.optional).map(move |name| (name, version))
+                group.mandatory.iter().chain(&group.optional).map(move |name| (name.as_str(), version))
             })
             .collect()
     });
@@ -95,6 +117,9 @@ pub fn version_of(form: &str) -> Option<u32> {
 pub fn groups_for_dataset(dataset: &str) -> Vec<String> {
     if dataset == engagement_fold::form::NAME {
         return vec![engagement_fold::form::NAME.to_owned()];
+    }
+    if dataset == native_land::detail::land_battle::BATTLE_DETAILS.name {
+        return groups_for_dataset(native_land::battle_link::BATTLE_LINKS.name);
     }
     let Some((_, registration)) = decl::written().find(|(decl, _)| decl.name == dataset) else {
         return Vec::new();
@@ -106,6 +131,9 @@ pub fn group_for_instance(instance: &dataset::Instance) -> Option<String> {
     if instance.name() == engagement_fold::form::NAME {
         return Some(engagement_fold::form::NAME.to_owned());
     }
+    if instance.name() == native_land::detail::land_battle::BATTLE_DETAILS.name {
+        return groups_for_dataset(native_land::battle_link::BATTLE_LINKS.name).into_iter().next();
+    }
     if decl::written_of(instance.name()).is_some() {
         Some(form_name(instance))
     } else {
@@ -114,7 +142,7 @@ pub fn group_for_instance(instance: &dataset::Instance) -> Option<String> {
 }
 
 pub fn all_group_names() -> BTreeSet<String> {
-    expected_groups().into_iter().map(|g| g.name).collect()
+    expected_groups().iter().map(|g| g.name.clone()).collect()
 }
 
 pub fn stored(reader: &Reader, form: &str) -> Stored {
@@ -154,7 +182,7 @@ pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) ->
     let mut known_derived: BTreeSet<&str> = BTreeSet::new();
     let mut stale = StaleForms { total_groups, ..StaleForms::default() };
 
-    for group in &expected {
+    for group in expected {
         for name in group.mandatory.iter().chain(&group.optional) {
             known_derived.insert(name.as_str());
         }

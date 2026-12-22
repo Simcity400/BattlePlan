@@ -2753,7 +2753,10 @@ impl Shell {
         let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
         let campaign_art = chosen_flag.and_then(|tag| list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone()));
         let mut campaign_flag = campaign_art.as_ref().and_then(|art| self.chrome_texture(art, campaign_size)).and_then(Result::ok);
-        if !self.first_frame_drawn && self.held_pool.is_none() && self.art.loader().is_some() {
+        if !self.first_frame_drawn
+            && self.held_pool.is_none()
+            && self.art.loader().is_some()
+        {
             let token = self.art.token();
             let waiting_chrome = |shell: &Self| {
                 let shield_pending = matches!(&shown_art, Some(Some(_))) && shell.header_shield.pending();
@@ -6754,27 +6757,46 @@ impl Shell {
         let going = recording::Generation::new(0);
         let going_shard = going.clone();
         let shard_reader = Arc::clone(&live_reader);
+    let keep_handles: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::default();
+    let keep_handles_shard = Arc::clone(&keep_handles);
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            let sent = {
+            let attached = {
                 let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
-                    if !by_rows.is_empty() {
-                        next.native().keep_rows(&by_rows, &going_shard);
-                    }
                     let next = Arc::new(next);
                     *guard = Arc::clone(&next);
-                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
-                    true
+                    Some(next)
                 } else {
-                    false
+                    None
                 }
             };
-            if sent {
-                (wake_shard)();
+            if let Some(next) = attached {
+                if !by_rows.is_empty() {
+                    let next_rows = Arc::clone(&next);
+                    let going_rows = going_shard.clone();
+                    let tx_rows = tx_shard.clone();
+                    let wake_rows = Arc::clone(&wake_shard);
+                    let by_rows_thread = by_rows.clone();
+                    let groups_rows = groups.clone();
+                    if let Ok(handle) = std::thread::Builder::new().name("keep-rows".into()).spawn(move || {
+                        next_rows.native().keep_rows(&by_rows_thread, &going_rows);
+                        let _ = tx_rows.send(RefreshSignal::ShardReady { reader: next_rows, groups: groups_rows });
+                        (wake_rows)();
+                    }) {
+                        keep_handles_shard.lock().unwrap_or_else(PoisonError::into_inner).push(handle);
+                    } else {
+                        next.native().keep_rows(&by_rows, &going_shard);
+                        let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
+                        (wake_shard)();
+                    }
+                } else {
+                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
+                    (wake_shard)();
+                }
             }
         });
         let wake_wait = Arc::clone(&self.wake);
@@ -6798,11 +6820,11 @@ impl Shell {
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = job_priority::confined(|| {
-                job_priority::background_thread();
-                job_priority::lowest_thread();
-                io::refresh_analytics(&path, &reader, &joins, &control, on_waiting)
-            });
+            let result = io::refresh_analytics(&path, &reader, &joins, &control, on_waiting);
+            let handles = std::mem::take(&mut *keep_handles.lock().unwrap_or_else(PoisonError::into_inner));
+            for handle in handles {
+                let _ = handle.join();
+            }
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });

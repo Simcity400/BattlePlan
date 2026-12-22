@@ -44,7 +44,7 @@ const CONTENT: [&str; 1] = ["content"];
 pub static DATASET: Dataset = Dataset {
     descriptor: &WEATHER_TEMPERATURE,
     inputs: &[Input { table: TableId::WeatherProvinces, columns: &FIELDS, keyed: true }, Input { table: TableId::TemperatureContent, columns: &CONTENT, keyed: true }],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: true,
     open: |_, facts| Box::new(RegionTemperatures::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),

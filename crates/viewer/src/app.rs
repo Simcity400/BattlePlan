@@ -824,31 +824,39 @@ pub(crate) fn load_scene_in_order(
     parts_stop: &content_reader_layers::stop::Stop,
 ) -> std::io::Result<()> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
-    let maker = std::cell::OnceCell::new();
-    let startup_parts = [
+    let maker = std::sync::OnceLock::new();
+    let wanted_parts = [
         graphics.rails().then_some(Part::Railways),
         graphics.weather.then_some(Part::Weather),
         graphics.supply_trains().then_some(Part::Trains),
-    ].into_iter().flatten().collect::<Vec<_>>();
+    ];
+    let startup_parts = std::sync::OnceLock::new();
     let built = engine_executable::executable_tables::scope(document.tables, || {
-        viewer_world::scene::parts::build_in_order(
-            || {
-                let mut scene = first_scene(device, queue, document, graphics, workers, false)?;
-                scene.expect_parts(&startup_parts);
-                let _ = maker.set(scene.maker());
-                Ok(scene)
-            },
+        let mut scene = first_scene(device, queue, document, graphics, workers, false)?;
+        let missing: Vec<Part> = wanted_parts
+            .into_iter()
+            .flatten()
+            .filter(|&part| !scene.has_part(part))
+            .collect();
+        scene.expect_parts(&missing);
+        let _ = maker.set(scene.maker());
+        let _ = startup_parts.set(missing);
+        let parts = startup_parts.get().map_or(&[][..], Vec::as_slice);
+        viewer_world::scene::parts::build_parallel(
+            || Ok(scene),
             show_first,
-            &startup_parts,
+            parts,
             |part| {
-                let _entered = parts_stop.enter();
-                content_reader_layers::stop::check()?;
-                let _stage = viewer_runtime::load_record::stage(part.name());
-                let maker = maker.get().expect("the first scene made the maker");
-                let prepared = late_input(document, part)
-                    .and_then(|input| maker.prepare(device, queue, input))
-                    .map_err(|error| error.to_string());
-                Ok((part, prepared))
+                engine_executable::executable_tables::scope(document.tables, || {
+                    let _entered = parts_stop.enter();
+                    content_reader_layers::stop::check()?;
+                    let _stage = viewer_runtime::load_record::stage(part.name());
+                    let maker = maker.get().expect("the first scene made the maker");
+                    let prepared = late_input(document, part)
+                        .and_then(|input| maker.prepare(device, queue, input))
+                        .map_err(|error| error.to_string());
+                    Ok((part, prepared))
+                })
             },
             show,
         )

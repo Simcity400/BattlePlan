@@ -90,7 +90,12 @@ fn table_changed_for_engaged(
 
 fn engaged_tables() -> &'static [replay_data::rows::TableId] {
     static TABLES: std::sync::OnceLock<Vec<replay_data::rows::TableId>> = std::sync::OnceLock::new();
-    TABLES.get_or_init(fold::tables)
+    TABLES.get_or_init(|| {
+        fold::tables()
+            .into_iter()
+            .filter(|t| !matches!(t, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign))
+            .collect()
+    })
 }
 
 fn cached_frame(
@@ -112,11 +117,13 @@ fn cached_frame(
     let has_naval_combats = store.view(replay_data::rows::TableId::NavalCombats.index()).rows().next().is_some();
     let has_land_combats = store.view(replay_data::rows::TableId::LandCombats.index()).rows().next().is_some();
     for (slot, &id) in tables.iter().enumerate() {
-        if matches!(id, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign) {
-            continue;
-        }
         if !has_naval_combats
-            && matches!(id, replay_data::rows::TableId::TaskForces | replay_data::rows::TableId::NavalCombatDetails)
+            && matches!(
+                id,
+                replay_data::rows::TableId::TaskForces
+                    | replay_data::rows::TableId::NavalCombatDetails
+                    | replay_data::rows::TableId::NavalCombatParticipants
+            )
         {
             cache[slot] = None;
             continue;
@@ -158,6 +165,7 @@ enum State {
         loaded: bool,
         cached: Vec<Option<SharedView>>,
         cached_inputs: Option<Arc<Snapshot>>,
+        steady: u8,
     },
     Withholding { table: u32, why: String, told: bool },
 }
@@ -181,25 +189,75 @@ impl EngagedForm {
     }
 
     pub fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
+        self.begin_run_inner(begin, tables, true);
+    }
+
+    pub fn begin_run_uncarried(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
+        self.begin_run_inner(begin, tables, false);
+    }
+
+    fn begin_run_inner(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>, keep_before: bool) {
         let table = declare(tables);
         let loaded = begin.start.loaded == Some(begin.start.first);
+        let mut fold = Recording::new(begin.start.join.is_some());
+        if !keep_before {
+            fold = fold.without_checkpoint_frame();
+        }
         self.state = State::Folding {
             table,
-            fold: Box::new(Recording::new(begin.start.join.is_some())),
+            fold: Box::new(fold),
             shown: BTreeMap::new(),
             loaded,
             cached: Vec::new(),
             cached_inputs: None,
+            steady: 0,
         };
     }
 
+    pub fn is_steady(&self) -> bool {
+        matches!(self.state, State::Folding { steady, .. } if steady >= 2)
+    }
+
+    pub fn advance_steady(&mut self, hour: Hour) {
+        if let State::Folding { fold, .. } = &mut self.state {
+            fold.advance_steady(hour);
+        }
+    }
+
     pub fn compute(&mut self, hour: &HourIn<'_>) -> Option<BTreeMap<u128, i64>> {
-        let State::Folding { fold, loaded, cached, cached_inputs, .. } = &mut self.state else { return None };
+        let State::Folding { fold, loaded, cached, cached_inputs, steady, .. } = &mut self.state else { return None };
+        let any_changed = hour.first || {
+            let log = &hour.store.log().tables;
+            let has_naval_combats = hour.store.view(replay_data::rows::TableId::NavalCombats.index()).rows().next().is_some();
+            let has_land_combats = hour.store.view(replay_data::rows::TableId::LandCombats.index()).rows().next().is_some();
+            engaged_tables().iter().any(|&id| {
+                if !has_naval_combats
+                    && matches!(
+                        id,
+                        replay_data::rows::TableId::TaskForces
+                            | replay_data::rows::TableId::NavalCombatDetails
+                            | replay_data::rows::TableId::NavalCombatParticipants
+                    )
+                {
+                    return false;
+                }
+                if !has_land_combats && id == replay_data::rows::TableId::LandCombatSides {
+                    return false;
+                }
+                matches!(hour.store.view(id.index()).status(), replay_columnar::manifest::Status::Truncated { .. })
+                    || log.get(id.index()).is_none_or(|held| table_changed_for_engaged(id, held))
+            })
+        };
+        if !any_changed && *steady >= 2 {
+            fold.advance_steady(hour.hour);
+            return None;
+        }
         let built = match cached_frame(hour.store, hour.branch, hour.hour, hour.first, cached) {
             Ok(built) => Some(built),
             Err(_) => {
                 cached.clear();
                 *cached_inputs = None;
+                *steady = 0;
                 None
             }
         };
@@ -223,7 +281,13 @@ impl EngagedForm {
             }
             None => Read { sides: None, inputs: None, witness: None },
         };
+        let ok = read.sides.is_some() && read.inputs.is_some() && read.witness.is_some();
         fold.step(hour.hour, read, (hour.first && *loaded).then_some(hour.hour), false);
+        if ok && !any_changed && !hour.first {
+            *steady = steady.saturating_add(1);
+        } else {
+            *steady = 0;
+        }
         Some(AtHour::rows_of(fold))
     }
 
@@ -350,7 +414,7 @@ impl EngagedForm {
                 let loaded = r.bool().map_err(codec)?;
                 let len = r.usize().map_err(codec)?;
                 let bytes = r.raw(len).map_err(codec)?;
-                State::Folding { table, fold: Box::new(Recording::take(bytes)?), shown, loaded, cached: Vec::new(), cached_inputs: None }
+                State::Folding { table, fold: Box::new(Recording::take(bytes)?), shown, loaded, cached: Vec::new(), cached_inputs: None, steady: 0 }
             }
             tag => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: the saved state starts with {tag}, which this build does not read", form::NAME))),
         };

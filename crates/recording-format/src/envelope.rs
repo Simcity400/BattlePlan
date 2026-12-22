@@ -258,6 +258,15 @@ fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize)
     const WINDOW: u64 = 1 << 16;
     let length = file.len()?;
     let lowest = (HEADER_BYTES + FOOTER_BYTES) as u64;
+    if length >= lowest {
+        let mut tail = [0u8; FOOTER_BYTES];
+        file.read_at(length - FOOTER_BYTES as u64, &mut tail)?;
+        if let Some(footer) = read_footer(&tail, length)
+            && let Some(root) = verified_root(file, &footer)?
+        {
+            return Ok((footer, root, 0));
+        }
+    }
     let mut end = length;
     let mut window = Vec::new();
     let mut damaged_roots = 0;

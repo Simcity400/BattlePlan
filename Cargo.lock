@@ -8465,6 +8465,7 @@ dependencies = [
  "dataset",
  "engagement-fold",
  "engine-allocation",
+ "game-model",
  "job-priority",
  "native-land",
  "native-politics",

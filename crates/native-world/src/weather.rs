@@ -55,7 +55,7 @@ const WEATHER_FIELDS: [&str; 6] = ["light_rain", "heavy_rain", "snow", "blizzard
 pub static DATASET: Dataset = Dataset {
     descriptor: &WEATHER,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &WEATHER_FIELDS, keyed: false }],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(RegionalWeather::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),
@@ -149,6 +149,7 @@ struct RegionalWeather {
     shown: Shown<u32>,
     series: SeriesOut,
     refused: bool,
+    series_only: bool,
 }
 
 impl RegionalWeather {
@@ -162,6 +163,7 @@ impl RegionalWeather {
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
             refused: false,
+            series_only: false,
         }
     }
 
@@ -179,7 +181,9 @@ impl RegionalWeather {
     fn update_region(&mut self, regions: &In<'_>, row: u32, key: u128) {
         let id = key as u32;
         if unshown_region(id, &self.definitions, self.show_hidden) {
-            self.shown.remove(id);
+            if !self.series_only {
+                self.shown.remove(id);
+            }
             self.series.gone(u64::from(id));
             return;
         }
@@ -191,6 +195,13 @@ impl RegionalWeather {
             regions.number(self.fields.sandstorm, row),
             regions.number(self.fields.arctic_water, row),
         );
+        if self.series_only {
+            match code {
+                Some(c) => self.series.set(u64::from(id), Reading::Value(c)),
+                None => self.series.set(u64::from(id), Reading::Missing(Arc::from(FLAGS_MISSING))),
+            }
+            return;
+        }
         let name = self.region_name(id);
         let value = match code {
             Some(c) => {
@@ -270,6 +281,14 @@ impl Fold for RegionalWeather {
 
     fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         &mut self.shown
+    }
+
+    fn series_only(&mut self) {
+        self.series_only = true;
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused { Some(i32::MIN) } else { None }
     }
 }
 

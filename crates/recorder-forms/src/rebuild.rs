@@ -38,7 +38,7 @@ pub(crate) mod batch;
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const PROCESS_BUDGET_MB: usize = 1_024;
-const MAX_REBUILD_ALLOWANCE_MB: usize = 1_536;
+const MAX_REBUILD_ALLOWANCE_MB: usize = 4_096;
 
 fn occupied_mb() -> usize {
     let memory = platform::meter::memory();
@@ -116,17 +116,27 @@ impl FoldGroup {
 
 fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
     Some(match spec.decl.name {
-        "land.leader-career" => (105, 12),
-        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 10),
-        "land.equipment-losses-months" => (95, 12),
-        "politics.feed" => (90, 9),
-        "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 15),
-        "production.losses" | "production.produced-models" => (75, 20),
-        "land.battle-details" => (80, 15),
-        "land.losses-month-totals" | "land.division-choices" => (65, 9),
-        "production.spending-month-totals" => (60, 9),
-        "production.lines" => (55, 15),
-        "wars.casualty-breakdown" => (45, 15),
+        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 22),
+        "land.equipment-losses-months" => (95, 34),
+        "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 20),
+        "production.losses" => (75, 32),
+        "production.stockpile" => (55, 22),
+        "world.weather-temperature" => (45, 22),
+        "world.weather-modifiers" => (35, 16),
+        "world.weather" => (30, 12),
+        "production.produced-models" => (75, 21),
+        "land.division-choices" => (65, 21),
+        "production.lines" => (55, 19),
+        "land.battle-details" => (80, 19),
+        "economy.trade-totals" => (55, 18),
+        "land.leader-career" => (105, 17),
+        "politics.feed" => (90, 14),
+        "land.losses-month-totals" => (65, 12),
+        "production.spending-month-totals" => (60, 12),
+        "production.repairs" => (45, 10),
+        "wars.casualty-breakdown" => (45, 10),
+        "air.aces" => (60, 6),
+        "wars.occupation-reserve" => (60, 4),
         _ => return None,
     })
 }
@@ -134,10 +144,16 @@ fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
 fn dataset_weight(name: &str) -> usize {
     match name {
         "politics.government-changes" => 16,
-        "production.produced" => 6,
-        "economy.trade-totals" | "economy.licence-totals" => 8,
+        "land.army" => 12,
+        "air.force-parts" => 10,
+        "world.tension" => 14,
+        "air.wings" | "land.divisions" | "naval.ships" => 14,
+        "wars.occupied-states" => 12,
+        "production.produced" => 10,
+        "economy.licence-totals" => 10,
+        "naval.sunk-classes" => 6,
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
-        "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
+        "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 4,
         _ => 1,
     }
 }
@@ -411,7 +427,7 @@ struct CompressedBlob {
 impl CompressedBlob {
     fn compress(raw: Vec<u8>) -> Self {
         let raw_len = raw.len();
-        let (codec, bytes) = Codec::Zstd.compress(raw);
+        let (codec, bytes) = Codec::Lz4.compress(raw);
         Self { codec, raw_len, bytes }
     }
 
@@ -764,6 +780,7 @@ pub struct CacheBuildOptions {
     pub progress: Option<ProgressSink>,
     pub on_shard_ready: Option<ShardReadySink>,
     pub cache_root: Option<PathBuf>,
+    pub already_cached: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -794,7 +811,7 @@ fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
     for group in expected {
         if groups.contains(&group.name) {
             any_branch_carried |= group.branch_carried;
-            valid.insert(group.name);
+            valid.insert(group.name.clone());
         }
     }
     StaleForms {
@@ -821,7 +838,10 @@ pub fn build_groups_to_cache(
     }
 
     let root = options.cache_root.clone().unwrap_or_else(crate::local_cache::cache_root);
-    let already = crate::local_cache::cached_groups_on_disk_in(&root, src);
+    let already = match &options.already_cached {
+        Some(already) => already.clone(),
+        None => crate::local_cache::cached_groups_on_disk_in(&root, src),
+    };
     let remaining: BTreeSet<String> = options.wanted_groups.difference(&already).cloned().collect();
     let cached_groups = options.wanted_groups.len().saturating_sub(remaining.len());
     if remaining.is_empty() {
@@ -838,20 +858,40 @@ pub fn build_groups_to_cache(
     let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
     crate::local_cache::touch_used(&cache_dir);
 
-    let priority_set: BTreeSet<String> = remaining.intersection(&options.priority_groups).cloned().collect();
-    let background_set: BTreeSet<String> = remaining.difference(&priority_set).cloned().collect();
-
-    let mut buckets = Vec::new();
-    let mut any_branch_carried = false;
-    if !priority_set.is_empty() {
-        let stale_p = stale_for_groups(priority_set);
-        any_branch_carried |= stale_p.any_branch_carried;
-        buckets.extend(plan_buckets(&stale_p));
-    }
-    if !background_set.is_empty() {
-        let stale_b = stale_for_groups(background_set);
-        any_branch_carried |= stale_b.any_branch_carried;
-        buckets.extend(plan_buckets(&stale_b));
+    let stale = stale_for_groups(remaining.clone());
+    let any_branch_carried = stale.any_branch_carried;
+    let mut buckets = plan_buckets(&stale);
+    if !options.priority_groups.is_empty() {
+        let (mut heavy, mut prio, mut rest): (Vec<BucketTask>, Vec<BucketTask>, Vec<BucketTask>) = (Vec::new(), Vec::new(), Vec::new());
+        for task in buckets {
+            let has_priority = (task.engaged && options.priority_groups.contains(engagement_fold::form::NAME))
+                || task.forms.iter().any(|spec| options.priority_groups.contains(&spec.name));
+            if has_priority {
+                prio.push(task);
+            } else if task.cpu >= 18 {
+                heavy.push(task);
+            } else {
+                rest.push(task);
+            }
+        }
+        let mut merged = Vec::with_capacity(heavy.len() + prio.len() + rest.len());
+        let (mut hi, mut pi) = (heavy.into_iter(), prio.into_iter());
+        loop {
+            let mut pushed = false;
+            if let Some(t) = pi.next() {
+                merged.push(t);
+                pushed = true;
+            }
+            if let Some(t) = hi.next() {
+                merged.push(t);
+                pushed = true;
+            }
+            if !pushed {
+                break;
+            }
+        }
+        merged.extend(rest);
+        buckets = merged;
     }
     for (id, task) in buckets.iter_mut().enumerate() {
         task.id = id;
@@ -898,7 +938,16 @@ pub fn build_groups_to_cache(
     let threads = rebuild_threads();
     let n_threads = threads.min(buckets.len()).max(1);
     let queue = BudgetQueue::for_process(buckets);
-    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref(), queue: &queue };
+    let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
+    let cfg = RunRebuildConfig {
+        facts: &facts,
+        codec,
+        tracker: &tracker,
+        shared: shared.as_ref(),
+        queue: &queue,
+        key_cache: &key_cache,
+        skip_carry_rows: true,
+    };
     let cancel = tracker.cancel_flag();
     let ready_paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let on_shard_ready = options.on_shard_ready.as_ref();
@@ -941,7 +990,7 @@ pub fn build_groups_to_cache(
             }
             check_cancelled(cancel)?;
             writer.finish_rebuilt()?;
-            writer.into_sink().into_inner()?.sync_all()?;
+            let _ = writer.into_sink().into_inner()?;
             Ok(())
         })();
         if let Err(err) = write_result {
@@ -1067,7 +1116,16 @@ fn rebuild_into_writer<S: Sink + Send>(
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
     let queue = BudgetQueue::for_process(buckets);
-    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref(), queue: &queue };
+    let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
+    let cfg = RunRebuildConfig {
+        facts: &facts,
+        codec,
+        tracker: &tracker,
+        shared: shared.as_ref(),
+        queue: &queue,
+        key_cache: &key_cache,
+        skip_carry_rows: true,
+    };
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -1374,7 +1432,7 @@ impl LogStream {
 struct StateStream {
     table: RecordedTable,
     tdir_idx: usize,
-    key_map: recording_format::KeyMap,
+    key_map: Arc<recording_format::KeyMap>,
     keep_ord: Option<Vec<bool>>,
     needed_cols: Vec<usize>,
     missing_cols: Vec<usize>,
@@ -1429,7 +1487,9 @@ fn fcell_to_store<'a>(store: &mut Store, kind: Stored, cell: FCell<'a>) -> io::R
         FCell::Value(FValue::Number(num)) => {
             if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) && num == OPTIONAL_NONE {
                 Some(SValue::Missing)
-            } else if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) {
+            } else if kind == Stored::OptionalI32 {
+                Some(SValue::Number(num as i32 as i64 as u64))
+            } else if kind == Stored::OptionalU32 {
                 Some(SValue::Number(u64::from(num as u32)))
             } else if matches!(kind, Stored::Bytes | Stored::U32List | Stored::U64List | Stored::Opaque) {
                 Some(SValue::Unrecorded)
@@ -1529,6 +1589,26 @@ impl StateStream {
 }
 
 impl TableStream {
+    fn next_hour(&self, dir: &RunDir) -> Hour {
+        match self {
+            TableStream::Missing(_) => Hour::MAX,
+            TableStream::State(st) => st.next_hour,
+            TableStream::Log(lt) => {
+                if lt.log_appended > lt.log_forgotten && matches!(lt.current_status, Status::Complete | Status::Truncated { .. }) {
+                    return Hour::MIN;
+                }
+                let tdir = &dir.tables[lt.tdir_idx];
+                let next_standing = tdir.standings.runs().get(lt.standing_pos).map_or(Hour::MAX, |&(hour, _)| hour);
+                let next_row = if let Some(rows) = &lt.log.cur {
+                    rows.born.get(lt.log.pos).copied().unwrap_or(Hour::MAX)
+                } else {
+                    lt.log.blocks.get(lt.log.next_block).map_or(Hour::MAX, |blk| blk.first)
+                };
+                next_standing.min(next_row)
+            }
+        }
+    }
+
     fn apply_hour(&mut self, file: &RecordingFile, dir: &RunDir, lex: &Lexicon, store: &mut Store, is_first: bool, hour: Hour) -> io::Result<()> {
         match self {
             TableStream::Missing(table) => {
@@ -1858,7 +1938,7 @@ impl SavedVal {
 }
 
 enum WorkerKind {
-    Datasets { datasets: Vec<Recorded>, driver: Box<Driver> },
+    Datasets { datasets: Vec<Recorded>, driver: Box<Driver>, idle: Vec<bool>, skipped: Vec<bool>, inputs_quiet: Vec<bool> },
     Engaged(Box<EngagedForm>),
 }
 
@@ -1871,6 +1951,7 @@ struct ShardWorker<'a> {
     captured: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
     hour_stores: HashMap<Hour, CompressedBlob>,
     seeded_ok: HashMap<String, bool>,
+    skip_carry_rows: bool,
 }
 
 impl<'a> ShardWorker<'a> {
@@ -1886,7 +1967,7 @@ impl<'a> ShardWorker<'a> {
         facts: &Facts,
         drop_live: bool,
     ) -> io::Result<()> {
-        let WorkerKind::Datasets { datasets, driver } = kind else { return Ok(()) };
+        let WorkerKind::Datasets { datasets, driver, .. } = kind else { return Ok(()) };
         let has_log_input = driver.tables().iter().any(|(table, ..)| LOGS.contains(table));
         let entry = captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
@@ -2002,18 +2083,90 @@ impl<'a> ShardWorker<'a> {
         Ok(())
     }
 
-    fn step_hour(&mut self, store: &Store, hour: Hour, is_first: bool, run_through: Hour, facts: &Facts) -> io::Result<()> {
+    fn can_skip_quiet_hour(&self, hour: Hour, run_through: Hour) -> bool {
+        if hour >= run_through || self.capture_at.contains_key(&hour) {
+            return false;
+        }
+        match &self.kind {
+            WorkerKind::Engaged(engaged) => engaged.is_steady(),
+            WorkerKind::Datasets { datasets, idle, .. } => {
+                let day_end = hour.rem_euclid(24) == 23;
+                let seg_start = dataset::stream::segment_starts(hour);
+                datasets.iter().zip(idle.iter()).all(|(ds, &is_idle)| {
+                    if ds.withheld.is_some() || matches!(ds.fold, Folding::Off) {
+                        return true;
+                    }
+                    is_idle
+                        && !ds.reseed
+                        && !ds.has_history_began_last()
+                        && !(ds.needs_segment_checkpoint() && seg_start)
+                        && !(matches!(ds.fold, Folding::Chain(_)) && day_end)
+                        && ds.fold.next_wake().is_none_or(|w| hour < w)
+                })
+            }
+        }
+    }
+
+    fn skip_quiet_hour(&mut self, hour: Hour) -> io::Result<()> {
+        if let WorkerKind::Engaged(engaged) = &mut self.kind {
+            engaged.advance_steady(hour);
+        }
+        self.writer.end_hour(hour)
+    }
+
+    fn step_hour(
+        &mut self,
+        store: &Store,
+        hour: Hour,
+        is_first: bool,
+        run_through: Hour,
+        facts: &Facts,
+    ) -> io::Result<()> {
         let (reg, rw) = self.writer.run_with_forms();
         let mut ft = FormTables::new(reg, rw);
         match &mut self.kind {
-            WorkerKind::Datasets { datasets, driver } => {
-                {
-                    let mut folds: Vec<&mut Folding> = datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();
-                    driver.hour(hour, is_first, store, &mut folds)?;
-                }
-                for dataset in datasets.iter_mut() {
-                    RecordedForms::write(dataset, &mut ft, hour, is_first)?;
-                    if let Some(carry) = &mut dataset.carry
+            WorkerKind::Datasets { datasets, driver, idle, skipped, inputs_quiet } => {
+                let day_end = hour.rem_euclid(24) == 23;
+                let seg_start = dataset::stream::segment_starts(hour);
+                let allow_skip = !is_first && hour < run_through && !self.capture_at.contains_key(&hour);
+                driver.drive_serial(
+                    hour,
+                    is_first,
+                    store,
+                    |idx, at| {
+                        let ds = &mut datasets[idx];
+                        if ds.withheld.is_some() || matches!(ds.fold, Folding::Off) {
+                            skipped[idx] = true;
+                            inputs_quiet[idx] = true;
+                            return Ok(());
+                        }
+                        let quiet = at.all_inputs_quiet();
+                        inputs_quiet[idx] = quiet;
+                        if allow_skip
+                            && idle[idx]
+                            && quiet
+                            && !ds.reseed
+                            && !ds.has_history_began_last()
+                            && !(ds.needs_segment_checkpoint() && seg_start)
+                            && !(matches!(ds.fold, Folding::Chain(_)) && day_end)
+                            && ds.fold.next_wake().is_none_or(|w| hour < w)
+                        {
+                            skipped[idx] = true;
+                            return Ok(());
+                        }
+                        skipped[idx] = false;
+                        ds.fold.hour(at);
+                        Ok(())
+                    },
+                    || (),
+                )?;
+                for (idx, dataset) in datasets.iter_mut().enumerate() {
+                    if skipped[idx] {
+                        continue;
+                    }
+                    let write_quiet = RecordedForms::write(dataset, &mut ft, hour, is_first)?;
+                    if !self.skip_carry_rows
+                        && let Some(carry) = &mut dataset.carry
                         && !matches!(dataset.fold, Folding::Off)
                     {
                         carry.write(&mut ft, &mut dataset.fold, is_first);
@@ -2024,6 +2177,13 @@ impl<'a> ShardWorker<'a> {
                             self.seeded_ok.insert(dataset.name.clone(), false);
                         }
                     }
+                    idle[idx] = inputs_quiet[idx]
+                        && write_quiet
+                        && !dataset.reseed
+                        && !dataset.has_history_began_last()
+                        && !(dataset.needs_segment_checkpoint() && seg_start)
+                        && (self.skip_carry_rows || dataset.carry.is_none())
+                        && dataset.fold.next_wake() != Some(i32::MIN);
                 }
             }
             WorkerKind::Engaged(engaged) => {
@@ -2160,6 +2320,7 @@ struct BudgetState {
     used: usize,
     active: usize,
     paused: usize,
+    last_occupied: (Instant, usize),
     error: Option<io::Error>,
 }
 
@@ -2181,26 +2342,37 @@ impl BudgetQueue {
     fn with_ceiling(pending: Vec<BucketTask>, ceiling_mb: usize, headroom: usize) -> Self {
         Self {
             ceiling_mb,
-            limit: headroom * 3 / 5,
-            reserve: headroom / 5,
-            state: Mutex::new(BudgetState { pending, used: 0, active: 0, paused: 0, error: None }),
+            limit: headroom * 4 / 5,
+            reserve: headroom / 10,
+            state: Mutex::new(BudgetState {
+                pending,
+                used: 0,
+                active: 0,
+                paused: 0,
+                last_occupied: (Instant::now(), occupied_mb()),
+                error: None,
+            }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
         }
     }
 
-    fn available(&self, state: &BudgetState) -> usize {
+    fn available(&self, state: &mut BudgetState) -> usize {
         if state.active == state.paused {
             usize::MAX
         } else {
-            self.ceiling_mb.saturating_sub(occupied_mb()).saturating_sub(self.reserve)
+            let now = Instant::now();
+            if now.duration_since(state.last_occupied.0) >= Duration::from_millis(200) {
+                state.last_occupied = (now, occupied_mb());
+            }
+            self.ceiling_mb.saturating_sub(state.last_occupied.1).saturating_sub(self.reserve)
         }
     }
 
     fn resume_run(&self, cost: usize, cancel: Option<&AtomicBool>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.paused += 1;
-        while cost > self.available(&state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
+        while cost > self.available(&mut state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
             let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
@@ -2216,12 +2388,11 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            let available = if state.paused > 0 {
-                0
-            } else if state.active == 0 {
+            let available = if state.active == 0 {
                 usize::MAX
             } else {
-                self.limit.saturating_sub(state.used).min(self.available(&state))
+                let avail = self.available(&mut state);
+                self.limit.saturating_sub(state.used).min(avail)
             };
             let idx = state.pending.iter().position(|task| task.mem_mb <= available);
             if let Some(idx) = idx {
@@ -2267,9 +2438,9 @@ impl BudgetQueue {
 fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
     while let Some(task) = queue.take_next(cancel) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
-        recording_format::codec::release_thread_scratch();
         queue.release(task.mem_mb, result.err());
     }
+    recording_format::codec::release_thread_scratch();
 }
 
 fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
@@ -2308,7 +2479,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     let mut paired: BTreeMap<FoldGroup, Vec<FormSpec>> = BTreeMap::new();
     let mut rest: Vec<FormSpec> = Vec::new();
     if stale.groups.contains(engagement_fold::form::NAME) {
-        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 99, engaged: true, forms: Vec::new() });
+        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 24, engaged: true, forms: Vec::new() });
     }
     for (decl, reg) in decl::written() {
         for instance in instances(reg.descriptor()) {
@@ -2363,9 +2534,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        (b.cpu * b.mem_mb)
-            .cmp(&(a.cpu * a.mem_mb))
-            .then_with(|| b.cpu.cmp(&a.cpu))
+        b.cpu
+            .cmp(&a.cpu)
+            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
@@ -2381,6 +2552,23 @@ struct RunRebuildConfig<'a> {
     facts: &'a Facts,
     codec: Option<Codec>,
     tracker: &'a ProgressTracker,
+    key_cache: &'a Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>>,
+    skip_carry_rows: bool,
+}
+
+fn cached_keys(
+    src: &RecordingFile,
+    run: RunId,
+    table: RecordedTable,
+    tdir: &TableDir,
+    cache: &Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>>,
+) -> io::Result<Arc<recording_format::KeyMap>> {
+    if let Some(hit) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&(run, table)).cloned() {
+        return Ok(hit);
+    }
+    let decoded = Arc::new(src.keys(tdir).map_err(io::Error::from)?);
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(Arc::clone(guard.entry((run, table)).or_insert(decoded)))
 }
 
 #[expect(clippy::too_many_arguments, reason = "running one bucket across all runs takes the source, run dirs, run lexicons, task, handoff template, config, shared sink, and shard slots")]
@@ -2439,7 +2627,6 @@ fn run_bucket_all_runs<'a>(
         if let Some(handoff) = handoff {
             handoffs.insert(dir.run, handoff);
         }
-        recording_format::codec::release_thread_scratch();
     }
     Ok(())
 }
@@ -2466,6 +2653,9 @@ fn rebuild_bucket_run<'a>(
     if let Some(c) = codec {
         sw = sw.with_codec(c);
     }
+    if codec.unwrap_or(Codec::Zstd) == Codec::Zstd {
+        sw = sw.with_packed(true);
+    }
 
     let (mut worker, needed_tables) = if task.engaged {
         let mut engaged = EngagedForm::default();
@@ -2473,7 +2663,11 @@ fn rebuild_bucket_run<'a>(
             let (reg, rw) = sw.run_with_forms();
             let mut ft = FormTables::new(reg, rw);
             let begin = RunBegin { run: dir.run, branch, start: &dir.start, committed: None };
-            engaged.begin_run(&begin, &mut ft);
+            if cfg.skip_carry_rows {
+                engaged.begin_run_uncarried(&begin, &mut ft);
+            } else {
+                engaged.begin_run(&begin, &mut ft);
+            }
         }
         let tables = engaged_raw_tables();
         (
@@ -2486,6 +2680,7 @@ fn rebuild_bucket_run<'a>(
                 captured: HashMap::new(),
                 hour_stores: HashMap::new(),
                 seeded_ok: HashMap::new(),
+                skip_carry_rows: cfg.skip_carry_rows,
             },
             tables,
         )
@@ -2504,6 +2699,9 @@ fn rebuild_bucket_run<'a>(
                 dataset.withheld = None;
                 dataset.reseed = false;
                 dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                if matches!(dataset.writer, Writer::Charted(_)) {
+                    dataset.fold.set_series_only();
+                }
                 if let Some(carry_writer) = dataset.carry.as_mut() {
                     carry_writer.reaches(dataset.fold.reach());
                     carried_locs.push(d_idx);
@@ -2720,6 +2918,9 @@ fn rebuild_bucket_run<'a>(
                     }
                     if !ok {
                         dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                        if matches!(dataset.writer, Writer::Charted(_)) {
+                            dataset.fold.set_series_only();
+                        }
                         dataset.at_load = None;
                     }
                     let (reg, rw) = sw.run_with_forms();
@@ -2747,9 +2948,16 @@ fn rebuild_bucket_run<'a>(
             }
         }
 
+        let count = group.len();
         (
             ShardWorker {
-                kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) },
+                kind: WorkerKind::Datasets {
+                    datasets: group,
+                    driver: Box::new(driver),
+                    idle: vec![false; count],
+                    skipped: vec![false; count],
+                    inputs_quiet: vec![false; count],
+                },
                 run_id: dir.run,
                 branch,
                 writer: sw,
@@ -2757,6 +2965,7 @@ fn rebuild_bucket_run<'a>(
                 captured: HashMap::new(),
                 hour_stores: HashMap::new(),
                 seeded_ok,
+                skip_carry_rows: cfg.skip_carry_rows,
             },
             tables,
         )
@@ -2787,7 +2996,7 @@ fn rebuild_bucket_run<'a>(
                     log_appended: 0,
                 })))
             } else {
-                let keys = src.keys(tdir).map_err(io::Error::from)?;
+                let keys = cached_keys(src, dir.run, *table, tdir, cfg.key_cache)?;
                 let key_len = keys.len();
                 let keep_ord = (*table == RecordedTable::SliceReads)
                     .then_some(slice_filter.as_deref())
@@ -2839,6 +3048,18 @@ fn rebuild_bucket_run<'a>(
             cfg.queue.check_aborted()?;
         }
         let is_first = hour == first;
+        if !is_first
+            && streams.iter().all(|stream| stream.next_hour(dir) > hour)
+            && worker.can_skip_quiet_hour(hour, through)
+        {
+            worker.skip_quiet_hour(hour)?;
+            progress_acc += 1;
+            if progress_acc >= PROGRESS_STEP_HOURS {
+                tracker.advance_work(progress_acc);
+                progress_acc = 0;
+            }
+            continue;
+        }
         store.begin_hour(hour, &[])?;
         for stream in &mut streams {
             stream.apply_hour(src, dir, source_lexicon, &mut store, is_first, hour)?;

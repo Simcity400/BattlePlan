@@ -65,7 +65,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[1],
         Input { table: TableId::PoliticalParties, columns: &["popularity", "token"], keyed: false },
     ],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| fold::lent(Parties::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

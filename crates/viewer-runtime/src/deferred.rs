@@ -40,6 +40,25 @@ impl<T> Deferred<T> {
         }))
     }
 
+    pub fn spawn(name: &str, init: impl FnOnce() -> T + Send + 'static) -> Self
+    where
+        T: Send + Sync + 'static,
+    {
+        let deferred = Self::lazy(init);
+        deferred.0.warming.store(true, Ordering::Release);
+        let worker = deferred.clone();
+        if std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let _ = worker.get();
+            })
+            .is_err()
+        {
+            deferred.0.warming.store(false, Ordering::Release);
+        }
+        deferred
+    }
+
     pub fn get(&self) -> &T {
         if let Some(value) = self.0.value.get() {
             return value;

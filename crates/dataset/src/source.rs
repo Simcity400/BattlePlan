@@ -17,6 +17,9 @@ pub trait DirectTable: Sync {
         None
     }
     fn rows(&self) -> Vec<(u32, u128)>;
+    fn len(&self) -> usize {
+        self.rows().len()
+    }
     fn slot(&self, key: u128) -> Option<u32>;
     fn key(&self, slot: u32) -> Option<u128>;
     fn read_row(&self, slot: u32) -> bool;
@@ -145,6 +148,13 @@ impl<'a> Source<'a> {
                 view.rows().filter_map(|slot| Some((slot, view.key(slot)?))).collect()
             }
             Self::Direct(d) => d.rows(),
+        }
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Store { .. } => self.view().expect("store view").live().count(),
+            Self::Direct(d) => d.len(),
         }
     }
 

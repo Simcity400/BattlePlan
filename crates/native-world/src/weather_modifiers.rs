@@ -55,7 +55,7 @@ const FIELDS: [&str; 6] = ["air_detection", "map_modifiers_known", "naval_detect
 pub static DATASET: Dataset = Dataset {
     descriptor: &WEATHER_MODIFIERS,
     inputs: &[Input { table: TableId::WeatherRegions, columns: &FIELDS, keyed: false }],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(RegionModifiers::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), facts.show_hidden)),
@@ -138,6 +138,7 @@ struct RegionModifiers {
     shown: Shown<u64>,
     series: SeriesOut,
     refused: bool,
+    series_only: bool,
 }
 
 impl RegionModifiers {
@@ -159,6 +160,7 @@ impl RegionModifiers {
             shown: Shown::compact(columns()),
             series: SeriesOut::new(ABSENT),
             refused: false,
+            series_only: false,
         }
     }
 
@@ -166,6 +168,16 @@ impl RegionModifiers {
         let region = key as u32;
         if unshown_region(region, &self.definitions, self.show_hidden) {
             self.remove_region(region);
+            return;
+        }
+        if self.series_only {
+            for (modifier, value) in (0_u32..).zip(readings(regions, &self.fields, slot)) {
+                let id = modifier_key(modifier, region);
+                match value {
+                    Some(raw) => self.series.set(id, Reading::Value(raw)),
+                    None => self.series.set(id, Reading::Missing(Arc::from(NOT_RECORDED))),
+                }
+            }
             return;
         }
         let name = match self.region_names.get(&region) {
@@ -197,7 +209,9 @@ impl RegionModifiers {
     fn remove_region(&mut self, region: u32) {
         for modifier in 0..MODIFIERS.len() as u32 {
             let id = modifier_key(modifier, region);
-            self.shown.remove(id);
+            if !self.series_only {
+                self.shown.remove(id);
+            }
             self.series.gone(id);
         }
     }
@@ -261,6 +275,14 @@ impl Fold for RegionModifiers {
 
     fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         &mut self.shown
+    }
+
+    fn series_only(&mut self) {
+        self.series_only = true;
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused { Some(i32::MIN) } else { None }
     }
 }
 

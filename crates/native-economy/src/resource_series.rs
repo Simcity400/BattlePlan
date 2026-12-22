@@ -36,7 +36,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(SubSeries::new(ABSENT, &RESOURCES, "Resources", net)),
-    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: dataset::Stored::Nothing,
 };
 
 fn net(rows: &In<'_>, row: u32, columns: &[usize]) -> Option<Reading> {

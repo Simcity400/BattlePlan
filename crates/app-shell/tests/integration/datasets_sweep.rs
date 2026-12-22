@@ -322,15 +322,15 @@ fn form_declarations() -> String {
 }
 
 fn form_groups() -> String {
-    let mut groups = recorder_forms::cache::expected_groups();
+    let mut groups: Vec<_> = recorder_forms::cache::expected_groups().iter().collect();
     groups.sort_by(|a, b| a.name.cmp(&b.name));
     let mut text = String::new();
     for group in groups {
         text.push_str(&format!("{} version {}{}\n", group.name, group.version, if group.branch_carried { ", carried across a branch" } else { "" }));
-        for form in group.mandatory {
+        for form in &group.mandatory {
             text.push_str(&format!("  {form}\n"));
         }
-        for form in group.optional {
+        for form in &group.optional {
             text.push_str(&format!("  {form} (optional)\n"));
         }
     }

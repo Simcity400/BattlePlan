@@ -1,5 +1,6 @@
 use content_reader_map::map::MapData;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BorderPixels {
@@ -87,28 +88,85 @@ impl ProvinceGeometry {
         }
         edge_pixels.sort_unstable();
         edge_pixels.dedup();
-        let mut border_keys = Vec::new();
-        let mut border_ends = Vec::new();
-        let mut border_points = Vec::with_capacity(edge_pixels.len());
-        let mut edges = edge_pixels.as_slice();
-        while let Some(&(a, b, _, _)) = edges.first() {
-            let count = edges.partition_point(|p| (p.0, p.1) == (a, b));
-            let points: Vec<_> = edges[..count]
+        let mut ranges: Vec<(u32, u32, usize, usize)> = Vec::new();
+        let mut offset = 0;
+        while offset < edge_pixels.len() {
+            let (a, b, _, _) = edge_pixels[offset];
+            let count = edge_pixels[offset..].partition_point(|p| (p.0, p.1) == (a, b));
+            ranges.push((a, b, offset, offset + count));
+            offset += count;
+        }
+        let sorted_groups: Vec<Vec<[u16; 2]>> = if ranges.len() >= 16 {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(12)
+                .min(ranges.len());
+            let next = AtomicUsize::new(0);
+            let edges_ref = &edge_pixels;
+            let ranges_ref = &ranges;
+            let mut slots: Vec<std::sync::Mutex<Vec<[u16; 2]>>> =
+                (0..ranges.len()).map(|_| std::sync::Mutex::new(Vec::new())).collect();
+            let slots_ref = &slots;
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        let mut points = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= ranges_ref.len() {
+                                break;
+                            }
+                            let (_, _, start, end) = ranges_ref[idx];
+                            points.clear();
+                            points.extend(edges_ref[start..end].iter().map(|p| [p.3 as f32, p.2 as f32]));
+                            let sorted = sort_edge_pixels(&points);
+                            let packed: Vec<[u16; 2]> = sorted
+                                .into_iter()
+                                .map(|p| {
+                                    [
+                                        u16::try_from(p[0] as i32).expect("province border x fits in u16"),
+                                        u16::try_from(p[1] as i32).expect("province border z fits in u16"),
+                                    ]
+                                })
+                                .collect();
+                            *slots_ref[idx].lock().unwrap_or_else(|e| e.into_inner()) = packed;
+                        }
+                    });
+                }
+            });
+            slots
+                .drain(..)
+                .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+                .collect()
+        } else {
+            ranges
                 .iter()
-                .map(|p| [p.3 as f32, p.2 as f32])
-                .collect();
-            let sorted = sort_edge_pixels(&points);
+                .map(|&(_, _, start, end)| {
+                    let points: Vec<_> = edge_pixels[start..end]
+                        .iter()
+                        .map(|p| [p.3 as f32, p.2 as f32])
+                        .collect();
+                    sort_edge_pixels(&points)
+                        .into_iter()
+                        .map(|p| {
+                            [
+                                u16::try_from(p[0] as i32).expect("province border x fits in u16"),
+                                u16::try_from(p[1] as i32).expect("province border z fits in u16"),
+                            ]
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let mut border_keys = Vec::with_capacity(ranges.len());
+        let mut border_ends = Vec::with_capacity(ranges.len());
+        let mut border_points = Vec::with_capacity(edge_pixels.len());
+        for ((a, b, _, _), packed) in ranges.into_iter().zip(sorted_groups) {
             border_keys.push((a, b));
-            for p in sorted {
-                border_points.push([
-                    u16::try_from(p[0] as i32).expect("province border x fits in u16"),
-                    u16::try_from(p[1] as i32).expect("province border z fits in u16"),
-                ]);
-            }
+            border_points.extend(packed);
             border_ends.push(
                 u32::try_from(border_points.len()).expect("border pixel count fits in u32"),
             );
-            edges = &edges[count..];
         }
         border_keys.shrink_to_fit();
         border_ends.shrink_to_fit();
@@ -166,25 +224,73 @@ pub fn sort_edge_pixels(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     if points.len() < 2 {
         return points.to_vec();
     }
-    let pixels: BTreeSet<_> = points.iter().map(|p| (p[0] as i32, p[1] as i32)).collect();
-    let seed = points
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, p)| {
-            let mut count = 0;
-            for dx in -4i32..=4 {
-                for dz in -4i32..=4 {
-                    if dx.abs() + dz.abs() < 5
-                        && pixels.contains(&(p[0] as i32 + dx, p[1] as i32 + dz))
-                    {
-                        count += 1;
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut min_z = i32::MAX;
+    let mut max_z = i32::MIN;
+    for p in points {
+        let x = p[0] as i32;
+        let z = p[1] as i32;
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+    }
+    let w = (max_x as i64 - min_x as i64 + 1) as usize;
+    let h = (max_z as i64 - min_z as i64 + 1) as usize;
+    let seed = if w.saturating_mul(h) <= 131_072 {
+        let mut grid = vec![false; w * h];
+        for p in points {
+            let x = (p[0] as i32 - min_x) as usize;
+            let z = (p[1] as i32 - min_z) as usize;
+            grid[z * w + x] = true;
+        }
+        points
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| {
+                let cx = p[0] as i32 - min_x;
+                let cz = p[1] as i32 - min_z;
+                let mut count = 0u32;
+                let dz_lo = (-4).max(-cz);
+                let dz_hi = 4.min(h as i32 - 1 - cz);
+                for dz in dz_lo..=dz_hi {
+                    let rem = 4 - dz.abs();
+                    let dx_lo = (-rem).max(-cx);
+                    let dx_hi = rem.min(w as i32 - 1 - cx);
+                    let row = (cz + dz) as usize * w;
+                    for dx in dx_lo..=dx_hi {
+                        if grid[row + (cx + dx) as usize] {
+                            count += 1;
+                        }
                     }
                 }
-            }
-            count
-        })
-        .unwrap()
-        .0;
+                count
+            })
+            .unwrap()
+            .0
+    } else {
+        let pixels: HashSet<_> = points.iter().map(|p| (p[0] as i32, p[1] as i32)).collect();
+        points
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| {
+                let cx = p[0] as i32;
+                let cz = p[1] as i32;
+                let mut count = 0u32;
+                for dz in -4i32..=4 {
+                    let rem = 4 - dz.abs();
+                    for dx in -rem..=rem {
+                        if pixels.contains(&(cx + dx, cz + dz)) {
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            })
+            .unwrap()
+            .0
+    };
     let mut remaining = points.to_vec();
     let mut out = vec![remaining.swap_remove(seed)];
     let squared = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);

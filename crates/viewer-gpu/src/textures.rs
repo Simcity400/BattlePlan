@@ -284,12 +284,14 @@ enum DeferredTextureInner {
         path: String,
         decode: Decode,
         space: ColorSpace,
+        pending: std::sync::Mutex<Option<dds::Texture>>,
     },
     Uncovered {
         layers: std::sync::Arc<content_reader_layers::ResolvedLayers>,
         path: String,
         decode: Decode,
         require_rgba8: bool,
+        pending: std::sync::Mutex<Option<dds::Texture>>,
     },
 }
 
@@ -304,7 +306,7 @@ impl DeferredTexture {
         decode: Decode,
         space: ColorSpace,
     ) -> io::Result<Self> {
-        layers.artwork(&path, |stack| {
+        let texture = layers.artwork(&path, |stack| {
             load_uploadable_transient(&path, &|request| stack.read_path(request), decode, space)
         })?;
         Ok(Self(std::sync::Arc::new(DeferredTextureInner::Artwork {
@@ -312,6 +314,7 @@ impl DeferredTexture {
             path,
             decode,
             space,
+            pending: std::sync::Mutex::new(Some(texture)),
         })))
     }
 
@@ -335,6 +338,7 @@ impl DeferredTexture {
             path,
             decode,
             require_rgba8,
+            pending: std::sync::Mutex::new(Some(image)),
         })))
     }
 
@@ -350,15 +354,25 @@ impl DeferredTexture {
                 path,
                 decode,
                 space,
-            } => layers.artwork(path, |stack| {
-                load_uploadable_transient(path, &|request| stack.read_path(request), *decode, *space)
-            }),
+                pending,
+            } => {
+                if let Some(texture) = pending.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    return Ok(texture);
+                }
+                layers.artwork(path, |stack| {
+                    load_uploadable_transient(path, &|request| stack.read_path(request), *decode, *space)
+                })
+            }
             DeferredTextureInner::Uncovered {
                 layers,
                 path,
                 decode,
                 require_rgba8,
+                pending,
             } => {
+                if let Some(texture) = pending.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    return Ok(texture);
+                }
                 let image = load_file_transient(
                     path,
                     &|request| layers.read_uncovered_path(request),

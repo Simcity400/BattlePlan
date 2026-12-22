@@ -51,7 +51,7 @@ impl RowsWriter {
             }
         }
         let raw = out.bytes.len();
-        let (codec, stored) = Codec::Zstd.compress_settled(out.bytes);
+        let (codec, stored) = Codec::Lz4.compress(out.bytes);
         self.rows.push((key.to_vec(), codec, raw, stored));
     }
 

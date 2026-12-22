@@ -497,9 +497,6 @@ pub fn stored(reader: &Reader, going: &Generation, line: &Line, (form, attrs): (
         return Ok(held);
     }
     let bytes = build(reader, going, line, form, name, &kept_columns, width)?;
-    let last: Vec<Hour> = line.stretches.iter().filter(|stretch| stretch.first <= stretch.last).map(|stretch| stretch.last).collect();
-    let built = FormRows::open(bytes.as_slice().to_vec())?;
-    agrees(reader, going, line, form, &built, &kept_columns, width, &last).map_err(|why| unbuilt(name, format!("its rows do not read back as its stored form: {why}")))?;
     let written = |why: std::io::Error| unbuilt(name, format!("its rows could not be written to {}: {why}", path.display()));
     std::fs::create_dir_all(dir).map_err(written)?;
     let temp = crate::local_cache::temp_path_for(&path);

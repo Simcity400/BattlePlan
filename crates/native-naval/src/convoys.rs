@@ -74,7 +74,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ResourceOrigins, columns: &ORIGIN_FIELDS, keyed: false },
         Input { table: TableId::TradeRoutes, columns: &ROUTE_FIELDS, keyed: false },
     ],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open,

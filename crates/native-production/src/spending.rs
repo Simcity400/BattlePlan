@@ -90,13 +90,13 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionCountryTotals, columns: &COUNTRY_FIELDS, keyed: true },
         Input { table: TableId::ProductionCoverage, columns: &COVERAGE_FIELDS, keyed: true },
     ],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key", "reworks"])),
-    seed: Seed::BranchStart,
+    stored: Stored::Nothing,
+    seed: Seed::RunCarried,
     series: false,
     open: |instance, facts| {
         let scope = Scope::of(instance.params.get(SCOPE.name).unwrap_or(SCOPE.default));
         let refits = scope.purposed() || instance.params.get(REFITS.name) == Some("with");
-        fold::lent(Spending::new(scope, refits, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+        fold::lent(Spending::new(scope, refits, Arc::clone(&facts.names), Arc::clone(&facts.definitions), instance.rows().map(str::to_owned)), facts, DATASET.inputs)
     },
 };
 
@@ -552,10 +552,11 @@ pub struct Spending {
     reread: bool,
     kept_held: bool,
     pruned: bool,
+    only_prefix: Option<String>,
 }
 
 impl Spending {
-    fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>, only_prefix: Option<String>) -> Self {
         let palette = Arc::new(CategoryPalette::new(&names));
         Spending {
             scope,
@@ -595,6 +596,7 @@ impl Spending {
             reread: false,
             kept_held: false,
             pruned: false,
+            only_prefix,
         }
     }
 
@@ -1024,6 +1026,12 @@ impl Spending {
         }
         let mut shown: HashSet<Id> = HashSet::new();
         for slot in slots {
+            if let Some(ref prefix) = self.only_prefix {
+                let matched = holders.country(slot).is_some_and(|c| c.key.as_str().starts_with(prefix.as_str()));
+                if !matched {
+                    continue;
+                }
+            }
             shown.extend(self.emit_slot(at, holders, slot));
         }
         for id in before.into_iter().filter(|id| !shown.contains(id)) {
@@ -1396,5 +1404,13 @@ impl Fold for Spending {
 
     fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         &mut self.shown
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.next_unknown_wake.is_none()
     }
 }

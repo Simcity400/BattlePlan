@@ -637,23 +637,101 @@ impl File {
 
     pub fn open(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
+        Self::from_file(file)
+    }
+
+    pub fn open_overlay(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+        let file = RecordingFile::open(read).map_err(refused)?;
+        Self::from_file_inner(file, true)
+    }
+
+    pub fn from_file(file: RecordingFile) -> Result<File, Refused> {
+        Self::from_file_inner(file, false)
+    }
+
+    fn from_file_inner(file: RecordingFile, overlay: bool) -> Result<File, Refused> {
         let held = file.revision();
         let revision = Revision { number: held.number, length: held.length, root: held.root };
         let forms = &file.root().forms;
-        let mut runs = Vec::with_capacity(file.runs().len());
-        let mut dirs = Vec::with_capacity(file.runs().len());
-        let mut lexicon_lens = Vec::with_capacity(file.runs().len());
-        for dir in run_directories(&file) {
-            let dir = dir?;
-            let lexicon = file.lexicon(&dir).map_err(refused)?;
-            lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
-            runs.push(run_info(&dir, &lexicon, forms));
-            dirs.push(dir);
+        let listed_runs = file.runs();
+        let (mut runs, dirs, lexicon_lens) = if !overlay && listed_runs.len() >= 2 {
+            let file_ref = &file;
+            let loaded: Result<Vec<(RunInfo, RunDir, u32)>, Refused> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(listed_runs.len());
+                for &listed in listed_runs {
+                    handles.push(scope.spawn(move || -> Result<(RunInfo, RunDir, u32), Refused> {
+                        let dir = file_ref.run_dir(listed.run).map_err(refused)?;
+                        let lexicon = file_ref.lexicon(&dir).map_err(refused)?;
+                        let lex_len = u32::try_from(lexicon.len()).unwrap_or(u32::MAX);
+                        let info = run_info(&dir, &lexicon, forms);
+                        Ok((info, dir, lex_len))
+                    }));
+                }
+                let mut out = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    out.push(handle.join().expect("run directory loader panicked")?);
+                }
+                Ok(out)
+            });
+            let loaded = loaded?;
+            let mut runs = Vec::with_capacity(loaded.len());
+            let mut dirs = Vec::with_capacity(loaded.len());
+            let mut lexicon_lens = Vec::with_capacity(loaded.len());
+            for (info, dir, lex_len) in loaded {
+                runs.push(info);
+                dirs.push(dir);
+                lexicon_lens.push(lex_len);
+            }
+            (runs, dirs, lexicon_lens)
+        } else {
+            let mut runs = Vec::with_capacity(listed_runs.len());
+            let mut dirs = Vec::with_capacity(listed_runs.len());
+            let mut lexicon_lens = Vec::with_capacity(listed_runs.len());
+            for dir in run_directories(&file) {
+                let dir = dir?;
+                let lexicon = file.lexicon(&dir).map_err(refused)?;
+                lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
+                runs.push(run_info(&dir, &lexicon, forms));
+                dirs.push(dir);
+            }
+            (runs, dirs, lexicon_lens)
+        };
+        if !overlay {
+            if runs.len() >= 2 {
+                let file_ref = &file;
+                let runs_ref = &runs;
+                let dirs_ref = &dirs;
+                let flags: Vec<(Option<bool>, Vec<bool>)> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(runs_ref.len());
+                    for at in 0..runs_ref.len() {
+                        handles.push(scope.spawn(move || {
+                            let child = &dirs_ref[at];
+                            let rereads = |parent: &Parent| {
+                                let found = runs_ref.binary_search_by_key(&parent.run, |held| held.id).ok();
+                                found.is_some_and(|parent_at| crate::links::rereads(file_ref, &dirs_ref[parent_at], child, parent.hour))
+                            };
+                            let parent = runs_ref[at].parent.as_ref().map(rereads);
+                            let candidates: Vec<bool> = runs_ref[at].candidates.iter().map(rereads).collect();
+                            (parent, candidates)
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().expect("mark_rereads worker panicked")).collect()
+                });
+                for (run, (parent, candidates)) in runs.iter_mut().zip(flags) {
+                    if let (Some(held), Some(rereads)) = (run.parent.as_mut(), parent) {
+                        held.rereads = rereads;
+                    }
+                    for (held, rereads) in run.candidates.iter_mut().zip(candidates) {
+                        held.rereads = rereads;
+                    }
+                }
+            } else {
+                for at in 0..runs.len() {
+                    mark_rereads(&file, &mut runs, &dirs, at);
+                }
+            }
         }
-        for at in 0..runs.len() {
-            mark_rereads(&file, &mut runs, &dirs, at);
-        }
-        let facts = facts(&file)?;
+        let facts = if overlay { Facts::default() } else { facts(&file)? };
         Ok(File {
             file: Arc::new(file),
             revision,

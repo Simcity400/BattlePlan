@@ -23,7 +23,7 @@ use crate::{CHILDREN, cells, form_name};
 
 mod feed;
 mod sifted;
-pub use feed::feed_page;
+pub use feed::{feed_page, feed_page_cached};
 pub use sifted::sifted_page;
 
 pub const FILTER_NOT_STORED: &str = "log filter not stored";

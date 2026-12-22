@@ -1583,7 +1583,9 @@ fn num_to_store(kind: Stored, state: u8, num: i64) -> Option<SValue<'static>> {
         CELL_VALUE => {
             if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) && num == OPTIONAL_NONE {
                 Some(SValue::Missing)
-            } else if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) {
+            } else if kind == Stored::OptionalI32 {
+                Some(SValue::Number(num as i32 as i64 as u64))
+            } else if kind == Stored::OptionalU32 {
                 Some(SValue::Number(u64::from(num as u32)))
             } else {
                 Some(SValue::Number(num as u64))

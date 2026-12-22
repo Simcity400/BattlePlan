@@ -62,8 +62,8 @@ enum Made {
     Rivers(RiverPass),
     Orders(OrderPass, [Radar; 3]),
     Trees(TreePass),
-    Weather(viewer_weather_effects::weather_effects::Pass),
-    Trains(ModelPass, Arc<viewer_rail::trains::TrainAssets>),
+    Weather(Box<viewer_weather_effects::weather_effects::Pass>),
+    Trains(Box<ModelPass>, Arc<viewer_rail::trains::TrainAssets>),
     Railways(RailPass),
 }
 
@@ -118,12 +118,12 @@ impl Maker {
             Late::Trains(assets) => {
                 let mut pass = ModelPass::new(&assets.library, "supply trains");
                 pass.make_all_resident(device, queue)?;
-                Made::Trains(pass, assets)
+                Made::Trains(Box::new(pass), assets)
             }
             Late::Weather(assets) => {
                 let mut pass = viewer_weather_effects::weather_effects::Pass::new(device, samples, queue, assets)?;
                 pass.warm(device);
-                Made::Weather(pass)
+                Made::Weather(Box::new(pass))
             }
             Late::Trees { assets, geometry, field } => {
                 let mut pass = TreePass::new(device, samples, queue, SCENE_FORMAT, assets, &self.tree_effect)?;
@@ -146,6 +146,17 @@ impl Scene {
 
     pub fn expect_parts(&mut self, parts: &[Part]) {
         self.pending.extend(parts);
+    }
+
+    pub fn has_part(&self, part: Part) -> bool {
+        match part {
+            Part::Rivers => self.rivers.is_some(),
+            Part::Orders => self.orders.is_some(),
+            Part::Trees => self.trees.is_some(),
+            Part::Weather => self.weather_effects.is_some(),
+            Part::Trains => self.trains.is_some(),
+            Part::Railways => self.railways.is_some(),
+        }
     }
 
     pub fn pending_parts(&self) -> impl Iterator<Item = Part> + '_ {
@@ -184,13 +195,13 @@ impl Scene {
                 }
             }
             Made::Trees(pass) => self.trees = Some(pass),
-            Made::Weather(pass) => self.weather_effects = Some(pass),
+            Made::Weather(pass) => self.weather_effects = Some(*pass),
             Made::Railways(pass) => {
                 self.railways.get_or_insert(pass);
             }
             Made::Trains(pass, assets) => {
                 if self.trains.is_none() {
-                    self.trains = Some((pass, assets, Default::default()));
+                    self.trains = Some((*pass, assets, Default::default()));
                 }
             }
         }
@@ -213,4 +224,41 @@ pub fn build_in_order<S, P>(
         }
     }
     Ok(())
+}
+
+pub fn build_parallel<S, P: Send>(
+    first: impl FnOnce() -> io::Result<S>,
+    show_first: impl FnOnce(S) -> bool,
+    late: &[Part],
+    prepare: impl Fn(Part) -> io::Result<P> + Sync,
+    mut show: impl FnMut(P) -> bool,
+) -> io::Result<()> {
+    if !show_first(first()?) {
+        return Ok(());
+    }
+    if late.len() <= 1 {
+        for &part in late {
+            if !show(prepare(part)?) {
+                break;
+            }
+        }
+        return Ok(());
+    }
+    let prepare = &prepare;
+    std::thread::scope(|scope| -> io::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for &part in late {
+            let tx = tx.clone();
+            content_reader_layers::parallel::spawn(scope, move || {
+                let _ = tx.send(prepare(part));
+            });
+        }
+        drop(tx);
+        for prepared in rx {
+            if !show(prepared?) {
+                break;
+            }
+        }
+        Ok(())
+    })
 }

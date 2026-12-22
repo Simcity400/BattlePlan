@@ -54970,7 +54970,7 @@
             null,
             "flag-chain/1/ZZA_zeal;ZZA",
             3,
-            ",0,0,4;;,0,0,6"
+            "-2147483648,0,0,4;;-2147483648,0,0,6"
           ],
           [
             "C/ZZB#8",
@@ -54984,7 +54984,7 @@
             null,
             "flag-chain/1/ZZB_calm;ZZB",
             3,
-            ",0,0,4;;,0,0,6"
+            "-2147483648,0,0,4;;-2147483648,0,0,6"
           ]
         ],
         "shownDate": null,
@@ -55113,7 +55113,7 @@
             null,
             "flag-chain/1/ZZA_zeal;ZZA",
             3,
-            ",8,8,4;;2147483647,8,8,6"
+            "-2147483648,8,8,4;;2147483647,8,8,6"
           ],
           [
             "C/ZZB#8",
@@ -55127,7 +55127,7 @@
             null,
             "flag-chain/1/ZZB_calm;ZZB",
             3,
-            ",8,8,4;;2147483647,8,8,6"
+            "-2147483648,8,8,4;;2147483647,8,8,6"
           ]
         ],
         "shownDate": null,
@@ -55256,7 +55256,7 @@
             null,
             "flag-chain/1/ZZA_zeal;ZZA",
             3,
-            ",8,8,4;;2147483647,8,8,6"
+            "-2147483648,8,8,4;;2147483647,8,8,6"
           ],
           [
             "C/ZZB#8",
@@ -55270,7 +55270,7 @@
             null,
             "flag-chain/1/ZZB_calm;ZZB",
             3,
-            ",8,8,4;;2147483647,8,8,6"
+            "-2147483648,8,8,4;;2147483647,8,8,6"
           ]
         ],
         "shownDate": null,
@@ -57692,7 +57692,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,
@@ -57784,7 +57784,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,
@@ -57876,7 +57876,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,
@@ -57968,7 +57968,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,
@@ -58060,7 +58060,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,
@@ -58152,7 +58152,7 @@
     ],
     "reasons": [
       "This dataset holds no name column, so its rows are named by their key only.",
-      "Production spending publication was missed"
+      "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
     ],
     "to": {
       "date": null,

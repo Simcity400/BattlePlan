@@ -219,35 +219,57 @@ impl MovementMap {
         let land = |id: u32| provinces.kind(id) == Kind::Land;
         let crossings = geometry::crossings(&raster, &lists, &anchors, land)?;
         type PairInputs = (Result<i64, String>, Result<u8, String>);
-        let mut pairs: HashMap<(u32, u32), PairInputs> = HashMap::new();
+        let mut unique_pairs: Vec<(u32, u32)> = Vec::new();
         for (source, targets) in lists.iter().enumerate() {
             for &target in targets {
-                let pair = (target.min(source as u32), target.max(source as u32));
-                if pairs.contains_key(&pair) {
-                    continue;
-                }
-                let authored_kind = kinds.get(&pair).map_or(0, |&(kind, _)| kind);
-                let points = geometry::route_points(
-                    anchors[pair.0 as usize],
-                    anchors[pair.1 as usize],
-                    crossings[&pair].point,
-                    width,
-                    height,
-                )
-                .map_err(|error| error.to_string());
-                let kind = if authored_kind == 0 && land(pair.0) && land(pair.1) {
-                    points.as_ref().map_err(Clone::clone).and_then(|points| {
-                        rivers.first_crossing(points).map(|kind| kind.unwrap_or(0))
-                    })
-                } else {
-                    Ok(authored_kind)
-                };
-                let distance = points
-                    .and_then(|points| native_distance(&points, width, terrain_bitmap, database))
-                    .and_then(|distance| kind.as_ref().map(|_| distance).map_err(Clone::clone));
-                pairs.insert(pair, (distance, kind));
+                unique_pairs.push((target.min(source as u32), target.max(source as u32)));
             }
         }
+        unique_pairs.sort_unstable();
+        unique_pairs.dedup();
+        let eval_pair = |pair: (u32, u32)| -> ((u32, u32), PairInputs) {
+            let authored_kind = kinds.get(&pair).map_or(0, |&(kind, _)| kind);
+            let points = geometry::route_points(
+                anchors[pair.0 as usize],
+                anchors[pair.1 as usize],
+                crossings[&pair].point,
+                width,
+                height,
+            )
+            .map_err(|error| error.to_string());
+            let kind = if authored_kind == 0 && land(pair.0) && land(pair.1) {
+                points.as_ref().map_err(Clone::clone).and_then(|points| {
+                    rivers.first_crossing(points).map(|kind| kind.unwrap_or(0))
+                })
+            } else {
+                Ok(authored_kind)
+            };
+            let distance = points
+                .and_then(|points| native_distance(&points, width, terrain_bitmap, database))
+                .and_then(|distance| kind.as_ref().map(|_| distance).map_err(Clone::clone));
+            (pair, (distance, kind))
+        };
+        let pairs: HashMap<(u32, u32), PairInputs> = if unique_pairs.len() >= 128 {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(12)
+                .min(unique_pairs.len());
+            let chunk_size = unique_pairs.len().div_ceil(threads);
+            let eval = &eval_pair;
+            let entries: Vec<((u32, u32), PairInputs)> = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in unique_pairs.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || chunk.iter().copied().map(eval).collect::<Vec<_>>()));
+                }
+                handles
+                    .into_iter()
+                    .flat_map(|handle| handle.join().expect("movement pair worker panicked"))
+                    .collect()
+            });
+            entries.into_iter().collect()
+        } else {
+            unique_pairs.into_iter().map(eval_pair).collect()
+        };
         let unavailable = pairs
             .iter()
             .filter_map(|(&pair, (distance, _))| Some((pair, distance.as_ref().err()?.clone())))

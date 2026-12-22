@@ -16,7 +16,7 @@ use widget_data::{Art, TextValue};
 mod looks;
 mod scripted;
 
-pub use looks::on_reader;
+pub use looks::{on_reader, on_reader_cached};
 
 pub const NO_COLOUR: &str = "no recorded map colour";
 pub const NOT_A_COUNTRY: &str = "not a country at this hour";

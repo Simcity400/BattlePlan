@@ -109,7 +109,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ArmyGroupTotals, columns: &GROUP_COLUMNS, keyed: false },
         Input { table: TableId::OrdersGroups, columns: &["name"], keyed: true },
     ],
-    stored: Stored::Form(crate::form::Form::new(crate::form::Shape::Series, crate::form::Carry::Local, crate::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: true,
     open: |instance, facts| fold::lent(Army::new(facts, instance.params.get(COUNT.name) == Some("host"), Split::of(instance.params.get(PARTS.name).unwrap_or(PARTS.default))), facts, DATASET.inputs),
@@ -414,6 +414,7 @@ pub struct Army {
     group_fields: [usize; 3],
     group_name: usize,
     groups_refused: Option<Missing>,
+    series_only: bool,
 }
 
 const FIGURES: usize = 4;
@@ -536,6 +537,7 @@ impl Army {
             group_fields: GROUP_COLUMNS.map(|name| fold::column(TableId::ArmyGroupTotals, name)),
             group_name: fold::column(TableId::OrdersGroups, "name"),
             groups_refused: None,
+            series_only: false,
         }
     }
 
@@ -1191,10 +1193,34 @@ impl Fold for Army {
             shape |= self.update_groups(&group_rows, &mut touched);
             all |= group_rows.whole || group_rows.moved;
             let orders = &inputs.orders;
-            if orders.whole || orders.moved || !orders.quiet() {
+            if orders.whole || orders.moved {
                 self.group_labels.clear();
                 shape = true;
                 all = true;
+            } else if !orders.quiet() {
+                let mut changed_groups: Vec<u64> = Vec::new();
+                for &(_, key) in orders.deleted() {
+                    let g = key as u64;
+                    if self.group_labels.remove(&g).is_some() {
+                        changed_groups.push(g);
+                    }
+                }
+                for (_, key) in orders.touched() {
+                    let g = key as u64;
+                    if self.group_labels.remove(&g).is_some() {
+                        changed_groups.push(g);
+                    }
+                }
+                if !changed_groups.is_empty() {
+                    changed_groups.sort_unstable();
+                    changed_groups.dedup();
+                    shape = true;
+                    for (&slot, groups) in &self.group_totals {
+                        if changed_groups.iter().any(|g| groups.contains_key(g)) {
+                            touched.insert(slot);
+                        }
+                    }
+                }
             }
             let groups_refused = (!group_rows.complete()).then(|| group_rows.refusal());
             if groups_refused != self.groups_refused {
@@ -1238,8 +1264,13 @@ impl Fold for Army {
             for slot in slots {
                 let figures = self.figures(slot, &inputs);
                 self.series_slot(slot, &figures);
-                figured.insert(slot, figures);
+                if !self.series_only {
+                    figured.insert(slot, figures);
+                }
             }
+        }
+        if self.series_only {
+            return;
         }
         if let Some(why) = why {
             if !self.refused || totals.moved || holders.moved {
@@ -1300,14 +1331,20 @@ impl Fold for Army {
     }
 
     fn gap(&mut self, why: &str) {
+        let series_only = self.series_only;
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
         *self = Army::new(&Facts { groups: Arc::clone(&self.groups), names: Arc::clone(&self.names), ..Facts::default() }, self.host, self.measure);
+        self.series_only = series_only;
         shown.clear();
         shown.reset(base_columns());
         shown.populate(Population::default());
         shown.refuse(Some(why.into()));
         self.shown = shown;
         self.refused = true;
+    }
+
+    fn series_only(&mut self) {
+        self.series_only = true;
     }
 
     fn table(&self) -> &dyn crate::ShownOut {

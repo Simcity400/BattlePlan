@@ -373,6 +373,7 @@ pub struct Recording {
     last: Option<(Hour, bool)>,
     client_view: Option<ClientView>,
     before: Option<DecodedFrame>,
+    keep_before: bool,
     player: Option<u32>,
     inherits: bool,
     borrowed: bool,
@@ -389,10 +390,20 @@ impl Recording {
             last: None,
             client_view: None,
             before: None,
+            keep_before: true,
             player: None,
             inherits: joined,
             borrowed: false,
         }
+    }
+
+    pub fn without_checkpoint_frame(mut self) -> Self {
+        self.keep_before = false;
+        self
+    }
+
+    pub fn advance_steady(&mut self, hour: Hour) {
+        self.last = Some((hour, true));
     }
 
     pub fn hour(&mut self, hour: Hour, frame: Option<&DecodedFrame>, load: bool, restart: bool) {
@@ -412,7 +423,7 @@ impl Recording {
                 self.track.advance(viewer, true, witness, sides.clone(), continuity);
                 self.last = Some((hour, true));
                 self.client_view = view.map(|(slot, raw)| (slot, raw, Arc::clone(&viewer.inputs)));
-                self.before = Some(kept_inputs(frame));
+                self.before = self.keep_before.then(|| kept_inputs(frame));
                 let bytes = recorded_bytes(*frame).ok();
                 advance_icons(&mut self.icons, &mut self.icon_changed, Some((*frame, &self.track.histories[..])), bytes.as_ref(), continuity)
             }
@@ -538,7 +549,7 @@ impl Recording {
         let inherits = input.bool()?;
         let borrowed = input.bool()?;
         input.end()?;
-        Ok(Self { track, icons, icon_changed: vec![Vec::new(); ICON_KINDS], last, client_view, before, player, inherits, borrowed })
+        Ok(Self { track, icons, icon_changed: vec![Vec::new(); ICON_KINDS], last, client_view, before, keep_before: true, player, inherits, borrowed })
     }
 }
 
