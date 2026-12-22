@@ -17,7 +17,7 @@ static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 fn main() -> io::Result<()> {
     engine_heap::return_freed_memory_promptly();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--cadence=<hours between commits>,<MiB between commits>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file> | journal-encode --from-recording <recording> <run, from 0> <first hour, or start> <hours> <session directory to make> <facts file to make> | journal-encode --compare <recording> <run> <recording> <run> | journal-encode --tighten <copy of a recording>");
+    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
     if let [flag, directory, capture, block, file] = args.as_slice()
         && flag == "--preroll"
     {
@@ -26,50 +26,14 @@ fn main() -> io::Result<()> {
         eprintln!("{}", json!({ "preroll": file, "seconds": started.elapsed().as_secs_f64(), "bytes": std::fs::metadata(file)?.len() }));
         return Ok(());
     }
-    if let [flag, recording, run, from, hours, directory, facts] = args.as_slice()
-        && flag == "--from-recording"
-    {
-        let started = Instant::now();
-        let from = if from == "start" { None } else { Some(from.parse().map_err(|_| usage())?) };
-        let stretch = replay_live::recorded_journal::write(Path::new(recording), run.parse().map_err(|_| usage())?, from, hours.parse().map_err(|_| usage())?, Path::new(directory), Path::new(facts))?;
-        println!("{}", json!({ "journal": directory, "first_hour": stretch.first, "hours": stretch.hours, "bytes": stretch.bytes, "cells": stretch.cells, "seconds": started.elapsed().as_secs_f64() }));
-        return Ok(());
-    }
-    if let [flag, left, left_run, right, right_run] = args.as_slice()
-        && flag == "--compare"
-    {
-        let run = |text: &String| text.parse::<usize>().map_err(|_| usage());
-        let compared = replay_live::recorded_journal::compare((Path::new(left), run(left_run)?), (Path::new(right), run(right_run)?))?;
-        for what in &compared.differ {
-            println!("{what}");
-        }
-        for (table, ours, theirs) in compared.opening.iter().filter(|(_, ours, theirs)| ours != theirs) {
-            println!("{table}: {ours} and {theirs} rows at the first hour they share");
-        }
-        let opening = compared.opening.iter().fold((0, 0), |(ours, theirs), held| (ours + held.1, theirs + held.2));
-        println!("{}", json!({ "tables": compared.tables, "changed_cells": compared.cells, "log_rows": compared.rows, "log_amendments": compared.amendments, "rows_at_the_first_hour": opening, "differences": compared.differ.len() }));
-        return if compared.differ.is_empty() { Ok(()) } else { Err(io::Error::other("the recordings differ")) };
-    }
-    if let [flag, recording] = args.as_slice()
-        && flag == "--tighten"
-    {
-        let started = Instant::now();
-        let outcome = replay::campaign::tighten::tighten(Path::new(recording), &std::sync::atomic::AtomicBool::new(false))?;
-        println!("{}", json!({ "tightened": format!("{outcome:?}"), "seconds": started.elapsed().as_secs_f64() }));
-        return Ok(());
-    }
     let [directory, capture, out, rest @ ..] = args.as_slice() else {
         return Err(usage());
     };
     let capture: u32 = capture.parse().map_err(|_| usage())?;
     let (mut facts, mut memory, mut timed, mut pace, mut times) = (None, false, false, None, None);
-    let mut cadence = (168, 24);
     let (mut limit, mut start, mut stop_after, mut start_file) = (u64::MAX, None, None, None);
     for option in rest {
-        if let Some(given) = option.strip_prefix("--cadence=") {
-            let (hours, mib) = given.split_once(',').ok_or_else(usage)?;
-            cadence = (hours.parse().map_err(|_| usage())?, mib.parse::<u64>().map_err(|_| usage())?);
-        } else if let Some(given) = option.strip_prefix("--pace=") {
+        if let Some(given) = option.strip_prefix("--pace=") {
             let (rate, from) = given.split_once(',').ok_or_else(usage)?;
             pace = Some((rate.parse().map_err(|_| usage())?, from.parse().map_err(|_| usage())?));
         } else if let Some(given) = option.strip_prefix("--hours=") {
@@ -126,7 +90,7 @@ fn main() -> io::Result<()> {
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
     let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
-    writer.set_cadence(cadence.0, cadence.1 << 20);
+    writer.set_cadence(168, 24 << 20);
     writer.set_parallel_compression(false);
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
