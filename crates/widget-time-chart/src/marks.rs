@@ -365,6 +365,13 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
     }
     let Some(h) = &l.hover else { return };
     let Some(s) = m.slot_of(h.hour) else { return };
+    let point = Node::new(Key::of((l.stacked.ns, "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart);
+    if m.drills() {
+        let Some(total) = m.cols[s.cols.0].total() else { return };
+        let figure = crate::facts::formatted(&total, model);
+        out.node(point.name(m.slot_title(s)).value(figure.drawn, figure.spoken).hour(m.hour_of(s)));
+        return;
+    }
     let key = h.nearest.clone().or_else(|| l.lines.first().map(|x| x.key.clone()));
     if let Some(key) = key
         && let Some(said) = crate::facts::said_at(model, &key, m.hour_of(s))
@@ -372,7 +379,7 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
         let who = l.line(&key).map_or_else(String::new, |x| x.spoken.name.clone());
         let when = if s.folded() { crate::months::span_title(&m.cols[s.cols.0], &m.cols[s.cols.1], m.columns) } else { crate::months::title(&m.cols[s.cols.0], m.columns) };
         let (printed, spoken) = said.node();
-        out.node(Node::new(Key::of((l.stacked.ns, "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
+        out.node(point.name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
     }
 }
 

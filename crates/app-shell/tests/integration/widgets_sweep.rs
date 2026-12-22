@@ -1148,6 +1148,89 @@ fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_ye
 }
 
 #[test]
+fn yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Input, Intent, Nav, Value, date::first_hour_of_month, model::Paint};
+    use widget_time_chart::{ChartState, ChartTarget, Darkness, TimeChart, TimeChartBuilder, Who};
+
+    let hour = |year, month| first_hour_of_month(year, month).unwrap();
+    let mut builder = TimeChartBuilder::stacked(hour(1939, 1), hour(1943, 1) - 1, "Losses", Format::Integer);
+    builder.months(true).by_year(true);
+    builder.gap(hour(1941, 5), Some(hour(1941, 6) - 1), Darkness::Gap, "Recording interrupted");
+    let missing = Value::NotRecorded("No combat log".into());
+    for (i, name) in ["Ground", "Air"].into_iter().enumerate() {
+        let mut line = builder.line(name, Who::named(name, Paint::Series(i as u8)));
+        for year in 1939..=1942 {
+            for month in 1..=12 {
+                let value = match (year, month, name) {
+                    (1939, 1, "Ground") => Value::known(Fixed::from(30_000)),
+                    (1939, 3, "Ground") => Value::known(Fixed::from(6_182)),
+                    (1939 | 1940, _, _) => missing.clone(),
+                    (1941, 1, "Air") => Value::known(Fixed::from(45)),
+                    (1941, 5, _) => continue,
+                    _ => Value::Zero,
+                };
+                line = line.reading(hour(year, month), value);
+            }
+        }
+    }
+    let model = builder.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 560.0, 310.0);
+    let layout = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None);
+    let years = layout(None);
+    let bars = years.months.as_ref().unwrap();
+    assert_eq!(bars.totals.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["36,182+", "45+", "0"]);
+    assert_eq!(bars.cols[0].extent().1, 36_182.0);
+    assert!(!bars.cols[1].drawn());
+    assert!(bars.cols[2].lower_bound());
+    assert!(bars.cols[3].total().unwrap().is_zero());
+    let key = |nav| Input::Key { nav, mods: Default::default(), time_ms: 0 };
+    let (home, spoken) = TimeChart::reduce(&model, &years, &ChartState::default(), &key(Nav::Home), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1939: 36,182 or more"));
+    let (_, spoken) = TimeChart::reduce(&model, &years, &home, &key(Nav::Down), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Ground, 1939: 36,182 or more"));
+    let zoom = ChartState { zoom: Some(widget_time_chart::Zoom::Window(hour(1939, 1), hour(1942, 1) - 1)), ..Default::default() };
+    let zoomed = TimeChart::layout(&model, None, &zoom, body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&model, &zoomed, &zoom, &key(Nav::End), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1941: 45 or more"));
+    let tip = widget_time_chart::tooltip(&model, &years, &ChartTarget::Hour(hour(1939, 12))).unwrap().lines();
+    for label in ["Total", "Ground"] {
+        assert_eq!(tip.iter().find(|row| row.label == label).unwrap().figure(), Some("36,182+"));
+    }
+    let tip = widget_time_chart::tooltip(&model, &years, &ChartTarget::Hour(hour(1941, 12))).unwrap().lines();
+    assert!(tip.iter().all(|row| row.label != "Ground"));
+    assert_eq!(tip.iter().find(|row| row.label == "Air").unwrap().figure(), Some("45+"));
+    let months = layout(Some(1939)).months.unwrap();
+    assert_eq!(months.cols[0].parts[0].value.exact(), Some(Fixed::from(30_000)));
+    assert!(months.cols[0].lower_bound());
+    assert!(!months.cols[1].drawn());
+    assert!(months.cols[2].drawn());
+    assert!(layout(Some(1941)).months.unwrap().cols[4].dark.is_some());
+
+    let mut quiet = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 1) - 1, "Losses", Format::Integer);
+    quiet.months(true).by_year(true).quiet_months(bars.cols[0].month, bars.cols[0].last);
+    let quiet = quiet.build().unwrap();
+    let empty = TimeChart::layout(&quiet, None, &ChartState::default(), body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&quiet, &empty, &ChartState::default(), &key(Nav::Home), &cx);
+    assert!(spoken.is_empty());
+
+    let mut single = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 2), "Losses", Format::Integer);
+    single.months(true).by_year(true);
+    single.line("Ground", Who::named("Ground", Paint::Series(0)))
+        .reading(hour(1939, 1), Value::known(Fixed::from(10)))
+        .reading(hour(1940, 1), Value::Zero)
+        .reading(hour(1940, 2), missing);
+    let single = single.build().unwrap();
+    let years = TimeChart::layout(&single, None, &ChartState::default(), body, &cx, None);
+    let tip = widget_time_chart::tooltip(&single, &years, &ChartTarget::Hour(hour(1940, 2))).unwrap().lines();
+    assert_eq!(tip.iter().find(|row| row.label == "Total").unwrap().figure(), Some("0+"));
+}
+
+#[test]
 fn drilled_headers_months_use_a_fresh_scale_for_each_selected_year() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Value, date::first_hour_of_month, model::Paint};
