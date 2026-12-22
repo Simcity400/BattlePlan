@@ -143,12 +143,16 @@ fn list(path: &Path) -> (Holds, Option<Stamp>) {
     match folder::read(path) {
         Ok((stamp, entries)) => {
             let folds_to_ascii = |entry: &folder::Entry| entry.file_name().to_string_lossy().contains(['\u{130}', '\u{131}', '\u{17f}', '\u{212a}']);
-            if entries.iter().any(folds_to_ascii) {
+            if entries.iter().any(|entry| entry.short.is_none() || folds_to_ascii(entry)) {
                 return (Holds::Unsure, None);
             }
-            let mut names: Box<[u64]> = entries.iter().map(|entry| path_hash(&entry.file_name().as_encoded_bytes().to_ascii_lowercase())).collect();
+            let mut names: Vec<u64> = entries.iter().map(|entry| path_hash(&entry.file_name().as_encoded_bytes().to_ascii_lowercase())).collect();
+            names.extend(entries.iter().filter_map(|entry| entry.short).filter(|short| short[0] != 0).map(|short| {
+                let length = short.iter().position(|&unit| unit == 0).unwrap_or(short.len());
+                folded(&String::from_utf16_lossy(&short[..length]))
+            }));
             names.sort_unstable();
-            (Holds::Names(names), Some(stamp))
+            (Holds::Names(names.into()), Some(stamp))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => (Holds::Nothing, None),
         Err(_) => (Holds::Unsure, None),
