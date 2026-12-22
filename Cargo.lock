@@ -613,6 +613,7 @@ dependencies = [
  "viewer-chrome",
  "viewer-game-windows",
  "viewer-tooltip",
+ "viewer-window-host",
  "views",
  "wgpu",
  "widget-bars",
