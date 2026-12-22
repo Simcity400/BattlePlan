@@ -2,6 +2,7 @@ use std::io;
 
 use engine_allocation::Arena;
 use recording_format::{CloseRules, Codec, FileWriter, Hour, RecordingFile, Revision, RunId, RunStart, Sink};
+use recording_format::writer::{cycle, tighten};
 use replay_columnar::store::Store;
 use replay_data::BranchId;
 
@@ -9,6 +10,7 @@ use crate::forms::{BatchTarget, FormTables, Forms, HourIn, RunBegin};
 use crate::spec::Recorded;
 use crate::marks::{HourTimings, Marks};
 use crate::rebuild::rebuild_store;
+use crate::records;
 use crate::texts::TEXTS;
 use crate::transpose::{NotContinued, STRINGS, Transposer};
 
@@ -218,6 +220,24 @@ pub fn caller_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
 pub fn forms_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
     let Some(raw) = file.named(RESUME)? else { return Ok(None) };
     Ok(Some(Resume::decode(&raw)?.forms))
+}
+
+pub fn copy_all_but_runs<S: Sink>(src: &RecordingFile, writer: &mut FileWriter<S>, resume_caller: Option<&[u8]>) -> io::Result<()> {
+    writer.copy_facts(src)?;
+    for chunk in records::read(src).map_err(io::Error::from)? {
+        records::append(writer, &chunk)?;
+    }
+    if let Some(caller) = resume_caller {
+        writer.named(RESUME, &encode_closed_resume(caller))?;
+    }
+    for (name, extent) in &src.root().named {
+        match name.as_str() {
+            records::RECORDS | cycle::SETTLED | cycle::PENDING | tighten::TIGHT => {}
+            RESUME if resume_caller.is_some() => {}
+            _ => writer.copy_named_raw(src, name, extent)?,
+        }
+    }
+    Ok(())
 }
 
 pub fn encode_closed_resume(caller: &[u8]) -> Vec<u8> {

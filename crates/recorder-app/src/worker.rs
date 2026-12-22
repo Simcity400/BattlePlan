@@ -7,6 +7,7 @@ use crate::{
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
     words,
     targets, tray,
+    tightening::Tightening,
 };
 use recorder::controller::{
     self, CaptureOutcome, Control, Discovery, GameProcess, LoadedCampaign, Omission, Probe,
@@ -945,6 +946,7 @@ impl Recorder {
         let mut ended_abandoned = false;
         let mut abandoned_retry = AbandonedRetry::default();
         let mut present = Present::default();
+        let mut tightening = Tightening::default();
         loop {
             {
                 let inner = self.lock();
@@ -994,6 +996,10 @@ impl Recorder {
                     handover = None;
                     game = None;
                 }
+            }
+            match &listed {
+                Ok((Discovery::None, _)) => tightening.game_closed(app, &shelves.root()),
+                _ => tightening.stop(),
             }
             match listed.map(|(choice, _)| choice) {
                 Err(error) => self.idle(
@@ -1135,6 +1141,7 @@ impl Recorder {
             }
         };
         let saved = shown.and_then(|(folder, campaign)| self.recordings().saved.get(&folder, &campaign));
+        let packed = saved.as_ref().and_then(|saved| fs::metadata(saved).ok()).map(|metadata| metadata.len());
         let user = country.as_ref().and_then(|_| {
             shelves.folders.user.clone().or_else(|| controller::resolve_user_directory().ok())
         });
@@ -1148,6 +1155,10 @@ impl Recorder {
                 if let Some(saved) = saved {
                     inner.snapshot.name = file_name(&saved);
                     inner.snapshot.recording = Some(saved.display().to_string());
+                }
+                if inner.snapshot.phase == Phase::Saved && packed.is_some() {
+                    inner.snapshot.saved_bytes = packed;
+                    inner.snapshot.size_bytes = None;
                 }
                 return;
             }
