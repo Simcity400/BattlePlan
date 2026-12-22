@@ -121,28 +121,10 @@ pub fn cache_root() -> PathBuf {
     {
         return PathBuf::from(dir).join("viewer").join("form-cache");
     }
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA")
-            && !local.is_empty()
-        {
-            return PathBuf::from(local).join("BattlePlan").join("viewer").join("form-cache");
-        }
+    match platform::Folders::from_env().cache() {
+        Ok(cache) => cache.join("viewer").join("form-cache"),
+        Err(_) => std::env::temp_dir().join("battleplan-form-cache"),
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join("battleplan").join("viewer").join("form-cache");
-        }
-        if let Some(home) = std::env::var_os("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home).join(".cache").join("battleplan").join("viewer").join("form-cache");
-        }
-    }
-    std::env::temp_dir().join("battleplan-form-cache")
 }
 
 pub fn max_cache_bytes() -> u64 {
