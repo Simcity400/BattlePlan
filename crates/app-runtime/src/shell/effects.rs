@@ -67,6 +67,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 entry.cancel.store(true, std::sync::atomic::Ordering::Release);
             }
             shell.cancel_analytics_refresh(role);
+            shell.content_changed.remove(&role);
             shell.prewarmed.remove(&role);
             shell.dashboard.diagnostics.remove(&role);
             if let Some(reader) = shell.readers.remove(&role) {
@@ -220,25 +221,10 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 effective.user.unwrap_or_default(),
             );
             if content_reader_layers::install_dirs() != next_dirs {
+                let held = content_reader_layers::install_dirs();
                 content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
                 content_reader_layers::release_playback_caches();
-                for reader in shell.readers.values() {
-                    reader.reload_content();
-                }
-                shell.readers_rev = shell.readers_rev.wrapping_add(1);
-                shell.countries.clear();
-                shell.countries_failed.clear();
-                shell.countries_asked.clear();
-                shell.picker_countries = None;
-                shell.groups.clear();
-                shell.groups_asked.clear();
-                shell.presets_loaded = None;
-                shell.presets_asked = None;
-                shell.dashboard.forget();
-                shell.details.forget();
-                shell.battles.forget();
-                shell.art.retry();
-                shell.redraw = true;
+                shell.content_changed(&held);
             }
             shell.write(Doc::Settings, token, *document, share);
         }

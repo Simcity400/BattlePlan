@@ -157,6 +157,298 @@ fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
     assert_eq!(months("used"), with_the_mod, "nor is what was saved without it, once it is back");
 }
 
+fn readings(reply: &Value) -> Value {
+    assert_eq!(reply["ok"], true, "the dataset is read: {reply}");
+    assert!(reply["result"]["readings"].as_array().is_some_and(|readings| !readings.is_empty()), "it has readings: {reply}");
+    reply["result"]["readings"].clone()
+}
+
+#[test]
+fn one_running_server_notices_a_mod_that_goes_comes_back_and_is_edited() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-server-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (quiet, busy, game) = (root.0.join("quiet.battleplan"), root.0.join("busy.battleplan"), root.0.join("game"));
+    let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
+    let campaign = recorder::Campaign::relying_on_the_installation(&root.0);
+    campaign.without_a_fight(&quiet, first..first + 48);
+    campaign.uninterrupted(&busy, 0..2);
+    let asked = [(&quiet, "land.losses-month-totals", first + 47), (&busy, "politics.idea-names", 1)].map(|(path, dataset, hour)| ["data".to_owned(), "read".to_owned(), path.display().to_string(), dataset.to_owned(), "--hour".to_owned(), hour.to_string()]);
+    let on_its_own = |data: &str| {
+        let data = root.0.join(data);
+        common::save_folders(&data, &game, &game.join("user"));
+        asked.each_ref().map(|args| readings(&recorder::envelope(&recorder::command(&root.0).args(args).arg("--data").arg(&data).output().expect("the program starts"))))
+    };
+    common::save_folders(&root.0.join("elsewhere"), &game, &game.join("user"));
+    let server = common::served::Served::start(recorder::command(&root.0));
+    let served = || asked.each_ref().map(|args| readings(&server.ask(args)));
+    let becomes = |before: &[Value; 2], wanted: &[Value; 2]| {
+        for _ in 0..1000 {
+            let now = served();
+            if now == *wanted {
+                return;
+            }
+            assert!(now.iter().zip(before.iter().zip(wanted)).all(|(now, (before, wanted))| now == before || now == wanted), "an answer is of one content or of the other: {now:?}");
+        }
+        assert_eq!(served(), *wanted, "the server answers what a program started now answers");
+    };
+
+    let with_the_mod = on_its_own("with");
+    assert_eq!(served(), with_the_mod);
+    assert_eq!(served(), with_the_mod, "nothing changed in between");
+    let (installed, removed) = (game.join("mods").join(recorder::MOD), root.0.join("removed"));
+    std::fs::rename(&installed, &removed).unwrap();
+    let without_it = on_its_own("with");
+    assert!(with_the_mod.iter().zip(&without_it).all(|(with, without)| with != without), "both need the mod");
+    becomes(&with_the_mod, &without_it);
+    std::fs::rename(&removed, &installed).unwrap();
+    becomes(&without_it, &with_the_mod);
+
+    let defines = installed.join("common/defines/00_defines.lua");
+    let before = std::fs::read_to_string(&defines).unwrap();
+    let edited = before.replace("COMBAT_LOG_MAX_MONTHS = 7", "COMBAT_LOG_MAX_MONTHS = 0");
+    std::fs::write(&defines, edited).unwrap();
+    let with_the_edit = on_its_own("with");
+    assert_ne!(with_the_edit[0], with_the_mod[0], "how long the game keeps a month is the mod's to say");
+    becomes(&with_the_mod, &with_the_edit);
+    std::fs::write(&defines, before).unwrap();
+    becomes(&with_the_edit, &with_the_mod);
+}
+
+const LOOKED_UP: [&str; 6] = ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"];
+
+#[test]
+fn what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-returns-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("returns.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let answers = |game: &Path, data: &str| {
+        common::save_folders(&root.0.join(data), game, &game.join("user"));
+        LOOKED_UP.map(|dataset| {
+            let mut read = recorder::command(&root.0);
+            read.args(["data", "read"]).arg(&recording).args([dataset, "--hour", "1", "--data"]).arg(root.0.join(data));
+            readings(&recorder::envelope(&read.output().expect("the program starts")))
+        })
+    };
+    let without = answers(&away, "used");
+    let with = answers(&game, "always");
+    assert_ne!(without, with, "some of these need the game");
+    assert_eq!(answers(&game, "used"), with, "what was worked out without the game does not stay");
+    let saved = || {
+        let mut files = common::files_in(&root.0.join("always"));
+        files.retain(|file| file.extension().is_some_and(|kind| kind == "form"));
+        files.sort();
+        files
+    };
+    let kept = saved();
+    assert!(!kept.is_empty(), "the analytics are saved");
+    answers(&away, "always");
+    assert_eq!(saved(), kept, "what was worked out with it is not worked out again when it is gone");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_holds_for_a_moment_leaves_no_result_that_stays() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-held-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("held.battleplan"), root.0.join("game"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let read = |data: &str, dataset: &str| {
+        common::save_folders(&root.0.join(data), &game, &game.join("user"));
+        let mut read = recorder::command(&root.0);
+        read.args(["data", "read"]).arg(&recording).args([dataset, "--hour", "1", "--data"]).arg(root.0.join(data));
+        readings(&recorder::envelope(&read.output().expect("the program starts")))
+    };
+    let installed = game.join("mods").join(recorder::MOD);
+    for changed in [false, true] {
+        let (always, used) = (format!("always-{changed}"), format!("used-{changed}"));
+        if changed {
+            let names = installed.join("localisation/english/zz_mod_l_english.yml");
+            let edited = std::fs::read_to_string(&names).unwrap().replace("Bexmark", "Bexland");
+            std::fs::write(&names, edited).unwrap();
+        }
+        let wanted = LOOKED_UP.map(|dataset| read(&always, dataset));
+        read(&used, "world.countries");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(installed.join("common/defines/00_defines.lua")).unwrap();
+        assert_ne!(LOOKED_UP.map(|dataset| read(&used, dataset)), wanted, "some of these read the held file");
+        drop(held);
+        assert_eq!(LOOKED_UP.map(|dataset| read(&used, dataset)), wanted, "what was worked out while it could not be read does not stay, with a mod changed: {changed}");
+    }
+}
+
+#[test]
+fn choosing_the_game_folder_shows_what_a_campaign_opened_with_it_shows_even_when_an_export_comes_between() {
+    use crate::agent_cli::{ok, state_only};
+
+    let root = state_only("game-folder");
+    let recording = root.path.join("open.battleplan");
+    let (game, away) = (root.path.join("game"), root.path.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.path).uninterrupted(&recording, 0..2);
+    let app = |session: &str, args: &[&str]| ok(&root, &[args, &["--session", session]].concat());
+    let open = |session: &str, game: &Path| {
+        let profile = root.path.join(format!("profile-{session}"));
+        common::save_folders(&profile, game, &root.path.join("game").join("user"));
+        ok(&root, &["session", "start", session, "--from-profile", "--data", profile.to_str().unwrap()]);
+        app(session, &["app", "open", recording.to_str().unwrap(), "--hour", "1"]);
+        app(session, &["app", "page", "--new", "Mine"]);
+        app(session, &["app", "page", "Mine", "--add", "subjects/default", "--add", "agency-comparison/default"]);
+        app(session, &["app", "show", "page:Mine"]);
+        app(session, &["app", "wait", "--pictured", "--timeout", "120"]);
+    };
+    let shown = |session: &str| -> Vec<String> {
+        let ui = app(session, &["app", "ui"]);
+        let rows = ui["nodes"].as_array().unwrap().iter().filter(|node| ["row", "list-item"].iter().any(|role| node["role"] == *role));
+        rows.map(|node| format!("{} = {}", node["name"], node["value"])).collect()
+    };
+    open("always", &game);
+    let wanted = shown("always");
+    open("changed", &away);
+    let before = shown("changed");
+    assert!(!before.is_empty() && before.len() == wanted.len(), "both widgets show their rows without the game too: {before:?} {wanted:?}");
+    assert_ne!(before, wanted, "but not by name");
+    app("changed", &["app", "settings", "--set", &format!("folders.game={}", game.display())]);
+    app("changed", &["app", "click", "Export Page"]);
+    app("changed", &["app", "key", "Escape"]);
+    for _ in 0..400 {
+        let now = shown("changed");
+        if now == wanted {
+            break;
+        }
+        assert!(now.len() == before.len() && now.iter().zip(before.iter().zip(&wanted)).all(|(now, (before, wanted))| now == before || now == wanted), "a row is the one before or the one after, and none goes blank: {now:?}");
+        app("changed", &["app", "wait", "--seconds", "0.25"]);
+    }
+    assert_eq!(shown("changed"), wanted);
+    ok(&root, &["session", "stop", "--all"]);
+}
+
+#[test]
+fn the_header_names_a_country_again_once_the_game_is_back() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-header-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("header.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let header = |game: &Path| {
+        content_reader_layers::with_install_dirs(game.to_owned(), game.join("user"), || {
+            let (opened, reader) = app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&root.0.join("cache")), || Ok(())).unwrap();
+            let countries = reader.countries(opened.branches[0].id).unwrap();
+            countries.at(1).iter().map(|country| country.label()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(header(&away), ["ZZA", "ZZB"], "without the game a country is shown by its tag");
+    assert_eq!(header(&game), ["Bexmark (ZZB)", "Zedland (ZZA)"], "the tags are not kept once the names can be read");
+}
+
+#[test]
+fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomplete_among_the_complete_results() {
+    use app_details::io::{Reader, attach_overlay_path, open_watched_immediate_in, refresh_analytics};
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-page-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("page.battleplan"), root.0.join("game"), root.0.join("away"));
+    let month = dataset::definitions::game_start_hour("1936.2.1").unwrap();
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, month - 2..month + 2);
+    let complete = recorder_forms::local_cache::recording_fingerprint(&replay::campaign::file::open_reading(&recording).unwrap(), None);
+    let saved = |cache: &Path| -> BTreeMap<String, Vec<u8>> {
+        let files = std::fs::read_dir(cache.join(&complete)).into_iter().flatten().map(|entry| entry.unwrap().path());
+        let any_order = |file: &Path| file.extension().is_some_and(|kind| kind == "form") || file.file_name().is_some_and(|name| name.to_string_lossy().starts_with("header-"));
+        let content = |file: &Path| if any_order(file) { Vec::new() } else { std::fs::read(file).unwrap() };
+        files.filter(|file| file.extension().is_some()).map(|file| (file.file_name().unwrap().to_string_lossy().into_owned(), content(&file))).collect()
+    };
+    let open = |cache: &Path| {
+        let (opened, reader) = open_watched_immediate_in(&recording, &Default::default(), Some(cache), || Ok(())).unwrap();
+        (opened.branches[0].id, reader)
+    };
+    let by_row: std::collections::BTreeSet<String> = recorder_forms::decl::written()
+        .filter(|(decl, registration)| registration.chain() && decl.not_live.is_none() && recorder_forms::kind_of(decl, *registration) == recording_format::FormKind::Points)
+        .flat_map(|(_, registration)| recorder_forms::instances(registration.descriptor()))
+        .map(|instance| recorder_forms::form_name(&instance))
+        .take(6)
+        .collect();
+    let ask = |page: &Reader, branch: u64| -> Vec<String> {
+            let live = page.native().live(branch).unwrap();
+            let instances = LOOKED_UP.iter().chain(&["land.losses-month-totals"]).flat_map(|dataset| recorder_forms::instances(catalogue::dataset(dataset).unwrap().descriptor()));
+            instances
+                .map(|instance| match live.answer(&[Ask { instance: instance.clone(), at: live.at(month + 1) }], &Generation::new(0)).remove(0) {
+                    Ok(answer) => format!("{instance}: {:?}", answer.state.table.rows().iter().map(|row| (row.key.as_str(), &row.cells)).collect::<Vec<_>>()),
+                    Err(why) => format!("{instance}: {why:?}"),
+                })
+                .collect()
+    };
+    let worked_out = |cache: &Path, branch: u64, page: Reader| {
+        ask(&page, branch);
+        let by_row = by_row.clone();
+        let shown = Arc::new(Mutex::new(page));
+        let show = Arc::clone(&shown);
+        let control = OpenControl {
+            cache_root: Some(cache.to_owned()),
+            on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+                let mut page = show.lock().unwrap();
+                *page = attach_overlay_path(&page, &path, &groups).expect("a finished file is shown");
+                let rows: Vec<String> = groups.into_iter().filter(|name| by_row.contains(name)).collect();
+                page.native().keep_rows(&rows, &Generation::new(0));
+            })),
+            ..OpenControl::default()
+        };
+        assert!(matches!(refresh(&recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+        drop(control);
+        let page = Arc::into_inner(shown).unwrap().into_inner().unwrap();
+        (ask(&page, branch), page)
+    };
+    let with = |game: &Path, work: &mut dyn FnMut()| content_reader_layers::with_install_dirs(game.to_owned(), game.join("user"), work);
+
+    let (used, always) = (root.0.join("used"), root.0.join("always"));
+    let (mut page, mut kept) = (None, Default::default());
+    with(&away, &mut || {
+        let (branch, opened) = open(&used);
+        page = Some((branch, worked_out(&used, branch, opened).1));
+    });
+    assert_eq!(saved(&used).into_keys().collect::<Vec<_>>(), Vec::<String>::new(), "nothing made without the game is among the complete results");
+    with(&game, &mut || {
+        let (branch, opened) = page.take().unwrap();
+        let control = OpenControl { cache_root: Some(used.clone()), ..OpenControl::default() };
+        let refreshed = refresh_analytics(&recording, &opened, &Default::default(), &control, true, || {}).unwrap();
+        let Ok((_, page)) = refreshed else { panic!("the analytics are worked out again") };
+        page.native().keep_rows(&by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
+        assert_eq!(page.content_generation(), opened.content_generation() + 1, "it is another content");
+        assert!(page.current_countries(branch).is_some(), "and its countries are read before it is shown");
+        let shown = ask(&page, branch);
+        let (branch, opened) = open(&always);
+        assert_eq!(shown, worked_out(&always, branch, opened).0, "the open page shows what one that always had the game shows");
+        let (branch, again) = open(&always);
+        assert!(again.countries(branch).is_ok());
+        assert_eq!(shown, ask(&again, branch), "and what that one shows when it is opened again");
+        kept = (saved(&used), saved(&always));
+        let named = |cache: &Path| {
+            let (branch, page) = open(cache);
+            let mut countries = page.countries(branch).unwrap().at(month + 1);
+            countries.sort_by_key(|country| country.sort_key());
+            countries
+        };
+        assert_eq!(named(&used), named(&always), "the saved headers name the same countries");
+    });
+    let (used, always) = kept;
+    assert!(used.keys().any(|name| name.ends_with(".form")) && always.keys().any(|name| name.ends_with(".rows")), "complete results are saved: {:?} {:?}", used.keys(), always.keys());
+    let wrong: Vec<_> = used.iter().filter(|(name, bytes)| always.get(*name) != Some(bytes)).map(|(name, _)| (name, always.contains_key(name))).collect();
+    assert!(wrong.is_empty(), "each is what a page that always had the game saves: {wrong:?} of {:?}", always.keys());
+    assert!(used.keys().any(|name| name.ends_with(".rows")), "rows are kept beside them: {:?}", used.keys());
+}
+
 #[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";

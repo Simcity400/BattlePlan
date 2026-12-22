@@ -507,6 +507,15 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "the same commander and hour ask nothing again");
     assert_eq!(on.counts(), counts);
 
+    bench.leaders.renew();
+    let renewed = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    assert_eq!(renewed.len(), 1, "changed game content is asked for once");
+    assert!(bench.leaders.dossier(id).is_some(), "the dossier stays until the new one is there");
+    let fresh = bench.leaders.reading(id, branch, || native.window_live(branch)).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&live, &fresh), "a handle from before the change is not used again");
+    assert!(bench.leaders.loaded(id, renewed[0].ticket, leaders::read_dossier(&fresh, &renewed[0].subject, renewed[0].hour)));
+    drop(fresh);
+
     assert!(bench.leaders.switch_commander(id, subject(2)));
     let switched = bench.leaders.follow(&bench.details, &mut bench.renderer);
     let stale = leaders::read_dossier(&live, &subject(1), 35);

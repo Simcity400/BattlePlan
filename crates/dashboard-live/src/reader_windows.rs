@@ -924,9 +924,9 @@ impl Buckets for FromReader<'_> {
             return Err(format!("{} asked a window outside its line", self.cells.instance));
         }
         let cache_key = (buckets.end - buckets.start >= 4)
-            .then(|| self.on.rows_in().map(|dir| (dir, shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &buckets))))
+            .then(|| self.on.told_in().map(|dir| (dir, shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &buckets))))
             .flatten();
-        if let Some((dir, ref key)) = cache_key
+        if let Some((dir, key)) = &cache_key
             && let Some(raw) = recorder_forms::local_cache::read_verified_blob(dir, "shut", key)
             && let Some(hit) = decode_shut_chunks(&raw)
         {
@@ -946,7 +946,7 @@ impl Buckets for FromReader<'_> {
             && key == shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &range)
             && let Some(encoded) = encode_shut_chunks(&shut)
         {
-            recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
+            recorder_forms::local_cache::write_verified_blob(&dir, "shut", &key, &encoded);
         }
         Ok(Some(shut))
     }
@@ -966,7 +966,7 @@ pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, insta
     let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
     let cursor = match &log_ask.feed_kinds {
-        Some(kinds) => forms::feed_page_cached(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev, on.rows_in()),
+        Some(kinds) => forms::feed_page_cached(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev, Some(&|| on.told_in())),
         None => forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow),
     }.map_err(refusal)?;
     on.counted(4, 0, 0);
@@ -1547,9 +1547,9 @@ impl Buckets for FromSeriesRows<'_> {
             return Err(format!("{} asked a window outside its line", self.instance));
         }
         let cache_key = (buckets.end - buckets.start >= 4)
-            .then(|| self.on.rows_in().map(|dir| (dir, shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &buckets))))
+            .then(|| self.on.told_in().map(|dir| (dir, shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &buckets))))
             .flatten();
-        if let Some((dir, ref key)) = cache_key
+        if let Some((dir, key)) = &cache_key
             && let Some(raw) = recorder_forms::local_cache::read_verified_blob(dir, "shut", key)
             && let Some(hit) = decode_shut_chunks(&raw)
         {
@@ -1571,7 +1571,7 @@ impl Buckets for FromSeriesRows<'_> {
             && key == shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &range)
             && let Some(encoded) = encode_shut_chunks(&shut)
         {
-            recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
+            recorder_forms::local_cache::write_verified_blob(&dir, "shut", &key, &encoded);
         }
         Ok(Some(shut))
     }

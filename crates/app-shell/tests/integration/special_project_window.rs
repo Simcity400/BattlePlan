@@ -204,6 +204,12 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(one(&stats, "Sub-unit"), "zz_walkers", "a sub-unit with no localisation shows its raw id");
     assert!(stats.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)));
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, entity_handle, Vec::new()));
+    readers.renew();
+    let renewed = readers.follow(&details);
+    assert!(renewed.len() == 3 && renewed.iter().all(|job| job.handle.is_none()), "every open window reads again, through a new handle, once the game's content changed");
+    readers.renew();
+    assert_eq!(readers.follow(&details).len(), 3);
+    assert!(renewed.iter().all(|job| !readers.loaded(job.id, job.ticket, None, Vec::new())), "what was asked before a change is not taken after it");
     let _ = details.step(DetailsEvent::Close(parent));
     assert!(details.windows().is_empty(), "closing the parent closes its child and the child's child with it");
     assert!(readers.follow(&details).is_empty());

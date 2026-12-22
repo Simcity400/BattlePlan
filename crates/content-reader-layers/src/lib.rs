@@ -7,6 +7,7 @@ pub mod stop;
 pub mod textures;
 
 pub use content_reader_parser::fields::{invalid as content_error, is_content_error};
+pub use content::graph::failed_reads;
 pub use content::{
     ChangedLayer, GameExecutable, GatherOptions, GatheredContent, HashStats, LayerRole, NATIVE_EXECUTABLE,
     NATIVE_EXECUTABLE_UNPROVEN, ResolveOptions, WINDOWS_EXECUTABLE,

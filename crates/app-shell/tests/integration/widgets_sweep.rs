@@ -4176,6 +4176,103 @@ fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
 }
 
 #[test]
+fn a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the_names_are_new() {
+    use dashboard_engine::{Clock, Content, Delivery, Found, Page, Placement, TimeBind};
+    use scene_marks::Fades;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Fixed, Text, TextValue, Value};
+
+    app_shell::install();
+    dashboard_widgets::install();
+    let (from, to) = (10, 20);
+    let view = catalogue::view("trade-flows", "flow").unwrap();
+    let options = view
+        .options([
+            ("measure".into(), views::OptionValue::Choice("ic".into())),
+            (views::flow::PERIOD.name.into(), views::OptionValue::Choice(views::flow::TOTAL.into())),
+            (views::flow::SINCE.name.into(), views::OptionValue::Number(Some(from.into()))),
+            (views::flow::UNTIL.name.into(), views::OptionValue::Number(Some(to.into()))),
+        ])
+        .unwrap();
+    let paid = |ic: i32| Cell::Value(Value::known(Fixed::from(ic * 2_400_000)));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let answer = |instance: &dataset::Instance, hour: i32, new: bool| {
+        let mut table = Table::new(instance.descriptor.columns.iter().filter(|c| !c.key.ends_with(':')).map(|c| Column::new(c.key, c.label)).collect());
+        let mut push = |key: &str, cells: &[(&str, Cell)]| {
+            let mut row = vec![Cell::Empty; table.columns().len()];
+            for (column, cell) in cells {
+                row[table.column(column).unwrap_or_else(|| panic!("{instance} has {column}"))] = cell.clone();
+            }
+            table.push(RowKey::from(key), row).unwrap();
+        };
+        match instance.name() {
+            "economy.trade-totals" => {
+                let total = match (hour == from, new) {
+                    (true, false) => 100,
+                    (false, false) => 300,
+                    (true, true) => 120,
+                    (false, true) => 360,
+                };
+                push("7>8", &[("from", number(7)), ("to", number(8)), ("since", number(hour)), ("ic", number(0)), ("banked:ic", paid(total))]);
+            }
+            "economy.trade" => push("7>8", &[("from", number(7)), ("to", number(8)), ("ic", number(1))]),
+            _ => {
+                let names = if new { ["Zedland", "Bexmark"] } else { ["ZZA", "ZZB"] };
+                for (slot, name) in [(7, names[0]), (8, names[1])] {
+                    push(&format!("{name}#{slot}"), &[("name", word(name))]);
+                }
+            }
+        }
+        Found::Reading { shows: hour, quality: timeline::Quality::Exact, content: Content::Table(dataset::State::new(table).into()) }
+    };
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let clock = Clock { position: 24.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
+    let opened = || {
+        let placement = Placement { key: 0, view, options: options.clone(), rect: scene_marks::Rect::from_size(0.0, 0.0, 640.0, 420.0) };
+        let mut page = Page::new(vec![placement], timeline::Span::new(0, 24).unwrap()).unwrap();
+        page.set_time(0, TimeBind::Range { from, to });
+        page
+    };
+    let shown = |page: &mut Page| {
+        let _ = page.frame(&clock);
+        page.update(&cx, &clock, 0.0, Fades::NONE, |_, _| {});
+        format!("{:?} {:?}", page.hosted(0).view().body(), page.hosted(0).view().semantics().iter().map(|node| (&node.name, &node.value)).collect::<Vec<_>>())
+    };
+    let answered = |page: &mut Page, new: bool| {
+        for request in page.requests(&clock) {
+            let found = answer(page.engine().instance(request.source), request.hour, new);
+            assert!(page.deliver(Delivery { request, found }));
+        }
+        shown(page)
+    };
+    let (before, after) = (answered(&mut opened(), false), answered(&mut opened(), true));
+    assert!(before.contains("200") && before.contains("ZZA") && after.contains("240") && after.contains("Zedland"), "both are whole: {before} {after}");
+
+    let inputs = opened().requests(&clock).len();
+    assert!(inputs >= 4, "the rates, the names and both ends are asked for: {inputs}");
+    for last in 0..inputs {
+        let mut page = opened();
+        assert_eq!(answered(&mut page, false), before);
+        page.renew();
+        let mut requests = page.requests(&clock);
+        assert_eq!(requests.len(), inputs, "everything is asked again");
+        assert_eq!(shown(&mut page), before, "the picture stays while nothing is answered");
+        requests.rotate_left((last + 1) % inputs);
+        for (at, request) in requests.into_iter().enumerate() {
+            let found = answer(page.engine().instance(request.source), request.hour, true);
+            assert!(page.deliver(Delivery { request, found }));
+            assert_eq!(shown(&mut page), *if at + 1 < inputs { &before } else { &after }, "input {at} of {inputs}, with {last} as the last");
+        }
+    }
+}
+
+#[test]
 fn playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source() {
     use dashboard_engine::{Decision, Page, Placement};
     use widget_core::Body;

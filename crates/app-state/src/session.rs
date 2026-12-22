@@ -168,6 +168,8 @@ pub enum CampaignEvent {
     Superseded { revision: String, hour: Option<i32> },
     #[serde(skip)]
     AnalyticsUpdated { from_revision: String, recording: Recording },
+    #[serde(skip)]
+    LevelsRead { revision: String, levels: Box<crate::speeds::MapLevels> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,6 +395,14 @@ impl Machine for Slot {
                 if let Campaign::Open { moving, lost, .. } = &mut self.state {
                     (*moving, *lost) = (None, true);
                 }
+                Outcome::none()
+            }
+            (Campaign::Open { .. }, CampaignEvent::LevelsRead { revision, levels }) => {
+                let Campaign::Open { recording, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+                if recording.revision != revision {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                recording.map_levels = levels;
                 Outcome::none()
             }
             (Campaign::Open { recording: held, branch, joins, following: None, .. }, CampaignEvent::AnalyticsUpdated { from_revision, recording }) => {
