@@ -359,6 +359,9 @@ pub fn check(command: &Command, args: &Map<String, Value>) -> Result<(), Failure
             return Err(Failure::usage("args.invalid", format!("{} can't be used together.", names(&both).join(" and "))).hint(format!("Give one of {}.", names(choices).join(", "))));
         }
     }
+    if command.name == "app drag" && args.get("to").and_then(Value::as_str).is_some_and(|to| to.starts_with("map:")) {
+        return Err(Failure::usage("args.invalid", "--to can't be a map: point, because reaching one moves the camera under the drag.").hint("Drag the map --by an offset, or move its camera with `app map --move`."));
+    }
     if let Some(Value::Array(asked)) = args.get("fields") {
         let known = fields_of(command);
         if let Some(unknown) = asked.iter().filter_map(Value::as_str).find(|field| !known.iter().any(|known| known == field)) {

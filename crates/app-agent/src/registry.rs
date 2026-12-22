@@ -529,9 +529,8 @@ pub const COMMON_ERRORS: [(&str, Class, &str); 7] = [
     ("internal", Class::Failed, "BattlePlan itself went wrong; the message says how"),
 ];
 
-const APP_ERRORS: [(&str, Class, &str); 3] = [
+const APP_ERRORS: [(&str, Class, &str); 2] = [
     ("gpu.lost", Class::Failed, "the graphics device stopped answering"),
-    ("gpu.unavailable", Class::Failed, "the headless session found no graphics adapter it could use"),
     ("write.failed", Class::Failed, "a picture or snapshot could not be written to the session's folder"),
 ];
 
@@ -548,7 +547,8 @@ const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
 
-const SESSION_ERRORS: [(&str, Class, &str); 14] = [
+const SESSION_ERRORS: [(&str, Class, &str); 15] = [
+    ("gpu.unavailable", Class::Failed, "the headless session found no graphics adapter it could use"),
     ("timeout", Class::Timeout, "the session didn't answer in time"),
     ("session.failedToStart", Class::Failed, "the headless session couldn't start; details name its log"),
     ("session.ended", Class::Failed, "the session stopped while it ran this command; what it had open is gone, and details name its log"),

@@ -1324,7 +1324,7 @@ fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
     std::fs::create_dir_all(&config).unwrap();
     let (recording, _) = app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap();
     let joins = [(format!("{}:2", recording.origin), "0".to_owned()), (format!("{}:1", recording.origin), "999".to_owned())].into();
-    let notes = app_state::session::CampaignNotes { campaigns: [(recording.id.clone(), app_state::session::Notes { joins, ..Default::default() })].into(), ..Default::default() };
+    let notes = app_state::session::CampaignNotes { campaigns: [(recording.id, app_state::session::Notes { joins, ..Default::default() })].into(), ..Default::default() };
     std::fs::write(config.join("campaign-notes.json"), serde_json::to_vec(&app_state::document::Stored(notes)).unwrap()).unwrap();
     ok(&root, &["session", "start", "saved", "--from-profile", "--data", profile.to_str().unwrap()]);
     let saved = ok(&root, &["app", "open", file, "--session", "saved", "--branch", &branch]);

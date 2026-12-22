@@ -1416,6 +1416,11 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -1762,6 +1767,11 @@
           "class": "usage",
           "code": "join.invalid",
           "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "timeout",
@@ -2519,6 +2529,11 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -3064,6 +3079,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "timeout",
@@ -4567,6 +4587,11 @@
           "meaning": "the hour is outside the history"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -4640,11 +4665,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -4863,6 +4883,11 @@
           "meaning": "the hour is outside the history"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -4936,11 +4961,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -5178,6 +5198,11 @@
           "meaning": "Settings has no such section"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -5251,11 +5276,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -5479,6 +5499,11 @@
           "meaning": "the widget has no such option or choice"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -5552,11 +5577,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -5859,6 +5879,11 @@
         },
         {
           "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
+          "class": "failed",
           "code": "session.failedToStart",
           "meaning": "the headless session couldn't start; details name its log"
         },
@@ -5926,11 +5951,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -6446,6 +6466,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -6519,11 +6544,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -6776,6 +6796,11 @@
           "meaning": "the node takes no click"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -6849,11 +6874,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -7013,6 +7033,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -7086,11 +7111,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -7243,6 +7263,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -7316,11 +7341,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -7520,6 +7540,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -7593,11 +7618,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -7791,6 +7811,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -7864,11 +7889,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8033,6 +8053,11 @@
         },
         {
           "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
+          "class": "failed",
           "code": "session.failedToStart",
           "meaning": "the headless session couldn't start; details name its log"
         },
@@ -8100,11 +8125,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8219,6 +8239,11 @@
           "meaning": "the user owns the window's size"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -8292,11 +8317,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8395,6 +8415,11 @@
       "effect": "read",
       "errors": [
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -8468,11 +8493,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8580,6 +8600,11 @@
           "meaning": "nothing has the --within name"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -8653,11 +8678,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8795,6 +8815,11 @@
           "meaning": "only headless sessions can capture a pop-out"
         },
         {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the session didn't answer in time"
@@ -8868,11 +8893,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "gpu.unavailable",
-          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",

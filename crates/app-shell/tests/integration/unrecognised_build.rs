@@ -187,6 +187,11 @@ fn opened(case: &Case) {
     let (_, off) = session.cli(&["app", "drag", "map:50,50", "--by", "0,99999"]);
     assert_eq!(off["error"]["code"], "ui.offScreen", "{off}");
     assert_eq!(camera(), before, "a drag that is refused leaves the map's camera where it was");
+    session.ok(&["app", "map", "--move", "32,32,100"]);
+    session.ok(&["app", "scroll", "map:32,32", "--by", "2"]);
+    let zoomed = camera();
+    let (x, height) = (zoomed["x"].as_f64().unwrap(), zoomed["height"].as_f64().unwrap());
+    assert!(height < 100.0 && (x - 32.0).abs() < 0.001, "the pointer is on the map point it was sent to, so zooming there moves the camera to neither side: {zoomed}");
     let state = session.ok(&["app", "state", "--fields", "map"]);
     assert!(state["map"]["failed"].is_null(), "The map loaded and then failed: {:#}\nThe session's log ends:\n{}", state["map"], session.log_tail());
     unpanicked(&session);
@@ -207,6 +212,9 @@ fn opened(case: &Case) {
         names(&switched["report"], &shown.named, &shown.unnamed, &format!("in the map mode {}", shown.mode));
         unpanicked(&session);
     }
+    session.ok(&["app", "click", "Pop Out Map"]);
+    let (_, popped) = session.cli(&["app", "click", "map:32,32"]);
+    assert_eq!(popped["error"]["code"], "map.notOpen", "a map in its own window isn't on the page the pointer reaches: {popped}");
 }
 
 fn refused_by_name(name: &'static str, variant: &Variant<'_>, expected: &str) {

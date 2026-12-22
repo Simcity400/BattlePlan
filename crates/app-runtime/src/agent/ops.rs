@@ -68,6 +68,10 @@ struct Node {
 }
 
 impl Node {
+    fn takes_clicks(&self) -> bool {
+        self.actions.iter().any(|action| action == "click" || (action == "focus" && self.role != "group"))
+    }
+
     fn inside(&self, outer: &Node) -> bool {
         outer.rect.expand(0.5).contains_rect(self.rect) && self != outer
     }
@@ -159,6 +163,10 @@ fn edges(rect: egui::Rect) -> [f32; 4] {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
 }
 
+fn map_on_page(shell: &Shell) -> bool {
+    shell.app.location() == Location::Map && shell.map.is_open() && shell.app.map_place() == Some(app_state::map::MapSurface::Page)
+}
+
 fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
     let mut out = Vec::new();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
@@ -190,8 +198,8 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
             state,
         });
     }
-    if shell.app.location() == Location::Map && !out.iter().any(|node| node.role == "map") {
-        out.push(Node { role: "map".into(), name: "Map".into(), value: None, rect: screen, visible: true, depth: 1, actions: vec!["hover".into(), "click".into(), "scroll".into()], state: Vec::new() });
+    if map_on_page(shell) {
+        out.push(Node { role: "map".into(), name: "Map".into(), value: None, rect: shell.central.intersect(screen), visible: true, depth: 1, actions: vec!["hover".into(), "click".into(), "scroll".into()], state: Vec::new() });
     }
     if shell.app.location() != Location::Analytics {
         return out;
@@ -627,19 +635,17 @@ impl Operator<'_> {
             return Ok(Target { at, said: json!({ "at": [x, y] }), named: None, camera: None });
         }
         if let Some(at) = text.strip_prefix("map:") {
-            if key == "to" {
-                return Err(Failure::usage("args.invalid", "--to can't be a map: point, because reaching one moves the camera under the drag.").hint("Drag the map --by an offset, or move its camera with `app map --move`."));
-            }
             let [x, z] = pair(at, "map:")?;
             let shell = self.frames.view();
             if shell.app.location() != Location::Map {
                 return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
             }
-            if !shell.map.is_open() {
-                return Err(Failure::usage("map.notOpen", self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned())).hint("`app state --fields map` says what the map is doing."));
+            if !map_on_page(shell) {
+                let why = if shell.map.is_open() { "The map is popped out, so it isn't on this page.".to_owned() } else { self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned()) };
+                return Err(Failure::usage("map.notOpen", why).hint("`app state --fields map` says what the map is doing."));
             }
             let camera = app_state::map::Place { x, z, height: shell.map.camera().map_or(600.0, |place| place.height) };
-            return Ok(Target { at: egui::pos2(width / 2.0, height / 2.0), said: json!({ "map": [x, z], "cameraMoved": true }), named: None, camera: Some(camera) });
+            return Ok(Target { at: shell.central.center(), said: json!({ "map": [x, z], "cameraMoved": true }), named: None, camera: Some(camera) });
         }
         let (at, node) = self.target_node(request, text)?;
         let seen = node.rect.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)));
@@ -1247,7 +1253,7 @@ impl Operator<'_> {
                 let target = self.target(request, "target")?;
                 self.reach(&target)?;
                 let at = target.at;
-                if !self.listing().iter().any(|node| node.visible && node.rect.contains(at) && node.actions.iter().any(|action| action == "click" || action == "focus")) {
+                if !self.listing().iter().any(|node| node.visible && node.rect.contains(at) && node.takes_clicks()) {
                     if let Some(name) = target.named {
                         return Err(Failure::usage("ui.notActionable", format!("{name:?} takes no click.")).hint("`app ui` lists each node's actions."));
                     }

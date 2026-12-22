@@ -138,6 +138,7 @@ fn arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs() {
         &["app", "resize", "800x600", "--scale", "-1"],
         &["app", "playback", "--hours-per-second", "-5"],
         &["app", "playback", "--hours-per-second", "1441"],
+        &["app", "drag", "at:10,10", "--to", "map:1,1"],
         &["app", "playback", "--play", "--pause"],
         &["app", "playback", "--speed", "9"],
         &["app", "widget", "1", "--expand", "--restore"],
@@ -401,7 +402,6 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     refuse(&["app", "map", "--move", "1,2,3"], "map.notOpen");
     refuse(&["app", "wait", "--shown", "Never shown", "--timeout", "0"], "timeout");
     refuse(&["app", "drag", "at:200,300", "--by", "0,99999"], "ui.offScreen");
-    refuse(&["app", "drag", "at:200,300", "--to", "map:1,1"], "args.invalid");
     refuse(&["app", "shot", "--target", "Scoreboard"], "ui.ambiguous");
     let (_, roles) = cli(&root, &["app", "ui", "--role", "nosuch", "--session", "default"]);
     assert_eq!(roles["warnings"][0]["code"], "ui.roleUnknown", "{roles}");
@@ -427,6 +427,8 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     refuse(&["app", "wait", "--pictured", "--timeout", "3000"], "map.notOpen");
     refuse(&["app", "map", "--mode", "nosuch"], "map.notOpen");
     refuse(&["app", "click", "map:100,100"], "map.notOpen");
+    let (_, empty) = cli(&root, &["app", "click", "at:600,560", "--session", "default"]);
+    assert_eq!(empty["warnings"][0]["code"], "ui.nothingThere", "a map that isn't open takes no click: {empty}");
     refuse(&["app", "map", "--frame", "front:1"], "map.frameUnsupported");
 }
 
