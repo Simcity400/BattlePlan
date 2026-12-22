@@ -357,6 +357,39 @@ fn get_u128_varint(bytes: &[u8], at: &mut usize) -> io::Result<u128> {
     }
 }
 
+const FILTERED_KEYS: u64 = 8 * GIVEN_CHUNK_RANGES as u64;
+const KEYS_A_FILTER_WORD: u64 = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyFilter(Vec<u64>);
+
+impl KeyFilter {
+    fn of(ranges: &[(u128, u128)]) -> Option<Self> {
+        let keys = ranges.iter().try_fold(0_u64, |keys, &(start, end)| keys.checked_add(u64::try_from(end - start).ok()?)?.checked_add(1)).filter(|&keys| keys <= FILTERED_KEYS)?;
+        let mut filter = Self(vec![0; (keys / KEYS_A_FILTER_WORD + 1) as usize]);
+        for &(start, end) in ranges {
+            for key in start..=end {
+                let (word, bits) = filter.place(key);
+                filter.0[word] |= bits;
+            }
+        }
+        Some(filter)
+    }
+
+    fn place(&self, key: u128) -> (usize, u64) {
+        let mixed = u128::from(key as u64 ^ 0x9e37_79b9_7f4a_7c15) * u128::from((key >> 64) as u64 ^ 0xd6e8_feb8_6659_fd93);
+        let hash = (mixed as u64 ^ (mixed >> 64) as u64).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        let word = ((hash >> 32) * self.0.len() as u64) >> 32;
+        let bits = (0..4).fold(0, |bits, at| bits | 1 << (hash >> (6 * at) & 63));
+        (word as usize, bits)
+    }
+
+    fn may_hold(&self, key: u128) -> bool {
+        let (word, bits) = self.place(key);
+        self.0[word] & bits == bits
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GivenChunk {
     min: u128,
@@ -364,6 +397,7 @@ struct GivenChunk {
     count: u32,
     raw_len: u32,
     compressed: Vec<u8>,
+    filter: Option<KeyFilter>,
 }
 
 impl GivenChunk {
@@ -392,6 +426,7 @@ impl GivenChunk {
             count: u32::try_from(ranges.len()).expect("given chunk count fits u32"),
             raw_len,
             compressed,
+            filter: KeyFilter::of(ranges),
         }
     }
 
@@ -420,7 +455,7 @@ impl GivenChunk {
     }
 
     fn holds(&self, key: u128) -> bool {
-        if key < self.min || key > self.max {
+        if key < self.min || key > self.max || self.filter.as_ref().is_some_and(|filter| !filter.may_hold(key)) {
             return false;
         }
         let Ok(raw) = self.decompress() else { return false };
@@ -619,7 +654,12 @@ impl Given {
             let len = get_varint(bytes, at)? as usize;
             let raw = bytes.get(*at..at.saturating_add(len)).ok_or_else(|| invalid("Adapter state ends inside a given chunk"))?;
             *at += len;
-            cold.push(GivenChunk { min, max, count, raw_len, compressed: raw.to_vec() });
+            let mut chunk = GivenChunk { min, max, count, raw_len, compressed: raw.to_vec(), filter: None };
+            let mut ranges = Vec::new();
+            if chunk.decode_into(&mut ranges).is_ok() {
+                chunk.filter = KeyFilter::of(&ranges);
+            }
+            cold.push(chunk);
         }
         let hot_count = get_varint(bytes, at)? as usize;
         if hot_count > bytes.len().saturating_sub(*at) {
