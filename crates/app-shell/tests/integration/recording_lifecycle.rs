@@ -242,6 +242,14 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
 
     let content = root.0.join("content");
     std::fs::create_dir_all(&content).unwrap();
+    let shard = content.join("shard.form");
+    let (first, _) = local_cache::create_temp_for(&shard).unwrap();
+    let number: u64 = first.to_string_lossy().rsplit('.').nth(1).unwrap().parse().unwrap();
+    for next in number + 1..number + 4 {
+        std::fs::write(content.join(format!("shard.form.{}.{next}.tmp", std::process::id())), b"left by an ended program with the same number").unwrap();
+    }
+    let (_, file) = local_cache::create_temp_for(&shard).expect("a temporary file that is in the way is passed over");
+    assert_eq!(file.metadata().unwrap().len(), 0, "and never written into");
     let (of_an_ended_program, of_a_running_program) = (content.join(format!(".tmp.{}.3", other.id())), content.join(format!(".tmp.{}.999999", std::process::id())));
     std::fs::write(&of_an_ended_program, b"cut off").unwrap();
     std::fs::write(&of_a_running_program, b"being written").unwrap();

@@ -187,21 +187,21 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Files(FilesEffect::Import { token, from }) => {
             let source = from.clone();
-            shell.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
+            shell.file_job(token, from, ("import", false), Box::new(move |_, _| match crate::theme_file::read(&source) {
                 Ok(theme) => (FilesEvent::Imported { token, theme }, None),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
         AppEffect::Files(FilesEffect::Export { token, theme, to }) => {
             let destination = to.clone();
-            shell.file_job(token, to, "export", Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
+            shell.file_job(token, to, ("export", true), Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
                 Ok(warning) => (FilesEvent::Exported { token }, warning),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
         AppEffect::Files(FilesEffect::Store { token, from }) => {
             let (data, source, largest) = (shell.folders.data.clone(), from.clone(), shell.largest_image());
-            shell.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
+            shell.file_job(token, from, ("store", true), Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
                 Ok((image, warning)) => (FilesEvent::Stored { token, image }, warning),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
@@ -249,7 +249,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::CheckFolders { token, folders } => {
             let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()));
-            shell.pool.run(move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+            shell.saves.run_named("chosen folder".to_owned(), move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),

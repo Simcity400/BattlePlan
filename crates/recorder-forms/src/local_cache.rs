@@ -249,6 +249,17 @@ pub fn temp_path_for(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
 }
 
+pub fn create_temp_for(final_path: &Path) -> io::Result<(PathBuf, File)> {
+    loop {
+        let path = temp_path_for(final_path);
+        match File::options().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn left_behind(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str()?.strip_suffix(".tmp")?.rsplit('.').nth(1)?.parse().ok())

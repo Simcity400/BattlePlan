@@ -22,7 +22,12 @@ pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
         }
         shell.replies();
         shell.pump();
-        let left: Vec<_> = shell.app.snapshot().awaiting.into_iter().filter(|awaited| matches!(awaited.request, Request::Settings | Request::Layouts | Request::Notes | Request::Files)).collect();
+        let saved = |request: &Request| match request {
+            Request::Settings | Request::Layouts | Request::Notes | Request::Folders => true,
+            Request::Files => shell.app.files().saving(),
+            _ => false,
+        };
+        let left: Vec<_> = shell.app.snapshot().awaiting.into_iter().filter(|awaited| saved(&awaited.request)).collect();
         let saving = shell.saves.in_flight() > 0;
         if left.is_empty() && !saving {
             break;

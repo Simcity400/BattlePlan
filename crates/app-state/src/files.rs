@@ -107,6 +107,10 @@ impl FileJobs {
         &self.state
     }
 
+    pub fn saving(&self) -> bool {
+        matches!(&self.state, Files::Busy { job: Job::ExportTheme { .. } | Job::StoreImage { .. }, .. })
+    }
+
     pub fn job(&self) -> Option<&Job> {
         match &self.state {
             Files::Idle => None,

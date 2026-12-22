@@ -1240,6 +1240,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let turned = turns();
     close.leave();
     drop((inputs, controls, arrived, agents));
+    std::mem::forget((surface, popped));
     let end = move || {
         let ended = shell.end(pending.app, pending.events);
         shell.leave();

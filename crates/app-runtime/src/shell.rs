@@ -1727,6 +1727,7 @@ impl Shell {
 
     pub fn leave(mut self) {
         self.shutdown();
+        video_export::ffmpeg::stop_probes();
         self.export_held = None;
         std::mem::forget(self);
     }
@@ -6413,7 +6414,7 @@ impl Shell {
             return;
         }
         let Some(key) = SizeProbe::key(job) else { return };
-        let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job)));
+        let named = std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job));
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let queued = self.previews.queue_size_probe();
@@ -7357,20 +7358,20 @@ impl Shell {
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
-            destination: lane_path, request, token, label, run: Box::new(run),
+            destination: lane_path, request, token, label, saves: true, run: Box::new(run),
             failed: Box::new(move |why| Done::Written { doc, token, destination: failed, shared: sharing.then(|| Err(why.clone())), result: Err(why) }),
             stopped,
         });
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, (what, saves): (&str, bool), run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || {
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, saves, run: Box::new(move || {
             let (event, warning) = run(&published, &stop);
             Done::Filed { destination: done, event, warning }
         }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why }, warning: None }), stopped });
@@ -7381,7 +7382,8 @@ impl Shell {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
             self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
-            self.saves.run_named(job.label, job.run, job.failed);
+            let workers = if job.saves { &mut self.saves } else { &mut self.pool };
+            workers.run_named(job.label, job.run, job.failed);
         }
     }
 

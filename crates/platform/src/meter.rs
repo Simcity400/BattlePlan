@@ -365,7 +365,7 @@ mod os {
             let mut pfd = libc::pollfd { fd: self.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: pfd is one valid local pollfd referencing an open pidfd owned by self.
             let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
-            ready == 0
+            ready != 1 || pfd.revents & libc::POLLIN == 0
         }
 
         pub fn sample(&self) -> io::Result<ProcessMemory> {
