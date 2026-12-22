@@ -13,18 +13,17 @@ thread_local! {
 
 pub const ON_THE_FRAME_THREAD: &str = "a file or a store was touched on the frame thread; that work belongs on the pool";
 
-pub struct InFrame(());
+pub struct InFrame(bool);
 
 impl InFrame {
     pub fn enter() -> Self {
-        FRAME_THREAD.set(true);
-        Self(())
+        Self(FRAME_THREAD.replace(true))
     }
 }
 
 impl Drop for InFrame {
     fn drop(&mut self) {
-        FRAME_THREAD.set(false);
+        FRAME_THREAD.set(self.0);
     }
 }
 
@@ -211,6 +210,18 @@ impl<D: Send + 'static> Pool<D> {
         } else {
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }
+    }
+
+    pub fn run_quietly(&self, task: impl FnOnce() -> Option<D> + Send + 'static) {
+        let sent = Arc::clone(&self.sent);
+        self.push_task(
+            Box::new(move || {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten();
+                sent.fetch_add(u64::from(done.is_some()), Ordering::Release);
+                done
+            }),
+            false,
+        );
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {

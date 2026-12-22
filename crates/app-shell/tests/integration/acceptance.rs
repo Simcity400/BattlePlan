@@ -4618,6 +4618,28 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
 }
 
 #[test]
+fn a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames() {
+    app_shell::install();
+    let run = Run::new("stuck-check");
+    let (changed, chosen) = (config(&run).join("changed.json"), run.dir.join("elsewhere"));
+    let folders = replay_settings::shared_folders::SharedFolders { user: Some(chosen.clone()), ..Default::default() };
+    std::fs::write(&changed, serde_json::to_vec(&folders).unwrap()).unwrap();
+    let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
+    let steps = script([
+        past_first_run(),
+        vec![json!("settle"), json!("hold-pool"), json!({ "rename": [changed, shared_folders(&run)] }), json!({ "wait": 2500 })],
+        vec![go("KeyBindings"), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool")],
+        vec![go("Folders"), json!({ "until": { "label": chosen, "frames": 6000 } }), json!("settle"), frames(1)],
+    ]);
+    let end = run.play(steps, &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "KeyBindings" }), "the frames went on while the workers were held");
+    assert_ne!(held["app"]["settings"]["folders"]["user"], json!(chosen), "a worker looks at the file, not the frame");
+    assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "the change is taken once the check answers: {:?}", notices(&end));
+    assert_eq!(end["filesTouchedOnFrame"], 0, "no file was touched on the frame thread");
+}
+
+#[test]
 fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     app_shell::install();
     let run = Run::new("aliases");

@@ -24,7 +24,7 @@ pub(super) fn prepare(
             }
             (SharedKnown::of(&folders.shared, read), None)
         }
-        Err(error) => (SharedKnown { recordings: Some(folders.shared.default_recordings.clone()), ..SharedKnown::default() }, Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
+        Err(error) => (SharedKnown::unread(&folders.shared), Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
     };
     let shared_folders = shared_known.folders();
     match &mut settings_restored {
@@ -470,6 +470,7 @@ pub(super) fn assemble(
         diagnostics_shown: false,
         diagnostics_visit: 0,
         keybinds: None,
+        keybinds_asked: None,
         game_buttons: crate::input::CampaignRead::default(),
         campaign_keybinds: crate::input::CampaignRead::default(),
         keys_cached: None,
