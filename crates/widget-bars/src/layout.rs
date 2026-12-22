@@ -1876,7 +1876,6 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let sides = std::iter::once((cols.name, cols.art)).chain(opponent);
     let mut flag_names = true;
     let mut has_name = false;
-    let mut flag_width = 0.0f32;
     let mut flagged: Vec<String> = Vec::new();
     for (name, art) in sides {
         for &i in rows {
@@ -1890,13 +1889,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             } else if cx.names {
                 let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
                 let label = widget_core::format::name_or_tag(name_of(text), alt);
-                flag_width = flag_width.max(cx.shape(&label.drawn, st.name_font, None).width);
                 flagged.push(label.drawn);
             }
         }
     }
     let flag_names = flag_names && has_name && !spec.require_names;
-    let flag_least = cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
+    let flag_width = cx.text.widest(flagged.iter().map(String::as_str), &cx.ty(st.name_font));
+    let flag_least = cx.least_widest(&flagged, st.name_font);
     let named_keep = |room: f32| cx.styles.frame.named_plot_least.min((room * cx.styles.frame.plot_least_ratio).floor()).max(keep);
     let widest = if flag_names {
         flag_width
@@ -2009,7 +2008,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             }
             let least = |name: Option<usize>, art: Option<usize>| {
                 let flagged: Vec<String> = rows.iter().copied().filter(|&i| !is_section(t, cols, i) && cell(t, i, art).art().is_some_and(Art::is_flag)).filter_map(|i| cell(t, i, name).text().map(|text| name_of(text).drawn)).collect();
-                cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max)
+                cx.least_widest(&flagged, st.name_font)
             };
             split_least = Some((least(cols.name, cols.art), least(cols.opp_name, cols.opp_art)));
             let plot = (room - f32::midpoint(l, r)).max(0.0);

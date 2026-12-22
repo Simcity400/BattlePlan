@@ -1,5 +1,6 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
+use widget_core::ctx::Texts;
 use widget_core::format::{Format, Shared, format_shared, format_shown, set_forms, shared_form, widest_sample};
 use widget_core::missing::BLANK_VALUE;
 use widget_core::value::Text;
@@ -109,24 +110,6 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
         Ranks::Off => (0.0, false),
         Ranks::On => (width, false),
         Ranks::Markers => (width, true),
-    }
-}
-
-#[derive(Default)]
-struct Texts {
-    said: String,
-    ends: Vec<usize>,
-}
-
-impl Texts {
-    fn push(&mut self, parts: &[&str]) {
-        self.said.extend(parts.iter().copied());
-        self.ends.push(self.said.len());
-    }
-
-    fn each(&self) -> impl Iterator<Item = &str> {
-        let mut from = 0;
-        self.ends.iter().map(move |&end| &self.said[std::mem::replace(&mut from, end)..end])
     }
 }
 

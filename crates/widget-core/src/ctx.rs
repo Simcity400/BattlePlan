@@ -107,6 +107,24 @@ fn each_end(text: &str) -> impl Iterator<Item = usize> {
     text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(move |(i, _)| kept(i)).filter(|&end| end > 0)
 }
 
+#[derive(Default)]
+pub struct Texts {
+    said: String,
+    ends: Vec<usize>,
+}
+
+impl Texts {
+    pub fn push(&mut self, parts: &[&str]) {
+        self.said.extend(parts.iter().copied());
+        self.ends.push(self.said.len());
+    }
+
+    pub fn each(&self) -> impl Iterator<Item = &str> {
+        let mut from = 0;
+        self.ends.iter().map(move |&end| &self.said[std::mem::replace(&mut from, end)..end])
+    }
+}
+
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
         Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], header_measure: None, footer: None, country_history: None, collected: &[], family: None, names: true }
@@ -206,6 +224,14 @@ impl<'a> Ctx<'a> {
 
     pub fn least_widths<'t>(&self, names: &[&'t str], role: TypeRole) -> Vec<f32> {
         names.iter().zip(unique_ends(names.iter().copied())).map(|(name, end)| self.least_width(name, end, role)).collect()
+    }
+
+    pub fn least_widest(&self, names: &[String], role: TypeRole) -> f32 {
+        let mut least = Texts::default();
+        for (name, end) in names.iter().zip(unique_ends(names.iter().map(String::as_str))) {
+            least.push(&if end >= name.len() { [name, ""] } else { [&name[..end], "\u{2026}"] });
+        }
+        self.text.widest(least.each(), &self.ty(role))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
