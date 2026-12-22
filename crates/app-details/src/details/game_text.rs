@@ -94,6 +94,10 @@ pub fn scoped<T>(text: &Text, run: impl FnOnce() -> T) -> T {
 }
 
 impl Text {
+    pub(crate) fn is_current(&self) -> bool {
+        self.catalogue.content.layers.admit_generation().is_ok()
+    }
+
     fn described(&self, frame: &DecodedFrame, slot: u32, source: &str, describe: impl FnOnce(&Context<'_, '_>) -> Description) -> Described {
         let catalogue = &self.catalogue;
         let made = engine_executable::executable_tables::scope(self.tables, || -> Result<Description, String> {

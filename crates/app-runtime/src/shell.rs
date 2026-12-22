@@ -5109,7 +5109,8 @@ impl Shell {
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
-        for job in self.reader_windows.follow(self.app.details()) {
+        for mut job in self.reader_windows.follow(self.app.details()) {
+            job.owner = self.games.scope().cloned();
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -7879,8 +7880,8 @@ impl Shell {
     fn follow_games(&mut self) {
         use crate::details::game::Step;
         self.games.close_gone(self.app.details(), &mut self.renderer);
-        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
-        if !any_game_window && !self.games.keeps_any() {
+        let owned = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some() || crate::details::projects::kind(&window.endpoint).is_some());
+        if !owned && !self.games.keeps_any() {
             return;
         }
         let folders = self.app.folders();
@@ -7888,7 +7889,7 @@ impl Shell {
         self.games.keep(self.readers.values(), folders.as_ref().map(|(game, user)| (game.as_path(), user.as_path())));
         let reader = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role));
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        if !self.details_shown() || !any_game_window {
+        if !self.details_shown() || !owned {
             return;
         }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);

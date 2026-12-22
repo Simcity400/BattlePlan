@@ -96,6 +96,22 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert!(readers.follow(&details).is_empty(), "the same hour asks the reader nothing again");
     assert_eq!((handle.counts().batches, handle.row_batches()), (1, 2));
 
+    let whole = Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1);
+    let mut games = app_shell::details::game::Games::default();
+    let resolve = content_reader_layers::ResolveOptions { game_dir: folder.0.join("game"), user_dir: folder.0.join("user"), cache_dir: folder.0.join("cache") };
+    games.show(Some(app_shell::details::game::Campaign { reader: Arc::downgrade(&whole), content: whole.content_generation(), revision: shown.revision.clone(), resolve }), viewer_window_host::Service::default);
+    let owner = Arc::clone(games.scope().unwrap());
+    let text = owner.text(handle.facts()).unwrap();
+    handle.facts().definitions.release_caches();
+    assert!(Arc::ptr_eq(&text, &owner.text(handle.facts()).unwrap()), "the open campaign keeps what the project's texts are written from, also when the app lets go of its content");
+    assert!(!Arc::ptr_eq(&text, &app_shell::details::game_text::of(handle.facts()).unwrap()));
+    let (_, owned, _) = reader::run(&reader::Job { handle: Some(Arc::clone(&handle)), owner: Some(Arc::clone(&owner)), ..jobs[0].clone() }, || Err(String::new()));
+    assert_eq!(format!("{owned:?}"), format!("{facts:?}"), "and the window reads the same");
+    let kept = Arc::downgrade(&text);
+    drop((text, owner));
+    games.keep(std::iter::empty(), None);
+    assert!(kept.upgrade().is_none(), "closing the campaign lets go of it");
+
     assert_eq!(facts.title, name, "the title is the dashboard's project name");
     let cell = |column: &str| state.table.cell(row, state.table.column(column).unwrap()).clone();
     let text_cell = |column: &str| match cell(column) {

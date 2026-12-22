@@ -15,6 +15,7 @@ use viewer_window_host::{
     self as games, Art, Asked, Composition, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
+use super::game_text::Text;
 use super::leaders::contains;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
@@ -1097,7 +1098,7 @@ impl Games {
                 Some(scope) => Arc::clone(scope),
                 None => {
                     self.scopes_made += 1;
-                    let scope = Arc::new(Scope { of, source: self.scopes_made.to_string(), art: Mutex::default(), retired: AtomicBool::new(false) });
+                    let scope = Arc::new(Scope { of, source: self.scopes_made.to_string(), art: Mutex::default(), text: Mutex::default(), retired: AtomicBool::new(false) });
                     self.scopes.push(Arc::clone(&scope));
                     scope
                 }
@@ -1686,6 +1687,7 @@ pub struct Scope {
     of: Campaign,
     source: String,
     art: Mutex<Option<Arc<Art>>>,
+    text: Mutex<Option<Arc<Text>>>,
     retired: AtomicBool,
 }
 
@@ -1699,7 +1701,17 @@ impl Scope {
     }
 
     fn is_empty(&self) -> bool {
-        self.art.try_lock().map_or(true, |kept| kept.is_none())
+        self.art.try_lock().map_or(true, |kept| kept.is_none()) && self.text.try_lock().map_or(true, |kept| kept.is_none())
+    }
+
+    pub fn text(&self, facts: &dataset::Facts) -> Result<Arc<Text>, String> {
+        let mut kept = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(text) = kept.as_ref().filter(|text| text.is_current()) {
+            return Ok(Arc::clone(text));
+        }
+        let text = super::game_text::of(facts)?;
+        *kept = Some(Arc::clone(&text));
+        Ok(text)
     }
 
     fn art(&self, reader: &Reader) -> Result<Arc<Art>, GameWindowError> {

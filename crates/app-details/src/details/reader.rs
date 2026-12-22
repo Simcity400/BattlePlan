@@ -205,6 +205,7 @@ pub struct Job {
     pub subject: String,
     pub hour: i32,
     pub handle: Option<Arc<Handle>>,
+    pub owner: Option<Arc<super::game::Scope>>,
 }
 
 struct Held {
@@ -239,7 +240,7 @@ impl Readers {
             self.next += 1;
             let (handle, links) = self.held.remove(&window.id).map_or((None, Vec::new()), |held| (held.handle, held.links));
             self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, waiting: true, handle: handle.clone(), links });
-            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
+            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle, owner: None });
         }
         jobs
     }
@@ -277,7 +278,7 @@ pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran
     };
     match handle {
         Ok(handle) if super::projects::kind(&job.endpoint).is_some() => {
-            let (facts, links) = super::projects::read(&handle, &job.endpoint, &job.subject, job.hour);
+            let (facts, links) = super::projects::read(&handle, job.owner.as_deref(), &job.endpoint, &job.subject, job.hour);
             (Some(handle), facts, links)
         }
         Ok(handle) => {
