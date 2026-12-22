@@ -733,6 +733,7 @@ fn align(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }
 
+#[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
@@ -899,15 +900,10 @@ impl Terrain {
     fn pipeline(&mut self, device: &wgpu::Device, mode: Mode) -> io::Result<Arc<gpu::Pipeline>> {
         if !self.pipelines.contains_key(&mode) {
             let mut built = self.build_pipeline(device, mode);
-            if let Err(error) = &built
-                && let Some(recorded) = self.effect.fall_back(&error.to_string())
+            while let Err(error) = &built
+                && let Some(next) = self.effect.fall_back(&error.to_string())
             {
-                self.effect = recorded;
-                self.pipelines.clear();
-                self.programs.clear();
-                self.texel_reads.clear();
-                self.clocks.clear();
-                self.kept.clear();
+                self.draw_with(next);
                 built = self.build_pipeline(device, mode);
             }
             self.pipelines
@@ -917,6 +913,14 @@ impl Terrain {
             .as_ref()
             .cloned()
             .map_err(|reason| io::Error::other(reason.clone()))
+    }
+    fn draw_with(&mut self, effect: Arc<Effect>) {
+        self.effect = effect;
+        self.pipelines.clear();
+        self.programs.clear();
+        self.texel_reads.clear();
+        self.clocks.clear();
+        self.kept.clear();
     }
     fn build_pipeline(
         &mut self,
@@ -1435,6 +1439,21 @@ impl Terrain {
     }
 
     pub fn prepare(
+        &mut self,
+        arena: &gpu::Arena,
+        mode: Mode,
+        inputs: Inputs<'_>,
+    ) -> io::Result<Prepared> {
+        match self.prepare_once(arena, mode, inputs) {
+            Err(error) if let Some(written) = self.effect.as_written(&error.to_string()) => {
+                self.draw_with(written);
+                self.prepare_once(arena, mode, inputs)
+            }
+            prepared => prepared,
+        }
+    }
+
+    fn prepare_once(
         &mut self,
         arena: &gpu::Arena,
         mode: Mode,

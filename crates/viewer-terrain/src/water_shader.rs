@@ -62,6 +62,7 @@ fn quad(map: [u32; 2]) -> [[i16; 2]; 4] {
     [[w, 0], [0, 0], [w, h], [0, h]]
 }
 
+#[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     pub fog: bool,
     pub animated_sea_bed: bool,
@@ -84,6 +85,7 @@ pub struct Water {
     vertices: wgpu::Buffer,
     pub reads_snow_mud: bool,
     pub sea_bed: (SeaBed, Option<String>),
+    pub effect: Arc<Effect>,
     pub texel_reads: Option<String>,
 }
 
@@ -167,6 +169,7 @@ impl Water {
                 vertices,
                 reads_snow_mud,
                 sea_bed,
+                effect: Arc::clone(effect),
                 texel_reads,
             })
         })

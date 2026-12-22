@@ -202,6 +202,65 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
 
+const LAND_SHADER: &str = "Includes = {
+	\"constants.fxh\"
+}
+
+VertexStruct VS_INPUT
+{
+	int4 vPosition : POSITION;
+};
+
+VertexStruct VS_OUTPUT
+{
+	float4 vPosition : PDX_POSITION;
+};
+
+VertexShader =
+{
+	MainCode VertexShader
+	[[
+		VS_OUTPUT main( const VS_INPUT v )
+		{
+			VS_OUTPUT Out;
+			Out.vPosition = float4( float2( v.vPosition.xy ), 0.0f, 1.0f );
+			return Out;
+		}
+	]]
+}
+
+PixelShader =
+{
+	MainCode PixelShader
+	[[
+		float4 main( VS_OUTPUT v ) : PDX_COLOR
+		{
+			return float4( ZZ_SHADE, ZZ_SHADE, ZZ_SHADE, 1.0f );
+		}
+	]]
+}
+
+Effect terrain
+{
+	VertexShader = \"VertexShader\"
+	PixelShader = \"PixelShader\"
+}
+";
+
+#[test]
+fn a_land_shader_the_viewer_was_not_checked_with_runs_as_written_and_the_log_names_it_once() {
+    let session = Session::new("map-unchecked-shader");
+    let recording = session.folder.join("map.battleplan");
+    let constants = "Code\n[[\nstatic const float ZZ_SHADE = 0.5f;\n]]\n";
+    let files = [("gfx/FX/pdxmap.shader", LAND_SHADER), ("gfx/FX/constants.fxh", constants)];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
+    session.open(&game, &recording);
+    session.loaded(0, &[]);
+    let (path, log) = session.log().expect("the session keeps a log");
+    let named = log.lines().filter(|line| line.contains("gfx/FX/pdxmap.shader") && line.contains("runs as written")).count();
+    assert_eq!(named, 1, "a land shader that is not the checked program is named once in {}:\n{}", path.display(), session.log_tail());
+}
+
 fn counts(session: &Session) -> (u64, u64, u64, u64) {
     let reply = session.cli(&["app", "state", "--debug"]);
     assert!(reply["ok"] == true, "the debug snapshot was not written: {reply:#}");

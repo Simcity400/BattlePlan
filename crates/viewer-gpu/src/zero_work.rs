@@ -1,6 +1,14 @@
-use content_reader_gui::pdxshader::program::{Program, Source};
-use sha2::{Digest as _, Sha256};
+use content_reader_gui::pdxshader::program::{Program, Technique};
 use std::{collections::BTreeSet, fmt::Write as _, ops::Range, sync::Mutex};
+
+struct Checked {
+    effect: &'static str,
+    technique: &'static str,
+    identity: &'static str,
+}
+
+const LAND: Checked = Checked { effect: "gfx/FX/pdxmap.shader", technique: "terrain", identity: "4a1d9980beac2328aec9f7f4e0ff7b199b7755f21519b2096313d6f17f396d6b" };
+const WATER: Checked = Checked { effect: "gfx/FX/pdxwater.shader", technique: "water", identity: "8ca6f998996e83389c41a38117acc41bddbc846afbf4bf0ae53186a39ec4ef5f" };
 
 enum Piece {
     Theirs(Range<usize>),
@@ -11,38 +19,32 @@ use Piece::{Ours, Theirs, Undeclared};
 
 struct Function {
     name: &'static str,
-    text: &'static str,
     top_level: bool,
     pieces: &'static [Piece],
 }
 
-const COLOUR_LAYERS: &[Function] = &[
+const COLOUR_LAYERS: [Function; 3] = [
     Function {
         name: "gradient_border_multisample_alpha",
-        text: "1e4202fc53a631260de4b1400e8125417555d868cc8020407db9c834a35f87da",
         top_level: true,
         pieces: &[Theirs(0..21)],
     },
     Function {
         name: "gradient_border_process_channel",
-        text: "2ea56401cb6590f2cdde5417f59570d8eb2523fdf4838e394a7bc39ab3659a0e",
         top_level: true,
         pieces: &[Theirs(0..45)],
     },
     Function {
         name: "gradient_border_apply",
-        text: "624764c02fe417737f2602937758c78abd00c4bb017626fa6daff5bbb4e3a49c",
         top_level: false,
         pieces: &[
             Theirs(0..25),
-            Ours("float vAlpha1 = 0.0f;"),
             Theirs(27..28),
-            Ours("if ( TranspA > 0.0f )\n{"),
+            Theirs(32..33),
+            Ours("float vAlpha1 = 0.0f;\nif ( TranspA > 0.0f )\n{"),
             Undeclared(25),
             Theirs(28..29),
-            Ours("}\nfloat vAlpha2 = 0.0f;"),
-            Theirs(32..33),
-            Ours("if ( TranspB > 0.0f )\n{"),
+            Ours("}\nfloat vAlpha2 = 0.0f;\nif ( TranspB > 0.0f )\n{"),
             Undeclared(31),
             Theirs(33..34),
             Ours("}"),
@@ -51,103 +53,68 @@ const COLOUR_LAYERS: &[Function] = &[
     },
 ];
 
-const MUD: &[Function] = &[Function {
-    name: "GetMudColor",
-    text: "0ce1c9f500f6ec736470489beb6e9585d7445c8a9c47a7d10d2796c640a23874",
-    top_level: false,
-    pieces: &[
-        Theirs(0..3),
-        Ours(
-            "float vAnyMud = max( vMudSnowColor.r, vMudSnowColor.a );
-            vAnyMud = vAnyMud + abs( ddx_fine( vAnyMud ) ) + abs( ddy_fine( vAnyMud ) );
-            vAnyMud = vAnyMud + abs( ddx_fine( vAnyMud ) ) + abs( ddy_fine( vAnyMud ) );
-            if ( vAnyMud <= 0.0f )
-            {
-                vNormal = normalize( vNormal );
-                return vResult;
-            }",
-        ),
-        Theirs(3..21),
-    ],
-}];
-
-pub fn rewrite(program: &Program) -> Option<Program> {
-    let mut made = None;
-    for functions in [COLOUR_LAYERS, MUD] {
-        let mut next = made.as_ref().unwrap_or(program).clone();
-        match functions.iter().try_for_each(|function| function.apply(&mut next)) {
-            Ok(()) => made = Some(next),
-            Err(Unmatched::Different(name)) => note(&program.effect, name),
-            Err(Unmatched::Absent(name)) if program.effect.ends_with("pdxmap.shader") => note(&program.effect, name),
-            Err(Unmatched::Absent(_)) => {}
-        }
+pub fn edit(program: &Program, technique: &Technique) -> Option<Program> {
+    let checked = [LAND, WATER].into_iter().find(|checked| {
+        program.effect == checked.effect && technique.name.eq_ignore_ascii_case(checked.technique)
+    })?;
+    if !checked.is(program) {
+        note(&checked);
+        return None;
     }
-    made
+    let mut edited = program.clone();
+    COLOUR_LAYERS.iter().try_for_each(|function| function.apply(&mut edited))?;
+    Some(edited)
 }
 
-enum Unmatched {
-    Absent(&'static str),
-    Different(&'static str),
+impl Checked {
+    fn is(&self, program: &Program) -> bool {
+        program.identity.iter().fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }) == self.identity
+    }
 }
 
-fn note(effect: &str, name: &'static str) {
+fn note(checked: &Checked) {
     static NOTED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    if NOTED.lock().unwrap_or_else(|error| error.into_inner()).insert(name) {
-        eprintln!("map shader {effect}: {name} is not the version the zero-amount test knows, so it runs as written");
+    if NOTED.lock().unwrap_or_else(|error| error.into_inner()).insert(checked.effect) {
+        eprintln!("map shader {}: not the program the empty-layer test was checked with, so it runs as written", checked.effect);
     }
-}
-
-fn sources(program: &mut Program) -> impl Iterator<Item = &mut Source> {
-    program
-        .common
-        .code
-        .iter_mut()
-        .chain(&mut program.vertex.code)
-        .chain(&mut program.pixel.code)
 }
 
 impl Function {
-    fn apply(&self, program: &mut Program) -> Result<(), Unmatched> {
-        let mut unmatched = Unmatched::Absent(self.name);
-        for source in sources(program).filter(|source| source.text.contains(self.name)) {
-            let text = source.text.replace('\r', "");
-            for at in definitions(&text, self.name) {
-                if digest(&text[at.clone()]) == self.text {
-                    source.text = format!("{}{}{}", &text[..at.start], self.rewritten(&text[at.clone()]), &text[at.end..]);
-                    return Ok(());
-                }
-                unmatched = Unmatched::Different(self.name);
-            }
-        }
-        Err(unmatched)
+    fn apply(&self, program: &mut Program) -> Option<()> {
+        let source = program
+            .common
+            .code
+            .iter_mut()
+            .chain(&mut program.pixel.code)
+            .find(|source| definition(&source.text, self.name).is_some())?;
+        let at = definition(&source.text, self.name)?;
+        let edited = self.edited(&source.text[at.clone()])?;
+        source.text.replace_range(at, &edited);
+        Some(())
     }
 
-    fn rewritten(&self, text: &str) -> String {
-        let lines: Vec<&str> = text.split('\n').collect();
+    fn edited(&self, text: &str) -> Option<String> {
+        let lines: Vec<&str> = text.lines().collect();
         let mut made: Vec<&str> = Vec::with_capacity(lines.len() + 16);
         for piece in self.pieces {
             match piece {
-                Theirs(range) => made.extend(&lines[range.clone()]),
-                Undeclared(line) => made.push(lines[*line].trim_start().trim_start_matches("float ")),
+                Theirs(range) => made.extend(lines.get(range.clone())?),
+                Undeclared(line) => made.push(lines.get(*line)?.trim_start().strip_prefix("float ")?),
                 Ours(text) => made.push(text),
             }
         }
         let made = made.join("\n");
-        if self.top_level { made.replace("tex2D(", "tex2Dlod0(") } else { made }
+        Some(if self.top_level { made.replace("tex2D(", "tex2Dlod0(") } else { made })
     }
 }
 
-fn digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().fold(String::with_capacity(64), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    })
-}
-
-fn definitions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+fn definition(text: &str, name: &str) -> Option<Range<usize>> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    text.match_indices(name).filter_map(move |(at, _)| {
-        let bytes = text.as_bytes();
+    let bytes = text.as_bytes();
+    text.match_indices(name).find_map(|(at, _)| {
         let after = at + name.len();
         if at.checked_sub(1).is_some_and(|before| word(bytes[before])) || !text[after..].trim_start().starts_with('(') {
             return None;
