@@ -577,6 +577,62 @@ class ReviewOfFourteen(unittest.TestCase):
             git("merge", "--quiet", "--no-ff", "--message", "merge", change)
             self.assertEqual(base(opened), merged_into)
 
+    def test_main_skips_only_files_a_pull_request_of_this_repository_passed_on_the_same_green_parent(self):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["changes"]["steps"]
+        tier = next(step["run"] for step in steps if step.get("id") == "tier")
+        self.assertIn("--tested", next(step for step in steps if step.get("id") == "plan")["env"]["TESTED"])
+        bash = shutil.which("bash")
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args):
+                identity = ["-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false"]
+                return subprocess.run(["git", *identity, *args], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
+
+            def commit(name):
+                Path(folder, name).write_text(name, encoding="utf-8")
+                git("add", name)
+                git("commit", "--quiet", "--message", name)
+                return git("rev-parse", "HEAD")
+
+            def outputs(event, green="", passed="", pr_base=""):
+                output = Path(folder, "output")
+                output.write_text("", encoding="utf-8")
+                gh = """gh() {
+                  case "$2" in
+                    *artifacts*) echo "$2" >> asked; echo 7 ;;
+                    *actions/runs/7) [ "$PASSED" != broken ] && echo $PASSED ;;
+                    *head_sha=*) case "$2" in *"head_sha=$GREEN&"*) echo 1 ;; *) echo 0 ;; esac ;;
+                    *) echo 1 ;;
+                  esac
+                }
+                """
+                env = dict(ci.os.environ, EVENT=event, PR_BASE=pr_base, REPO="o/r", GREEN=green, PASSED=passed, GITHUB_OUTPUT=output.as_posix())
+                subprocess.run([bash, "-eo", "pipefail", "-c", gh + tier], cwd=folder, env=env, check=True, capture_output=True)
+                return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+            git("init", "--quiet", "--initial-branch", "main")
+            older, parent = commit("older"), commit("parent")
+            git("checkout", "--quiet", "-b", "change")
+            change = commit("change")
+            git("checkout", "--quiet", "--detach", parent)
+            git("merge", "--quiet", "--no-ff", "--message", "merge", change)
+            mark = outputs("pull_request", pr_base=parent)["mark"]
+            self.assertEqual(mark, f"tested-{git('rev-parse', 'HEAD^{tree}')}-on-{parent}")
+            git("checkout", "--quiet", "main")
+            git("merge", "--quiet", "--squash", change)
+            git("commit", "--quiet", "--message", "squashed")
+            self.assertEqual(outputs("push", green=parent, passed="7")["tested"], "7")
+            self.assertIn(f"name={mark}&", Path(folder, "asked").read_text(encoding="utf-8"), "main asks for the mark the pull request leaves")
+            for name, found in (("the run did not pass", outputs("push", green=parent)), ("GitHub did not answer", outputs("push", green=parent, passed="broken")),
+                                ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
+                self.assertNotIn("tested", found, name)
+        lookup = tier[tier.index("actions/artifacts"):]
+        for condition in (".head_repository_id == .repository_id", '.event == "pull_request"', '.conclusion == "success"', '.path == ".github/workflows/ci.yml"'):
+            self.assertIn(condition, lookup)
+        marked = workflow["jobs"]["check"]["steps"][2]
+        self.assertEqual((marked["if"], marked["with"]["name"]), ("needs.changes.outputs.mark != ''", "${{ needs.changes.outputs.mark }}"),
+                         "only a check that passed leaves the mark")
+
 
 class Sharding(unittest.TestCase):
     WORKSPACE = crates(hub=[], mid=["hub"], app=["mid", "hub"], tool=["hub"], leaf=[], other=["leaf"])
@@ -637,7 +693,7 @@ class Sharding(unittest.TestCase):
         for draft, held in ((False, "false"), (True, "true")):
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "output"
-                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, github_output=output)
+                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, tested=False, github_output=output)
                 with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), \
                         patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
@@ -729,12 +785,12 @@ class Archives(unittest.TestCase):
         legs = [leg for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["jobs"] == "test"]
         self.assertEqual([(leg["phase"], leg["group"], leg["runs_on"], leg["name"], leg["cache"], leg["archive"]) for leg in legs], [
             ("build", "elsewhere", "ubuntu-24.04", "test build app", "test-elsewhere", "test-app"),
-            ("build", "elsewhere", "ubuntu-24.04", "test build others", "test-elsewhere", "test-others"),
+            ("build_rest", "elsewhere", "ubuntu-24.04", "test build others", "test-elsewhere", "test-others"),
             ("test", "all", "ubuntu-24.04", "test app 1/2", "", "test-app"),
             ("test", "all", "ubuntu-24.04", "test app 2/2", "", "test-app"),
-            ("test", "all", "ubuntu-24.04", "test others", "", "test-others")])
-        self.assertTrue(all(leg["needs_rust"] and leg["needs_cross"] for leg in legs if leg["phase"] == "build"))
-        self.assertEqual([sorted(key for key in leg if key.startswith("needs_")) for leg in legs if leg["phase"] == "test"],
+            ("test_rest", "all", "ubuntu-24.04", "test others", "", "test-others")])
+        self.assertTrue(all(leg["needs_rust"] and leg["needs_cross"] for leg in legs if leg["phase"].startswith("build")))
+        self.assertEqual([sorted(key for key in leg if key.startswith("needs_")) for leg in legs if leg["phase"].startswith("test")],
                          [["needs_nextest"]] * 3, "a leg that runs an archive installs no toolchain and restores no target folder")
         mine = [d for d in decisions if d.job.name == "test"]
         taken = []
@@ -787,13 +843,14 @@ class Archives(unittest.TestCase):
         for draft in (False, True):
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "output"
-                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, github_output=output)
+                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, tested=False, github_output=output)
                 with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), \
                         patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
                 lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
             self.assertEqual({phase: [leg["phase"] for leg in ci.json.loads(lines[phase])] for phase in ci.PHASES},
-                             {"build": [] if draft else ["build"] * 2, "run": ["run"], "test": [] if draft else ["test"] * 3}, draft)
+                             {"build": [] if draft else ["build"], "run": ["run"], "test": [] if draft else ["test"] * 2,
+                              "build_rest": [] if draft else ["build_rest"], "test_rest": [] if draft else ["test_rest"]}, draft)
             self.assertEqual(lines["held"], "true" if draft else "false")
 
     def test_the_cache_warms_exactly_what_the_build_legs_build(self):
@@ -813,7 +870,7 @@ class Archives(unittest.TestCase):
             warmed = seen.read_text(encoding="utf-8").splitlines()
         ctx, decisions = self.planned(["Cargo.lock"], text)
         cut = [next(d for d in ci.take_shard(decisions, leg["shard"])[0] if d.job.name == "test")
-               for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["phase"] == "build"]
+               for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["phase"].startswith("build")]
         built = [" ".join(decision.arguments) for decision in cut]
         self.assertEqual(built, warmed, "a build leg selects the packages a warmed build selected, so Cargo resolves the same features")
         job = next(job for job in ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8")).jobs if job.build)
@@ -828,7 +885,8 @@ class Archives(unittest.TestCase):
             self.assertEqual(jobs["changes"]["outputs"][phase], f"${{{{ steps.plan.outputs.{phase} }}}}")
             self.assertEqual(jobs[phase]["strategy"]["matrix"]["include"], f"${{{{ fromJSON(needs.changes.outputs.{phase}) }}}}")
             self.assertEqual(jobs[phase]["if"], f"needs.changes.outputs.{phase} != '[]'")
-        self.assertEqual(jobs["test"]["needs"], ["changes", "build"])
+        self.assertEqual((jobs["test"]["needs"], jobs["test_rest"]["needs"]), (["changes", "build"], ["changes", "build_rest"]), "an archive's tests wait for its build alone")
+        self.assertEqual((jobs["build"]["steps"], jobs["test"]["steps"]), (jobs["build_rest"]["steps"], jobs["test_rest"]["steps"]))
         self.assertEqual(sorted(jobs["check"]["needs"]), sorted(["changes", *ci.PHASES]))
         step = lambda job, action: next(step for step in jobs[job]["steps"] if str(step.get("uses", "")).startswith(action))
         folder = lambda job: next(step["env"]["ARCHIVES"] for step in jobs[job]["steps"] if "tools/ci.py job" in step.get("run", ""))
@@ -1265,6 +1323,31 @@ class Pipeline(unittest.TestCase):
                             self.assertIn(ci.SHADER_COMPILER_ENV, seen[0][1])
                         else:
                             self.assertIsNone(seen[0][1])
+
+    def test_only_a_windows_leg_that_runs_the_app_shell_archive_draws_with_software_vulkan(self):
+        workspace = crates(**{"app-shell": [], "other": []})
+        pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
+        job = next(job for job in pipeline.jobs if job.name == "rust-test")
+        with tempfile.TemporaryDirectory() as folder:
+            seen = []
+            def ran(command, log, extra_env=None):
+                Path(log).touch()
+                seen.append((extra_env or {}).get("WGPU_BACKEND"))
+                return 0
+
+            for platform, wanted, crate, phase, expected in (("win32", True, "app-shell", "test", "vulkan"), ("win32", False, "app-shell", "test", None),
+                                                             ("win32", True, "other", "test", None), ("linux", True, "app-shell", "test", None)):
+                with self.subTest(platform=platform, wanted=wanted, crate=crate), patch.object(ci.sys, "platform", platform), \
+                        patch.object(ci, "install_software_vulkan", return_value=0) as install:
+                    runner = ci.Runner(Path(folder), {}, workspace, software_vulkan=wanted)
+                    seen.clear()
+                    with patch.object(runner, "execute", side_effect=ran):
+                        self.assertEqual(runner.run(ci.Decision(job, "run", crates=[crate], phase=phase)).state, "pass")
+                    self.assertEqual((seen, install.called), ([expected], expected is not None))
+            with patch.object(ci.sys, "platform", "win32"), patch.object(ci, "install_software_vulkan", return_value=1):
+                runner = ci.Runner(Path(folder), {}, workspace, software_vulkan=True)
+                with patch.object(runner, "execute", side_effect=ran):
+                    self.assertEqual(runner.run(ci.Decision(job, "run", crates=["app-shell"], phase="test")).state, "fail")
 
     def test_the_leg_that_builds_the_app_shell_tests_builds_the_recorder_they_start_first(self):
         workspace = crates(**{"app-shell": [], "other": []})

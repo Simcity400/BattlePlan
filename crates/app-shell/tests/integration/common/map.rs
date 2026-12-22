@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
 
 use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use serde_json::{Value, json};
@@ -114,6 +114,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
 pub struct Session {
     pub folder: PathBuf,
     name: &'static str,
+    served: OnceLock<super::served::Served>,
 }
 
 impl Session {
@@ -121,7 +122,7 @@ impl Session {
         let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        Self { folder, name }
+        Self { folder, name, served: OnceLock::new() }
     }
 
     fn command(&self) -> Command {
@@ -133,20 +134,20 @@ impl Session {
         command
     }
 
-    pub fn cli(&self, args: &[&str]) -> (Output, Value) {
-        let mut all = args.to_vec();
-        if args[0] == "app" {
-            all.extend(["--session", self.name]);
-        }
-        let output = self.command().args(&all).output().expect("the program starts");
-        let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    pub fn cli(&self, args: &[&str]) -> Value {
+        let reply = if args[0] == "app" {
+            self.served.get_or_init(|| super::served::Served::start(self.command())).ask(&[args, &["--session", self.name]].concat())
+        } else {
+            let output = self.command().args(args).output().expect("the program starts");
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+        };
         crate::agent_cli::declared(&reply);
-        (output, reply)
+        reply
     }
 
     pub fn ok(&self, args: &[&str]) -> Value {
-        let (output, reply) = self.cli(args);
-        assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply:#}\nThe session's log ends:\n{}", self.log_tail());
+        let reply = self.cli(args);
+        assert!(reply["ok"] == true, "{args:?} did not succeed: {reply:#}\nThe session's log ends:\n{}", self.log_tail());
         let defs = app_agent::registry::defs();
         app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
         let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
@@ -216,7 +217,7 @@ impl Session {
             if let Some(failed) = state["map"]["failed"].as_str() {
                 return failed.to_owned();
             }
-            let (_, reply) = self.cli(&["app", "map", "--report"]);
+            let reply = self.cli(&["app", "map", "--report"]);
             let report = &reply["result"]["report"];
             assert!(report["loaded"] != true, "The map loaded, though it should refuse to open.\nWarnings: {:#}\nLayers: {:#}", report["warnings"], report["layers"]);
             self.ok(&["app", "wait", "--seconds", "1"]);
@@ -225,7 +226,7 @@ impl Session {
     }
 
     pub fn log(&self) -> Result<(PathBuf, String), String> {
-        let (_, listed) = self.cli(&["session", "list"]);
+        let listed = self.cli(&["session", "list"]);
         let session = listed["result"]["sessions"].as_array().into_iter().flatten().find(|session| session["id"] == self.name);
         let mut logs: Vec<PathBuf> = session.and_then(|session| session["log"].as_str()).map(PathBuf::from).into_iter().collect();
         let folder = session.and_then(|session| session["folder"].as_str()).map_or_else(|| self.folder.join("agent").join("sessions").join(self.name), PathBuf::from);
@@ -251,6 +252,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        drop(self.served.take());
         if std::thread::panicking() {
             let _ = self.command().args(["session", "stop", "--all", "--keep"]).output();
             eprintln!("The folder of the map session {}, with its session log, is kept at {}", self.name, self.folder.display());

@@ -1,15 +1,17 @@
 """Plan and run the jobs in tools/ci.toml (Python 3.11+).
 
 usage: python tools/ci.py check [--base REF]
-       python tools/ci.py changes --tier TIER --base REF [--exact-base] [--everything] [--github-output FILE]
+       python tools/ci.py changes --tier TIER --base REF [--exact-base] [--everything] [--tested] [--github-output FILE]
        python tools/ci.py job --tier TIER --group GROUP --jobs NAMES --base REF [--exact-base] [--everything] [--shard AT/COUNT] [--archives DIR]
        python tools/ci.py times --target DIR
        python tools/ci.py warm --cache NAME --target DIR
 
 GitHub's hosted CI (.github/workflows/ci.yml) is the only test runner and the only gate. Its
-`changes` job gives each job its gate from the files alone and writes the legs of three phases:
+`changes` job gives each job its gate from the files alone and writes the legs of each phase:
 `build` legs compile the tests of a job that builds on another group into archives, `test` legs
-run those archives and compile nothing, and `run` legs run everything else. Each leg runs `job`
+run those archives and compile nothing, and `run` legs run everything else. The archive of a
+partitioned package and that of every other crate have a `build` and a `test` phase each
+(`build_rest` and `test_rest` for the latter), so neither's tests wait for the other's build. Each leg runs `job`
 for its group, or for its share of a sharded job. `times` prepares a target folder restored from
 a cache, and `warm` fills one for the cache. `check` is a quick run here before a push for jobs a
 change touches that compile and test nothing. Exit 0 on success, 1 on a failure, 2 when a job
@@ -45,7 +47,8 @@ NEXTEST_TESTS_FAILED = 100
 SHOWN_LINES = 40
 COMMAND_LIMIT = 24_000
 KINDS = {"command", "files", "crates"}
-PHASES = ("build", "run", "test")
+PHASES = ("build", "run", "test", "build_rest", "test_rest")
+REST = "others"
 ORDER = ("fail", "not run", "pass", "skipped", "later", "ci only")
 EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
@@ -68,6 +71,13 @@ LINUX_SHADER_COMPILER = (
     "linux_dxc_2026_07_29.x86_x64/lib/libdxcompiler.so",
     "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
 )
+SOFTWARE_VULKAN = (
+    "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z",
+    "c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08",
+    "x64/vulkan_lvp.dll",
+    "x64/lvp_icd.x86_64.json",
+)
+VULKAN_DRIVERS_KEY = r"SOFTWARE\Khronos\Vulkan\Drivers"
 SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 RECORDER_BUILD = ("cargo", "build", "-p", "recorder-app", "--bin", "battleplan-recorder")
 RECORDER_DIR_ENV = "BATTLEPLAN_RECORDER_DIR"
@@ -97,28 +107,58 @@ def file_sha256(path):
     return sha.hexdigest()
 
 
+def download_pinned(name, url, digest, archive, out):
+    """Downloads `url` to `archive` and checks its SHA-256. Returns an exit code; the reason for a
+    failure goes to `out`."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
+            shutil.copyfileobj(response, file, 1 << 20)
+    except OSError as error:
+        out.write(f"{name} download failed: {error}\n".encode())
+        return 1
+    found = file_sha256(archive)
+    if found != digest:
+        out.write(f"{name} archive SHA256 mismatch: expected {digest}, got {found}\n".encode())
+        return 1
+    return 0
+
+
+def install_software_vulkan(cache, log, pinned=SOFTWARE_VULKAN):
+    """Registers Mesa's software Vulkan driver on a hosted Windows runner, which has a Vulkan loader
+    and no driver; an exit code. The registry names it because the loader ignores VK_DRIVER_FILES in
+    an elevated process, which a runner's are. DirectX 12's own software renderer keeps no compiled
+    pipelines, so every start of the app compiles them all again."""
+    import winreg
+    url, digest, *members = pinned
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder, open(log, "ab") as out:
+        archive = Path(folder) / "mesa.7z"
+        code = download_pinned("Mesa", url, digest, archive, out)
+        if code != 0:
+            return code
+        out.flush()
+        tar = Path(os.environ["SystemRoot"], "System32", "tar.exe")
+        code = subprocess.run([str(tar), "-xf", str(archive), "-C", str(cache), *members], stdout=out,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+    if code != 0:
+        return code
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, VULKAN_DRIVERS_KEY) as key:
+        winreg.SetValueEx(key, str((cache / members[-1]).resolve()), 0, winreg.REG_DWORD, 0)
+    return 0
+
+
 def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
     """Downloads the pinned DXC release for Linux, checks its SHA-256 and extracts libdxcompiler.so
     into `cache`. Returns an exit code; the reason for a failure goes to `out`."""
     import tarfile
-    import urllib.request
     url, digest, member = pinned[:3]
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         archive = Path(folder) / "dxc.tar.gz"
-        try:
-            with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
-                shutil.copyfileobj(response, file, 1 << 20)
-        except OSError as error:
-            out.write(f"DXC download failed: {error}\n".encode())
-            return 1
-        sha = hashlib.sha256()
-        with open(archive, "rb") as file:
-            for chunk in iter(lambda: file.read(1 << 20), b""):
-                sha.update(chunk)
-        if sha.hexdigest() != digest:
-            out.write(f"DXC archive SHA256 mismatch: expected {digest}, got {sha.hexdigest()}\n".encode())
-            return 1
+        code = download_pinned("DXC", url, digest, archive, out)
+        if code != 0:
+            return code
         with tarfile.open(archive) as tar:
             try:
                 source = tar.extractfile(member)
@@ -921,10 +961,12 @@ def scheduled_command(command):
 
 class Runner:
     """Runs decided jobs, each logging to its own file in the run's folder; a job's archives are in
-    `archives`."""
+    `archives`. With `software_vulkan` a Windows leg that runs app-shell's archive draws with Mesa's
+    software Vulkan driver; without it, with DirectX 12's."""
 
-    def __init__(self, folder, values, crates, local=False, snapshot=None, archives=None):
+    def __init__(self, folder, values, crates, local=False, snapshot=None, archives=None, software_vulkan=False):
         self.folder, self.values, self.local = folder, values, local
+        self.software_vulkan = software_vulkan
         self.crates = crates
         self.snapshot = snapshot
         self.archives = archives
@@ -978,6 +1020,10 @@ class Runner:
                 if stage_code != 0:
                     return Outcome(job.name, "fail", f"staging pinned shader compiler failed, exit {stage_code}", time.monotonic() - started, str(log))
                 extra_env = {SHADER_COMPILER_ENV: str(cache)}
+            if self.software_vulkan and sys.platform == "win32" and decision.phase == "test" and builds_recorder(job, decision.crates):
+                if install_software_vulkan(cargo_target_dir(ROOT, None) / "software-vulkan", log) != 0:
+                    return Outcome(job.name, "fail", "installing the pinned software Vulkan driver failed", time.monotonic() - started, str(log))
+                extra_env = {**(extra_env or {}), "WGPU_BACKEND": "vulkan"}
             if not self.local and decision.phase != "test" and builds_recorder(job, decision.crates):
                 build_code = self.execute(recorder_build(command), log)
                 if build_code != 0:
@@ -1216,7 +1262,7 @@ def plan_shards(decisions):
             rest = [name for name in decision.crates if name != alone]
             count = job.partition.count if alone else 0
             shapes = [shape for shape in ([alone] if alone else [], rest) if shape]
-            archives = {tuple(shape): f"{job.name}-{alone if shape == [alone] else 'others'}" for shape in shapes} if job.build else {}
+            archives = {tuple(shape): f"{job.name}-{alone if shape == [alone] else REST}" for shape in shapes} if job.build else {}
             phase = "test" if job.build else "run"
             split = [Share(shape, "", archives[tuple(shape)], "build") for shape in shapes if job.build]
             split += [Share([alone], f"count:{at}/{count}" if count > 1 else "", archives.get((alone,), ""), phase) for at in range(1, count + 1)]
@@ -1273,7 +1319,8 @@ def matrix_legs(pipeline, decisions):
                 setup = {f"needs_{job.toolchain.replace('-', '_')}": True}
             if has_nextest([job.name]):
                 setup["needs_nextest"] = True
-            leg = dict(group=group, runs_on=pipeline.groups[group]["runs-on"], phase=phase,
+            lane = "_rest" if part and part.archive.endswith(f"-{REST}") else ""
+            leg = dict(group=group, runs_on=pipeline.groups[group]["runs-on"], phase=phase + lane,
                        name=f"{job.name} {'build ' if phase == 'build' else ''}{label}", jobs=job.name,
                        shard=shard, cache="" if phase == "test" else leg_cache(job), **setup)
             if part and part.archive:
@@ -1303,6 +1350,9 @@ def changes(args):
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:8} {decision.detail}")
     matrix = matrix_legs(ctx.pipeline, decisions)
     held = [leg for leg in matrix if set(leg["jobs"].split()) & DRAFT_SKIPS] if args.draft else []
+    if args.tested:
+        matrix = []
+        print("a pull request's run already passed on these files and this parent, so nothing runs again")
     if held:
         matrix = [leg for leg in matrix if leg not in held]
         print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review, and its check fails until they run")
@@ -1376,7 +1426,8 @@ def job_group(args):
     folder = Path(tempfile.mkdtemp(prefix="ci-"))
     to_run = [d for d in decisions if d.state == "run"]
     snapshot = write_snapshot(folder, ctx, values, to_run, base)
-    runner = Runner(folder, values, ctx.crates, snapshot=snapshot, archives=Path(args.archives) if args.archives else None)
+    runner = Runner(folder, values, ctx.crates, snapshot=snapshot, archives=Path(args.archives) if args.archives else None,
+                    software_vulkan=not args.everything)
     outcomes += run_all(runner, to_run)
     return report(outcomes, f"group {args.group}" + (f" shard {args.shard}" if args.shard else ""))
 
@@ -1572,6 +1623,7 @@ def main(argv=None):
     gating.add_argument("--exact-base", action="store_true", help="compare with the base itself, not the merge base")
     gating.add_argument("--everything", action="store_true", help="run every job across everything it covers, whatever changed")
     gating.add_argument("--draft", action="store_true", help="a draft pull request: plan every job but the test suites, which run once it is ready for review")
+    gating.add_argument("--tested", action="store_true", help="these files passed this check on this base before: plan no job")
     grouped = commands.add_parser("job", help="run one leg's jobs, as the workflow does")
     grouped.add_argument("--tier", default="check")
     grouped.add_argument("--group", required=True)

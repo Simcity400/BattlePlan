@@ -7,6 +7,10 @@ archive.include = [{ path = "x86_64-pc-windows-msvc/debug/battleplan-recorder.ex
 slow-timeout = { period = "60s", terminate-after = 60 }
 
 [[profile.default.overrides]]
+filter = 'package(app-shell) & test(/(?:every_widget_view_draws|the_map_of_a_synthetic_game|recording_lifecycle|datasets_sweep)/)'
+priority = 100
+
+[[profile.default.overrides]]
 filter = 'package(app-shell) & test(/(?:export_job|random_user_sequences|scaled_dashboard_targets_and_crops)/)'
 priority = 60
 

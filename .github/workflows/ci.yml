@@ -30,11 +30,14 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       run: ${{ steps.plan.outputs.run }}
       test: ${{ steps.plan.outputs.test }}
+      build_rest: ${{ steps.plan.outputs.build_rest }}
+      test_rest: ${{ steps.plan.outputs.test_rest }}
       held: ${{ steps.plan.outputs.held }}
       base: ${{ steps.plan.outputs.base }}
       tier: ${{ steps.tier.outputs.tier }}
       exact: ${{ steps.tier.outputs.exact }}
       everything: ${{ steps.tier.outputs.everything }}
+      mark: ${{ steps.tier.outputs.mark }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,8 +57,12 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ]; then
             base=$PR_BASE
-            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then base=$(git rev-parse HEAD^1); fi
-            { echo "tier=check"; echo "base=$base"; echo "exact="; echo "everything="; } >> "$GITHUB_OUTPUT"
+            mark=
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              base=$(git rev-parse HEAD^1)
+              mark=tested-$(git rev-parse 'HEAD^{tree}')-on-$base
+            fi
+            { echo "tier=check"; echo "base=$base"; echo "exact="; echo "everything="; echo "mark=$mark"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           green=
@@ -73,6 +80,19 @@ jobs:
           everything=
           if [ "$EVENT" = schedule ] || [ -z "$green" ]; then everything=--everything; fi
           echo "last green main commit: ${green:-none}"
+          if [ "$EVENT" = push ] && [ -n "$green" ] && [ "$green" = "$(git rev-parse HEAD^1)" ]; then
+            mark=tested-$(git rev-parse 'HEAD^{tree}')-on-$green
+            for run in $(gh api "repos/$REPO/actions/artifacts?name=$mark&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .workflow_run | select(.head_repository_id == .repository_id) | .id'); do
+              passed=$(gh api "repos/$REPO/actions/runs/$run" \
+                --jq 'select(.event == "pull_request" and .conclusion == "success" and .path == ".github/workflows/ci.yml") | .id') || passed=
+              if [ -n "$passed" ]; then
+                echo "pull request run $passed already tested these files on this parent"
+                echo "tested=$passed" >> "$GITHUB_OUTPUT"
+                break
+              fi
+            done
+          fi
           { echo "tier=main"; echo "base=${green:-$(git hash-object -t tree /dev/null)}"; echo "exact=--exact-base"; echo "everything=$everything"; } >> "$GITHUB_OUTPUT"
       - id: plan
         shell: bash
@@ -82,7 +102,8 @@ jobs:
           EXACT: ${{ steps.tier.outputs.exact }}
           EVERYTHING: ${{ steps.tier.outputs.everything }}
           DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
-        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT --github-output "$GITHUB_OUTPUT"
+          TESTED: ${{ steps.tier.outputs.tested && '--tested' || '' }}
+        run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT $TESTED --github-output "$GITHUB_OUTPUT"
 
   build:
     needs: changes
@@ -94,7 +115,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.build) }}
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -109,10 +130,8 @@ jobs:
         with:
           python-version: '3.11'
       - if: matrix.needs_cross
-        uses: ./.github/actions/xwin
-        with:
-          export-env: 'true'
-          downloaded-sdk: 'true'
+        shell: bash
+        run: tools/ci-setup.sh start --cross
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -124,6 +143,11 @@ jobs:
           restore-keys: |
             rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
             rust-${{ matrix.cache }}-
+      - if: matrix.needs_cross
+        uses: ./.github/actions/xwin
+        with:
+          export-env: 'true'
+          downloaded-sdk: 'true'
       - run: python tools/ci.py times --target target
       - if: matrix.needs_nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -187,11 +211,7 @@ jobs:
         shell: bash
         env:
           SETUP_FLAG: ${{ matrix.needs_apt && '--packages' || '--build' }}
-        run: |
-          rustup toolchain install &
-          pid_rust=$!
-          tools/linux-setup.sh "$SETUP_FLAG"
-          wait "$pid_rust"
+        run: tools/ci-setup.sh start "$SETUP_FLAG"
       - if: (matrix.needs_rust || matrix.needs_toolchain) && !(matrix.needs_apt || matrix.needs_apt_build)
         run: rustup toolchain install
       - if: matrix.needs_rust
@@ -206,6 +226,9 @@ jobs:
           restore-keys: |
             rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
             rust-${{ matrix.cache }}-
+      - if: matrix.needs_apt || matrix.needs_apt_build
+        shell: bash
+        run: tools/ci-setup.sh finish
       - if: matrix.needs_rust
         run: python tools/ci.py times --target target
       - if: matrix.needs_nextest
@@ -240,7 +263,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.test) }}
-    steps:
+    steps: &test-steps
       - if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -280,6 +303,8 @@ jobs:
           ARCHIVES: ${{ runner.temp }}/archives
           RUSTUP_TOOLCHAIN: stable
           RUST_MIN_STACK: '33554432'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python tools/ci.py job --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING --shard "$SHARD" --archives "$ARCHIVES"
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -288,8 +313,32 @@ jobs:
           path: target/nextest/hosted/junit.xml
           if-no-files-found: ignore
 
+  build_rest:
+    needs: changes
+    if: needs.changes.outputs.build_rest != '[]'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.build_rest) }}
+    steps: *build-steps
+
+  test_rest:
+    needs: [changes, build_rest]
+    if: needs.changes.outputs.test_rest != '[]'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.test_rest) }}
+    steps: *test-steps
+
   check:
-    needs: [changes, build, run, test]
+    needs: [changes, build, run, test, build_rest, test_rest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -303,11 +352,15 @@ jobs:
           RUN_LEGS: ${{ needs.changes.outputs.run }}
           TEST: ${{ needs.test.result }}
           TEST_LEGS: ${{ needs.changes.outputs.test }}
+          BUILD_REST: ${{ needs.build_rest.result }}
+          BUILD_REST_LEGS: ${{ needs.changes.outputs.build_rest }}
+          TEST_REST: ${{ needs.test_rest.result }}
+          TEST_REST_LEGS: ${{ needs.changes.outputs.test_rest }}
         run: |
-          echo "changes: $CHANGES; build: $BUILD; run: $RUN; test: $TEST; suites held for a draft: $HELD"
+          echo "changes: $CHANGES; build: $BUILD; run: $RUN; test: $TEST; other crates' build: $BUILD_REST; their test: $TEST_REST; suites held for a draft: $HELD"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed"; exit 1; }
           [ "$HELD" != true ] || { echo "The test suites have not run on this draft; mark the pull request ready for review to run them"; exit 1; }
-          for phase in build run test; do
+          for phase in build run test build_rest test_rest; do
             legs=${phase^^}_LEGS
             result=${phase^^}
             case "${!legs}" in
@@ -316,6 +369,16 @@ jobs:
               *) [ "${!result}" = success ] || { echo "A planned $phase leg did not pass"; exit 1; } ;;
             esac
           done
+      - if: needs.changes.outputs.mark != ''
+        shell: bash
+        run: echo "$GITHUB_RUN_ID" > tested.txt
+      - if: needs.changes.outputs.mark != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.mark }}
+          path: tested.txt
+          retention-days: 7
+          overwrite: true
 
   nightly:
     needs: check

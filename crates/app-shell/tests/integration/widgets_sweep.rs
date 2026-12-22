@@ -2,7 +2,8 @@ use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, Share, ViewRef};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ const SHOWN: usize = 40;
 
 type Seen = BTreeMap<(String, usize, usize), (String, Vec<String>)>;
 
-struct Dir(PathBuf);
+struct Dir(PathBuf, OnceLock<common::served::Served>);
 
 impl Dir {
     fn command(&self) -> Command {
@@ -34,6 +35,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        drop(self.1.take());
         let _ = self.command().args(["session", "stop", "--all"]).output();
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -47,19 +49,17 @@ struct Sheet {
     views: Vec<(u32, String)>,
 }
 
-fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
-    let mut all = args.to_vec();
+fn cli(root: &Dir, args: &[&str]) -> Value {
     if args[0] == "app" {
-        all.extend(["--session", SESSION]);
+        return root.1.get_or_init(|| common::served::Served::start(root.command())).ask(&[args, &["--session", SESSION]].concat());
     }
-    let output = root.command().args(&all).output().expect("the program starts");
-    let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
-    (output, reply)
+    let output = root.command().args(args).output().expect("the program starts");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
 }
 
 fn ok(root: &Dir, args: &[&str]) -> Value {
-    let (output, reply) = cli(root, args);
-    assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply}");
+    let reply = cli(root, args);
+    assert!(reply["ok"] == true, "{args:?} did not succeed: {reply}");
     let defs = app_agent::registry::defs();
     app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
     let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
@@ -588,7 +588,7 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows, sample_extended_table};
     use replay_frame::frame::TableView;
 
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())), OnceLock::new());
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("civilian.battleplan");
     let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
@@ -4147,7 +4147,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, in the group it belongs to, carrying its icon, its time choices and any view order, and every default page tile must name a real view. A kind without a row is not offered at all:\n  {}",
         unplaced.join("\n  ")
     );
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())), OnceLock::new());
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("rich.battleplan");
@@ -4172,7 +4172,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         ok(&root, &["app", "playback", "--seek", &hour.to_string(), "--timeout", "120"]);
         for sheet in &sheets {
             ok(&root, &["app", "show", &format!("page:{}", sheet.id), "--timeout", "60"]);
-            let (_, waited) = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
+            let waited = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
             if waited["ok"] != true {
                 let waiting = waited["error"]["details"]["waiting"].as_array().into_iter().flatten();
                 let names: Vec<String> = waiting.map(|w| sheet.views.iter().find(|(n, _)| w["widget"] == *n).map_or_else(|| w["title"].to_string(), |(_, name)| name.clone())).collect();
