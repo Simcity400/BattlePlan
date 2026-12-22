@@ -1805,7 +1805,8 @@ impl Document {
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
                     let settles = mounts < MOUNTS_PER_LOAD;
-                    let _generation = if settles { current.layers.enter_load() } else { current.layers.enter_load_as_it_stands() };
+                    let mut loading = current.as_ref().clone();
+                    let _load = if settles { loading.layers.enter_load() } else { loading.layers.enter_load_as_it_stands() };
                     let options = &if settles { options.clone() } else { ResolveOptions { cache_dir: std::path::PathBuf::new(), ..options.clone() } };
                     let _stage = viewer_runtime::load_record::stage("document");
                     let document = Self::load_shared_once(
@@ -1814,7 +1815,7 @@ impl Document {
                         allow_unverified,
                         initial,
                         opening,
-                        Arc::clone(&current),
+                        Arc::new(loading),
                         visual_mods,
                         texture_quality,
                         visual_fallback,
@@ -3795,14 +3796,6 @@ impl Document {
                 let _s = viewer_runtime::load_record::stage("rest.seal");
                 products.seal_bindings()?;
             }
-            {
-                let _s = viewer_runtime::load_record::stage("rest.admit");
-                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content.layers.end_load()?;
-            }
-            if let Some(saved) = content.layers.saved() {
-                saved.tidy_after_load(path.to_owned());
-            }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {
                 let counts = serde_json::json!({
@@ -3810,6 +3803,15 @@ impl Document {
                     "graph": content.layers.content_counts(),
                 });
                 std::fs::write(path, serde_json::to_vec(&counts).map_err(io::Error::other)?)?;
+            }
+            {
+                let _s = viewer_runtime::load_record::stage("rest.admit");
+                let _validation = crate::perf_log::StartupSpan::new("generation_validation");
+                content_reader_layers::stop::check()?;
+                content.layers.end_load()?;
+            }
+            if let Some(saved) = content.layers.saved() {
+                saved.tidy_after_load(path.to_owned());
             }
             let content = Content {
                 scene: SceneContent {

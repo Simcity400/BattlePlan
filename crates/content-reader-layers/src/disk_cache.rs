@@ -315,8 +315,11 @@ impl Standing {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Staged(Mutex<Stage>);
+#[derive(Debug, Default)]
+pub(crate) struct Staged {
+    kept: AtomicBool,
+    stage: Mutex<Stage>,
+}
 
 #[derive(Debug)]
 enum Stage {
@@ -325,15 +328,23 @@ enum Stage {
     Refused,
 }
 
-impl Default for Staged {
+impl Default for Stage {
     fn default() -> Self {
-        Self(Mutex::new(Stage::Loading(Vec::new())))
+        Self::Loading(Vec::new())
     }
 }
 
 impl Staged {
+    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_refused(&self) -> bool {
+        matches!(*self.stage(), Stage::Refused)
+    }
+
     fn place(&self, tmp: PathBuf, path: &Path) -> io::Result<()> {
-        match &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+        match &mut *self.stage() {
             Stage::Loading(held) => {
                 held.push((tmp, path.to_owned()));
                 Ok(())
@@ -343,29 +354,36 @@ impl Staged {
         }
     }
 
-    fn end(&self, stood: bool) {
-        let mut stage = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let held = match &mut *stage {
-            Stage::Loading(held) => std::mem::take(held),
-            _ if stood => return,
-            _ => Vec::new(),
-        };
-        *stage = if stood { Stage::Stood } else { Stage::Refused };
-        for (tmp, path) in held {
-            let _ = if stood { publish(&tmp, &path) } else { fs::remove_file(&tmp) };
+    fn end(&self, stage: Stage) -> Vec<(PathBuf, PathBuf)> {
+        match std::mem::replace(&mut *self.stage(), stage) {
+            Stage::Loading(held) => held,
+            Stage::Stood | Stage::Refused => Vec::new(),
         }
     }
-}
 
-impl Drop for Staged {
-    fn drop(&mut self) {
-        self.end(false);
+    pub(crate) fn keep(self: &Arc<Self>) {
+        self.kept.store(true, Ordering::Release);
+        let staged = Arc::clone(self);
+        run_on_writer(move || {
+            for (tmp, path) in staged.end(Stage::Stood) {
+                let _ = publish(&tmp, &path);
+            }
+        });
     }
-}
 
-pub(crate) fn end_load(load: &Arc<Staged>, stood: bool) {
-    let load = Arc::clone(load);
-    run_on_writer(move || load.end(stood));
+    pub(crate) fn close(&self) {
+        if self.kept.load(Ordering::Acquire) {
+            return;
+        }
+        let refused = self.end(Stage::Refused);
+        if !refused.is_empty() {
+            run_on_writer(move || {
+                for (tmp, _) in refused {
+                    let _ = fs::remove_file(tmp);
+                }
+            });
+        }
+    }
 }
 
 enum WriteJob {
@@ -388,7 +406,9 @@ fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
 fn handle_write_job(job: WriteJob) {
     match job {
         WriteJob::Save { path, load, framed } => {
-            if let Some((header, payload)) = framed() {
+            if !load.as_ref().is_some_and(|load| load.is_refused())
+                && let Some((header, payload)) = framed()
+            {
                 let _ = write_atomic_with(&path, load.as_deref(), |file| file.write_all(&header).and_then(|()| file.write_all(&payload)));
             }
         }
@@ -449,7 +469,7 @@ pub fn save_lazy(path: PathBuf, version: u32, key: Digest, standing: Standing, e
 }
 
 fn save(path: PathBuf, standing: Standing, framed: impl FnOnce() -> Option<Framed> + Send + 'static) {
-    if !standing.is_over() && !crate::stop::requested() {
+    if !standing.is_over() && !standing.load.as_ref().is_some_and(|load| load.is_refused()) && !crate::stop::requested() {
         send_write_job(WriteJob::Save { path, load: standing.load, framed: Box::new(framed) });
     }
 }

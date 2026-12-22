@@ -1139,6 +1139,17 @@ impl ReadTrace {
     }
 }
 
+pub struct LoadGuard {
+    load: Arc<listed::Load>,
+    _generation: Generation,
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        self.load.close();
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ResolvedLayers {
     context: [u8; 32],
@@ -3599,8 +3610,8 @@ impl ResolvedLayers {
     }
 
     fn validate_generation_in(&self, force: bool) -> io::Result<()> {
-        let load = self.generation.current_load();
-        if load.as_ref().is_some_and(|load| load.as_it_stands) {
+        let load = self.generation.open_load();
+        if load.as_ref().is_some_and(|load| load.takes_files_as_they_stand()) {
             return Ok(());
         }
         if let Some(change) = self.changes().iter().find_map(|change| change.get()) {
@@ -3617,21 +3628,44 @@ impl ResolvedLayers {
         Generation::attach(Arc::clone(&self.generation))
     }
 
+    pub fn enter_load(&mut self) -> LoadGuard {
+        self.enter(listed::Load::settled())
+    }
+
+    pub fn enter_load_as_it_stands(&mut self) -> LoadGuard {
+        self.save_nowhere();
+        self.enter(listed::Load::as_it_stands())
+    }
+
     pub fn end_load(&self) -> io::Result<()> {
-        let stands = self.admit_generation();
-        if let Some(load) = self.generation.current_load().filter(|load| !load.as_it_stands) {
-            crate::disk_cache::end_load(&load.staged, stands.is_ok());
+        self.admit_generation()?;
+        if let Some(load) = self.generation.load.as_ref().filter(|load| !load.takes_files_as_they_stand()) {
+            load.staged.keep();
         }
-        stands
+        Ok(())
     }
 
-    pub fn enter_load(&self) -> Generation {
-        Generation::attach(Arc::new(self.generation.begin(listed::Load::settled())))
+    fn enter(&mut self, load: listed::Load) -> LoadGuard {
+        let load = Arc::new(load);
+        self.bind(&load);
+        LoadGuard { load, _generation: self.enter_generation() }
     }
 
-    pub fn enter_load_as_it_stands(&self) -> Generation {
-        self.save_in(None);
-        Generation::attach(Arc::new(self.generation.begin(listed::Load::as_it_stands())))
+    fn bind(&mut self, load: &Arc<listed::Load>) {
+        self.generation = Arc::new(self.generation.shared(Some(Arc::clone(load))));
+        self.recorded_projection = Default::default();
+        self.each_shown(|shown| shown.bind(load));
+    }
+
+    fn save_nowhere(&mut self) {
+        self.cache_dir = Default::default();
+        self.each_shown(Self::save_nowhere);
+    }
+
+    fn each_shown(&mut self, change: impl Fn(&mut Self)) {
+        for shown in [&mut self.presentation, &mut self.presentation_defines].into_iter().flatten() {
+            change(Arc::make_mut(shown));
+        }
     }
 
     fn save_in(&self, place: Option<(PathBuf, crate::saved::SavedIn)>) {
@@ -5550,7 +5584,7 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
@@ -5687,7 +5721,7 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
@@ -5739,7 +5773,7 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let load = self.generation.current_load();
+        let load = self.generation.open_load();
         let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {

@@ -726,7 +726,7 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
                 };
                 let before = if *held == Some("") { "the mod's" } else { "the game's" };
                 let apply = || NAMES.map(|name| apply(&root.0.join("game/mods/zz").join(folder), name));
-                let standing = installed.mount();
+                let mut standing = installed.mount();
                 let load = (when == "loading").then(|| standing.layers.enter_load());
                 if when != "listed" {
                     assert_eq!(read(&standing, "asked.dds"), before, "{case}: before");
@@ -830,7 +830,7 @@ fn a_load_saves_nothing_until_its_end_has_stood() {
     };
     let beside = |layers: &content_reader_layers::ResolvedLayers, name: &str| std::thread::scope(|scope| scope.spawn(|| build(layers, name)).join().unwrap());
 
-    let content = installed.mount();
+    let mut content = installed.mount();
     let load = content.layers.enter_load();
     assert_eq!((build(&content.layers, "staged"), beside(&content.layers, "beside")), ("the game's".to_owned(), "the game's".to_owned()));
     assert_eq!(kept(".bin"), 0, "the load has not ended yet, on whatever thread it was built");
@@ -843,12 +843,59 @@ fn a_load_saves_nothing_until_its_end_has_stood() {
     assert_eq!(beside(&content.layers, "late"), "the mod's");
     assert_eq!(kept(""), 0, "a refused load leaves nothing behind, and its mount saves nothing more");
 
-    let content = installed.mount();
+    let mut content = installed.mount();
     let load = content.layers.enter_load();
     assert_eq!(build(&content.layers, "staged"), "the mod's", "and the next one does not find it");
     content.layers.end_load().unwrap();
     assert_eq!((kept(".bin"), kept("")), (1, 1), "a load that stood is saved");
     drop(load);
+}
+
+#[test]
+fn a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_load_is_kept() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-owners-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let shared = installed.mount();
+    let save = |layers: &content_reader_layers::ResolvedLayers, name: &str| layers.cached_content("zz", name, 1, |_| Ok(name.to_owned())).unwrap();
+    let kept = || {
+        let mut names: Vec<String> = installed.kept("zz").iter().map(|file| file.file_name().unwrap().to_string_lossy().split('-').next().unwrap().to_owned()).collect();
+        names.sort();
+        names
+    };
+
+    let (mut cancelled, mut good) = (shared.clone(), shared.clone());
+    let load = cancelled.layers.enter_load();
+    save(&cancelled.layers, "cancelled");
+    std::thread::scope(|scope| scope.spawn(|| save(&shared.layers, "window")).join().unwrap());
+    assert_eq!(kept().last().map(String::as_str), Some("window"), "what a window saves beside the load does not wait for it");
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let encoded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lazily = |layers: &content_reader_layers::ResolvedLayers, name: &str, encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send>| {
+        let key = content_reader_layers::disk_cache::Digest::of([1; 32]);
+        layers.cached_bytes_lazy("zz", name, 1, key, |_| Ok(()), |()| Some(encode), |_| None).unwrap();
+    };
+    lazily(&shared.layers, "slow", Box::new(move || {
+        held.recv().unwrap();
+        Some(Vec::new())
+    }));
+    let seen = std::sync::Arc::clone(&encoded);
+    lazily(&cancelled.layers, "waiting", Box::new(move || {
+        seen.store(true, std::sync::atomic::Ordering::Release);
+        Some(Vec::new())
+    }));
+    drop(load);
+    hold.send(()).unwrap();
+    save(&cancelled.layers, "after");
+    assert_eq!(kept(), ["slow", "window"], "the cancelled load leaves nothing, and takes nothing of others with it");
+    assert!(!encoded.load(std::sync::atomic::Ordering::Acquire), "what still waited is not even encoded");
+
+    let load = good.layers.enter_load();
+    save(&good.layers, "good");
+    good.layers.end_load().unwrap();
+    drop(load);
+    save(&good.layers, "late");
+    assert_eq!(kept(), ["good", "late", "slow", "window"], "a worker that finishes after a good load still saves");
 }
 
 #[test]
@@ -859,7 +906,7 @@ fn a_load_that_takes_the_files_as_they_stand_reads_what_is_there_and_saves_nothi
     let (in_game, in_mod) = (format!("{FOLDER}/asked.dds"), format!("mods/zz/{FOLDER}/other.dds"));
     let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(in_game.as_str(), "the game's"), (in_mod.as_str(), "the mod's")]).collect();
     let installed = Installed::new(&root.0, &files, |_| {});
-    let content = installed.mount();
+    let mut content = installed.mount();
     let saved = |layers: &content_reader_layers::ResolvedLayers| {
         layers.cached_content("zz", "stands", 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
     };
