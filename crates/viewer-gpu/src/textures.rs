@@ -1062,21 +1062,25 @@ fn terrain_id_strips(
             indices.len()
         )));
     }
-    let at = |x: usize, z: usize| -> u8 {
-        let row = h - 1 - z.min(h - 1);
-        atlas[indices[row * w + x.min(w - 1)] as usize]
+    let map_row = |z: usize, out: &mut Vec<u8>| {
+        let row = &indices[(h - 1 - z.min(h - 1)) * w..][..w];
+        out.clear();
+        out.extend(row.iter().chain(row.last()).map(|&index| atlas[index as usize]));
     };
+    let (mut lower, mut upper) = (Vec::with_capacity(w + 1), Vec::with_capacity(w + 1));
+    map_row(0, &mut upper);
     let mut strip = Vec::with_capacity(rows.min(h) * w * 4);
     for start in (0..h).step_by(rows) {
         strip.clear();
         for z in start..(start + rows).min(h) {
-            for x in 0..w {
-                let base = at(x, z);
-                let right = at(x + 1, z);
-                let up = at(x, z + 1);
-                let up_right = at(x + 1, z + 1);
-                let same = base == right && base == up && base == up_right;
-                strip.extend_from_slice(&[up, right, if same { base.wrapping_add(100) } else { base }, up_right]);
+            std::mem::swap(&mut lower, &mut upper);
+            map_row(z + 1, &mut upper);
+            let from = strip.len();
+            strip.resize(from + w * 4, 0);
+            for ((texel, below), above) in strip[from..].chunks_exact_mut(4).zip(lower.windows(2)).zip(upper.windows(2)) {
+                let ([base, right], [up, up_right]) = ([below[0], below[1]], [above[0], above[1]]);
+                let same = (base == right) & (base == up) & (base == up_right);
+                texel.copy_from_slice(&[up, right, if same { base.wrapping_add(100) } else { base }, up_right]);
             }
         }
         write(start as u32, &strip);

@@ -347,3 +347,32 @@ fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
     assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
     assert_eq!(dragging["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "the map shows the hour of the drag: {:#}\n{}", dragging["map"], run.told());
 }
+
+#[test]
+fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window() {
+    use serde_json::json;
+
+    let run = Scripted::run("late-trains", |folder| {
+        vec![
+            json!("settle"),
+            json!("hold-map-parts"),
+            json!({ "measure": { "name": "map_load" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "wait": 2000 }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!("release-map-parts"),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [pictured, closed, ended] = ["pictured.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert!(pictured["showing"]["shown"].is_object(), "the first picture does not wait for the trains held behind it: {pictured:#}\n{}", run.told());
+    assert_eq!(pictured["destroyed"], 0, "the map is open: {pictured:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while the trains were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
+}
