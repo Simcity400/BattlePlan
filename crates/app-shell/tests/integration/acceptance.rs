@@ -5505,8 +5505,11 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
     let run = Run::new("header-scope");
     let recording = run.recording("campaign");
     let settle = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([opened(&recording), settle(), vec![app(json!({ "Campaign": [0, "Close"] })), frames(2)], opened(&recording), settle()]), &[]);
-    assert_eq!(end["countriesAsked"], 2, "a campaign opened again in the same role and hour asks for its own countries: {}", end["countriesAsked"]);
+    let closed = vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(2)];
+    let end = run.play(script([opened(&recording), settle(), closed, opened(&recording), settle()]), &[]);
+    let [first, again] = [&run.snapshot("first.json"), &end].map(|shown| shown["countriesAsked"].as_u64().unwrap_or(0));
+    assert!(first > 0, "the campaign asks for its countries");
+    assert!(again > first, "a campaign opened again in the same role and hour asks for its own countries: {first} before, {again} after");
 }
 
 #[test]

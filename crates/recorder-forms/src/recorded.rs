@@ -245,7 +245,7 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
-    let primary = opened.and_then(|opened| opened.reader().primary_file());
+    let primary = opened.and_then(|opened| opened.reader().primary_file()).filter(|primary| primary.recording_file().revision() == src.revision());
     let lacking = facts.definitions.lacking();
     let already = match lacking {
         None => complete,

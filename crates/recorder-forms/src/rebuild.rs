@@ -2418,7 +2418,7 @@ fn rebuild_bucket_run<'a>(
             Driver::new_serial_for(&items, facts)
         };
         let tables = driver.tables().to_vec();
-        shared = cfg.texts.for_tables(&tables)?;
+        shared = cfg.queue.shared_work(task, || cfg.texts.for_tables(&tables))?;
 
         let mut seeded_ok: HashMap<String, bool> = HashMap::new();
         match (&dir.start.join, parent_seed) {
