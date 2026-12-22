@@ -923,7 +923,7 @@ pub fn build_groups_to_cache(
             if let Some(c) = codec {
                 writer = writer.with_codec(c);
             }
-            writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity())?;
+            writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
                 .iter()
                 .map(|src_lex| (src_lex.clone(), Arc::new(Mutex::new(LexiconWriter::new()))))

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::source::{FileSource, Source};
+use crate::source::FileSource;
 use crate::{Clock, Limits, OverlaySource, ReadAt, RecordingFile, RecordingSource, Refused, Threads, Wall};
 
 #[derive(Clone)]

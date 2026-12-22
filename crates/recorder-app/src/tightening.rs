@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use replay::campaign::tighten::{Outcome, tighten};
@@ -10,18 +11,28 @@ use crate::recordings::saved_files;
 use crate::worker::recordings_changed;
 
 const SETTLE: Duration = Duration::from_secs(60);
+const LEAVE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Tightening {
     closed: Option<Instant>,
-    pass: Option<Arc<AtomicBool>>,
+    pass: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
 impl Tightening {
     pub fn stop(&mut self) {
         self.closed = None;
-        if let Some(stop) = self.pass.take() {
+        if let Some((stop, _)) = self.pass.take() {
             stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn quit(&mut self) {
+        let Some((stop, thread)) = self.pass.take() else { return };
+        stop.store(true, Ordering::Release);
+        let asked = Instant::now();
+        while !thread.is_finished() && asked.elapsed() < LEAVE {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -39,7 +50,7 @@ impl Tightening {
             pass(&host, &root, &told);
         });
         match spawned {
-            Ok(_) => self.pass = Some(stop),
+            Ok(thread) => self.pass = Some((stop, thread)),
             Err(error) => {
                 eprintln!("Saved recordings are not packed tighter: {error}");
                 self.closed = None;
@@ -55,7 +66,7 @@ fn pass(host: &Host, root: &Path, stop: &AtomicBool) {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        match tighten(&path, &mut || !stop.load(Ordering::Acquire)) {
+        match tighten(&path, stop) {
             Ok(Outcome::Done { before, after }) => {
                 println!("{} packed tighter: {before} to {after} bytes", path.display());
                 recordings_changed(host);

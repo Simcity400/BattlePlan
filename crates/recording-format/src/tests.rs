@@ -1532,7 +1532,7 @@ fn tightened(src: &RecordingFile, go: &mut dyn FnMut() -> bool) -> std::io::Resu
     for run in src.runs() {
         writer.append_tightened_run(src, &src.run_dir(run.run)?, &mut tightener)?;
     }
-    writer.mark_tight(&src.identity())?;
+    writer.mark_tight(src.identity())?;
     writer.finish_rebuilt()?;
     Ok(writer.into_sink())
 }
@@ -1560,7 +1560,8 @@ fn tightening_shrinks_large_sections_and_keeps_every_byte_recorded() {
     writer.commit().expect("commit");
     let later = open(writer.sink().clone());
     assert!(!later.is_tight(), "recording more makes it worth tightening again");
-    assert_eq!(later.identity(), later.revision().root);
+    assert_eq!(later.identity(), later.revision());
+    assert_eq!(later.identity_of(tight.revision()), src.revision(), "the part tightened before is still known by its first name");
 }
 
 #[test]

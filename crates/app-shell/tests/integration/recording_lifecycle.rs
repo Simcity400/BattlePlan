@@ -146,6 +146,7 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     use recorder_forms::recorded::{OpenControl, Refreshed};
     use replay::campaign::recorded::Threads;
     use replay::campaign::tighten::{Outcome, tighten};
+    use std::sync::atomic::AtomicBool;
 
     app_shell::install();
     let root = Folder::new("tightened");
@@ -156,7 +157,7 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     let expected = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
     let bytes = std::fs::read(&recording).unwrap();
 
-    let stopped = tighten(&recording, &mut || false).expect_err("a game that starts stops the work");
+    let stopped = tighten(&recording, &AtomicBool::new(true)).expect_err("a game that starts stops the work");
     assert_eq!(stopped.kind(), std::io::ErrorKind::Interrupted);
     assert_eq!(std::fs::read(&recording).unwrap(), bytes, "stopping leaves the recording as it was");
 
@@ -170,16 +171,21 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     };
     let open = derive(None);
     assert_eq!(open.reader().overlay_files().len(), 1);
+    let watch = || app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&root.0.join("open-cache")), || Ok(())).unwrap().0.revision;
+    let watched = watch();
+    app_details::revision::follow(&recording, &watched).unwrap();
 
-    let outcome = tighten(&recording, &mut || true).unwrap_or_else(|why| panic!("the recording could not be tightened: {why}"));
+    let outcome = tighten(&recording, &AtomicBool::new(false)).unwrap_or_else(|why| panic!("the recording could not be tightened: {why}"));
     let Outcome::Done { before, after } = outcome else { panic!("a finished recording is tightened, not {outcome:?}") };
     assert_eq!(before, bytes.len() as u64);
     assert_eq!(after, std::fs::metadata(&recording).unwrap().len());
     assert!(after < before + 256, "a recording too short to shrink gains only its marks: {before} to {after} bytes");
-    assert_eq!(tighten(&recording, &mut || true).unwrap(), Outcome::Already);
+    assert_eq!(tighten(&recording, &AtomicBool::new(false)).unwrap(), Outcome::Already);
     let beside: Vec<_> = std::fs::read_dir(root.recordings()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(beside.len(), 1, "nothing is left beside the recording: {beside:?}");
 
+    app_details::revision::follow(&recording, &watched).expect("the desktop app still finds the campaign it has open");
+    assert_eq!(watch(), watched);
     let reopened = open.reader().reopen_with(std::sync::Arc::new(std::fs::File::open(&recording).unwrap()), Threads::Global).unwrap();
     assert_eq!(reopened.overlay_files().len(), 1, "a campaign that was open keeps the analytics it had");
     assert_eq!(derive(Some(&open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");

@@ -7,7 +7,7 @@ use super::cycle::{SETTLED, Settled, each_extent, page_extents};
 use super::{FileWriter, Sink};
 use crate::bits::{Bytes, Out, check};
 use crate::codec::{BASE_MAX, Codec, Compression, decompress_on};
-use crate::directory::RunDir;
+use crate::directory::{Revision, RunDir, YearPage};
 use crate::envelope::{BASE_BYTES, Extent, name_base};
 use crate::file::RecordingFile;
 use crate::ids::{Field, TableId};
@@ -100,10 +100,12 @@ fn refused(error: engine_allocation::zstd::Error) -> io::Error {
 }
 
 impl<S: Sink> FileWriter<S> {
-    pub fn mark_tight(&mut self, origin: &[u8; 16]) -> io::Result<()> {
+    pub fn mark_tight(&mut self, origin: Revision) -> io::Result<()> {
         let mut out = Out::new();
         out.varint(self.revision + 1);
-        out.raw(origin);
+        out.varint(origin.number);
+        out.varint(origin.length);
+        out.raw(&origin.root);
         self.named(TIGHT, &out.bytes)?;
         let end = self.sink.len();
         let hours = self.hours();
@@ -112,20 +114,24 @@ impl<S: Sink> FileWriter<S> {
 }
 
 impl RecordingFile {
-    fn tightened_from(&self) -> Option<[u8; 16]> {
+    fn tightened_from(&self, revision: Revision) -> Option<Revision> {
         let raw = self.named(TIGHT).ok()??;
         let mut bytes = Bytes::new(&raw);
-        let revision = bytes.varint().ok()?;
-        let origin = bytes.raw(16).ok()?.try_into().ok()?;
-        (revision == self.revision().number).then_some(origin)
+        let made = bytes.varint().ok()?;
+        let origin = Revision { number: bytes.varint().ok()?, length: bytes.varint().ok()?, root: bytes.raw(16).ok()?.try_into().ok()? };
+        (made == revision.number).then_some(origin)
     }
 
     pub fn is_tight(&self) -> bool {
-        self.tightened_from().is_some()
+        self.tightened_from(self.revision()).is_some()
     }
 
-    pub fn identity(&self) -> [u8; 16] {
-        self.tightened_from().unwrap_or(self.revision().root)
+    pub fn identity(&self) -> Revision {
+        self.identity_of(self.revision())
+    }
+
+    pub fn identity_of(&self, revision: Revision) -> Revision {
+        self.tightened_from(revision).unwrap_or(revision)
     }
 
     pub fn holds_the_same(&self, other: &RecordingFile, go: &mut dyn FnMut() -> bool) -> io::Result<()> {
@@ -133,15 +139,20 @@ impl RecordingFile {
         if self.runs().len() != other.runs().len() || self.root().forms != other.root().forms {
             return Err(differs("its runs"));
         }
-        let facts = |file: &RecordingFile| -> Vec<_> { file.facts().iter().map(|fact| (fact.name.clone(), fact.format, Extent { offset: 0, ..fact.extent })).collect() };
-        if facts(self) != facts(other) {
+        let named = |file: &RecordingFile| -> Vec<_> { file.facts().iter().map(|fact| fact.name.clone()).collect() };
+        if named(self) != named(other) {
             return Err(differs("its facts"));
+        }
+        for name in named(self) {
+            if self.fact(&name)? != other.fact(&name)? {
+                return Err(differs("a fact"));
+            }
         }
         let (mut left, mut right) = (Vec::new(), Vec::new());
         for run in self.runs() {
             let (mut ours, mut theirs) = (sections(self, run.run)?, sections(other, run.run)?);
-            if ours.1.len() != theirs.1.len() {
-                return Err(differs("how many sections it holds"));
+            if ours.2 != theirs.2 || ours.1.len() != theirs.1.len() {
+                return Err(differs("how its hours are laid out"));
             }
             for (a, b) in ours.1.iter().zip(&theirs.1) {
                 if !go() {
@@ -163,7 +174,7 @@ impl RecordingFile {
     }
 }
 
-fn sections(file: &RecordingFile, run: crate::ids::RunId) -> Result<(RunDir, Vec<Extent>), Refused> {
+fn sections(file: &RecordingFile, run: crate::ids::RunId) -> Result<(RunDir, Vec<Extent>, Vec<YearPage>), Refused> {
     let mut dir = file.run_dir(run)?;
     let mut pages = Vec::new();
     for column in dir.tables.iter().flat_map(|table| &table.columns) {
@@ -180,7 +191,7 @@ fn sections(file: &RecordingFile, run: crate::ids::RunId) -> Result<(RunDir, Vec
         }
     });
     for page in &mut pages {
-        page_extents(page, |extent| out.push(*extent));
+        page_extents(page, |extent| out.push(std::mem::replace(extent, Extent::EMPTY)));
     }
-    Ok((dir, out))
+    Ok((dir, out, pages))
 }
