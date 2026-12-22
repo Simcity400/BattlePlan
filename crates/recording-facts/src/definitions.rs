@@ -2525,13 +2525,10 @@ mod source {
 
         fn digest(&self, hash: &mut Hasher) {
             let language = self.content.language();
-            hash.update(b"recording-facts/definitions/v2");
+            hash.update(b"recording-facts/definitions/v3");
             hash.update(&(language.len() as u64).to_le_bytes());
             hash.update(language.as_bytes());
-            self.content.each_unread(|why| {
-                hash.update(&(why.len() as u64).to_le_bytes());
-                hash.update(why.as_bytes());
-            });
+            self.content.digest(hash);
         }
     }
 }

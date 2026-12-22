@@ -160,14 +160,7 @@ impl Session {
 
     pub fn profile(&self, game: &synthetic_game::Built) -> String {
         let profile = self.folder.join("profile");
-        let folders = platform::Folders::under(&profile, &profile);
-        let config = folders.config().expect("a profile config folder");
-        std::fs::create_dir_all(&config).unwrap();
-        let mut settings = app_state::settings::Settings::default();
-        settings.folders.game = Some(game.game_dir.clone());
-        std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
-        let shared = replay_settings::shared_folders::SharedFolders { user: Some(game.user_dir.clone()), ..Default::default() };
-        std::fs::write(folders.data().unwrap().join(replay_settings::shared_folders::FILE), serde_json::to_vec(&shared).unwrap()).unwrap();
+        super::save_folders(&profile, &game.game_dir, &game.user_dir);
         profile.to_str().unwrap().to_owned()
     }
 

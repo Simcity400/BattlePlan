@@ -14832,7 +14832,7 @@
   },
   "globalArgs": {
     "data": {
-      "description": "the BattlePlan data folder treated as the user's (default the user's own); read, never written",
+      "description": "the BattlePlan data folder treated as the user's (default the user's own); read, and never written but for its caches",
       "type": "string"
     },
     "help": {
