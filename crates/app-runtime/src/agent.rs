@@ -1686,8 +1686,18 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
+    let mut chosen = user_folders(request.data.as_deref());
     if matches!(request.command.name, "mcp" | "render" | "export" | "dev widgets") && let Ok(agent) = sessions::agent_dir() {
-        crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
+        let shared = sessions::shared_cache(&agent);
+        crate::entry::keep_driver_shaders_in(&shared);
+        if request.command.name == "dev widgets" {
+            chosen = chosen.with_cache(&shared);
+        }
+    }
+    if let Err(why) = crate::entry::enter(chosen) {
+        let reply = Reply::failed(Failure::internal(why));
+        print(&reply.envelope(request.command.name), request.pretty);
+        return reply.exit();
     }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
