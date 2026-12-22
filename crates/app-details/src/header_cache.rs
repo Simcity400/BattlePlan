@@ -26,6 +26,7 @@ pub(crate) fn key_digest(
     language: &str,
     withheld: Option<&str>,
     has_session_facts: bool,
+    (game, user): &(PathBuf, PathBuf),
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MAGIC);
@@ -44,6 +45,10 @@ pub(crate) fn key_digest(
                 hasher.update(&[0]);
             }
         }
+    }
+    for folder in [game, user].map(|folder| folder.as_os_str().as_encoded_bytes()) {
+        hasher.update(&(folder.len() as u64).to_le_bytes());
+        hasher.update(folder);
     }
     hasher.update(&(language.len() as u64).to_le_bytes());
     hasher.update(language.as_bytes());

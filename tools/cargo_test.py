@@ -307,8 +307,9 @@ class Routing(unittest.TestCase):
             (["run", "--release", "-p", "app-shell"], True, False),
             (["rustc", "-p", "recorder"], True, False),
             (["test", "-p", "dataset"], True, False),
-            (["test", "-p", "dataset", "--", "uses_capture"], False, False),
+            (["test", "-p", "dataset", "--", "bank"], False, os.name == "nt"),
             (["test", "-p", "dataset", "--", "bank"], True, os.name == "nt"),
+            (["clippy", "-p", "dataset", "--", "-Dwarnings"], False, True),
             (["build", "--release", "-p", "app-shell", "--bin", "battleplan"], False, os.name == "nt"),
             (["build", "--release", "-p", "collector"], True, os.name == "nt"),
             (["build", "-p", "collector"], True, False),
@@ -333,28 +334,6 @@ class Routing(unittest.TestCase):
         ]:
             with self.subTest(args=args):
                 self.assertEqual(cargo.profile_folder(args), folder)
-
-    def test_heavy_builds_get_low_mbx_priority_without_overriding_caller(self):
-        low_cases = [
-            ["build", "--release", "-p", "app-shell"],
-            ["build", "-r", "-p", "collector"],
-            ["build", "--profile", "release", "-p", "app-shell"],
-            ["build", "--profile=release-lto", "-p", "collector"],
-            ["build", "--profile", "dev-app", "-p", "app-dev"],
-            ["build", "--profile=dev-app", "-p", "app-dev"],
-        ]
-        for args in low_cases:
-            with self.subTest(low=args):
-                env = cargo.local_env(args, {"PATH": "x"})
-                self.assertEqual(env, {"PATH": "x", "MBX_SCHEDULER_PRIORITY": "low"})
-        normal_cases = [
-            ["clippy", "-p", "app-shell", "--all-targets", "--no-deps"],
-            ["test", "-p", "replay", "--", "--release"],
-        ]
-        for args in normal_cases:
-            with self.subTest(normal=args):
-                self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
-        self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHEDULER_PRIORITY": "normal"}))
 
     def test_incremental_release_defaults_apply_only_to_local_builds_and_runs(self):
         target = self.enterContext(tempfile.TemporaryDirectory())
@@ -383,13 +362,12 @@ class Routing(unittest.TestCase):
         self.assertNotIn("MBX_SHARED_INCREMENTAL", warm)
         self.assertEqual(warm["MBX_EAGER_INCREMENTAL"], "1")
         self.assertEqual(warm["CARGO_INCREMENTAL"], "1")
-        self.assertEqual(warm["MBX_SCHEDULER_PRIORITY"], "normal")
         self.assertEqual(warm["__CARGO_TEST_FORCE_ARGFILE"], "1")
         self.assertEqual(warm["BATTLEPLAN_LOCAL_RELEASE"], "1")
         for overrides in ({"CARGO_PROFILE_RELEASE_STRIP": "none"}, {"BATTLEPLAN_LOCAL_RELEASE": "0"},
                           {"RUSTFLAGS": "-Cdebuginfo=1"}, {"CI": "true"}, {"BATTLEPLAN_VERSION": "1.0"}):
             self.assertNotIn("BATTLEPLAN_LOCAL_RELEASE", cargo.release_defaults(build, {**env, **overrides}, windows=True))
-        custom = {**env, "MBX_SCHEDULER_PRIORITY": "low", "RUSTFLAGS": "@flags", "CARGO_INCREMENTAL": "0"}
+        custom = {**env, "RUSTFLAGS": "@flags", "CARGO_INCREMENTAL": "0"}
         self.assertEqual(cargo.release_defaults(build, custom, windows=True), {})
         for wrapper in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"):
             self.assertNotIn("__CARGO_TEST_FORCE_ARGFILE", cargo.release_defaults(build, {**env, wrapper: "custom"}, windows=True))
@@ -613,30 +591,57 @@ class Routing(unittest.TestCase):
             with self.subTest(args=args, environ=environ, windows=windows):
                 self.assertIsNone(cargo.recorder_build(args, environ, windows=windows))
 
-    def test_the_recorder_is_built_once_before_the_tests_and_its_folder_reaches_an_installed_scheduler(self):
+    def test_an_app_test_builds_its_recorder_in_its_own_turn_and_an_older_installed_scheduler_still_gets_one(self):
         import ci
-        seen = []
-        older = mock.Mock(main=lambda args: seen.append((args, os.environ.get(ci.RECORDER_DIR_ENV))) or 0)
-        real = cargo.recorder_build
-        tests = ["--local", "test", "-p", "app-shell"]
+        build = list(ci.RECORDER_BUILD[1:])
+        tests = ["test", "-p", "app-shell"]
+        real, seen = cargo.recorder_build, []
+
+        def ran(args, *_):
+            seen.append((args, os.environ.get(ci.RECORDER_DIR_ENV)))
+            return failing if "build" in args else 0
+
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder, cargo.STATIC_TESTS_ENV: "1"}), \
                 mock.patch.object(cargo, "shader_compiler", return_value=None), \
                 mock.patch.object(cargo, "recorder_build", lambda args: real(args, windows=True)), \
                 mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
-                mock.patch.object(cargo, "load_installed", return_value=older):
-            os.environ.pop(ci.RECORDER_DIR_ENV, None)
+                mock.patch.object(cargo, "run_local", side_effect=ran), \
+                mock.patch.object(cargo, "admission", wraps=cargo.admission) as turns, \
+                mock.patch.object(cargo, "load_installed") as load:
             debug = str((Path(folder) / "debug").resolve())
-            self.assertEqual(cargo.main(tests), 0)
-            self.assertEqual(seen, [(["--local", *ci.RECORDER_BUILD[1:]], None), (tests, debug)])
-            seen.clear()
-            self.assertEqual(cargo.main(tests), 0)
-            self.assertEqual(seen, [(tests, debug)], "a named folder is not built again")
-            os.environ.pop(ci.RECORDER_DIR_ENV)
-            seen.clear()
-            older.main = lambda args: seen.append(args) or (7 if "build" in args else 0)
-            self.assertEqual(cargo.main(tests), 7)
-            self.assertEqual(seen, [["--local", *ci.RECORDER_BUILD[1:]]], "the tests do not run without the recorder they start")
+            older = mock.Mock(spec=["main"], main=mock.Mock(side_effect=ran))
+            for installed, prefix, queued in ((None, [], 1), (cargo, [], 1), (older, ["--local"], 0)):
+                load.return_value = installed
+                for failing in (0, 7):
+                    with self.subTest(installed=installed, failing=failing):
+                        os.environ.pop(ci.RECORDER_DIR_ENV, None)
+                        seen.clear()
+                        turns.reset_mock()
+                        self.assertEqual(cargo.main(["--local", *tests]), failing)
+                        wanted = [([*prefix, *build], None), ([*prefix, *tests], debug)]
+                        self.assertEqual(seen, wanted[:1] if failing else wanted, "the tests do not run without the recorder they start")
+                        self.assertEqual(turns.call_count, queued)
+
+    def test_an_app_test_that_overflows_is_compiled_on_boat_without_the_dylibs_and_queues_for_no_recorder(self):
+        import ci
+        tests = ["test", "-p", "app-shell", "--test", "integration", "--", "name"]
+        linked = [tests[0], *cargo.TEST_LINK, *tests[1:]]
+        self.assertEqual(cargo.boat_command(linked), tests)
+        self.assertEqual(cargo.boat_command(tests), tests)
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(cargo, "git_directory", return_value=ROOT), \
+                mock.patch.object(Path, "cwd", return_value=ROOT), \
+                mock.patch.object(cargo, "spillable", return_value=True) as spillable, \
+                mock.patch.object(cargo, "run_local") as local, \
+                mock.patch.object(cargo.subprocess, "call", return_value=0) as call:
+            root = Path(folder)
+            cargo.write_json(root / "settings.json", {"cap": 1, "boat": True})
+            with cargo.admission(root, lambda: False):
+                self.assertEqual(cargo.schedule(root, linked, (list(ci.RECORDER_BUILD[1:]), root)), 0)
+            self.assertEqual(spillable.call_args.args[0], tests)
+            self.assertEqual(call.call_args.args[0][2:], tests)
+            local.assert_not_called()
 
     def test_clippy_changed_expands_only_touched_crates(self):
         with mock.patch.object(cargo, "changed_crates", return_value=["viewer", "widget-bars"]) as changed:

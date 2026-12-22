@@ -215,6 +215,8 @@ pub fn show_hidden(shown: bool) {
     SHOW_HIDDEN.store(shown, Ordering::Relaxed);
 }
 
+pub(crate) type HeaderKey = ([u8; 32], PathBuf);
+
 impl Native {
     pub fn shows_other_hidden_content(&self) -> bool {
         self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
@@ -519,7 +521,7 @@ impl Native {
         matches!(self.views, Views::Current) && self.forms == self.complete_dir()
     }
 
-    fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], PathBuf)> {
+    pub(crate) fn header_cache_key(&self, branch: u64) -> Option<HeaderKey> {
         let dir = self.complete_dir()?;
         let file = self.reader().file()?;
         if !file.root().open.is_empty() {
@@ -536,6 +538,7 @@ impl Native {
             &self.recorded.identity.language,
             self.withheld.as_deref(),
             has_session_facts,
+            &content_reader_layers::install_dirs(),
         );
         Some((key, dir))
     }
@@ -546,20 +549,23 @@ impl Native {
             return entry.clone();
         }
         drop(map);
-        let loaded = self
-            .header_cache_key(branch)
-            .and_then(|(key, dir)| crate::header_cache::load(&dir, branch, &key))
-            .map(Arc::new);
-        let mut map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
-        map.insert(branch, loaded.clone());
+        let key = self.header_cache_key(branch);
+        let loaded = key.as_ref().and_then(|(digest, dir)| crate::header_cache::load(dir, branch, digest)).map(Arc::new);
+        self.keep_branch_header(branch, key.as_ref(), loaded.clone());
         loaded
     }
 
-    pub(crate) fn save_branch_header(&self, branch: u64, header: crate::header_cache::CachedBranchHeader) {
-        let Some((key, dir)) = self.header_cache_key(branch) else { return };
-        let header = Arc::new(header);
-        crate::header_cache::save(&dir, branch, &key, &header);
-        self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, Some(header));
+    fn keep_branch_header(&self, branch: u64, key: Option<&HeaderKey>, header: Option<Arc<crate::header_cache::CachedBranchHeader>>) {
+        let mut map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.header_cache_key(branch).as_ref() == key {
+            map.insert(branch, header);
+        }
+    }
+
+    pub(crate) fn save_branch_header(&self, branch: u64, key: Option<&HeaderKey>, header: crate::header_cache::CachedBranchHeader) {
+        let Some((digest, dir)) = key.filter(|_| self.header_cache_key(branch).as_ref() == key) else { return };
+        crate::header_cache::save(dir, branch, digest, &header);
+        self.keep_branch_header(branch, key, Some(Arc::new(header)));
     }
 
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {

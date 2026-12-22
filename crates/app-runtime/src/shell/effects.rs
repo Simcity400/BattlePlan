@@ -81,11 +81,22 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if shell.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                 shell.dashboard.clear(&mut shell.renderer);
             }
-            content_reader_layers::release_playback_caches();
-            shader_pipeline::artwork::release_caches();
-            recording::broadcast_workers(engine_heap::return_freed);
-            dashboard_engine::broadcast_workers(engine_heap::return_freed);
-            engine_heap::purge_all();
+            let releases = Arc::clone(&shell.campaign_releases);
+            if releases.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                shell.pool.run_apart("campaign released", move || {
+                    loop {
+                        let asked = releases.load(std::sync::atomic::Ordering::Acquire);
+                        content_reader_layers::release_playback_caches();
+                        shader_pipeline::artwork::release_caches();
+                        recording::broadcast_workers(engine_heap::return_freed);
+                        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                        engine_heap::purge_all();
+                        if releases.compare_exchange(asked, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                            return None;
+                        }
+                    }
+                });
+            }
         }
         AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
             shell.pool.run(move || {
@@ -201,9 +212,9 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             let settings = shell.folders.recorder_settings.clone();
             shell.pool.run(move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
-        AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document),
+        AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {
-            shell.share_folders(&document.0.folders);
+            let share = shell.folders_to_share(&document.0.folders);
             let effective = shell.app.folders();
             let next_dirs = (
                 effective.game.unwrap_or_default(),
@@ -214,7 +225,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 content_reader_layers::release_playback_caches();
                 shell.content_changed();
             }
-            shell.write(Doc::Settings, token, *document);
+            shell.write(Doc::Settings, token, *document, share);
         }
         AppEffect::RetryArt => {
             shell.art.retry();
@@ -225,7 +236,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()));
             shell.pool.run(move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
         }
-        AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document),
+        AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),
         AppEffect::Update(effect) => shell.updates.handle(effect, shell.app.settings()),
         AppEffect::Input(InputEffect::Deliver { to, .. }) => {
