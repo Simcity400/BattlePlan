@@ -1977,7 +1977,7 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
     static RECENT: OnceLock<Mutex<Option<(content_reader_layers::disk_cache::Digest, Arc<GuiWindowIndex>)>>> = OnceLock::new();
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("gui_window_index/v4");
-    hasher.update_fixed(&layers.recorded_cache_digest());
+    hasher.update_recorded(layers);
     let key = hasher.finish();
     if !layers.tracing_reads()
         && let Some(slot) = RECENT.get()
@@ -2041,8 +2041,7 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
         hasher.update_fixed(&layers.context_digest());
         hasher.update_bytes(&lower);
         let key = hasher.finish();
-        let cache_name = format!("win_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
-        layers.cached_serde("gui", &cache_name, 1, key, |layers| {
+        layers.cached_serde("gui", "window_paths", 1, key, |layers| {
             let scanned: Vec<Option<Vec<u8>>> = layers.scan_paths(&index.paths, |bytes| {
                 contains_ascii_icase(bytes, needle).then(|| bytes.to_vec())
             })?;

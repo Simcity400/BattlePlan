@@ -50,7 +50,7 @@ impl KeyNameProducts {
     pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key_name_products/v1");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         hasher.update_bytes(&content_reader_script::availability());
         let key = hasher.finish();
         let wire = layers.cached_serde(
@@ -169,7 +169,7 @@ impl KeyNameProducts {
     pub fn read_trigger_names(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<KeyNames> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("trigger_key_names/v2");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         hasher.update_bytes(&content_reader_script::availability());
         let key = hasher.finish();
         layers.cached_serde_lazy("key-names", "trigger_names", 2, key, |layers| {

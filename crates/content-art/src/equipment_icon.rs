@@ -494,7 +494,7 @@ fn load_enablers(
     let layers = &content.layers;
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers_bin/v1");
-    hasher.update_fixed(&layers.recorded_cache_digest());
+    hasher.update_recorded(layers);
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers

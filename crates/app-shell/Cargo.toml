@@ -53,6 +53,7 @@ catalogue = { workspace = true, features = ["test-support"] }
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
 dashboard-core.workspace = true
 dashboard-engine.workspace = true

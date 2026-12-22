@@ -1546,7 +1546,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set lazy", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("lazy_sprite_index/v4");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         let key = hasher.finish();
         let cache_path = layers.cache_entry_path_for("gfx", "lazy_sprites", key);
         if let Some(ref path) = cache_path

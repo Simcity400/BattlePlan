@@ -65,7 +65,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             hasher.update_str("key-names");
             hasher.update_str(&cache_name);
             hasher.update_u32(1);
-            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_recorded(layers);
             hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
             layers.cached_serde_lazy("key-names", &cache_name, 1, hasher.finish(), |layers| {
                 let loaded = Self::load_detached(layers, defines, terrain)?;
