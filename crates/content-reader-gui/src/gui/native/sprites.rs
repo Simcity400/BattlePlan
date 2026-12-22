@@ -530,17 +530,6 @@ pub fn read_one_layer_direct(
     Ok((path, file))
 }
 
-pub fn read_layers_direct(layers: &ResolvedLayers) -> io::Result<Vec<(String, Sprites)>> {
-    content_reader_layers::stop::check()?;
-    let order = gfx_order(layers)?;
-    let dynamic = DynamicTokens::read(layers)?;
-    let files = content_reader_layers::parallel::map(&order, |bytes| {
-        content_reader_layers::stop::check()?;
-        read_one_layer_direct(layers, bytes, &dynamic)
-    });
-    files.into_iter().collect()
-}
-
 pub(crate) fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
     let mut order = gfx_order(layers)?;
     order.extend(content_reader_layers::script_files::load_order_paths(
@@ -1905,6 +1894,91 @@ pub fn registry(files: &[(String, impl Borrow<Sprites>)]) -> BTreeMap<Vec<u8>, &
         }
     }
     registry
+}
+
+fn content_path(raw: &str) -> String {
+    let mut path = String::with_capacity(raw.len());
+    for part in raw.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(part);
+    }
+    path
+}
+
+pub fn usable(facts: &SpriteFacts) -> Result<(&str, Option<std::borrow::Cow<'_, str>>, u32), String> {
+    if !facts.refusals.is_empty() {
+        return Err(facts
+            .refusals
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    let name = std::str::from_utf8(&facts.name)
+        .map_err(|_| "its name is not UTF-8".to_owned())?;
+    let (texture, frames) = match &facts.kind {
+        SpriteKind::Plain(plain)
+        | SpriteKind::FrameAnimated { plain, .. }
+        | SpriteKind::Tile { plain, .. }
+        | SpriteKind::MaskedShield { plain, .. } => (
+            Some(&plain.texture),
+            u32::try_from(plain.frames)
+                .map_err(|_| format!("its noOfFrames is {}", plain.frames))?,
+        ),
+        SpriteKind::CorneredTile(tile) => (Some(&tile.texture), tile.frames),
+        SpriteKind::Text(text) => (Some(&text.texture), text.frames),
+        SpriteKind::Resizeable(resizeable) => (Some(&resizeable.texture), resizeable.frames),
+        SpriteKind::Progress(_)
+        | SpriteKind::CircularProgress(_)
+        | SpriteKind::PieChart(_)
+        | SpriteKind::LineChart(_) => (None, 1),
+    };
+    let texture = match texture.filter(|texture| !texture.is_empty()) {
+        Some(texture) => {
+            let raw = std::str::from_utf8(texture)
+                .map_err(|_| "its textureFile is not UTF-8".to_owned())?;
+            if !raw.contains('\\') && !raw.starts_with('/') && !raw.ends_with('/') && !raw.contains("//") {
+                Some(std::borrow::Cow::Borrowed(raw))
+            } else {
+                Some(std::borrow::Cow::Owned(content_path(raw)))
+            }
+        }
+        None => None,
+    };
+    Ok((name, texture, frames))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Refused {
+    pub names: BTreeMap<String, String>,
+    pub lines: Vec<String>,
+}
+
+impl Refused {
+    pub fn of(files: &[(String, impl Borrow<Sprites>)]) -> Self {
+        let mut refused = Self::default();
+        for (path, file) in files {
+            let file = file.borrow();
+            refused.lines.extend(file.refusals.iter().map(|refusal| format!("{path}: {refusal}")));
+            for facts in &file.sprites {
+                match usable(facts) {
+                    Ok((name, ..)) => {
+                        refused.names.remove(name);
+                    }
+                    Err(reason) => {
+                        let name = String::from_utf8_lossy(&facts.name);
+                        refused.lines.push(format!("{path}: sprite {name:?} is refused: {reason}"));
+                        if let Ok(name) = std::str::from_utf8(&facts.name) {
+                            refused.names.insert(name.to_owned(), format!("{path}: {reason}"));
+                        }
+                    }
+                }
+            }
+        }
+        refused
+    }
 }
 
 pub fn object_registry(files: &[(String, impl Borrow<Sprites>)]) -> BTreeMap<Vec<u8>, &ObjectFacts> {
