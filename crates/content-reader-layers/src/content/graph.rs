@@ -731,8 +731,6 @@ impl Graph {
         Ok((product, built))
     }
 
-    /// Refuses a product built again within its generation when its content changed since. Which reads a build makes can
-    /// depend on what else is held or cached, so reading other files is no change by itself: then the files decide.
     fn confirm(&self, node: &Node, rebuilt: &Product) -> io::Result<()> {
         if *node.confirmed.get_or_init(|| rebuilt.content) == rebuilt.content {
             return Ok(());
@@ -757,7 +755,6 @@ impl Graph {
         ))
     }
 
-    /// Checks every file and folder this generation has read against how they were first seen.
     pub(super) fn validate(&self, force: bool) -> io::Result<()> {
         let result = self.changes.validate(force || self.has_unwatched_roots(), || {
             self.witnesses.validate()?;
@@ -952,7 +949,6 @@ impl Graph {
     }
 }
 
-/// Whether two builds found one file, in the same layer, with different bytes or present in only one of them.
 fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
     fn found(read: &ContentRead) -> Option<((&[u8], Option<usize>, bool), Digest)> {
         let (probed, found) = match &read.outcome {

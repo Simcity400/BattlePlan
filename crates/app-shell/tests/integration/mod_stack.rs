@@ -60,8 +60,6 @@ fn a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_
     assert_eq!(icon("zz_kit", "ZZA").as_deref(), Some("GFX_ZZA_zz_kit_medium"));
 }
 
-/// Without a content cache folder the command line reads the script names once to see whether an event is hidden and again
-/// to see whether it is an air ace's, with its caches released in between.
 #[test]
 fn the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached() {
     app_shell::install();

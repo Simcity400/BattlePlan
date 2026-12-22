@@ -117,7 +117,6 @@ impl Campaign {
         records
     }
 
-    /// Records the hours with both of the mod's events fired in the last one.
     pub fn with_events(&self, path: &Path, hours: Range<i32>) {
         let mut frames: Vec<DecodedFrame> = hours.map(frame).collect();
         let last = frames.last_mut().expect("the campaign holds an hour");

@@ -1113,29 +1113,21 @@ impl LazyEvents {
         }
         let computed = {
             let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(event) = cache.events.get(&key) {
-                event
-                    .get()
-                    .as_ref()
-                    .map(|event| event.hidden)
-                    .map_err(Clone::clone)
+            self.index(&mut cache)?;
+            let index = cache.index.as_ref().unwrap().get().as_ref().unwrap();
+            let dot = key.iter().rposition(|byte| *byte == b'.').unwrap();
+            if !index.namespaces.contains(&key[..dot]) {
+                Err(format!(
+                    "event {} namespace is not registered through add_namespace",
+                    String::from_utf8_lossy(id)
+                ))
             } else {
-                self.index(&mut cache)?;
-                let index = cache.index.as_ref().unwrap().get().as_ref().unwrap();
-                let dot = key.iter().rposition(|byte| *byte == b'.').unwrap();
-                if !index.namespaces.contains(&key[..dot]) {
-                    Err(format!(
-                        "event {} namespace is not registered through add_namespace",
+                match index.events.get(&key).map(Vec::as_slice) {
+                    None | Some([]) => Err(format!(
+                        "event {} indexed but not resolved by its native reader",
                         String::from_utf8_lossy(id)
-                    ))
-                } else {
-                    match index.events.get(&key).map(Vec::as_slice) {
-                        None | Some([]) => Err(format!(
-                            "event {} indexed but not resolved by its native reader",
-                            String::from_utf8_lossy(id)
-                        )),
-                        Some(entries) => Ok(entries.iter().all(|entry| entry.hidden)),
-                    }
+                    )),
+                    Some(entries) => Ok(entries.iter().all(|entry| entry.hidden)),
                 }
             }
         };
