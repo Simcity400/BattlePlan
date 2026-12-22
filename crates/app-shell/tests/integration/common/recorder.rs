@@ -6,7 +6,8 @@ use std::process::{Command, Output};
 use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_recording::identity::{Identity, Verification};
-use replay_data::rows::{CampaignRow, TableId, TableRows};
+use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource};
+use replay_data::rows::{CampaignRow, Recorded, TableId, TableRows};
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde_json::Value;
 
@@ -42,6 +43,12 @@ const EQUIPMENT_ICONS: &str = r#"spriteTypes = {
 }"#;
 const UNITS: (&str, &str) = ("common/units/zz_walkers.txt", "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n");
 const BUILDINGS: (&str, &str) = ("common/buildings/zz_factories.txt", "buildings = {\n\tzz_arms_works = { military_production = 1 }\n}\n");
+pub const ACE_EVENT: &str = "zz_aces.1";
+pub const PLAIN_EVENT: &str = "zz_aces.2";
+const EVENTS: &str = r#"add_namespace = zz_aces
+country_event = { id = zz_aces.1 title = zz_aces.1.t is_triggered_only = yes option = { name = zz_aces.1.a } }
+country_event = { id = zz_aces.2 title = zz_aces.2.t is_triggered_only = yes option = { name = zz_aces.2.a } }"#;
+const ACE_HOOKS: &str = "on_actions = { on_ace_promoted = { random_events = { 100 = zz_aces.1 } } }";
 const ENABLED: &str = r#"{"enabled_mods":["mod/zz.mod"],"disabled_dlcs":[]}"#;
 
 pub struct Campaign {
@@ -72,6 +79,8 @@ impl Campaign {
                 ("mods/zz/interface/zz_equipment.gfx", EQUIPMENT_ICONS),
                 ("mods/zz/common/units/equipment/zz_equipment.txt", MOD_EQUIPMENT),
                 ("mods/zz/common/units/zz_battalions.txt", MOD_BATTALIONS),
+                ("mods/zz/events/zz_aces.txt", EVENTS),
+                ("mods/zz/common/on_actions/zz_aces.txt", ACE_HOOKS),
             ]);
         } else {
             files.push(("localisation/english/zz_more_l_english.yml", MORE_NAMES));
@@ -108,6 +117,19 @@ impl Campaign {
         records
     }
 
+    /// Records the hours with both of the mod's events fired in the last one.
+    pub fn with_events(&self, path: &Path, hours: Range<i32>) {
+        let mut frames: Vec<DecodedFrame> = hours.map(frame).collect();
+        let last = frames.last_mut().expect("the campaign holds an hour");
+        last.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired(last.hour)])).into();
+        let mut records = dashboard_base::test_fixtures::records(1, frames);
+        let Record::SessionStart(session) = &mut records[0] else {
+            unreachable!("a capture's records start with its session")
+        };
+        session.identity = self.identity.clone();
+        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording with events is written with its game facts");
+    }
+
     pub fn uninterrupted(&self, path: &Path, hours: Range<i32>) {
         replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
@@ -128,6 +150,39 @@ impl Campaign {
         let config = serde_json::json!({ "session_id": start.id, "output_dir": session, "replay_dir": output, "session_start": encoded });
         std::fs::write(session.join("bin").join("collector.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         session
+    }
+}
+
+fn fired(hour: i32) -> EventFeedHistoryRow {
+    let tokens = [ACE_EVENT, PLAIN_EVENT];
+    let mut start = 0;
+    let events: Vec<EventFeedEvent> = (1..)
+        .zip(tokens)
+        .map(|(sequence, token)| {
+            let script = EventFeedScript { token_start: start, token_len: token.len() as u32, instance: Some(sequence as u32), ..EventFeedScript::default() };
+            start += script.token_len;
+            EventFeedEvent {
+                sequence,
+                generation: 1,
+                hour,
+                source: EventFeedSource::ScriptEvent,
+                actor: EventFeedCountry { reference: COUNTRIES[0].slot, id: COUNTRIES[0].id, instance: 0 },
+                target: EventFeedCountry::default(),
+                cause: Recorded::Value(Default::default()),
+                script: Some(script),
+            }
+        })
+        .collect();
+    let count = events.len() as u64;
+    EventFeedHistoryRow {
+        generation: 1,
+        read_hour: hour,
+        coverage: EventFeedCoverage::Complete,
+        counts: Some(EventFeedCounts { acquired: count, settled: count, ..EventFeedCounts::default() }),
+        events,
+        script_tokens: tokens.concat().into_bytes(),
+        windows: Recorded::NotRecorded,
+        ..EventFeedHistoryRow::default()
     }
 }
 

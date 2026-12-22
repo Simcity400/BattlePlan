@@ -626,17 +626,8 @@ impl Graph {
                     None => {
                         let replacement = self.construct(&node, build);
                         let product = replacement.view().expect("new product holds its value");
-                        if product.successful()
-                            && *node.confirmed.get_or_init(|| product.content) != product.content
-                        {
-                            self.stale.store(true, Ordering::Release);
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!(
-                                    "content product changed within its generation: {} (schema {})",
-                                    node.key.parser, node.key.schema
-                                ),
-                            ));
+                        if product.successful() {
+                            self.confirm(&node, &product)?;
                         }
                         *node
                             .result
@@ -714,18 +705,8 @@ impl Graph {
                             .value::<T>()
                             .is_ok_and(|value| shareable(&value, &product.reads));
                         if share {
-                            if self.is_scoped()
-                                && *node.confirmed.get_or_init(|| product.content)
-                                    != product.content
-                            {
-                                self.stale.store(true, Ordering::Release);
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    format!(
-                                        "content product changed within its generation: {} (schema {})",
-                                        node.key.parser, node.key.schema
-                                    ),
-                                ));
+                            if self.is_scoped() {
+                                self.confirm(&node, &product)?;
                             }
                             *node
                                 .result
@@ -750,6 +731,51 @@ impl Graph {
         Ok((product, built))
     }
 
+    /// Refuses a product built again within its generation when its content changed since. Which reads a build makes can
+    /// depend on what else is held or cached, so reading other files is no change by itself: then the files decide.
+    fn confirm(&self, node: &Node, rebuilt: &Product) -> io::Result<()> {
+        if *node.confirmed.get_or_init(|| rebuilt.content) == rebuilt.content {
+            return Ok(());
+        }
+        let before = node
+            .result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|entry| Arc::clone(&entry.metadata));
+        let reread = before.is_none_or(|before| read_otherwise(&before.reads, &rebuilt.reads));
+        if !reread && self.validate(true).is_ok() {
+            return Ok(());
+        }
+        self.stale.store(true, Ordering::Release);
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "content product changed within its generation: {} (schema {})",
+                node.key.parser, node.key.schema
+            ),
+        ))
+    }
+
+    /// Checks every file and folder this generation has read against how they were first seen.
+    pub(super) fn validate(&self, force: bool) -> io::Result<()> {
+        let result = self.changes.validate(force || self.has_unwatched_roots(), || {
+            self.witnesses.validate()?;
+            let inventories: Vec<_> = self
+                .inventories
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect();
+            inventories.iter().try_for_each(|inventory| inventory.validate())
+        });
+        if result.is_err() {
+            self.stale.store(true, Ordering::Release);
+        }
+        result
+    }
+
     fn construct<T: Send + Sync + 'static>(
         &self,
         node: &Arc<Node>,
@@ -765,24 +791,12 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
-        let mut hash = Sha256::new();
-        hash.update(content_digest(&node.key, &reads));
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        for dependency in node
-            .dependencies
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-        {
-            if let Some(content) = state.by_id.get(dependency).and_then(|node| node.content()) {
-                hash.update(content);
-            }
-        }
+        let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {
             request: node.request(),
             reads,
             diagnostics,
-            content: hash.finalize().into(),
+            content,
         });
         let product = Arc::new(Product {
             metadata: Arc::clone(&metadata),
@@ -936,6 +950,23 @@ impl Graph {
             products: self.counts(),
         }
     }
+}
+
+/// Whether two builds found one file, in the same layer, with different bytes or present in only one of them.
+fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
+    fn found(read: &ContentRead) -> Option<((&[u8], Option<usize>, bool), Digest)> {
+        let (probed, found) = match &read.outcome {
+            ReadOutcome::Bytes { digest, .. } => (false, *digest),
+            ReadOutcome::Probe(present) => (true, [u8::from(*present); 32]),
+            ReadOutcome::Error { .. } => return None,
+        };
+        Some(((read.path.as_slice(), read.layer, probed), found))
+    }
+    let before: BTreeMap<_, _> = before.iter().filter_map(found).collect();
+    after
+        .iter()
+        .filter_map(found)
+        .any(|(file, found)| before.get(&file).is_some_and(|before| *before != found))
 }
 
 fn content_digest(key: &Key, reads: &[ContentRead]) -> Digest {
