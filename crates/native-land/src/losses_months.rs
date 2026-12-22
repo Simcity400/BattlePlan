@@ -136,6 +136,8 @@ pub struct LossesMonths {
     armies: HashMap<u64, bool>,
     groups: BTreeSet<(u32, u64)>,
     manpower: BTreeMap<(u32, u32, u32), ManpowerRow>,
+    active: HashMap<(u32, u32), u32>,
+    armies_of: HashMap<u32, Vec<(u32, u32)>>,
     last_month: Option<i32>,
     stale: bool,
     month: Option<(i32, i32)>,
@@ -158,6 +160,8 @@ impl LossesMonths {
             armies: HashMap::new(),
             groups: BTreeSet::new(),
             manpower: BTreeMap::new(),
+            active: HashMap::new(),
+            armies_of: HashMap::new(),
             last_month: None,
             stale: true,
             month: None,
@@ -224,46 +228,39 @@ impl LossesMonths {
         self.stale = true;
     }
 
-    fn active_armies(&self) -> HashMap<(u32, u32), u32> {
-        let mut active = HashMap::new();
+    fn list_active_armies(&mut self) {
+        self.active.clear();
+        self.armies_of.clear();
         for &(country, handle) in &self.groups {
             if self.armies.get(&handle) != Some(&false) {
                 continue;
             }
             if let Some(&slot) = self.links.get(&country) {
-                active.insert((country, (handle >> 32) as u32), slot);
-            }
-        }
-        active
-    }
-
-    fn emit_all(&mut self, month: i32) {
-        let active = self.active_armies();
-        let mut totals: HashMap<u32, [Result<i32, &'static str>; 3]> = HashMap::new();
-        for (&(country, group, _), entry) in &self.manpower {
-            let Some(&slot) = active.get(&(country, group)) else {
-                continue;
-            };
-            if !self.holding.held(slot) {
-                continue;
-            }
-            let Some(date) = entry.date else {
-                totals.insert(slot, [Err(DATE_NOT_RECORDED); 3]);
-                continue;
-            };
-            if month_bucket(date) != month {
-                continue;
-            }
-            let acc = totals.entry(slot).or_insert([Ok(0); 3]);
-            let reasons = [GROUND_NOT_RECORDED, AIR_NOT_RECORDED, NAVY_NOT_RECORDED];
-            for idx in 0..3 {
-                match (acc[idx], entry.losses[idx]) {
-                    (Ok(sum), Some(val)) => acc[idx] = Ok(sum.wrapping_add(val)),
-                    (Ok(_), None) => acc[idx] = Err(reasons[idx]),
-                    (Err(_), _) => {}
+                let army = (country, (handle >> 32) as u32);
+                if self.active.insert(army, slot).is_none() {
+                    self.armies_of.entry(slot).or_default().push(army);
                 }
             }
         }
+    }
+
+    fn losses_of(&self, slot: u32, month: i32) -> [Result<i32, &'static str>; 3] {
+        let mut sums = [Ok(0_i32); 3];
+        for &(country, army) in self.armies_of.get(&slot).into_iter().flatten() {
+            for (_, entry) in self.manpower.range((country, army, 0)..=(country, army, u32::MAX)) {
+                let Some(date) = entry.date else { return [Err(DATE_NOT_RECORDED); 3] };
+                if month_bucket(date) != month {
+                    continue;
+                }
+                for ((sum, lost), why) in sums.iter_mut().zip(entry.losses).zip([GROUND_NOT_RECORDED, AIR_NOT_RECORDED, NAVY_NOT_RECORDED]) {
+                    *sum = sum.and_then(|sum| lost.map(|lost| sum.wrapping_add(lost)).ok_or(why));
+                }
+            }
+        }
+        sums
+    }
+
+    fn emit_all(&mut self, month: i32) {
         let live: BTreeSet<u32> = self.holding.slots().into_iter().filter(|&slot| self.holding.held(slot)).collect();
         let gone: Vec<u64> = self
             .out
@@ -276,15 +273,19 @@ impl LossesMonths {
         for key in gone {
             self.out.gone(key);
         }
-        for slot in live {
-            let values = totals.get(&slot).copied().unwrap_or([Ok(0); 3]);
+        self.emit(live, month);
+    }
+
+    fn emit(&mut self, slots: BTreeSet<u32>, month: i32) {
+        let late = self.read_late();
+        for slot in slots {
             let keys = [
                 part_key(u64::from(slot), GROUND_PART),
                 part_key(u64::from(slot), AIR_PART),
                 part_key(u64::from(slot), NAVY_PART),
             ];
-            let unlogged = if self.read_late() { Some(READ_LATE) } else { self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED }) };
-            for (key, value) in keys.into_iter().zip(values) {
+            let unlogged = if late { Some(READ_LATE) } else { self.unlogged.get(&slot).map(|&unread| if unread { LOGGING_UNREAD } else { NOT_LOGGED }) };
+            for (key, value) in keys.into_iter().zip(self.losses_of(slot, month)) {
                 let reading = match (value, unlogged) {
                     (Ok(0), Some(why)) => Reading::Missing(Arc::from(why)),
                     (Ok(v), Some(why)) => Reading::AtLeast(i64::from(v), Arc::from(why)),
@@ -317,6 +318,7 @@ impl Stream for LossesMonths {
         }
 
         let mut dirty = self.stale || !rekeyed.is_empty() || started;
+        let mut moved: BTreeSet<(u32, u32)> = BTreeSet::new();
 
         if links.whole || self.stale {
             self.links = links
@@ -391,12 +393,14 @@ impl Stream for LossesMonths {
             dirty = true;
         } else {
             for &(_, key) in manpower.deleted() {
-                self.manpower.remove(&decode_manpower_key(key));
-                dirty = true;
+                let (country, army, leader) = decode_manpower_key(key);
+                self.manpower.remove(&(country, army, leader));
+                moved.insert((country, army));
             }
             for (row, key) in manpower.touched() {
-                self.manpower.insert(decode_manpower_key(key), read_manpower(&manpower, self.mp_cols, row));
-                dirty = true;
+                let (country, army, leader) = decode_manpower_key(key);
+                self.manpower.insert((country, army, leader), read_manpower(&manpower, self.mp_cols, row));
+                moved.insert((country, army));
             }
         }
         self.stale = false;
@@ -415,7 +419,11 @@ impl Stream for LossesMonths {
 
         let lit = self.out.lit();
         if lit || dirty {
+            self.list_active_armies();
             self.emit_all(month);
+        } else {
+            let slots = moved.iter().filter_map(|army| self.active.get(army).copied()).filter(|&slot| self.holding.held(slot)).collect();
+            self.emit(slots, month);
         }
     }
 
