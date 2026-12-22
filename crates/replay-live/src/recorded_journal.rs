@@ -53,8 +53,8 @@ impl EpochSink for Changed<'_> {
     }
 
     fn change(&mut self, hour: Hour, ordinal: u32, _: Cell<'_>) -> Result<(), Refused> {
-        if let Some((at, changed)) = &mut self.0
-            && *at == hour
+        if let Some((from, changed)) = &mut self.0
+            && *from <= hour
         {
             changed.push(ordinal);
         }
@@ -97,9 +97,14 @@ impl Column {
             self.next = through;
             let entry = &self.entries[through - 1];
             let mut cursor = EpochCursor::default();
+            let mut since = Vec::new();
             file.reopen_streaming(entry, &mut cursor, &mut Changed(None))?;
-            file.advance_streaming(entry, &mut cursor, hour, &mut Changed(None))?;
-            for ordinal in 0..cursor.keys() as u32 {
+            file.advance_streaming(entry, &mut cursor, hour, &mut Changed(Some((entry.first, &mut since))))?;
+            let snapshot = cursor.keys() as u32;
+            since.retain(|&ordinal| ordinal >= snapshot);
+            since.sort_unstable();
+            since.dedup();
+            for ordinal in (0..snapshot).chain(since) {
                 if cursor.current_cell(ordinal) != self.cell(ordinal) {
                     self.changed.push(ordinal);
                 }
@@ -449,6 +454,8 @@ pub struct Compared {
     pub tables: usize,
     pub cells: u64,
     pub rows: u64,
+    pub amendments: u64,
+    pub opening: Vec<(String, u64, u64)>,
     pub differ: Vec<String>,
 }
 
@@ -475,6 +482,12 @@ impl Side {
                 |held| if held.is_derived() { format!("{held:?} (derived)") } else { format!("{held:?}") },
             ),
         }
+    }
+
+    fn rows_at(&self, table: usize, hour: Hour) -> io::Result<u64> {
+        let column = self.dir.tables[table].spec.column(Field::Alive).ok_or_else(|| invalid("a state table without its rows' lives"))?;
+        let cells = recording_format::scan::column_at(&self.file, &self.dir, table, column, hour)?;
+        Ok(cells.iter().flatten().filter(|cell| matches!(cell, recording_format::OwnedCell::Number(_))).count() as u64)
     }
 
     fn standing(&self, table: usize, hour: Hour) -> (Option<Standing>, String) {
@@ -514,8 +527,15 @@ pub fn compare(left: (&Path, usize), right: (&Path, usize)) -> io::Result<Compar
         }
         let against = &right.dir.tables[other];
         let found = match table.spec.shape {
-            Shape::Log => same_rows(&left.file, table, &right.file, against, (first, last), &mut out.rows)?.into_iter().collect(),
-            Shape::State => same_cells(&left.file, table, &right.file, against, (first, last), same_start, &mut out.cells)?,
+            Shape::Log => {
+                let mut found: Vec<String> = same_rows(&left.file, table, &right.file, against, (first, last), &mut out.rows)?.into_iter().collect();
+                found.extend(same_amendments(&left.file, table, &right.file, against, (first, last), &mut out.amendments)?);
+                found
+            }
+            Shape::State => {
+                out.opening.push((name.clone(), left.rows_at(at, first)?, right.rows_at(other, first)?));
+                same_cells(&left.file, table, &right.file, against, (first, last), same_start, &mut out.cells)?
+            }
         };
         out.differ.extend(found.into_iter().map(|what| format!("{name}: {what}")));
     }
@@ -541,6 +561,42 @@ fn same_rows(left: &RecordingFile, a: &TableDir, right: &RecordingFile, b: &Tabl
         return Ok(Some(format!("{} and {} log rows", a.len(), b.len())));
     }
     Ok(a.iter().zip(&b).find(|(a, b)| a != b).map(|(a, b)| format!("a log row differs: {a:?} and {b:?}")))
+}
+
+type Amended = (Hour, Hour, u128, u16, recording_format::OwnedCell);
+
+fn amended(file: &RecordingFile, table: &TableDir, (first, last): (Hour, Hour)) -> io::Result<Vec<Amended>> {
+    let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
+    let mut found = Vec::new();
+    for entry in table.amendments.iter().filter(|entry| entry.last >= first && entry.first <= last) {
+        let held = file.amendments(entry, &kinds)?;
+        found.extend((0..held.len()).filter(|&at| (first..=last).contains(&held.hours[at])).map(|at| (held.rows[at], held.hours[at], held.fields[at], held.cell(at).owned())));
+    }
+    found.sort_by_key(|&(row, hour, field, _)| (row, hour, field));
+    let mut out = Vec::with_capacity(found.len());
+    let mut block: Option<(u64, LogRows)> = None;
+    for (row, hour, field, cell) in found {
+        if block.as_ref().is_none_or(|(from, rows)| !(*from..*from + rows.born.len() as u64).contains(&row)) {
+            let entry = table.log_blocks.iter().find(|entry| (entry.first_row..entry.first_row + u64::from(entry.rows)).contains(&row)).ok_or_else(|| invalid(format!("an amendment names log row {row}, which no block holds")))?;
+            block = Some((entry.first_row, file.log_rows(entry)?));
+        }
+        let (from, rows) = block.as_ref().expect("the row's block");
+        let at = (row - from) as usize;
+        if rows.born[at] >= first {
+            out.push((hour, rows.born[at], rows.keys[at], field, cell));
+        }
+    }
+    out.sort_by_key(|&(hour, born, key, field, _)| (hour, born, key, field));
+    Ok(out)
+}
+
+fn same_amendments(left: &RecordingFile, a: &TableDir, right: &RecordingFile, b: &TableDir, span: (Hour, Hour), amendments: &mut u64) -> io::Result<Option<String>> {
+    let (a, b) = (amended(left, a, span)?, amended(right, b, span)?);
+    *amendments += a.len() as u64;
+    if a.len() != b.len() {
+        return Ok(Some(format!("{} and {} log amendments", a.len(), b.len())));
+    }
+    Ok(a.iter().zip(&b).find(|(a, b)| a != b).map(|(a, b)| format!("a log amendment differs: {a:?} and {b:?}")))
 }
 
 fn same_cells(left: &RecordingFile, a: &TableDir, right: &RecordingFile, b: &TableDir, (first, last): (Hour, Hour), same_start: bool, cells: &mut u64) -> io::Result<Vec<String>> {
