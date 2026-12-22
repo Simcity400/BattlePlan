@@ -1166,6 +1166,7 @@ pub struct Shell {
     lane: crate::lane::Lane<Done>,
     saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
+    folders_aside: std::sync::mpsc::Receiver<PathBuf>,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
     cancelled_refreshes: Vec<std::thread::JoinHandle<()>>,
@@ -1481,6 +1482,8 @@ pub struct PreparedShell {
     startup_listing: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
     pipeline_cache_bytes: Option<Vec<u8>>,
+    unanswered: crate::unanswered::Unanswered,
+    folders_aside: std::sync::mpsc::Receiver<PathBuf>,
 }
 
 impl Shell {
@@ -1850,6 +1853,7 @@ impl Shell {
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         let _in = InFrame::enter();
         self.collect_finished();
+        self.collect_answers();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -2713,13 +2717,30 @@ impl Shell {
         }
     }
 
+    fn follow_install(&mut self) {
+        let effective = self.app.folders();
+        let next_dirs = (
+            effective.game.unwrap_or_default(),
+            effective.user.unwrap_or_default(),
+        );
+        if content_reader_layers::install_dirs() != next_dirs {
+            self.change_content(next_dirs);
+        }
+    }
+
+    fn first_picture_waits(&self) -> bool {
+        let answers = |path: &Path| !self.published.unanswered.holds_up(path);
+        let campaigns = self.app.campaigns();
+        self.opening.keys().any(|role| campaigns.slot(*role).and_then(|slot| slot.path()).is_none_or(|path| answers(path)))
+            || (campaigns.shown().is_none() && self.startup_listing && self.app.folders().recordings.is_none_or(|folder| answers(&folder)))
+    }
+
     fn await_startup_open_and_list(&mut self) {
-        let wait_list = self.opening.is_empty() && self.app.campaigns().shown().is_none() && self.startup_listing;
-        if self.opening.is_empty() && !wait_list {
+        if !self.first_picture_waits() {
             return;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.opening.is_empty() || (self.app.campaigns().shown().is_none() && self.startup_listing) {
+        while self.first_picture_waits() {
             let Some(done) = self.pool.wait_until(deadline) else { break };
             match done {
                 done @ (Done::Opened { .. } | Done::Listed { .. }) => replies::apply(self, done),
@@ -7133,7 +7154,7 @@ impl Shell {
             cancel: Some(Arc::clone(&cancel)),
             progress: Some(progress),
             can_write_in: Some(Arc::new(move |folder| {
-                published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
+                published.unanswered.settled(folder).is_ok() && published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
             demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),

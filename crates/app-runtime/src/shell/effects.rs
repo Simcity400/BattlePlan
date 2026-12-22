@@ -209,22 +209,16 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Library(LibraryEffect::List { token, folder }) => shell.lists_run(token, folder),
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
-            let settings = shell.folders.recorder_settings.clone();
-            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
+            let (settings, answers) = (shell.folders.recorder_settings.clone(), shell.answers.clone());
+            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, &answers, crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
         AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {
             let share = shell.folders_to_share(&document.0.folders);
-            let effective = shell.app.folders();
-            let next_dirs = (
-                effective.game.unwrap_or_default(),
-                effective.user.unwrap_or_default(),
-            );
-            if content_reader_layers::install_dirs() != next_dirs {
-                shell.change_content(next_dirs);
-            }
+            shell.follow_install();
             shell.write(Doc::Settings, token, *document, share);
         }
+        AppEffect::FollowInstall => shell.follow_install(),
         AppEffect::RetryArt => {
             shell.art.retry();
             shell.art_told = None;

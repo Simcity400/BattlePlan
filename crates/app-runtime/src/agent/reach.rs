@@ -54,6 +54,7 @@ reach!(APP: enum app_state::app::AppEvent {
     MapChoice => In("app_state::map_settings::MapChange"),
     FoldersChecked => Inside(ANSWER),
     FoldersShared => Inside("the recorder changed the shared folders"),
+    FolderAside => Inside("a saved folder on a network drive turned out to hold the app's own data"),
     SettingsWrite => Inside(ANSWER),
     Theme => In("app_state::settings::ThemeEvent"),
     Input => In("app_state::input::InputEvent"),

@@ -42,7 +42,7 @@ pub(super) fn prepare(
     }
     if !folders.explicit_data && let Restored::Read(saved) = &mut settings_restored {
         let chosen = &mut saved.folders;
-        if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !crate::detect::game_installed(game)) {
+        if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !platform::network::over_network(game) && !crate::detect::game_installed(game)) {
             chosen.game = None;
         }
         let need_game = chosen.game.is_none() && session_folders.game.is_none();
@@ -83,6 +83,23 @@ pub(super) fn prepare(
     };
     let grid = start.grid;
     let (app, effects) = App::new_with_channel(start, Some(channel));
+    let unanswered = crate::unanswered::Unanswered::default();
+    let (aside, folders_aside) = std::sync::mpsc::channel();
+    {
+        let opened = effects.iter().filter_map(|effect| match effect {
+            AppEffect::Campaign(_, CampaignEffect::Open { path, .. }) => path.parent().map(std::path::Path::to_owned),
+            _ => None,
+        });
+        let used = app.folders();
+        let asked: Vec<_> = [used.game, used.user, used.recordings].into_iter().flatten().chain(opened).filter(|folder| platform::network::over_network(folder)).collect();
+        if !asked.is_empty() {
+            let wake = Arc::clone(&wake);
+            unanswered.ask(&Arc::new(crate::publish::Own::of(&folders.roots)), asked, move |folder| {
+                let _ = aside.send(folder);
+                wake();
+            });
+        }
+    }
     dashboard_base::stamps::ended("startup: settings & pages", settings_began);
     let settings = app.settings().value();
     let system_reduced = crate::style::system_reduced_motion();
@@ -244,6 +261,8 @@ pub(super) fn prepare(
         startup_listing,
         wake,
         pipeline_cache_bytes,
+        unanswered,
+        folders_aside,
     })
 }
 
@@ -281,6 +300,8 @@ pub(super) fn assemble(
         startup_listing,
         wake,
         pipeline_cache_bytes,
+        unanswered,
+        folders_aside,
     } = prepared;
     if (pixels_per_point - window_ppp).abs() > f32::EPSILON {
         let settings = app.settings().value();
@@ -423,7 +444,8 @@ pub(super) fn assemble(
         lists,
         wake,
         lane: crate::lane::Lane::default(),
-        published: Arc::default(),
+        published: crate::publish::Published::after(unanswered),
+        folders_aside,
         opening,
         analytics_refreshes: BTreeMap::new(),
         cancelled_refreshes: Vec::new(),
