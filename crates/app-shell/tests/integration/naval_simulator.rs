@@ -567,7 +567,10 @@ fn every_kind_of_ship_in_the_battle_window_faces_the_enemy() {
     let code = bench.code(&bench.file("line", &json!({ "Battle": versus(&line, &line) })))["code"].as_str().unwrap().to_owned();
     let picture = page.folder.join("window.png");
     page.play([pasted(&code), settled(), vec![json!({ "wait": 2000 }), frames(4), json!({ "shot": picture.to_string_lossy() })]].concat());
-    let window = page.read("end")["accessibility"].as_array().unwrap().iter().find(|node| node["value"].as_str().is_some_and(|said| said.lines().filter(|line| line.ends_with(" Anvil")).count() == 2)).expect("the battle window says which ships it shows")["bounds"].clone();
+    let seen = page.seen("end");
+    let end = page.read("end");
+    let shown = |node: &&Value| node["value"].as_str().is_some_and(|said| said.lines().filter(|line| line.ends_with(" Anvil")).count() == 2);
+    let window = end["accessibility"].as_array().unwrap().iter().find(shown).unwrap_or_else(|| panic!("the battle window says which ships it shows: {seen:?}"))["bounds"].clone();
     let shot = app_capture::Shot::read_png(&picture).expect("the picture reads back");
     let [left, top, right, bottom] = [0, 1, 2, 3].map(|side: usize| window[side].as_f64().unwrap() as u32);
     let columns = |wanted: [u8; 3]| -> Vec<u32> {
