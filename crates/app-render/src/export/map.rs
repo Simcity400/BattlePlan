@@ -1,10 +1,12 @@
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use app_state::map::{Camera, Kept, ViewerOptions};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{FamilyStyles, Scale, Tokens};
+use platform::wait::{Sleep, Waiter};
 use scene_text::TextSystem;
 use video_plan::readiness::{Readiness, Waiting};
 use video_plan::frame_plan::{Absence, PlacementKey, PlannedFrame};
@@ -147,37 +149,51 @@ fn position(frame: &PlannedFrame) -> Option<f64> {
 pub(crate) const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
 pub(crate) const QUIET_TURNS: u32 = 1200;
 
-#[derive(Default)]
-struct Woken {
-    woken: Mutex<bool>,
-    wake: Condvar,
-}
-
 const WAIT_STEP: Duration = Duration::from_millis(2);
 
-impl Woken {
-    fn wake(&self) {
-        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.wake.notify_all();
+struct Bell {
+    rung: Arc<AtomicBool>,
+    waiter: Waiter,
+}
+
+impl Bell {
+    fn new() -> Result<(Self, impl Fn() + Send + Sync), String> {
+        let (waiter, ringer) = Waiter::new().map_err(|error| format!("The map's export could not wait for its pictures: {error}"))?;
+        let rung = Arc::new(AtomicBool::new(false));
+        let ring = Arc::clone(&rung);
+        Ok((Self { rung, waiter }, move || {
+            ring.store(true, Ordering::Release);
+            ringer.ring();
+        }))
     }
 
-    fn wait(&self) -> bool {
-        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut woken, _) = self.wake.wait_timeout_while(woken, WAIT_STEP, |woken| !*woken).unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *woken)
+    fn wait(&mut self) -> bool {
+        if self.rung.swap(false, Ordering::AcqRel) {
+            return true;
+        }
+        self.waiter.sleep(WAIT_STEP);
+        self.rung.swap(false, Ordering::AcqRel)
     }
 }
 
-#[derive(Default)]
 struct Quiet {
     turns: u32,
+    since: Instant,
     last: Vec<Waiting>,
 }
 
 impl Quiet {
+    fn new() -> Self {
+        Self { turns: 0, since: Instant::now(), last: Vec::new() }
+    }
+
     fn turn(&mut self, woken: bool, waiting: Vec<Waiting>) -> bool {
-        self.turns = if woken || waiting != self.last { 0 } else { self.turns + 1 };
-        self.last = waiting;
+        if woken || waiting != self.last {
+            (self.turns, self.since, self.last) = (0, Instant::now(), waiting);
+        } else if self.since.elapsed() >= POLL {
+            self.turns += 1;
+            self.since = Instant::now();
+        }
         self.turns >= QUIET_TURNS
     }
 }
@@ -191,7 +207,7 @@ enum Shown {
 pub(super) struct Surface {
     pub(super) placement: PlacementKey,
     map: MapView,
-    woken: Arc<Woken>,
+    bell: Bell,
     view: embed::View,
 }
 
@@ -222,11 +238,10 @@ impl Surface {
         let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
-        let woken = Arc::new(Woken::default());
-        let wakes = Arc::clone(&woken);
+        let (bell, ring) = Bell::new()?;
         let mut map = MapView::new(Arc::new(move |delay: Duration| {
             if delay.is_zero() {
-                wakes.wake();
+                ring();
             }
         }));
         map.restyle(tokens, styles, true);
@@ -238,7 +253,7 @@ impl Surface {
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &settings, Host { muted: true, diagnostics: false }))?;
         let area = embed::Area { x: 0, y: 0, width: 1, height: 1 };
         let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, corner: 0.0, text: 1.0 };
-        let mut surface = Self { placement, map, woken, view };
+        let mut surface = Self { placement, map, bell, view };
         surface.aim(run, rect);
         Ok(surface)
     }
@@ -281,8 +296,7 @@ impl Surface {
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, control: &Control) -> Result<Body, Stopped> {
-        let mut quiet = Quiet::default();
-        let mut quiet_since = std::time::Instant::now();
+        let mut quiet = Quiet::new();
         loop {
             control.check()?;
             match self.map.export(self.view, frame, self.placement) {
@@ -300,15 +314,9 @@ impl Surface {
                     {
                         return Err(control.stopped(why));
                     }
-                    let woken = control.spent.time(super::Part::Waiting, || self.woken.wait());
-                    if woken || waiting != quiet.last {
-                        quiet_since = std::time::Instant::now();
-                        let _ = quiet.turn(true, waiting);
-                    } else if quiet_since.elapsed() >= POLL {
-                        quiet_since = std::time::Instant::now();
-                        if quiet.turn(false, waiting) {
-                            return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
-                        }
+                    let rung = control.spent.time(super::Part::Waiting, || self.bell.wait());
+                    if quiet.turn(rung, waiting) {
+                        return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
                     }
                 }
             }
@@ -396,13 +404,13 @@ impl Map {
             follow.sync_still_hour(pos.floor() as i32);
         }
         if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
-            let mut quiet = Quiet::default();
+            let mut quiet = Quiet::new();
             while self.surface.map.follow_provinces().is_none() {
                 control.check()?;
                 if let Some((_, why)) = self.surface.map.frame_at(self.surface.view, frame.virtual_time.elapsed_seconds).failed {
                     return Err(control.stopped(why));
                 }
-                if quiet.turn(self.surface.woken.wait(), Vec::new()) {
+                if quiet.turn(self.surface.bell.wait(), Vec::new()) {
                     return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
                 }
             }
