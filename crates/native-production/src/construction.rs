@@ -194,6 +194,7 @@ pub struct Construction {
     uncounted: dataset::uncounted::Uncounted,
     emitted: HashMap<u32, Vec<Id>>,
     laid: HashMap<u32, Laid>,
+    buildings: HashMap<u64, Part>,
     unplaced: BTreeSet<u128>,
     refused: bool,
     reread: bool,
@@ -216,6 +217,7 @@ impl Construction {
             uncounted: dataset::uncounted::Uncounted::new(),
             emitted: HashMap::new(),
             laid: HashMap::new(),
+            buildings: HashMap::new(),
             unplaced: BTreeSet::new(),
             refused: true,
             reread: false,
@@ -343,7 +345,15 @@ impl Construction {
         for (&(repair, railway, token), acc) in &parts {
             let Some(value) = acc.value() else { continue };
             let purpose = if repair { top(REPAIR, "repair", "Repairs", true) } else { top(NEW, "new", "New buildings", true) };
-            tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
+            let building = match self.buildings.get(&building_code(railway, token)) {
+                Some(building) => building.clone(),
+                None => {
+                    let building = self.building(&lexical, railway, token);
+                    self.buildings.insert(building.code, building.clone());
+                    building
+                }
+            };
+            tree.add(&[purpose, building], &value);
         }
         if let Some(why) = &missed {
             tree.at_least(why);
@@ -369,6 +379,7 @@ impl Construction {
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
+        self.buildings.clear();
         let spend = at.input(SPEND);
         let now: BTreeMap<u128, Spent> = spend.rows().into_iter().map(|(row, key)| (key, Spent { total: spend.number(self.total, row), unknown: spend.number(self.unknown, row).unwrap_or(0) > 0 })).collect();
         self.held.retain(|key, _| now.contains_key(key));
