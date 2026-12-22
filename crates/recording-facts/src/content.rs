@@ -315,8 +315,27 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
-    pub(crate) fn each_unread(&self, each: impl FnMut(&String)) {
-        self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(each);
+    pub(crate) fn digest(&self, hash: &mut blake3::Hasher) {
+        let mut field = |bytes: &[u8]| {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        if let Ok(opened) = self.opened() {
+            let layers = &opened.content.layers;
+            for (at, layer) in layers.layers.iter().enumerate() {
+                if let Some(why) = layers.unproven_layer(at) {
+                    field(layer.id.as_bytes());
+                    field(why.as_bytes());
+                }
+            }
+            for layer in &opened.content.changed {
+                field(layer.id.as_bytes());
+                field(&layer.installed);
+            }
+        }
+        for why in self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            field(why.as_bytes());
+        }
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
