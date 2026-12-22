@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -9,6 +9,7 @@ use content_reader_image::{IndexedImage, native::Decode};
 use content_reader_layers::{
     ResolvedLayers,
     disk_cache::{self, Digest, KeyHasher, Standing},
+    saved::SavedIn,
 };
 use content_reader_map::{
     map::{CountryColors, MapData, ProvinceDefinition},
@@ -35,7 +36,7 @@ const VERSION_LOC_ASSETS: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct MapCache {
-    cache_dir: PathBuf,
+    saved: Option<SavedIn>,
     standing: Standing,
     recorded_key: Digest,
     full_key: Digest,
@@ -43,7 +44,6 @@ pub struct MapCache {
 
 impl MapCache {
     pub fn new(
-        cache_dir: &Path,
         layers: &ResolvedLayers,
         game_version: &str,
         recorded_language: &str,
@@ -59,7 +59,7 @@ impl MapCache {
 
         let mut full = KeyHasher::new();
         full.update_str("map-derived/full/v1");
-        full.update_fixed(&recorded_key.0);
+        full.update_fixed(recorded_key.bytes());
         full.update_fixed(&layers.presentation().art_stack_key());
         full.update_str(recorded_language);
         full.update_u8(texture_quality);
@@ -68,7 +68,7 @@ impl MapCache {
         let full_key = full.finish();
 
         Self {
-            cache_dir: cache_dir.to_path_buf(),
+            saved: layers.saved(),
             standing: layers.standing(),
             recorded_key,
             full_key,
@@ -83,13 +83,17 @@ impl MapCache {
         self.full_key
     }
 
-    pub fn dir(&self) -> Option<&Path> {
-        (!self.cache_dir.as_os_str().is_empty()).then_some(self.cache_dir.as_path())
+    pub fn saves(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    fn entry(&self, name: &str) -> Option<PathBuf> {
+        self.saved.as_ref().map(|saved| saved.entry(NAMESPACE, name))
     }
 
     fn border_key(&self, border_width: f32) -> Digest {
         let mut h = KeyHasher::new();
-        h.update_fixed(&self.full_key.0);
+        h.update_fixed(self.full_key.bytes());
         h.update_u32(border_width.to_bits());
         h.finish()
     }
@@ -99,10 +103,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<(MapData, StrategicRegions)>,
     ) -> io::Result<(MapData, StrategicRegions)> {
         disk_cache::load_or_build_bytes(
-            self.dir(),
+            self.entry("map_regions"),
             &self.standing,
-            NAMESPACE,
-            "map_regions",
             VERSION_MAP_REGIONS,
             self.recorded_key,
             build,
@@ -112,11 +114,10 @@ impl MapCache {
     }
 
     pub fn borders_from_disk(&self, border_width: f32) -> io::Result<BorderMeshes> {
-        let Some(dir) = self.dir() else {
+        let Some(path) = self.entry("borders") else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no border cache directory"));
         };
         let key = self.border_key(border_width);
-        let path = disk_cache::entry_path(dir, NAMESPACE, "borders");
         let payload = disk_cache::read_verified(&path, VERSION_BORDERS, key)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "border cache entry missing"))?;
         decode_borders(&payload)
@@ -131,10 +132,8 @@ impl MapCache {
     ) -> io::Result<(Vec<StraitVertex>, BorderMeshes)> {
         let key = self.border_key(border_width);
         disk_cache::load_or_build_bytes(
-            self.dir(),
+            self.entry("borders"),
             &self.standing,
-            NAMESPACE,
-            "borders",
             VERSION_BORDERS,
             key,
             build,
@@ -148,10 +147,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<ProvinceGeometry>,
     ) -> io::Result<ProvinceGeometry> {
         disk_cache::load_or_build_serde(
-            self.dir(),
+            self.entry("geometry"),
             &self.standing,
-            NAMESPACE,
-            "geometry",
             VERSION_GEOMETRY,
             self.recorded_key,
             build,
@@ -163,10 +160,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<MovementMap>,
     ) -> io::Result<MovementMap> {
         disk_cache::load_or_build_serde(
-            self.dir(),
+            self.entry("movement"),
             &self.standing,
-            NAMESPACE,
-            "movement",
             VERSION_MOVEMENT,
             self.recorded_key,
             build,
@@ -178,10 +173,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<(ProvinceGraph, HashMap<u32, ProvinceBounds>)>,
     ) -> io::Result<(ProvinceGraph, HashMap<u32, ProvinceBounds>)> {
         disk_cache::load_or_build_serde(
-            self.dir(),
+            self.entry("names"),
             &self.standing,
-            NAMESPACE,
-            "names",
             VERSION_NAMES,
             self.recorded_key,
             build,
@@ -193,10 +186,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<viewer_gpu::asset_bitmaps::AssetBitmaps>,
     ) -> io::Result<viewer_gpu::asset_bitmaps::AssetBitmaps> {
         disk_cache::load_or_build_bytes(
-            self.dir(),
+            self.entry("asset_bitmaps"),
             &self.standing,
-            NAMESPACE,
-            "asset_bitmaps",
             VERSION_ASSET_BITMAPS,
             self.recorded_key,
             build,
@@ -210,10 +201,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<viewer_gpu::textures::IntelCells>,
     ) -> io::Result<viewer_gpu::textures::IntelCells> {
         let comp = disk_cache::load_or_build_serde(
-            self.dir(),
+            self.entry("intel_cells"),
             &self.standing,
-            NAMESPACE,
-            "intel_cells",
             VERSION_INTEL_CELLS,
             self.recorded_key,
             || build().map(|c| (*c).clone()),
@@ -225,8 +214,7 @@ impl MapCache {
         &self,
         build: impl FnOnce() -> io::Result<map_snow::SnowCells>,
     ) -> io::Result<map_snow::SnowCells> {
-        if let Some(dir) = self.dir() {
-            let path = disk_cache::entry_path(dir, NAMESPACE, "snow_cells");
+        if let Some(path) = self.entry("snow_cells") {
             if let Some(payload) = disk_cache::read_verified(&path, VERSION_SNOW_CELLS, self.recorded_key)
                 && let Some(comp) = map_snow::SnowComposition::decode_binary(&payload)
             {
@@ -246,10 +234,8 @@ impl MapCache {
         build: impl FnOnce() -> io::Result<viewer_native_gui::native_gui::Assets>,
     ) -> io::Result<viewer_native_gui::native_gui::Assets> {
         let (sprites, fonts, textures) = disk_cache::load_or_build_serde(
-            self.dir(),
+            self.entry("loc_assets"),
             &self.standing,
-            NAMESPACE,
-            "loc_assets",
             VERSION_LOC_ASSETS,
             self.full_key,
             || {

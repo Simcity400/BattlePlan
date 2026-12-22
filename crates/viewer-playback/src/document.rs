@@ -221,6 +221,22 @@ fn eager_deferred_load<T: Send + Sync + 'static>(
     }
 }
 
+fn trace_borders(
+    map: &map::MapData,
+    regions: &std::collections::BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+    heightmap: &content_reader_image::IndexedImage,
+    states: &std::collections::BTreeMap<u32, content_reader_states::states::StateDefinition>,
+    adjacencies: &[content_reader_map::adjacencies::Adjacency],
+    width: f32,
+) -> io::Result<(Vec<StraitVertex>, borders::BorderMeshes)> {
+    let heights = HeightField { width: heightmap.width, height: heightmap.height, values: &heightmap.indices };
+    let topology = Topology::new(map, states, regions, adjacencies)?;
+    let straits = strait_quads(adjacencies, map, &|province| !topology.is_water(province))?;
+    let provinces = ProvinceMap { width: map.width, height: map.height, ids: &map.province_ids };
+    let meshes = borders::build(&provinces, &|a, b| topology.trace_class(a, b), &|province| topology.is_water(province), &heights, width)?;
+    Ok((straits, meshes))
+}
+
 fn load_sprawl(
     layers: &content_reader_layers::ResolvedLayers,
     decode: content_reader_image::native::Decode,
@@ -2042,7 +2058,6 @@ impl Document {
             let settings = content_reader_settings::settings::read_keys(&options.user_dir)?;
             let decode = settings.texture_decode();
             let map_cache = crate::derived_cache::MapCache::new(
-                &options.cache_dir,
                 &content.layers,
                 &game_version,
                 &recorded_language,
@@ -2073,7 +2088,7 @@ impl Document {
                     let (map, regions) = map_and_regions?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/map", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/map", map_cache.recorded_key().bytes());
                     Ok(((Arc::new(map), regions), terrain?, Arc::new(defines?)))
                 })?;
             for reason in &terrain.skipped {
@@ -2612,7 +2627,7 @@ impl Document {
                     })?;
                     product_loader
                         .reads
-                        .operand_bytes(b"cached/movement", &map_cache.recorded_key().0);
+                        .operand_bytes(b"cached/movement", map_cache.recorded_key().bytes());
                     let movement_defines =
                         content_reader_map::movement::MovementDefines::read(defines)?;
                     Ok(std::sync::Mutex::new(Some(
@@ -2716,7 +2731,7 @@ impl Document {
                 })
             };
             let h_borders = {
-                let (map, regions) = (&*map, &*regions);
+                let (map, regions) = (&map, &regions);
                 let map_cache = &map_cache;
                 let h_bitmaps = h_bitmaps.clone();
                 let h_borders_in = h_borders_in.clone();
@@ -2726,34 +2741,19 @@ impl Document {
                     let started = Instant::now();
                     let (straits, border_meshes) =
                         map_cache.borders(map_defines.border_width, || {
-                            let heights = HeightField {
-                                width: heightmap.width,
-                                height: heightmap.height,
-                                values: &heightmap.indices,
-                            };
                             let (_, (states, _), adjacencies) = h_borders_in.read()?;
-                            let topology =
-                                Topology::new(map, states.definitions(), regions, &adjacencies)?;
-                            let straits = strait_quads(&adjacencies, map, &|province| {
-                                !topology.is_water(province)
-                            })?;
-                            let border_meshes = borders::build(
-                                &ProvinceMap {
-                                    width: map.width,
-                                    height: map.height,
-                                    ids: &map.province_ids,
-                                },
-                                &|a, b| topology.trace_class(a, b),
-                                &|province| topology.is_water(province),
-                                &heights,
-                                map_defines.border_width,
-                            )?;
-                            Ok((straits, border_meshes))
+                            trace_borders(map, regions, heightmap, states.definitions(), &adjacencies, map_defines.border_width)
                         })?;
                     let border_width = map_defines.border_width;
-                    let border_meshes = if map_cache.dir().is_some() {
+                    let border_meshes = if map_cache.saves() {
+                        let (_, (states, _), adjacencies) = h_borders_in.read()?;
+                        let (definitions, adjacencies) = (states.definitions().clone(), adjacencies.clone());
+                        let (map, regions, heightmap) = (Arc::clone(map), Arc::clone(regions), Arc::clone(heightmap));
                         let reload_cache = map_cache.clone();
-                        border_meshes.with_reload(move || reload_cache.borders_from_disk(border_width))
+                        border_meshes.with_reload(move || {
+                            let traced = |_| trace_borders(&map, &regions, &heightmap, &definitions, &adjacencies, border_width).map(|(_, meshes)| meshes);
+                            reload_cache.borders_from_disk(border_width).or_else(traced)
+                        })
                     } else {
                         border_meshes
                     };
@@ -3799,6 +3799,9 @@ impl Document {
                 let _s = viewer_runtime::load_record::stage("rest.admit");
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
                 content.layers.end_load()?;
+            }
+            if let Some(saved) = content.layers.saved() {
+                saved.tidy_after_load(path.to_owned());
             }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {

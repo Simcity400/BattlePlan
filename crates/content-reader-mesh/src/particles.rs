@@ -166,12 +166,9 @@ fn catalog_cache_key(context: &[u8; 32]) -> content_reader_layers::disk_cache::D
 impl Catalog {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let context = layers.context_digest();
-        let cache = layers
-            .cache_dir()
-            .filter(|dir| !dir.as_os_str().is_empty() && context != [0u8; 32]);
-        if let Some(dir) = &cache {
+        if let Some(saved) = layers.saved() {
             let key = catalog_cache_key(&context);
-            let path = content_reader_layers::disk_cache::entry_path(dir, "particles", "catalog");
+            let path = saved.entry("particles", "catalog");
             if let Some(hit) = layers.cached_entry_at(&path, CATALOG_CACHE_VERSION, key, |arc, offset| {
                 rmp_serde::from_slice::<Self>(&arc[offset..]).ok()
             }) {

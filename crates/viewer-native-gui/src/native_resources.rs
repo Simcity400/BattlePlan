@@ -45,7 +45,7 @@ fn load_cached_gui_effect(
         hasher.update_str(g);
     }
     let key = hasher.finish();
-    match layers.retained_product("gui-compiled-effect-v1", 1, &key.0, |_| {
+    match layers.retained_product("gui-compiled-effect-v1", 1, key.bytes(), |_| {
         let mut library = shader_pipeline::library::Library::new(Arc::clone(layers))
             .with_globals(globals.to_vec());
         let c_file = content_reader_parser::parser::c_string(file);

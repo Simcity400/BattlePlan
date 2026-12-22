@@ -36,6 +36,14 @@ Only NTFS and ReFS on this computer are known to move a folder's dates when a fi
 
 [Folder listings](../../crates/content-reader-layers/src/content/listed.rs) · [Stamps and witnesses](../../crates/content-reader-layers/src/content/generation.rs)
 
+## Keep saved map data for each recorded stack, and only for the files installed now
+
+What is saved from the game's and mods' files has two names: the recorded stack (the pack's fingerprint: game, language, mods and DLC with their versions) and the installed files (every layer's content). A recording's stack never changes and comes back each time it is opened, so campaigns with different versions of one mod each keep their own folder, and campaigns with the same one share it. Installed files change with a game or mod update and do not come back, so at the end of a load that stood every other state of the same stack is removed, unless a map that is open in this program still uses it. Borders are read from there again when the picture's quality changes, and are traced again if they are gone. "Not installed" is a state that does come back, because the command line reads recordings without the game's folder: it is never removed and never removes another. What a recording settles on its own, such as its packed text, lies beside those states and outlives them.
+
+A stack lists the recordings whose maps were loaded with it, and goes when none of them exists any more. A recording on a drive that is away is not gone. There is no age and no size limit, because any number would be ours. Entries an older format left under the same name go once a newer one is written.
+
+[Folders and clean-up](../../crates/content-reader-layers/src/saved.rs)
+
 ## Resolve and verify the same archive member the game would open
 
 Mount from the central directory, preserving member names as bytes. The directory tree distinguishes names that a text decoder would merge, cuts keys at the first NUL, and treats backslashes as separators only for FAT-origin names. A newly encountered ancestor becomes a directory. A later directory or file record that the archive cannot enter consistently fails the whole mount. Handle prefix bytes and Zip64 locator variants before reading the declared record sequence.

@@ -14,14 +14,30 @@ use serde::{Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"BPCACHE\x01";
 const HEADER_LEN: usize = 8 + 4 + 32 + 32;
-const CACHE_ROOT: &str = "map-cache";
+pub(crate) const CACHE_ROOT: &str = "map-cache";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Digest(pub [u8; 32]);
+pub struct Digest {
+    pub(crate) bytes: [u8; 32],
+    pub(crate) of_recording: bool,
+}
 
-pub struct KeyHasher(blake3::Hasher);
+impl Digest {
+    pub fn of(bytes: [u8; 32]) -> Self {
+        Self { bytes, of_recording: false }
+    }
+
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+}
+
+pub struct KeyHasher {
+    hash: blake3::Hasher,
+    of_recording: bool,
+}
 
 impl Default for KeyHasher {
     fn default() -> Self {
@@ -31,11 +47,11 @@ impl Default for KeyHasher {
 
 impl KeyHasher {
     pub fn new() -> Self {
-        Self(blake3::Hasher::new())
+        Self { hash: blake3::Hasher::new(), of_recording: false }
     }
 
     pub fn update_u8(&mut self, value: u8) {
-        self.0.update(&[value]);
+        self.hash.update(&[value]);
     }
 
     pub fn update_bool(&mut self, value: bool) {
@@ -43,29 +59,35 @@ impl KeyHasher {
     }
 
     pub fn update_u32(&mut self, value: u32) {
-        self.0.update(&value.to_le_bytes());
+        self.hash.update(&value.to_le_bytes());
     }
 
 
     pub fn update_u64(&mut self, value: u64) {
-        self.0.update(&value.to_le_bytes());
+        self.hash.update(&value.to_le_bytes());
     }
 
     pub fn update_fixed(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
+        self.hash.update(bytes);
     }
 
     pub fn update_bytes(&mut self, bytes: &[u8]) {
         self.update_u64(bytes.len() as u64);
-        self.0.update(bytes);
+        self.hash.update(bytes);
     }
 
     pub fn update_str(&mut self, value: &str) {
         self.update_bytes(value.as_bytes());
     }
 
+    pub fn update_recorded(&mut self, layers: &crate::content::ResolvedLayers) {
+        let recorded = layers.recorded_cache_digest();
+        self.of_recording = recorded != layers.context_digest();
+        self.update_fixed(&recorded);
+    }
+
     pub fn finish(self) -> Digest {
-        Digest(*self.0.finalize().as_bytes())
+        Digest { bytes: *self.hash.finalize().as_bytes(), of_recording: self.of_recording }
     }
 }
 
@@ -80,7 +102,7 @@ fn frame_header(version: u32, key: Digest, payload: &[u8]) -> [u8; HEADER_LEN] {
     let mut header = [0; HEADER_LEN];
     header[..8].copy_from_slice(&MAGIC);
     header[8..12].copy_from_slice(&version.to_le_bytes());
-    header[12..44].copy_from_slice(&key.0);
+    header[12..44].copy_from_slice(&key.bytes);
     header[44..].copy_from_slice(blake3::hash(payload).as_bytes());
     header
 }
@@ -94,7 +116,7 @@ pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
         return None;
     }
     let stored_version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    if stored_version != version || bytes[12..44] != key.0 {
+    if stored_version != version || bytes[12..44] != key.bytes {
         return None;
     }
     let payload = &bytes[HEADER_LEN..];
@@ -220,7 +242,7 @@ pub fn write_verified_file(path: &Path, version: u32, key: Digest, payload: &Pat
     let mut header = [0; HEADER_LEN];
     header[..8].copy_from_slice(&MAGIC);
     header[8..12].copy_from_slice(&version.to_le_bytes());
-    header[12..44].copy_from_slice(&key.0);
+    header[12..44].copy_from_slice(&key.bytes);
     header[44..].copy_from_slice(hasher.finalize().as_bytes());
     source.seek(io::SeekFrom::Start(0))?;
     write_atomic_with(path, None, |file| {
@@ -235,7 +257,7 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     if file.read_exact(&mut header).is_err()
         || header[0..8] != MAGIC
         || header[8..12] != version.to_le_bytes()
-        || header[12..44] != key.0
+        || header[12..44] != key.bytes
     {
         return Ok(None);
     }
@@ -254,7 +276,7 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     Ok((hasher.finalize().as_bytes() == &header[44..]).then_some(copied))
 }
 
-fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
@@ -342,16 +364,21 @@ impl Drop for Staged {
 }
 
 pub(crate) fn end_load(load: &Arc<Staged>, stood: bool) {
-    send_write_job(WriteJob::EndLoad(Arc::clone(load), stood));
+    let load = Arc::clone(load);
+    run_on_writer(move || load.end(stood));
 }
 
 enum WriteJob {
     Save { path: PathBuf, load: Option<Arc<Staged>>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
-    EndLoad(Arc<Staged>, bool),
+    Run(Box<dyn FnOnce() + Send>),
     Flush(mpsc::SyncSender<()>),
 }
 
 type Framed = (Vec<u8>, Vec<u8>);
+
+pub(crate) fn run_on_writer(work: impl FnOnce() + Send + 'static) {
+    send_write_job(WriteJob::Run(Box::new(work)));
+}
 
 fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
     static SLOT: OnceLock<Mutex<Option<mpsc::Sender<WriteJob>>>> = OnceLock::new();
@@ -365,7 +392,7 @@ fn handle_write_job(job: WriteJob) {
                 let _ = write_atomic_with(&path, load.as_deref(), |file| file.write_all(&header).and_then(|()| file.write_all(&payload)));
             }
         }
-        WriteJob::EndLoad(load, stood) => load.end(stood),
+        WriteJob::Run(work) => work(),
         WriteJob::Flush(done) => {
             engine_allocation::collect();
             let _ = done.send(());
@@ -447,19 +474,14 @@ pub fn flush_async_within(limit: std::time::Duration) {
 }
 
 pub fn load_or_build_bytes<T>(
-    cache_dir: Option<&Path>,
+    path: Option<PathBuf>,
     standing: &Standing,
-    namespace: &str,
-    name: &str,
     version: u32,
     key: Digest,
     build: impl FnOnce() -> io::Result<T>,
     encode: impl FnOnce(&T) -> Vec<u8>,
     decode: impl FnOnce(&[u8]) -> Option<T>,
 ) -> io::Result<T> {
-    let path = cache_dir
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| entry_path(dir, namespace, name));
     if let Some(path) = &path
         && let Some(value) = read_verified_with(path, version, key, decode)
     {
@@ -500,10 +522,8 @@ pub fn write_verified_serde<T: Serialize>(
 }
 
 pub fn load_or_build_serde<T>(
-    cache_dir: Option<&Path>,
+    path: Option<PathBuf>,
     standing: &Standing,
-    namespace: &str,
-    name: &str,
     version: u32,
     key: Digest,
     build: impl FnOnce() -> io::Result<T>,
@@ -511,9 +531,6 @@ pub fn load_or_build_serde<T>(
 where
     T: Serialize + DeserializeOwned,
 {
-    let path = cache_dir
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| entry_path(dir, namespace, name));
     if let Some(path) = &path
         && let Some(value) = read_verified_with(path, version, key, decode_serde)
     {

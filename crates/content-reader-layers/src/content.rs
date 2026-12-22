@@ -1157,7 +1157,7 @@ pub struct ResolvedLayers {
     effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
-    cache_dir: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
+    cache_dir: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, crate::saved::SavedIn)>>>,
 }
 
 #[derive(Default)]
@@ -3630,15 +3630,34 @@ impl ResolvedLayers {
     }
 
     pub fn enter_load_as_it_stands(&self) -> Generation {
-        self.save_nowhere();
+        self.save_in(None);
         Generation::attach(Arc::new(self.generation.begin(listed::Load::as_it_stands())))
     }
 
-    fn save_nowhere(&self) {
-        *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    fn save_in(&self, place: Option<(PathBuf, crate::saved::SavedIn)>) {
         for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
-            layers.save_nowhere();
+            layers.save_in(place.clone());
         }
+        *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = place;
+    }
+
+    pub fn saved(&self) -> Option<crate::saved::SavedIn> {
+        let place = self.cache_dir.lock().unwrap_or_else(|error| error.into_inner());
+        place.as_ref().filter(|_| self.context != [0; 32]).map(|(_, saved)| saved.clone())
+    }
+
+    pub fn saved_in(&self, cache_dir: &Path) -> crate::saved::SavedIn {
+        let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
+        let recorded = own().find_map(|layer| layer.facts.as_ref()).map_or([0; 32], |facts| facts.pack.fingerprint());
+        let installed = own().any(|layer| layer.art_unmounted.is_none()).then(|| {
+            let mut files = blake3::Hasher::new();
+            for layer in own() {
+                files.update(&[layer.role.byte()]);
+                files.update(&layer.content_digest);
+            }
+            *files.finalize().as_bytes()
+        });
+        crate::saved::SavedIn::of(cache_dir, recorded, installed)
     }
 
     pub fn loading(&self) -> Loading {
@@ -4340,23 +4359,15 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        *self
-            .cache_dir
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(dir.to_path_buf());
-        if let Some(presentation) = &self.presentation {
-            presentation.set_cache_dir(dir);
-        }
-        if let Some(defines) = &self.presentation_defines {
-            defines.set_cache_dir(dir);
-        }
+        self.save_in((!dir.as_os_str().is_empty()).then(|| (dir.to_owned(), self.saved_in(dir))));
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {
         self.cache_dir
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()
+            .as_ref()
+            .map(|(dir, _)| dir.clone())
     }
 
     pub fn art_stack_key(&self) -> [u8; 32] {
@@ -7452,10 +7463,8 @@ pub fn playback_shared(
                     forked_layers.recorded_projection = Default::default();
                     forked_layers.uncovered_reads = Default::default();
                     forked_layers.derived = Default::default();
-                    forked_layers.cache_dir = Arc::new(Mutex::new(
-                        (!options.cache_dir.as_os_str().is_empty())
-                            .then(|| options.cache_dir.clone()),
-                    ));
+                    forked_layers.cache_dir = Default::default();
+                    forked_layers.set_cache_dir(&options.cache_dir);
                     let forked = Arc::new(ResolvedContent {
                         layers: forked_layers,
                         stats: sibling.stats.clone(),
