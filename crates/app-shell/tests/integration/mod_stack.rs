@@ -89,7 +89,11 @@ struct Installed {
 
 impl Installed {
     fn new(root: &Path, files: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Self {
-        use content_reader_layers::content::facts::{Source, write_manifest_only};
+        Self::recorded(root, files, prepare, false)
+    }
+
+    fn recorded(root: &Path, files: &[(&str, &str)], prepare: impl FnOnce(&Path), carries_its_scripts: bool) -> Self {
+        use content_reader_layers::content::facts::{Source, write, write_manifest_only};
 
         app_shell::install();
         dashboard_base::test_fixtures::game::enter();
@@ -111,7 +115,11 @@ impl Installed {
         })
         .unwrap();
         let source = Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
-        let (pack, _) = write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap();
+        let (pack, _) = if carries_its_scripts {
+            write(&source, &identity, Err("no tables".into()), &options.cache_dir, &|| false, |_| Err("no equipment".into())).unwrap()
+        } else {
+            write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap()
+        };
         Self { options, identity, pack: std::sync::Arc::new(pack) }
     }
 
@@ -288,53 +296,60 @@ fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
 }
 
 #[test]
-fn a_mod_file_still_being_written_is_never_read_as_the_file_it_was() {
+fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
     use std::io::{Seek as _, Write as _};
 
-    const IDEAS: &str = "common/ideas/zz_ideas.txt";
-    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-writing-{}", std::process::id())));
-    let files = mod_files(&root.0);
-    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
-    let saved = |content: &content_reader_layers::content::ResolvedContent, name: &str| {
-        content.layers.cached_content("zz", name, 1, |layers| {
-            let text = layers.read(IDEAS).map_or_else(|error| error.to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned());
-            Ok(text)
-        })
-    };
-    assert_eq!(saved(&installed.mount(), "before").unwrap(), "ideas = { zz_a = { } }");
-
-    let mut writer = std::fs::File::options().write(true).open(root.0.join("game").join(MOD_IDEAS)).unwrap();
-    for (write, text) in ["ideas = { zz_b = { } }", "ideas = { zz_c = { } }"].into_iter().enumerate() {
-        writer.rewind().unwrap();
-        writer.write_all(text.as_bytes()).unwrap();
-        let mut refused = 0;
-        let content = loop {
-            let content = installed.mount();
-            let tried = saved(&content, &format!("write {write}")).unwrap();
-            match content.layers.read(IDEAS) {
-                Ok(bytes) => {
-                    assert_eq!((&bytes[..], tried.as_str()), (text.as_bytes(), text), "write {write}: only what the file holds now is read");
-                    break content;
-                }
-                Err(error) => {
-                    assert!(error.to_string().contains("changed"), "write {write}: {error}");
-                    assert!(!content.layers.generation_is_current(), "write {write}: a mount that met a changed file is over");
-                    refused += 1;
-                    assert!(refused < 2, "write {write}: the next mount asks the file itself");
-                }
-            }
+    const FLAG: &str = "mods/zz/gfx/flags/ZZZ.tga";
+    for (recording, file, carries_its_scripts) in [("scripts", MOD_IDEAS, false), ("artwork", FLAG, true)] {
+        let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-writing-{recording}-{}", std::process::id())));
+        let files = mod_files(&root.0);
+        let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(FLAG, "zz_a")]).collect();
+        let installed = Installed::recorded(&root.0, &files, |_| {}, carries_its_scripts);
+        let asked = file.strip_prefix("mods/zz/").unwrap();
+        let first = files.iter().find(|(name, _)| *name == file).unwrap().1.to_owned();
+        let saved = |content: &content_reader_layers::content::ResolvedContent, name: &str| {
+            content.layers.cached_content("zz", name, 1, |layers| Ok(layers.read(asked).map_or_else(|error| error.to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned())))
         };
-        let changed: Vec<String> = content.changed.iter().map(ToString::to_string).collect();
-        assert!(matches!(&changed[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "write {write}: the mod is named as changed: {changed:?}");
-        content.layers.validate_generation().expect("and that mount stands");
-    }
+        assert_eq!(saved(&installed.mount(), "before").unwrap(), first, "{recording}: nothing is written yet");
 
-    writer.rewind().unwrap();
-    writer.write_all(b"ideas = { zz_a = { } }").unwrap();
-    drop(writer);
-    let content = installed.mount();
-    assert!(content.changed.is_empty(), "the recorded bytes are back");
-    assert_eq!(saved(&content, "write 0").unwrap(), "ideas = { zz_a = { } }", "a refused read left nothing saved for the file as it was");
+        let mut writer = std::fs::File::options().write(true).open(root.0.join("game").join(file)).unwrap();
+        for write in ["zz_b", "zz_c"] {
+            let text = first.replace("zz_a", write);
+            writer.rewind().unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+            let mut refused = 0;
+            let content = loop {
+                let content = installed.mount();
+                let tried = saved(&content, write).unwrap();
+                match content.layers.read(asked) {
+                    Ok(bytes) => {
+                        assert_eq!((&bytes[..], tried.as_str()), (text.as_bytes(), text.as_str()), "{recording}, {write}: only what the file holds now is read");
+                        break content;
+                    }
+                    Err(error) => {
+                        assert!(error.to_string().contains("changed"), "{recording}, {write}: {error}");
+                        assert!(!content.layers.generation_is_current(), "{recording}, {write}: a mount that met a changed file is over");
+                        refused += 1;
+                        assert!(refused < 2, "{recording}, {write}: the next mount asks the file itself");
+                    }
+                }
+            };
+            let changed: Vec<String> = content.changed.iter().map(ToString::to_string).collect();
+            assert!(
+                matches!(&changed[..], [one] if one.starts_with("Mod ") && one.contains("zz")) || carries_its_scripts && changed.is_empty(),
+                "{recording}, {write}: a mod whose scripts are read from the installed game is named as changed: {changed:?}"
+            );
+            content.layers.validate_generation().expect("and that mount stands");
+            println!("{recording}, {write}: read after {refused} refused mounts");
+        }
+
+        writer.rewind().unwrap();
+        writer.write_all(first.as_bytes()).unwrap();
+        drop(writer);
+        let content = installed.mount();
+        assert!(content.changed.is_empty(), "{recording}: the recorded bytes are back");
+        assert_eq!(saved(&content, "zz_b").unwrap(), first, "{recording}: a refused read left nothing saved for the file as it was");
+    }
 }
 
 #[test]
