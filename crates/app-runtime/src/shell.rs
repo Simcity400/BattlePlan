@@ -52,8 +52,7 @@ pub const HELD_BY_SCRIPT: &str = "held by the script";
 pub const UNFINISHED: &str = "BattlePlan stopped waiting at its closing deadline for";
 pub use app_base::publish::UNCONFIRMED_BY_SCRIPT;
 pub const FINISH_SECONDS: u64 = 10;
-#[cfg(not(windows))]
-const EXIT_GPU_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const SAVES_AT_ONCE: usize = 2;
 pub type Pixels = [u32; 2];
 
 fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
@@ -141,7 +140,6 @@ struct GpuRecycle {
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
-    leaving: Vec<std::sync::Weak<viewer_window_host::Service>>,
     ending: Arc<()>,
 }
 
@@ -232,17 +230,13 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         let windows = std::mem::take(&mut self.windows);
-        self.leaving.retain(|service| service.strong_count() > 0);
-        self.leaving.extend(windows.iter().map(Arc::downgrade));
         let earlier = std::mem::take(&mut self.retiring);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             for handle in earlier {
                 let _ = handle.join();
             }
-            if !windows.iter().all(|service| service.close()) {
-                return;
-            }
+            windows.iter().for_each(|service| service.close());
             drop(windows);
             viewer::embed::drop_device(old.device());
             old.queue().submit(std::iter::empty());
@@ -274,12 +268,6 @@ impl GpuRecycle {
         for handle in self.retiring.drain(..) {
             let _ = handle.join();
         }
-    }
-
-    fn shutdown(&mut self) {
-        self.pending = None;
-        self.leaving.iter().filter_map(std::sync::Weak::upgrade).for_each(|service| service.abandon());
-        self.wait_retire();
     }
 }
 
@@ -763,6 +751,24 @@ struct AnalyticsRefresh {
     work: RefreshWork,
 }
 
+fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
+    if let Some(gate) = holding.take() {
+        *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        gate.1.notify_all();
+    }
+    if held {
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        for _ in 0..pool.threads() {
+            let gate = Arc::clone(&gate);
+            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
+                released(&gate);
+                Done::Held
+            }, |_| Done::Held);
+        }
+        *holding = Some(gate);
+    }
+}
+
 fn join_refresh_handles(
     active: &mut BTreeMap<Role, AnalyticsRefresh>,
     cancelled: &mut Vec<std::thread::JoinHandle<()>>,
@@ -1143,6 +1149,7 @@ pub struct Shell {
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
+    saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
@@ -1176,6 +1183,7 @@ pub struct Shell {
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Gate>,
+    held_saves: Option<Gate>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     first_frame_drawn: bool,
@@ -1282,7 +1290,6 @@ pub struct Shell {
     reader_windows: crate::details::reader::Readers,
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
-    cache_writer: Option<std::thread::JoinHandle<()>>,
     keep_shared_caches: bool,
     exit: bool,
 }
@@ -1449,6 +1456,7 @@ pub struct PreparedShell {
     text: Arc<TextSystem>,
     dashboard: Dashboard,
     pool: Pool<Done>,
+    saves: Pool<Done>,
     opening: BTreeMap<Role, OpeningProgress>,
     lists: u64,
     startup_listing: bool,
@@ -1564,7 +1572,13 @@ impl Shell {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.pool.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+        self.pool.in_flight() + self.saves.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn collect_finished(&mut self) {
+        self.held.extend(self.pool.finished());
+        self.held.extend(self.saves.finished());
+        self.drain_export_preview_done();
     }
 
     fn drain_export_preview_done(&mut self) {
@@ -1614,10 +1628,9 @@ impl Shell {
             let result = done.unwrap_or_else(|| Err(std::io::Error::other("analytics refresh worker stopped")));
             self.finish_analytics_refresh(role, entry.from_revision, result);
         }
-        while self.pool.in_flight() > 0 {
-            match self.pool.wait_one() {
-                Some(done) => self.held.push(done),
-                None => break,
+        for pool in [&mut self.pool, &mut self.saves] {
+            while let Some(done) = pool.wait_one() {
+                self.held.push(done);
             }
         }
         if let Some(worker) = &self.export_preview_worker {
@@ -1655,8 +1668,7 @@ impl Shell {
 
     pub fn scramble(&mut self, seed: u64) {
         self.settle();
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        self.collect_finished();
         let mut state = seed;
         for at in (1..self.held.len()).rev() {
             state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
@@ -1723,21 +1735,17 @@ impl Shell {
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        if let Some(mut worker) = self.export_preview_worker.take() {
-            worker.shutdown();
-        }
-        self.clear_export_texture();
-        self.export_shot = None;
         viewer::embed::hold_late_parts(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
-        self.gpu_recycle.shutdown();
-        if let Some(writer) = self.cache_writer.take() {
-            let _ = writer.join();
-        }
-        #[cfg(not(windows))]
-        let _ = self.gpu.device().poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(EXIT_GPU_WAIT) });
+    }
+
+    pub fn leave(mut self) {
+        self.shutdown();
+        video_export::ffmpeg::stop_probes();
+        self.export_held = None;
+        std::mem::forget(self);
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -1821,8 +1829,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         let _in = InFrame::enter();
-        self.held.extend(self.pool.finished());
-        self.drain_export_preview_done();
+        self.collect_finished();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -6431,7 +6438,7 @@ impl Shell {
             return;
         }
         let Some(key) = SizeProbe::key(job) else { return };
-        let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job)));
+        let named = std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), job));
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let queued = self.previews.queue_size_probe();
@@ -6550,7 +6557,7 @@ impl Shell {
                 self.exporting = Some(Exporting { token, control: control.clone(), progress });
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
-                self.pool.run_named(
+                self.saves.run_named(
                     "video export".to_owned(),
                     move || {
                         let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
@@ -6574,7 +6581,7 @@ impl Shell {
             ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
                 Some((held_token, held)) if held_token == token => {
                     let published = Arc::clone(&self.published);
-                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                    self.saves.run_named("video export kept".to_owned(), move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
                 }
                 other => {
                     self.export_held = other;
@@ -7291,24 +7298,17 @@ impl Shell {
     }
 
     pub fn hold_pool(&mut self, held: bool) {
-        if let Some(gate) = self.held_pool.take() {
-            *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
-            gate.1.notify_all();
-        }
+        hold(&mut self.pool, &mut self.held_pool, false);
         if held {
             while self.shared_known.checking() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
-            for _ in 0..self.pool.threads() {
-                let gate = Arc::clone(&gate);
-                self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                    released(&gate);
-                    Done::Held
-                }, |_| Done::Held);
-            }
-            self.held_pool = Some(gate);
+            hold(&mut self.pool, &mut self.held_pool, true);
         }
+    }
+
+    pub fn hold_saves(&mut self, held: bool) {
+        hold(&mut self.saves, &mut self.held_saves, held);
     }
 
     pub fn hold_previews(&self) {
@@ -7431,20 +7431,20 @@ impl Shell {
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
-            destination: lane_path, request, token, label, run: Box::new(run),
+            destination: lane_path, request, token, label, saves: true, run: Box::new(run),
             failed: Box::new(move |why| Done::Written { doc, token, destination: failed, shared: sharing.then(|| Err(why.clone())), result: Err(why) }),
             stopped,
         });
         self.pump();
     }
 
-    fn file_job(&mut self, token: Token, destination: PathBuf, what: &str, run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
+    fn file_job(&mut self, token: Token, destination: PathBuf, (what, saves): (&str, bool), run: Box<dyn FnOnce(&crate::publish::Published, &std::sync::atomic::AtomicBool) -> (FilesEvent, Option<String>) + Send>) {
         let label = format!("{what} {} {token:?}", destination.display());
         let done = destination.clone();
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (stop, published) = (Arc::clone(&stopped), Arc::clone(&self.published));
-        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, run: Box::new(move || {
+        self.lane.push(crate::lane::Job { destination, request: app_state::snapshot::Request::Files, token, label, saves, run: Box::new(move || {
             let (event, warning) = run(&published, &stop);
             Done::Filed { destination: done, event, warning }
         }), failed: Box::new(move |why| Done::Filed { destination: failed, event: FilesEvent::NotDone { token, why }, warning: None }), stopped });
@@ -7455,7 +7455,8 @@ impl Shell {
         let awaiting = self.app.snapshot().awaiting;
         for job in self.lane.next(|request, token| awaiting.iter().any(|awaited| awaited.request == *request && awaited.token == token)) {
             self.dispatched.push((job.request, job.token, Arc::clone(&job.stopped)));
-            self.pool.run_named(job.label, job.run, job.failed);
+            let workers = if job.saves { &mut self.saves } else { &mut self.pool };
+            workers.run_named(job.label, job.run, job.failed);
         }
     }
 
@@ -7548,9 +7549,8 @@ impl Shell {
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
         }
-        self.drain_export_preview_done();
-        let mut done = std::mem::take(&mut self.held);
-        done.extend(self.pool.finished());
+        self.collect_finished();
+        let done = std::mem::take(&mut self.held);
         let received = !done.is_empty();
         for one in done {
             replies::apply(self, one);
@@ -7606,7 +7606,7 @@ impl Shell {
     }
 
     pub fn pool_cpu_ns(&self) -> u64 {
-        self.pool.cpu_ns()
+        self.pool.cpu_ns() + self.saves.cpu_ns()
     }
 
     pub fn data_roots(&self) -> &[PathBuf] {
