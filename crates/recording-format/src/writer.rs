@@ -411,7 +411,7 @@ impl ColdBloom {
     }
 }
 
-const HOT_TOUCHED: Ordinal = 1u32 << 31;
+const HOT_KEYS_SWEPT: usize = 4_096;
 
 #[derive(Debug)]
 enum WarmIndex {
@@ -475,10 +475,16 @@ impl WarmIndex {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Hot {
+    ordinal: Ordinal,
+    touched: bool,
+}
+
 #[derive(Debug)]
 enum HotKeys {
-    U64(HashMap<u64, Ordinal, FastKeyHash>),
-    U128(HashMap<Key, Ordinal, FastKeyHash>),
+    U64(HashMap<u64, Hot, FastKeyHash>),
+    U128(HashMap<Key, Hot, FastKeyHash>),
 }
 
 impl Default for HotKeys {
@@ -490,122 +496,48 @@ impl Default for HotKeys {
 impl HotKeys {
     #[inline]
     fn get_touch(&mut self, key: Key) -> Option<Ordinal> {
-        match self {
-            HotKeys::U64(m) => {
-                let k = u64::try_from(key).ok()?;
-                let slot = m.get_mut(&k)?;
-                let ord = *slot & !HOT_TOUCHED;
-                *slot = ord | HOT_TOUCHED;
-                Some(ord)
-            }
-            HotKeys::U128(m) => {
-                let slot = m.get_mut(&key)?;
-                let ord = *slot & !HOT_TOUCHED;
-                *slot = ord | HOT_TOUCHED;
-                Some(ord)
-            }
-        }
+        let hot = match self {
+            HotKeys::U64(m) => m.get_mut(&u64::try_from(key).ok()?)?,
+            HotKeys::U128(m) => m.get_mut(&key)?,
+        };
+        hot.touched = true;
+        Some(hot.ordinal)
     }
 
     #[inline]
-    fn insert(&mut self, key: Key, slot: Ordinal) {
+    fn insert(&mut self, key: Key, ordinal: Ordinal) {
+        let hot = Hot { ordinal, touched: true };
         match self {
             HotKeys::U64(m) => {
                 if let Ok(k) = u64::try_from(key) {
-                    m.insert(k, slot);
+                    m.insert(k, hot);
                 } else {
                     let mut wide = HashMap::with_capacity_and_hasher(m.len() + 1, FastKeyHash);
                     for (k, v) in m.drain() {
                         wide.insert(u128::from(k), v);
                     }
-                    wide.insert(key, slot);
+                    wide.insert(key, hot);
                     *self = HotKeys::U128(wide);
                 }
             }
             HotKeys::U128(m) => {
-                m.insert(key, slot);
+                m.insert(key, hot);
             }
         }
     }
 
-    #[inline]
-    fn remove_if_untouched_u64(&mut self, k: u64) {
-        match self {
-            HotKeys::U64(m) => {
-                if m.get(&k).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&k);
-                }
-            }
-            HotKeys::U128(m) => {
-                let key = u128::from(k);
-                if m.get(&key).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&key);
-                }
+    fn sweep_touched(&mut self, chunks: &[KeyChunk]) {
+        fn sweep<K: Eq + std::hash::Hash>(held: &mut HashMap<K, Hot, FastKeyHash>, chunks: &[KeyChunk]) {
+            held.retain(|_, hot| std::mem::take(&mut hot.touched) && matches!(chunks.get((hot.ordinal as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. })));
+            if held.is_empty() {
+                *held = HashMap::with_hasher(FastKeyHash);
+            } else if held.capacity() > held.len().saturating_mul(2).saturating_add(64) {
+                held.shrink_to_fit();
             }
         }
-    }
-
-    #[inline]
-    fn remove_if_untouched_u128(&mut self, key: Key) {
         match self {
-            HotKeys::U64(m) => {
-                if let Ok(k) = u64::try_from(key)
-                    && m.get(&k).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0)
-                {
-                    m.remove(&k);
-                }
-            }
-            HotKeys::U128(m) => {
-                if m.get(&key).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&key);
-                }
-            }
-        }
-    }
-
-    fn sweep_touched(&mut self, chunks: &[KeyChunk], evict_cold: bool) {
-        let keep = |ord: Ordinal, touched: bool| -> bool {
-            touched || !matches!(chunks.get((ord as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. }))
-        };
-        match self {
-            HotKeys::U64(m) => {
-                if evict_cold && !m.is_empty() {
-                    m.retain(|_, slot| {
-                        let ord = *slot & !HOT_TOUCHED;
-                        let touched = (*slot & HOT_TOUCHED) != 0;
-                        *slot = ord;
-                        keep(ord, touched)
-                    });
-                } else {
-                    for slot in m.values_mut() {
-                        *slot &= !HOT_TOUCHED;
-                    }
-                }
-                if m.is_empty() && m.capacity() > 0 {
-                    *m = HashMap::with_hasher(FastKeyHash);
-                } else if m.capacity() > m.len().saturating_mul(2).saturating_add(64) {
-                    m.shrink_to_fit();
-                }
-            }
-            HotKeys::U128(m) => {
-                if evict_cold && !m.is_empty() {
-                    m.retain(|_, slot| {
-                        let ord = *slot & !HOT_TOUCHED;
-                        let touched = (*slot & HOT_TOUCHED) != 0;
-                        *slot = ord;
-                        keep(ord, touched)
-                    });
-                } else {
-                    for slot in m.values_mut() {
-                        *slot &= !HOT_TOUCHED;
-                    }
-                }
-                if m.is_empty() && m.capacity() > 0 {
-                    *m = HashMap::with_hasher(FastKeyHash);
-                } else if m.capacity() > m.len().saturating_mul(2).saturating_add(64) {
-                    m.shrink_to_fit();
-                }
-            }
+            HotKeys::U64(held) => sweep(held, chunks),
+            HotKeys::U128(held) => sweep(held, chunks),
         }
     }
 
@@ -618,9 +550,95 @@ impl HotKeys {
 
     fn memory_bytes(&self) -> usize {
         match self {
-            HotKeys::U64(m) => m.capacity() * (size_of::<(u64, Ordinal)>() + 1),
-            HotKeys::U128(m) => m.capacity() * (size_of::<(Key, Ordinal)>() + 1),
+            HotKeys::U64(m) => m.capacity() * (size_of::<(u64, Hot)>() + 1),
+            HotKeys::U128(m) => m.capacity() * (size_of::<(Key, Hot)>() + 1),
         }
+    }
+}
+
+const NEAR_EMPTY: Ordinal = Ordinal::MAX;
+
+fn unpacked_key(chunks: &[KeyChunk], ordinal: Ordinal) -> Option<Key> {
+    let local = ordinal as usize & (KEY_CHUNK_LEN - 1);
+    match chunks.get(ordinal as usize >> KEY_CHUNK_SHIFT)? {
+        KeyChunk::U64(keys) => keys.get(local).map(|&key| u128::from(key)),
+        KeyChunk::U128(keys) => keys.get(local).copied(),
+        KeyChunk::Cold { .. } => None,
+    }
+}
+
+#[derive(Debug, Default)]
+struct NearKeys {
+    slots: Vec<Ordinal>,
+    touched: Vec<u64>,
+    held: usize,
+}
+
+impl NearKeys {
+    #[inline]
+    fn get_touch(&mut self, key: Key, chunks: &[KeyChunk]) -> Option<Ordinal> {
+        let mask = self.slots.len().checked_sub(1)?;
+        let mut at = hash_key_u64(key) as usize & mask;
+        loop {
+            let ordinal = self.slots[at];
+            if ordinal == NEAR_EMPTY {
+                return None;
+            }
+            if unpacked_key(chunks, ordinal) == Some(key) {
+                self.touched[at / 64] |= 1 << (at % 64);
+                return Some(ordinal);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, ordinal: Ordinal, touched: bool, chunks: &[KeyChunk]) {
+        if (self.held + 1) * 4 > self.slots.len() * 3 {
+            self.refill(chunks);
+        }
+        self.put(ordinal, touched, chunks);
+    }
+
+    fn refill(&mut self, chunks: &[KeyChunk]) {
+        let kept: Vec<(Ordinal, bool)> = self.entries().filter(|&(ordinal, _)| unpacked_key(chunks, ordinal).is_some()).collect();
+        let room = (kept.len() * 2).next_power_of_two().max(16);
+        *self = NearKeys { slots: vec![NEAR_EMPTY; room], touched: vec![0; room.div_ceil(64)], held: 0 };
+        for (ordinal, touched) in kept {
+            self.put(ordinal, touched, chunks);
+        }
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (Ordinal, bool)> + '_ {
+        self.slots.iter().enumerate().filter(|&(_, &ordinal)| ordinal != NEAR_EMPTY).map(|(at, &ordinal)| (ordinal, self.touched[at / 64] >> (at % 64) & 1 != 0))
+    }
+
+    fn put(&mut self, ordinal: Ordinal, touched: bool, chunks: &[KeyChunk]) {
+        let key = unpacked_key(chunks, ordinal).expect("an unpacked key");
+        let mask = self.slots.len() - 1;
+        let mut at = hash_key_u64(key) as usize & mask;
+        while self.slots[at] != NEAR_EMPTY {
+            at = (at + 1) & mask;
+        }
+        self.slots[at] = ordinal;
+        self.touched[at / 64] |= u64::from(touched) << (at % 64);
+        self.held += 1;
+    }
+
+    fn touched(&self) -> Vec<Ordinal> {
+        let mut touched: Vec<Ordinal> = self.entries().filter(|&(_, touched)| touched).map(|(ordinal, _)| ordinal).collect();
+        touched.sort_unstable();
+        touched
+    }
+
+    fn sweep(&mut self, chunks: &[KeyChunk]) {
+        self.touched.fill(0);
+        if self.entries().any(|(ordinal, _)| unpacked_key(chunks, ordinal).is_none()) {
+            self.refill(chunks);
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.slots.capacity() * size_of::<Ordinal>() + self.touched.capacity() * size_of::<u64>()
     }
 }
 
@@ -694,7 +712,7 @@ impl KeyChunk {
         }
     }
 
-    fn thaw_into_hot(&mut self, base: Ordinal, hot: &mut HotKeys, disk: Option<&DiskReader>, blocks: &[KeyBlockEntry]) {
+    fn unpack(&mut self, base: Ordinal, disk: Option<&DiskReader>, blocks: &[KeyBlockEntry]) {
         let KeyChunk::Cold { count, wide, raw_len, compressed, .. } = std::mem::replace(self, KeyChunk::U64(Vec::new())) else {
             return;
         };
@@ -703,24 +721,11 @@ impl KeyChunk {
         } else {
             crate::codec::zstd_decompress_exact(&compressed, raw_len as usize).expect("valid cold key chunk")
         };
-        let len = count as usize;
-        if wide {
-            let mut v = Vec::with_capacity(len);
-            for (i, chunk) in raw.chunks_exact(16).enumerate() {
-                let k = u128::from_le_bytes(chunk.try_into().expect("u128"));
-                v.push(k);
-                hot.insert(k, base + i as Ordinal);
-            }
-            *self = KeyChunk::U128(v);
+        *self = if wide {
+            KeyChunk::U128(raw.chunks_exact(16).map(|key| u128::from_le_bytes(key.try_into().expect("u128"))).collect())
         } else {
-            let mut v = Vec::with_capacity(len);
-            for (i, chunk) in raw.chunks_exact(8).enumerate() {
-                let k = u64::from_le_bytes(chunk.try_into().expect("u64"));
-                v.push(k);
-                hot.insert(u128::from(k), base + i as Ordinal);
-            }
-            *self = KeyChunk::U64(v);
-        }
+            KeyChunk::U64(raw.chunks_exact(8).map(|key| u64::from_le_bytes(key.try_into().expect("u64"))).collect())
+        };
     }
 
     fn compress_slice(keys: &[Key]) -> KeyChunk {
@@ -759,7 +764,7 @@ impl KeyChunk {
         }
     }
 
-    fn try_freeze(&mut self, hot: &mut HotKeys) -> Option<Key> {
+    fn try_freeze(&mut self) -> Option<Key> {
         let (count, wide, min_key, max_key, raw) = match self {
             KeyChunk::Cold { .. } => return None,
             KeyChunk::U64(v) => {
@@ -801,19 +806,6 @@ impl KeyChunk {
         };
         let Some(mut compressed) = crate::codec::zstd_compress_fast(&raw) else { return None };
         compressed.shrink_to_fit();
-        match self {
-            KeyChunk::U64(v) => {
-                for &k in v.iter() {
-                    hot.remove_if_untouched_u64(k);
-                }
-            }
-            KeyChunk::U128(v) => {
-                for &k in v.iter() {
-                    hot.remove_if_untouched_u128(k);
-                }
-            }
-            KeyChunk::Cold { .. } => unreachable!(),
-        }
         *self = KeyChunk::Cold { count, wide, min_key, max_key, raw_len: raw.len() as u32, compressed, filter: None, filter_touched: false, warm: None, hits: 0, warm_touched: false };
         Some(max_key)
     }
@@ -956,7 +948,9 @@ impl KeyChunk {
 struct KeyStore {
     len: usize,
     chunks: Vec<KeyChunk>,
+    near: NearKeys,
     hot: HotKeys,
+    hot_sweep_at: usize,
     cold_max_key: Key,
     has_cold: bool,
     cold_bloom: ColdBloom,
@@ -969,7 +963,9 @@ impl Default for KeyStore {
         Self {
             len: 0,
             chunks: Vec::new(),
+            near: NearKeys::default(),
             hot: HotKeys::default(),
+            hot_sweep_at: HOT_KEYS_SWEPT,
             cold_max_key: 0,
             has_cold: false,
             cold_bloom: ColdBloom::default(),
@@ -1019,7 +1015,7 @@ impl KeyStore {
     }
 
     fn get(&mut self, key: Key) -> Option<Ordinal> {
-        if let Some(ord) = self.hot.get_touch(key) {
+        if let Some(ord) = self.near.get_touch(key, &self.chunks).or_else(|| self.hot.get_touch(key)) {
             return Some(ord);
         }
         if !self.has_cold || key > self.cold_max_key || !self.cold_bloom.might_contain(key) {
@@ -1031,10 +1027,10 @@ impl KeyStore {
             let base = (cidx << KEY_CHUNK_SHIFT) as Ordinal;
             if let Some(local) = chunk.find_in_cold(key, disk, blocks, base) {
                 let ord = base + local as Ordinal;
-                if self.hot.len() >= 4_096 {
-                    self.hot.sweep_touched(&self.chunks, true);
+                if self.hot.len() >= self.hot_sweep_at {
+                    self.sweep_hot();
                 }
-                self.hot.insert(key, ord | HOT_TOUCHED);
+                self.hot.insert(key, ord);
                 return Some(ord);
             }
         }
@@ -1045,7 +1041,7 @@ impl KeyStore {
         if let Some(ord) = self.get(key) {
             return (ord, false);
         }
-        let ordinal = Ordinal::try_from(self.len).expect("fewer than 2^32 keys in one table of one run");
+        let ordinal = Ordinal::try_from(self.len).ok().filter(|&ordinal| ordinal != NEAR_EMPTY).expect("fewer than 2^32 - 1 keys in one table of one run");
         let need_new = match self.chunks.last() {
             None => true,
             Some(last) => last.len() == KEY_CHUNK_LEN,
@@ -1061,11 +1057,14 @@ impl KeyStore {
             let base = ((self.chunks.len() - 1) << KEY_CHUNK_SHIFT) as Ordinal;
             let last = self.chunks.last_mut().expect("non-empty chunks");
             if matches!(last, KeyChunk::Cold { .. }) {
-                last.thaw_into_hot(base, &mut self.hot, self.disk.as_ref(), &self.disk_blocks);
+                last.unpack(base, self.disk.as_ref(), &self.disk_blocks);
+                for held in base..ordinal {
+                    self.near.insert(held, false, &self.chunks);
+                }
             }
-            last.push(key);
+            self.chunks.last_mut().expect("non-empty chunks").push(key);
         }
-        self.hot.insert(key, ordinal | HOT_TOUCHED);
+        self.near.insert(ordinal, true, &self.chunks);
         self.len += 1;
         (ordinal, true)
     }
@@ -1176,6 +1175,7 @@ impl KeyStore {
         if to_freeze > 0 && self.cold_bloom.needs_grow(to_freeze) {
             self.rebuild_cold_bloom(to_freeze);
         }
+        let touched = if to_freeze > 0 { self.near.touched() } else { Vec::new() };
         let mut start = 0usize;
         for chunk in &mut self.chunks {
             let clen = chunk.len();
@@ -1217,7 +1217,19 @@ impl KeyStore {
                         }
                         KeyChunk::Cold { .. } => {}
                     }
-                    if let Some(max_k) = chunk.try_freeze(&mut self.hot) {
+                    let within = |bound: usize| touched.partition_point(|&ordinal| (ordinal as usize) < bound);
+                    let used: Vec<(Key, Ordinal)> = touched[within(start)..within(end)]
+                        .iter()
+                        .map(|&ordinal| match &*chunk {
+                            KeyChunk::U64(keys) => (u128::from(keys[ordinal as usize - start]), ordinal),
+                            KeyChunk::U128(keys) => (keys[ordinal as usize - start], ordinal),
+                            KeyChunk::Cold { .. } => unreachable!("packed keys are not near"),
+                        })
+                        .collect();
+                    if let Some(max_k) = chunk.try_freeze() {
+                        for (key, ordinal) in used {
+                            self.hot.insert(key, ordinal);
+                        }
                         if !self.has_cold || max_k > self.cold_max_key {
                             self.cold_max_key = max_k;
                         }
@@ -1228,13 +1240,21 @@ impl KeyStore {
             }
             start = end;
         }
-        self.hot.sweep_touched(&self.chunks, self.has_cold);
+        self.near.sweep(&self.chunks);
+        self.sweep_hot();
+    }
+
+    fn sweep_hot(&mut self) {
+        self.hot.sweep_touched(&self.chunks);
+        self.hot_sweep_at = self.hot.len().saturating_mul(2).max(HOT_KEYS_SWEPT);
     }
 
     fn load_resumed(&mut self, keys: &[Key]) {
         self.len = keys.len();
         self.chunks.clear();
+        self.near = NearKeys::default();
         self.hot = HotKeys::default();
+        self.hot_sweep_at = HOT_KEYS_SWEPT;
         self.cold_max_key = 0;
         self.has_cold = false;
         let cold_estimate = if keys.len() >= 64 { keys.len() } else { 0 };
@@ -1251,21 +1271,16 @@ impl KeyStore {
                     for &k in slice {
                         self.cold_bloom.insert(k);
                     }
-                } else {
-                    for (i, &k) in slice.iter().enumerate() {
-                        self.hot.insert(k, (offset + i) as Ordinal);
-                    }
                 }
                 self.chunks.push(chunk);
+            } else if slice.iter().any(|&k| k > u128::from(u64::MAX)) {
+                self.chunks.push(KeyChunk::U128(slice.to_vec()));
             } else {
-                let wide = slice.iter().any(|&k| k > u128::from(u64::MAX));
-                for (i, &k) in slice.iter().enumerate() {
-                    self.hot.insert(k, (offset + i) as Ordinal);
-                }
-                if wide {
-                    self.chunks.push(KeyChunk::U128(slice.to_vec()));
-                } else {
-                    self.chunks.push(KeyChunk::U64(slice.iter().map(|&k| k as u64).collect()));
+                self.chunks.push(KeyChunk::U64(slice.iter().map(|&k| k as u64).collect()));
+            }
+            if !matches!(self.chunks.last(), Some(KeyChunk::Cold { .. })) {
+                for held in offset..offset + slice.len() {
+                    self.near.insert(held as Ordinal, false, &self.chunks);
                 }
             }
             offset += slice.len();
@@ -1287,7 +1302,7 @@ impl KeyStore {
     fn memory_bytes(&self) -> usize {
         let chunks: usize = self.chunks.iter().map(KeyChunk::memory_bytes).sum();
         let vec_meta = self.chunks.capacity() * size_of::<KeyChunk>();
-        let hot = self.hot.memory_bytes();
+        let hot = self.hot.memory_bytes() + self.near.memory_bytes();
         chunks + vec_meta + hot + self.cold_bloom.memory_bytes()
     }
 }
@@ -1550,8 +1565,15 @@ impl PendingValue {
     }
 }
 
+const ALIVE: usize = 0;
+
+const BUDGET_HOURS: Hour = 16;
+const OPEN_BUDGET: usize = 24 << 20;
+const DENSE_BUDGET: usize = 80 << 20;
+
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
+
 const SNAPSHOT_FLUSH_BYTES: usize = 256 << 10;
 const PART_FLUSH_BYTES: usize = 2 * SNAPSHOT_FLUSH_BYTES;
 
@@ -1606,6 +1628,7 @@ struct DenseChunk {
     non_absent: u16,
     touches: u8,
     idle: u8,
+    packs: bool,
     last_hour: Hour,
 }
 
@@ -1615,7 +1638,7 @@ impl DenseChunk {
             ColumnKind::Number => ColumnValues::Number(NarrowNumbers::Zero(0)),
             ColumnKind::Bytes => ColumnValues::Bytes(BytesArena::default()),
         };
-        Self { states: Vec::new(), data, non_absent: 0, touches: 1, idle: 0, last_hour: Hour::MIN }
+        Self { states: Vec::new(), data, non_absent: 0, touches: 1, idle: 0, packs: true, last_hour: Hour::MIN }
     }
 
     #[inline]
@@ -1648,6 +1671,7 @@ impl DenseChunk {
     fn store(&mut self, local: u16, cell: Cell<'_>) -> (bool, bool, u64, u64) {
         self.touches = self.touches.saturating_add(1);
         self.idle = 0;
+        self.packs = true;
         let at = usize::from(local);
         self.grow(at + 1);
         let was_state = self.states[at];
@@ -1790,7 +1814,7 @@ impl DenseChunk {
         dense
     }
 
-    fn freeze(&mut self, min_bytes: usize, tight: bool) -> Option<Box<FrozenChunk>> {
+    fn freeze(&mut self, min_bytes: usize) -> Option<Box<FrozenChunk>> {
         if let ColumnValues::Bytes(arena) = &mut self.data
             && arena.dead > 0
         {
@@ -1851,12 +1875,7 @@ impl DenseChunk {
             }
         }
         let mut compressed = crate::codec::zstd_compress_fast(&raw)?;
-        let rejected = if tight {
-            compressed.len().saturating_mul(10) >= raw.len().saturating_mul(9)
-        } else {
-            compressed.len().saturating_mul(5) >= raw.len().saturating_mul(4)
-        };
-        if rejected {
+        if compressed.len().saturating_mul(5) >= raw.len().saturating_mul(4) {
             return None;
         }
         compressed.shrink_to_fit();
@@ -1950,7 +1969,7 @@ impl DenseChunk {
             other => unreachable!("unknown frozen chunk tag {other}"),
         };
         debug_assert_eq!(at, raw.len());
-        Box::new(DenseChunk { states, data, non_absent: frozen.non_absent, touches: 0, idle: 0, last_hour: frozen.last_hour })
+        Box::new(DenseChunk { states, data, non_absent: frozen.non_absent, touches: 0, idle: 0, packs: true, last_hour: frozen.last_hour })
     }
 
     fn emit_snapshot(&self, chunk_len: usize, builder: &mut SnapshotBuilder) {
@@ -2228,13 +2247,11 @@ impl ColumnChunk {
         }
     }
 
-    fn trim(&mut self, may_freeze: bool, tight: bool, current_hour: Option<Hour>) {
+    fn trim(&mut self) {
         match self {
             ColumnChunk::Empty | ColumnChunk::OnDisk => {}
             ColumnChunk::Frozen(frozen) => {
-                if may_freeze {
-                    frozen.idle = frozen.idle.saturating_add(1);
-                }
+                frozen.idle = frozen.idle.saturating_add(1);
             }
             ColumnChunk::SparseNum(entries) => {
                 if entries.is_empty() {
@@ -2247,22 +2264,7 @@ impl ColumnChunk {
                 if entries.is_empty() {
                     *self = ColumnChunk::Empty;
                 } else {
-                    let bytes_total: usize = entries
-                        .iter()
-                        .map(|(_, sc)| match sc {
-                            SparseBytes::Bytes(b) => b.len(),
-                            _ => 0,
-                        })
-                        .sum();
-                    if may_freeze && tight && bytes_total >= 2_048 {
-                        let taken = std::mem::take(entries);
-                        let mut dense = DenseChunk::from_sparse_bytes(taken);
-                        if let Some(frozen) = dense.freeze(1_024, true) {
-                            *self = ColumnChunk::Frozen(frozen);
-                        } else {
-                            *self = ColumnChunk::Dense(dense);
-                        }
-                    } else if entries.capacity() > entries.len().saturating_mul(2).saturating_add(16) {
+                    if entries.capacity() > entries.len().saturating_mul(2).saturating_add(16) {
                         entries.shrink_to_fit();
                     }
                 }
@@ -2281,13 +2283,11 @@ impl ColumnChunk {
                     return;
                 }
                 let touches = dense.touches;
-                if may_freeze {
-                    if touches == 0 {
-                        dense.idle = dense.idle.saturating_add(1);
-                    } else {
-                        dense.idle = 0;
-                        dense.touches = 0;
-                    }
+                if touches == 0 {
+                    dense.idle = dense.idle.saturating_add(1);
+                } else {
+                    dense.idle = 0;
+                    dense.touches = 0;
                 }
                 if dense.states.capacity() > dense.states.len().saturating_add(dense.states.len() / 4).saturating_add(64) {
                     dense.states.shrink_to_fit();
@@ -2295,8 +2295,7 @@ impl ColumnChunk {
                 match &mut dense.data {
                     ColumnValues::Number(nums) => nums.shrink_if_excess(),
                     ColumnValues::Bytes(arena) => {
-                        let dead_limit = if tight { 1_024 } else { 4_096 };
-                        if arena.dead > dead_limit {
+                        if arena.dead > 4_096 {
                             arena.compact(&dense.states);
                         }
                         if arena.spans.capacity() > arena.spans.len().saturating_add(arena.spans.len() / 4).saturating_add(64) {
@@ -2307,22 +2306,11 @@ impl ColumnChunk {
                         }
                     }
                 }
-                let raw_bytes = dense.raw_memory_bytes();
-                let is_bytes = matches!(dense.data, ColumnValues::Bytes(_));
-                let quiet_now = current_hour.is_some_and(|now| dense.last_hour != Hour::MIN && now.saturating_sub(dense.last_hour) >= 2);
-                let cold_enough = touches == 0
-                    || (tight && quiet_now && raw_bytes >= 2_048)
-                    || (tight
-                        && if is_bytes {
-                            (touches <= 16 && raw_bytes >= 4_096) || (touches <= 32 && raw_bytes >= 16_384)
-                        } else {
-                            (touches <= 16 && raw_bytes >= 4_096) || (touches <= 64 && raw_bytes >= 16_384)
-                        });
-                let min_bytes = if tight { 1_024 } else { FREEZE_MIN_BYTES };
-                if may_freeze && cold_enough
-                    && let Some(frozen) = dense.freeze(min_bytes, tight)
-                {
-                    *self = ColumnChunk::Frozen(frozen);
+                if touches == 0 && dense.packs {
+                    match dense.freeze(FREEZE_MIN_BYTES) {
+                        Some(frozen) => *self = ColumnChunk::Frozen(frozen),
+                        None => dense.packs = false,
+                    }
                 }
             }
         }
@@ -2379,15 +2367,12 @@ struct ColumnWriter {
     rule: CloseRule,
     len: usize,
     chunks: Vec<ColumnChunk>,
-    changes_since_commit: u32,
-    hours_touched_since_commit: u16,
-    last_touched: Hour,
-    consecutive_hours: u16,
     values: u64,
     pending: Vec<(Ordinal, PendingValue)>,
     pending_bytes: Vec<u8>,
     pending_max: Ordinal,
     pending_sorted: bool,
+    expected: usize,
     open: Option<OpenEpoch>,
     held: u64,
     disk: Option<DiskReader>,
@@ -2408,15 +2393,12 @@ impl ColumnWriter {
             rule,
             len: 0,
             chunks: Vec::new(),
-            changes_since_commit: 1,
-            hours_touched_since_commit: 1,
-            last_touched: Hour::MIN,
-            consecutive_hours: 0,
             values: 0,
             pending: Vec::new(),
             pending_bytes: Vec::new(),
             pending_max: 0,
             pending_sorted: true,
+            expected: 0,
             open: None,
             held: 0,
             disk: None,
@@ -2516,8 +2498,8 @@ impl ColumnWriter {
             if !deferred_chunk && cell == self.current(ordinal) {
                 return false;
             }
-            self.changes_since_commit = self.changes_since_commit.saturating_add(1);
             let staged = self.stage_cell(cell);
+            self.pending.reserve(std::mem::take(&mut self.expected).max(1));
             self.pending.push((ordinal, staged));
             self.pending_max = ordinal;
             self.pending_sorted = true;
@@ -2539,13 +2521,11 @@ impl ColumnWriter {
             if !deferred_chunk && cell == self.current(ordinal) {
                 return false;
             }
-            self.changes_since_commit = self.changes_since_commit.saturating_add(1);
             let staged = self.stage_cell(cell);
             self.pending.push((ordinal, staged));
             self.pending_max = ordinal;
             return true;
         }
-        self.changes_since_commit = self.changes_since_commit.saturating_add(1);
         self.pending_sorted = false;
         let staged = self.stage_cell(cell);
         self.pending.push((ordinal, staged));
@@ -2560,7 +2540,6 @@ impl ColumnWriter {
     }
 
     fn store(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
-        self.changes_since_commit = self.changes_since_commit.saturating_add(1);
         let at = ordinal as usize;
         if self.len <= at {
             self.len = at + 1;
@@ -2592,7 +2571,7 @@ impl ColumnWriter {
         if let Some(chunk) = self.chunks.get_mut(cidx)
             && let ColumnChunk::Dense(dense) = chunk
             && dense.raw_memory_bytes() >= 4_096
-            && let Some(frozen) = dense.freeze(1_024, true)
+            && let Some(frozen) = dense.freeze(1_024)
         {
             *chunk = ColumnChunk::Frozen(frozen);
         }
@@ -2668,7 +2647,7 @@ impl ColumnWriter {
         builder.finish()
     }
 
-    fn apply(&mut self, hour: Hour, keys: usize, _tight: bool) {
+    fn apply(&mut self, hour: Hour, keys: usize) {
         if self.pending.is_empty() {
             return;
         }
@@ -2697,7 +2676,6 @@ impl ColumnWriter {
             disk_wanted.into_iter().zip(decoded).collect()
         };
         let mut at = 0;
-        let mut any_changed = false;
         while at < pending.len() {
             let first_cidx = (pending[at].0 as usize) >> COL_CHUNK_SHIFT;
             let mut chunk_end = at + 1;
@@ -2732,7 +2710,7 @@ impl ColumnWriter {
                         dense.last_hour = hour;
                         if dense.non_absent == 0 {
                             self.chunks[first_cidx] = ColumnChunk::Empty;
-                        } else if let Some(frozen) = dense.freeze(FREEZE_MIN_BYTES, true) {
+                        } else if let Some(frozen) = dense.freeze(FREEZE_MIN_BYTES) {
                             self.chunks[first_cidx] = ColumnChunk::Frozen(frozen);
                         } else {
                             self.chunks[first_cidx] = ColumnChunk::Dense(dense);
@@ -2753,7 +2731,6 @@ impl ColumnWriter {
                 let cell = val.as_cell(&pending_bytes);
                 let prior = self.current(ordinal);
                 if prior != cell {
-                    any_changed = true;
                     chunk_changed = true;
                     if let Some(open) = &self.open
                         && matches!(open.snapshot, EpochSnapshot::Deferred)
@@ -2787,30 +2764,6 @@ impl ColumnWriter {
                 dense.last_hour = hour;
             }
         }
-        if any_changed {
-            self.hours_touched_since_commit = self.hours_touched_since_commit.saturating_add(1);
-            if self.last_touched != Hour::MIN && hour == self.last_touched.saturating_add(1) {
-                self.consecutive_hours = self.consecutive_hours.saturating_add(1);
-            } else {
-                self.consecutive_hours = 1;
-            }
-            self.last_touched = hour;
-        }
-        let applied = pending.len();
-        let applied_bytes = pending_bytes.len();
-        if self.open.is_none() {
-            pending = Vec::new();
-            pending_bytes = Vec::new();
-        } else {
-            pending.clear();
-            if pending.capacity() > 64 && pending.capacity() > applied.saturating_mul(4).max(64) {
-                pending.shrink_to(applied.saturating_mul(2).max(16));
-            }
-            pending_bytes.clear();
-            if pending_bytes.capacity() > 4096 && pending_bytes.capacity() > applied_bytes.saturating_mul(4).max(4096) {
-                pending_bytes.shrink_to(applied_bytes.saturating_mul(2).max(256));
-            }
-        }
         pending.clear();
         pending_bytes.clear();
         if pending.capacity() < KEPT_PENDING_CELLS {
@@ -2833,8 +2786,6 @@ impl ColumnWriter {
     }
 
     fn open_at(&mut self, hour: Hour, keys: usize) {
-        self.changes_since_commit = 0;
-        self.hours_touched_since_commit = 0;
         self.grow(keys);
         let open_keys = self.len;
         self.open = Some(OpenEpoch { first: hour, keys: open_keys, snapshot: EpochSnapshot::Deferred, run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
@@ -2896,12 +2847,12 @@ impl ColumnWriter {
         }
     }
 
-    fn trim_chunks(&mut self, may_freeze: bool, tight: bool, current_hour: Option<Hour>) {
+    fn trim_chunks(&mut self) {
         if !self.pending.is_empty() {
             return;
         }
         for chunk in &mut self.chunks {
-            chunk.trim(may_freeze, tight, current_hour);
+            chunk.trim();
         }
         while matches!(self.chunks.last(), Some(ColumnChunk::Empty)) {
             self.chunks.pop();
@@ -2911,7 +2862,7 @@ impl ColumnWriter {
         }
     }
 
-    fn sync_disk(&mut self, col_dir: &ColumnDir, current_hour: Option<Hour>, spill_all_cold: bool, tight: bool) {
+    fn sync_disk(&mut self, col_dir: &ColumnDir, current_hour: Option<Hour>, spill_all_cold: bool) {
         let Some(disk) = self.disk.as_ref() else { return };
         if !self.pending.is_empty() {
             return;
@@ -2926,7 +2877,7 @@ impl ColumnWriter {
             last_hour == Hour::MIN || current_hour.is_none_or(|now| now.saturating_sub(last_hour) >= idle_hours)
         };
         let is_bytes = self.kind == ColumnKind::Bytes;
-        let max_parts = if tight && is_bytes { 24 } else { 16 };
+        let max_parts = 16;
         let chunk_is_idle = |c: &ColumnChunk, parts: usize| match c {
             ColumnChunk::Frozen(f) => old_enough(f.last_hour) && (parts <= max_parts && (f.idle >= 1 || is_bytes)),
             ColumnChunk::Dense(d) => old_enough(d.last_hour) && ((parts <= 4 && d.idle >= 1) || (parts <= 8 && d.idle >= 2)),
@@ -2992,7 +2943,7 @@ impl ColumnWriter {
 
     pub(super) fn spill_all_on_resume(&mut self, entry: &EpochEntry, through: Hour) {
         if self.disk.is_none() || entry.parts.len() > 24 || keep_frozen_over_disk(entry) {
-            self.trim_chunks(true, true, Some(through));
+            self.trim_chunks();
             return;
         }
         self.disk_dirty.clear();
@@ -3013,8 +2964,6 @@ impl ColumnWriter {
         if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 0 {
             self.pending_bytes = Vec::new();
         }
-        self.changes_since_commit = 0;
-        self.hours_touched_since_commit = 0;
         let clean_on_disk = self.pending.is_empty()
             && self
                 .open
@@ -3074,34 +3023,7 @@ impl ColumnWriter {
                 d.idle = d.idle.max(1);
             }
         }
-        self.trim_chunks(true, true, Some(through));
-    }
-
-    fn flush_run_and_scratch(&mut self, through: Hour, min_run_bytes: usize) -> Option<Piece> {
-        let piece = self.flush_run_only(through, min_run_bytes);
-        if self.pending.is_empty() && self.pending.capacity() > 0 {
-            self.pending = Vec::new();
-        }
-        if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 0 {
-            self.pending_bytes = Vec::new();
-        }
-        piece
-    }
-
-    fn flush_if_large(&mut self, through: Hour, min_run_bytes: usize) -> Option<Piece> {
-        let piece = self.flush_run_only(through, min_run_bytes);
-        if self.pending.is_empty() && self.pending.capacity() > 0 {
-            self.pending = Vec::new();
-        }
-        if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 0 {
-            self.pending_bytes = Vec::new();
-        }
-        self.trim_chunks(true, true, Some(through));
-        piece
-    }
-
-    fn freeze_if_idle(&mut self, hour: Hour, _min_idle_hours: i32) {
-        self.trim_chunks(true, true, Some(hour));
+        self.trim_chunks();
     }
 
     fn freeze_after_first_hour(&mut self) {
@@ -3111,14 +3033,12 @@ impl ColumnWriter {
         if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 0 {
             self.pending_bytes = Vec::new();
         }
-        self.changes_since_commit = 0;
-        self.hours_touched_since_commit = 0;
         for chunk in &mut self.chunks {
             if let ColumnChunk::Dense(d) = chunk {
                 d.touches = 0;
             }
         }
-        self.trim_chunks(true, true, None);
+        self.trim_chunks();
     }
 
     fn piece(&mut self, open: &mut OpenEpoch, through: Hour, closed: bool) -> Piece {
@@ -3171,16 +3091,14 @@ impl ColumnWriter {
         piece
     }
 
-    fn trim_after_commit(&mut self, may_freeze: bool, tight: bool, current_hour: Option<Hour>) {
-        if self.pending.is_empty() && self.pending.capacity() > if tight { 0 } else { 256 } {
+    fn trim_after_commit(&mut self) {
+        if self.pending.is_empty() && self.pending.capacity() > 256 {
             self.pending = Vec::new();
         }
-        if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > if tight { 0 } else { 4096 } {
+        if self.pending_bytes.is_empty() && self.pending_bytes.capacity() > 4096 {
             self.pending_bytes = Vec::new();
         }
-        self.changes_since_commit = 0;
-        self.hours_touched_since_commit = 0;
-        self.trim_chunks(may_freeze, tight, current_hour);
+        self.trim_chunks();
     }
 
     fn open_first(&self) -> Option<Hour> {
@@ -3247,8 +3165,6 @@ pub struct StateTable {
     flush_parts: bool,
     lookups_since_commit: u32,
     hours_dirty_since_commit: u16,
-    last_touched: Hour,
-    consecutive_hours: u16,
     ended_hour: Option<Hour>,
     trimmed_at: Option<Hour>,
 }
@@ -3296,8 +3212,6 @@ impl StateTable {
             flush_parts,
             lookups_since_commit: 1,
             hours_dirty_since_commit: 0,
-            last_touched: Hour::MIN,
-            consecutive_hours: 0,
             ended_hour: None,
             trimmed_at: None,
         }
@@ -3310,7 +3224,7 @@ impl StateTable {
         }
     }
 
-    pub(super) fn sync_disk(&mut self, dir: &TableDir, current_hour: Option<Hour>, spill_all_cold: bool, tight: bool) {
+    pub(super) fn sync_disk(&mut self, dir: &TableDir, current_hour: Option<Hour>, spill_all_cold: bool) {
         if self.keys.disk.is_some() {
             let has_cold = self.keys.chunks.iter().any(|c| matches!(c, KeyChunk::Cold { .. }));
             if has_cold {
@@ -3326,7 +3240,7 @@ impl StateTable {
             }
         }
         for (col, col_dir) in self.columns.iter_mut().zip(&dir.columns) {
-            col.sync_disk(col_dir, current_hour, spill_all_cold, tight);
+            col.sync_disk(col_dir, current_hour, spill_all_cold);
         }
     }
 
@@ -3565,6 +3479,19 @@ impl StateTable {
         }
     }
 
+    pub fn expect(&mut self, field: u16, cells: usize) {
+        if let Some(column) = self.value_columns.get(usize::from(field)).copied().flatten() {
+            self.columns[column].expected = cells;
+        }
+    }
+
+    pub fn apply_staged(&mut self, hour: Hour) {
+        let keys = self.keys.len();
+        for &column in self.dirty_cols.iter().filter(|&&column| column != ALIVE) {
+            self.columns[column].apply(hour, keys);
+        }
+    }
+
     pub fn read(&mut self, ordinal: Ordinal, read: bool) {
         let column = self.read.unwrap_or_else(|| panic!("{:?} is not declared truncatable", self.spec.table));
         if self.columns[column].set(ordinal, Cell::number(i64::from(read))) {
@@ -3642,12 +3569,6 @@ impl StateTable {
         }
         if self.dirty {
             self.hours_dirty_since_commit = self.hours_dirty_since_commit.saturating_add(1);
-            if self.last_touched != Hour::MIN && hour == self.last_touched.saturating_add(1) {
-                self.consecutive_hours = self.consecutive_hours.saturating_add(1);
-            } else {
-                self.consecutive_hours = 1;
-            }
-            self.last_touched = hour;
         }
         self.dirty = false;
         let first = *self.first.get_or_insert(hour);
@@ -3662,9 +3583,9 @@ impl StateTable {
         let birth_len = births.len();
         for ordinal in births.drain(..) {
             if self.fate_of(ordinal) == BORN
-                && self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)))
+                && self.columns[ALIVE].set(ordinal, Cell::number(birth.alive_value(run_first)))
             {
-                self.mark_col_dirty(0);
+                self.mark_col_dirty(ALIVE);
             }
         }
         if hour == first {
@@ -3712,7 +3633,7 @@ impl StateTable {
         Some((keys, live_shrank, sweep_all))
     }
 
-    fn end_hour(&mut self, hour: Hour, run_first: Hour, tight: bool, out: &mut Vec<Pending>) {
+    fn end_hour(&mut self, hour: Hour, run_first: Hour, out: &mut Vec<Pending>) {
         let Some((keys, live_shrank, sweep_all)) = self.prepare_end_hour(hour, run_first) else {
             return;
         };
@@ -3723,7 +3644,7 @@ impl StateTable {
             let live = self.live();
             for col in self.dirty_cols.drain(..) {
                 self.col_dirty[col] = false;
-                self.columns[col].apply(hour, keys, tight);
+                self.columns[col].apply(hour, keys);
                 if let Some(piece) = self.columns[col].settle(hour, live, keys) {
                     out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
                 }
@@ -3739,7 +3660,7 @@ impl StateTable {
             return;
         }
         for &col in &self.dirty_cols {
-            self.columns[col].apply(hour, keys, tight);
+            self.columns[col].apply(hour, keys);
         }
         let live = self.live();
         let mut next_settle = Hour::MAX;
@@ -3774,7 +3695,7 @@ impl StateTable {
             let held = &mut dir.columns[at];
             if let Some(open) = &mut column.open && open.written < last {
                 if !open.run.discard_last_hour(last, column.kind)? {
-                    column.apply(last, keys, false);
+                    column.apply(last, keys);
                     continue;
                 }
                 if let Some(piece) = column.close(last - 1) {
@@ -3792,7 +3713,7 @@ impl StateTable {
             if let Some(entry) = held.recent.last_mut().filter(|entry| entry.last == last) {
                 close_before_last_hour(entry, sink, codec)?;
             }
-            column.apply(last, keys, false);
+            column.apply(last, keys);
             column.open_at(last, keys);
         }
         Ok(())
@@ -3829,55 +3750,6 @@ impl StateTable {
         self.flush_full_key_chunks(out);
     }
 
-    fn flush_runs_and_scratch(&mut self, through: Hour, min_run_bytes: usize, out: &mut Vec<Pending>) {
-        for (at, column) in self.columns.iter_mut().enumerate() {
-            if let Some(piece) = column.flush_run_and_scratch(through, min_run_bytes) {
-                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
-            }
-        }
-        self.flush_full_key_chunks(out);
-        if !self.seen.is_empty() {
-            self.seen = Vec::new();
-            self.stamp = 0;
-        }
-        if !self.fate.is_empty() && self.fated.is_empty() {
-            self.fate = Vec::new();
-        }
-    }
-
-    fn flush_open_runs(&mut self, through: Hour, min_run_bytes: usize, out: &mut Vec<Pending>) {
-        for (at, column) in self.columns.iter_mut().enumerate() {
-            if let Some(piece) = column.flush_if_large(through, min_run_bytes) {
-                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
-            }
-        }
-        self.flush(out);
-        if !self.seen.is_empty() {
-            self.seen = Vec::new();
-            self.stamp = 0;
-        }
-        if !self.fate.is_empty() && self.fated.is_empty() {
-            self.fate = Vec::new();
-        }
-    }
-
-    fn freeze_if_idle(&mut self, hour: Hour, min_idle_hours: i32) {
-        let table_idle = self.last_touched == Hour::MIN || hour.saturating_sub(self.last_touched) >= min_idle_hours;
-        self.keys.freeze_flushed(self.flushed, table_idle, table_idle);
-        if table_idle {
-            if !self.seen.is_empty() {
-                self.seen = Vec::new();
-                self.stamp = 0;
-            }
-            if !self.fate.is_empty() && self.fated.is_empty() {
-                self.fate = Vec::new();
-            }
-        }
-        for col in &mut self.columns {
-            col.freeze_if_idle(hour, min_idle_hours);
-        }
-    }
-
     fn flush(&mut self, out: &mut Vec<Pending>) {
         let total = self.keys.len() as u32;
         let chunk = KEY_CHUNK_LEN as u32;
@@ -3909,7 +3781,7 @@ impl StateTable {
         }
     }
 
-    fn trim_after_commit(&mut self, tight: bool, current_hour: Option<Hour>) {
+    fn trim_after_commit(&mut self, current_hour: Option<Hour>) {
         if current_hour.is_some() && self.trimmed_at == current_hour {
             return;
         }
@@ -3919,22 +3791,16 @@ impl StateTable {
         let hours_dirty = self.hours_dirty_since_commit;
         self.lookups_since_commit = 0;
         self.hours_dirty_since_commit = 0;
-        let allow_partial = if tight {
-            lookups == 0 || (self.keys.len() >= 256 && hours_dirty <= 12)
-        } else {
-            lookups == 0 && hours_dirty == 0
-        };
-        let drop_warm = tight && hours_dirty <= 8;
-        self.keys.freeze_flushed(self.flushed, allow_partial, drop_warm);
-        if !self.seen.is_empty() && (tight || self.seen.capacity() > 4_096) {
+        self.keys.freeze_flushed(self.flushed, lookups == 0 && hours_dirty == 0, false);
+        if !self.seen.is_empty() && self.seen.capacity() > 4_096 {
             self.seen = Vec::new();
             self.stamp = 0;
         }
-        if !self.fate.is_empty() && self.fated.is_empty() && (tight || self.fate.capacity() > 4_096) {
+        if !self.fate.is_empty() && self.fated.is_empty() && self.fate.capacity() > 4_096 {
             self.fate = Vec::new();
         }
         for col in &mut self.columns {
-            col.trim_after_commit(true, tight, current_hour);
+            col.trim_after_commit();
         }
     }
 
@@ -4148,14 +4014,14 @@ impl RunWriter {
         }
     }
 
-    pub(super) fn sync_disk(&mut self, spill_all_cold: bool, tight: bool) {
+    pub(super) fn sync_disk(&mut self, spill_all_cold: bool) {
         if self.disk.is_none() {
             return;
         }
         let current_hour = self.ended;
         for (table, dir) in self.tables.iter_mut().zip(&self.dir.tables) {
             if let TableWriter::State(st) = table {
-                st.sync_disk(dir, current_hour, spill_all_cold, tight);
+                st.sync_disk(dir, current_hour, spill_all_cold);
             }
         }
     }
@@ -4250,7 +4116,7 @@ impl RunWriter {
         let first = self.dir.start.first;
         for table in &mut self.tables {
             match table {
-                TableWriter::State(table) => table.end_hour(hour, first, false, out),
+                TableWriter::State(table) => table.end_hour(hour, first, out),
                 TableWriter::Log(table) => table.end_hour(hour, out),
             }
         }
@@ -4718,7 +4584,7 @@ impl TableLane {
                         continue;
                     }
                     let was_dirty = table.dirty;
-                    table.end_hour(hour, first, false, &mut self.pending);
+                    table.end_hour(hour, first, &mut self.pending);
                     table.ended_hour = Some(hour);
                     if hour == first {
                         table.trim_after_first_hour(&mut self.pending);
@@ -4800,7 +4666,6 @@ pub struct FileWriter<S: Sink> {
     finished_list: Option<Extent>,
     finished_dirty: bool,
     parallel_compression: bool,
-    tight_memory: bool,
     facts_floor: u64,
     runs: Vec<RunWriter>,
 }
@@ -4898,7 +4763,6 @@ impl<S: Sink> FileWriter<S> {
             finished_list: None,
             finished_dirty: false,
             parallel_compression: true,
-            tight_memory: false,
             facts_floor: 0,
             runs: Vec::new(),
         })
@@ -4910,10 +4774,6 @@ impl<S: Sink> FileWriter<S> {
 
     pub fn set_parallel_compression(&mut self, parallel: bool) {
         self.parallel_compression = parallel;
-    }
-
-    pub fn set_tight_memory(&mut self, tight: bool) {
-        self.tight_memory = tight;
     }
 
     pub fn facts_floor(&self) -> u64 {
@@ -5022,7 +4882,7 @@ impl<S: Sink> FileWriter<S> {
         let mut pending = Vec::new();
         match &mut self.runs[at].tables[tidx] {
             TableWriter::State(table) => {
-                table.end_hour(hour, first, true, &mut pending);
+                table.end_hour(hour, first, &mut pending);
                 table.ended_hour = Some(hour);
                 table.trim_after_first_hour(&mut pending);
             }
@@ -5038,7 +4898,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    fn enforce_memory_budget(&mut self, at: usize, hour: Hour, inline_tables: Option<&[u32]>, open_budget: usize, open_target: usize, dense_budget: usize, dense_target: usize) -> io::Result<()> {
+    fn enforce_memory_budget(&mut self, at: usize, hour: Hour, inline_tables: Option<&[u32]>) -> io::Result<()> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let mut open_total = 0usize;
         let mut dense_total = 0usize;
@@ -5072,12 +4932,12 @@ impl<S: Sink> FileWriter<S> {
                 }
             }
         }
-        if open_total > open_budget && !open_candidates.is_empty() {
+        if open_total > OPEN_BUDGET && !open_candidates.is_empty() {
             open_candidates.sort_unstable_by_key(|&(_, _, bytes)| std::cmp::Reverse(bytes));
             let mut pending = Vec::new();
             let mut pending_raw = 0usize;
             for (tidx, cidx, bytes) in open_candidates {
-                if open_total <= open_target {
+                if open_total <= OPEN_BUDGET / 2 {
                     break;
                 }
                 if let TableWriter::State(st) = &mut self.runs[at].tables[tidx]
@@ -5098,11 +4958,11 @@ impl<S: Sink> FileWriter<S> {
                 self.place(at, pending)?;
             }
         }
-        if dense_total > dense_budget && !dense_candidates.is_empty() {
-            let hard_cap = dense_budget.saturating_mul(2);
+        if dense_total > DENSE_BUDGET && !dense_candidates.is_empty() {
+            let hard_cap = 2 * DENSE_BUDGET;
             dense_candidates.sort_unstable_by_key(|&(_, _, _, hot_now, bytes)| (hot_now, std::cmp::Reverse(bytes)));
             for (tidx, cidx, chidx, hot_now, bytes) in dense_candidates {
-                if dense_total <= dense_target {
+                if dense_total <= DENSE_BUDGET / 5 * 3 {
                     break;
                 }
                 if hot_now && dense_total <= hard_cap {
@@ -5112,7 +4972,7 @@ impl<S: Sink> FileWriter<S> {
                     && let Some(chunk) = st.columns[cidx].chunks.get_mut(chidx)
                     && let ColumnChunk::Dense(dense) = chunk
                 {
-                    if let Some(frozen) = dense.freeze(1_024, true) {
+                    if let Some(frozen) = dense.freeze(1_024) {
                         let saved = bytes.saturating_sub(frozen.compressed.len());
                         *chunk = ColumnChunk::Frozen(frozen);
                         dense_total = dense_total.saturating_sub(saved);
@@ -5146,7 +5006,6 @@ impl<S: Sink> FileWriter<S> {
         pending_raw: &mut usize,
         placed_any: &mut bool,
     ) -> io::Result<()> {
-        let tight = self.tight_memory;
         let (was_dirty, table_index, prep) = {
             let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else {
                 return Ok(());
@@ -5174,7 +5033,7 @@ impl<S: Sink> FileWriter<S> {
                         let piece = {
                             let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                             table.col_dirty[col] = false;
-                            table.columns[col].apply(hour, keys, tight);
+                            table.columns[col].apply(hour, keys);
                             let piece = table.columns[col].settle(hour, live, keys);
                             let col_next = table.columns[col].next_settle_hour(live);
                             table.col_next_settle[col] = col_next;
@@ -5190,7 +5049,7 @@ impl<S: Sink> FileWriter<S> {
                 let (col_count, live) = {
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                     for &col in &table.dirty_cols {
-                        table.columns[col].apply(hour, keys, tight);
+                        table.columns[col].apply(hour, keys);
                     }
                     (table.columns.len(), table.live())
                 };
@@ -5239,11 +5098,10 @@ impl<S: Sink> FileWriter<S> {
                 *pending_raw += pending_raw_len(item);
             }
         } else if was_dirty {
-            let min_run_bytes = if tight { 2 << 20 } else { 4 << 20 };
             for col in 0..col_count {
                 let piece = {
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
-                    table.columns[col].flush_run_only(hour, min_run_bytes)
+                    table.columns[col].flush_run_only(hour, 4 << 20)
                 };
                 if let Some(piece) = piece {
                     self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: col as u32, piece })?;
@@ -5256,40 +5114,6 @@ impl<S: Sink> FileWriter<S> {
             }
             for item in &pending[before..] {
                 *pending_raw += pending_raw_len(item);
-            }
-            if tight {
-                let mut open_total = 0usize;
-                let mut open_cands: Vec<(usize, usize)> = Vec::new();
-                if let TableWriter::State(table) = &self.runs[at].tables[tidx] {
-                    for (cidx, col) in table.columns.iter().enumerate() {
-                        if let Some(open) = &col.open {
-                            let bytes = open.snapshot.capacity() + open.run.memory_bytes();
-                            open_total = open_total.saturating_add(bytes);
-                            if bytes >= 4_096 && (!open.run.is_empty() || open.snapshot.is_held()) {
-                                open_cands.push((cidx, bytes));
-                            }
-                        }
-                    }
-                }
-                if open_total > (8 << 20) && !open_cands.is_empty() {
-                    open_cands.sort_unstable_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
-                    for (cidx, bytes) in open_cands {
-                        if open_total <= (4 << 20) {
-                            break;
-                        }
-                        let piece = {
-                            if let TableWriter::State(table) = &mut self.runs[at].tables[tidx] {
-                                table.columns[cidx].commit(hour)
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(piece) = piece {
-                            open_total = open_total.saturating_sub(bytes);
-                            self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: cidx as u32, piece })?;
-                        }
-                    }
-                }
             }
         }
         Ok(())
@@ -5341,14 +5165,8 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        let check_step = if self.tight_memory { 16 } else { 64 };
-        if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
-            let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
-                (24 << 20, 12 << 20, 48 << 20, 32 << 20)
-            } else {
-                (48 << 20, 24 << 20, 80 << 20, 48 << 20)
-            };
-            self.enforce_memory_budget(at, hour, Some(inline_tables), open_b, open_t, dense_b, dense_t)?;
+        if hour > first && (hour == first + 1 || (hour - first) % BUDGET_HOURS == 0) {
+            self.enforce_memory_budget(at, hour, Some(inline_tables))?;
         }
         if placed_any && hour == first {
             self.sink.flush_sink()?;
@@ -5359,7 +5177,7 @@ impl<S: Sink> FileWriter<S> {
                 if let TableWriter::State(st) = table
                     && (matches!(st.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)))
                 {
-                    st.sync_disk(dir, Some(first), true, true);
+                    st.sync_disk(dir, Some(first), true);
                 }
             }
         }
@@ -5375,7 +5193,6 @@ impl<S: Sink> FileWriter<S> {
         let table_count = self.runs[at].tables.len();
         let mut pending = Vec::new();
         let mut pending_raw = 0usize;
-        let tight = self.tight_memory;
         let mut flushed_tables: Vec<usize> = Vec::new();
         for tidx in 0..table_count {
             let is_recorded = match &self.runs[at].tables[tidx] {
@@ -5390,7 +5207,7 @@ impl<S: Sink> FileWriter<S> {
                 TableWriter::State(table) => {
                     table.commit_all(through, &mut pending);
                     table.flush(&mut pending);
-                    table.trim_after_commit(tight, Some(through));
+                    table.trim_after_commit(Some(through));
                 }
                 TableWriter::Log(table) => {
                     table.flush(&mut pending);
@@ -5413,11 +5230,7 @@ impl<S: Sink> FileWriter<S> {
                         run_w.delta(ftidx as u32).standings.extend(standings);
                     }
                     if let TableWriter::State(st) = &mut run_w.tables[ftidx] {
-                        if tight {
-                            st.spill_for_batch(&run_w.dir.tables[ftidx], through, true);
-                        } else {
-                            st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true, tight);
-                        }
+                        st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true);
                     }
                 }
             }
@@ -5437,11 +5250,7 @@ impl<S: Sink> FileWriter<S> {
                 run_w.delta(ftidx as u32).standings.extend(standings);
             }
             if let TableWriter::State(st) = &mut run_w.tables[ftidx] {
-                if tight {
-                    st.spill_for_batch(&run_w.dir.tables[ftidx], through, true);
-                } else {
-                    st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true, tight);
-                }
+                st.sync_disk(&run_w.dir.tables[ftidx], Some(through), true);
             }
         }
         let min_hour = from.saturating_sub(1);
@@ -5571,7 +5380,7 @@ impl<S: Sink> FileWriter<S> {
                 TableWriter::State(table) => {
                     if table.dirty && table.ended_hour.is_none_or(|h| h < through) {
                         let hour = table.ended_hour.map_or(default_hour, |h| (h + 1).min(through));
-                        table.end_hour(hour, first, true, &mut pending);
+                        table.end_hour(hour, first, &mut pending);
                         table.ended_hour = Some(through);
                         table.commit_all(through, &mut pending);
                         table.flush(&mut pending);
@@ -5603,61 +5412,6 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    pub fn trim_deferred_recorded(&mut self, run: RunId, through: Hour, inline_tables: &[u32]) -> io::Result<()> {
-        const FLUSH_BATCH_RAW: usize = 2 << 20;
-        let at = self.at(run)?;
-        let table_count = self.runs[at].tables.len();
-        let mut pending = Vec::new();
-        let mut pending_raw = 0usize;
-        for tidx in 0..table_count {
-            let is_target = match &self.runs[at].tables[tidx] {
-                TableWriter::State(t) => matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)),
-                TableWriter::Log(t) => matches!(t.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)),
-            };
-            if !is_target {
-                continue;
-            }
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(through, 2 << 20, &mut pending);
-                    if table.keys.len() as u32 - table.flushed >= 64 {
-                        table.flush(&mut pending);
-                    }
-                    table.trim_after_commit(true, Some(through));
-                }
-                TableWriter::Log(table) => {
-                    if table.block.rows() >= 64 || table.amend.len() >= 64 {
-                        table.flush(&mut pending);
-                    }
-                }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
-            }
-            if pending_raw >= FLUSH_BATCH_RAW {
-                let batch = std::mem::take(&mut pending);
-                pending_raw = 0;
-                self.place(at, batch)?;
-            }
-        }
-        if !pending.is_empty() {
-            self.place(at, pending)?;
-        }
-        self.sink.flush_sink()?;
-        let run_w = &mut self.runs[at];
-        if run_w.disk.is_some() {
-            for (tidx, (table, dir)) in run_w.tables.iter_mut().zip(&run_w.dir.tables).enumerate() {
-                if let TableWriter::State(st) = table
-                    && (matches!(st.spec.table, TableId::Recorded(_)) || inline_tables.contains(&(tidx as u32)))
-                {
-                    st.sync_disk(dir, Some(through), true, true);
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn settle_written_before_forms(&mut self, run: RunId, hour: Hour) -> io::Result<()> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
@@ -5676,12 +5430,10 @@ impl<S: Sink> FileWriter<S> {
                     if !table.dirty && hour != first {
                         continue;
                     }
-                    table.end_hour(hour, first, self.tight_memory, &mut pending);
+                    table.end_hour(hour, first, &mut pending);
                     table.ended_hour = Some(hour);
                     if hour == first {
                         table.trim_after_first_hour(&mut pending);
-                    } else if self.tight_memory {
-                        table.flush_runs_and_scratch(hour, 2 << 20, &mut pending);
                     } else {
                         table.flush_large_runs_only(hour, 4 << 20, &mut pending);
                     }
@@ -5745,16 +5497,12 @@ impl<S: Sink> FileWriter<S> {
                         continue;
                     }
                     let was_dirty = table.dirty;
-                    table.end_hour(hour, first, self.tight_memory, &mut pending);
+                    table.end_hour(hour, first, &mut pending);
                     table.ended_hour = Some(hour);
                     if hour == first {
                         table.trim_after_first_hour(&mut pending);
                     } else if was_dirty {
-                        if self.tight_memory {
-                            table.flush_runs_and_scratch(hour, 2 << 20, &mut pending);
-                        } else {
-                            table.flush_large_runs_only(hour, 4 << 20, &mut pending);
-                        }
+                        table.flush_large_runs_only(hour, 4 << 20, &mut pending);
                     }
                 }
                 TableWriter::Log(table) => {
@@ -5784,20 +5532,14 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        let check_step = if self.tight_memory { 16 } else { 64 };
-        if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
-            let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
-                (24 << 20, 12 << 20, 48 << 20, 32 << 20)
-            } else {
-                (48 << 20, 24 << 20, 80 << 20, 48 << 20)
-            };
-            self.enforce_memory_budget(at, hour, None, open_b, open_t, dense_b, dense_t)?;
+        if hour > first && (hour == first + 1 || (hour - first) % BUDGET_HOURS == 0) {
+            self.enforce_memory_budget(at, hour, None)?;
         }
         if placed_any && hour == first {
             self.sink.flush_sink()?;
         }
         if hour == first {
-            self.runs[at].sync_disk(true, true);
+            self.runs[at].sync_disk(true);
         }
         Ok(())
     }
@@ -5810,101 +5552,6 @@ impl<S: Sink> FileWriter<S> {
                 st.keys.spill_cold_to_disk();
             }
         }
-        Ok(())
-    }
-
-    pub fn freeze_idle(&mut self, run: RunId, hour: Hour, min_idle_hours: i32) -> io::Result<()> {
-        let at = self.at(run)?;
-        for table in &mut self.runs[at].tables {
-            if let TableWriter::State(st) = table {
-                st.freeze_if_idle(hour, min_idle_hours);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn flush_open_runs(&mut self, run: RunId, min_run_bytes: usize) -> io::Result<()> {
-        const FLUSH_BATCH_RAW: usize = 2 << 20;
-        let at = self.at(run)?;
-        let Some(last) = self.runs[at].ended else {
-            return Ok(());
-        };
-        let tight = self.tight_memory;
-        let table_count = self.runs[at].tables.len();
-        let mut pending = Vec::new();
-        let mut pending_raw = 0usize;
-        for tidx in 0..table_count {
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
-                    if tight {
-                        table.flush_open_runs(last, min_run_bytes, &mut pending);
-                    } else {
-                        table.flush_large_runs_only(last, min_run_bytes, &mut pending);
-                    }
-                }
-                TableWriter::Log(table) => {
-                    if table.block.rows() >= 64 || !table.amend.is_empty() {
-                        table.flush(&mut pending);
-                    }
-                }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
-            }
-            if pending_raw >= FLUSH_BATCH_RAW {
-                let batch = std::mem::take(&mut pending);
-                pending_raw = 0;
-                self.place(at, batch)?;
-            }
-        }
-        if !pending.is_empty() {
-            self.place(at, pending)?;
-        }
-        self.sink.flush_sink()?;
-        self.runs[at].sync_disk(true, true);
-        Ok(())
-    }
-
-    pub fn trim_deferred(&mut self, run: RunId) -> io::Result<()> {
-        const FLUSH_BATCH_RAW: usize = 2 << 20;
-        let at = self.at(run)?;
-        let Some(last) = self.runs[at].ended else {
-            return Ok(());
-        };
-        let table_count = self.runs[at].tables.len();
-        let mut pending = Vec::new();
-        let mut pending_raw = 0usize;
-        for tidx in 0..table_count {
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(last, 2 << 20, &mut pending);
-                    if table.keys.len() as u32 - table.flushed >= 64 {
-                        table.flush(&mut pending);
-                    }
-                    table.trim_after_commit(true, Some(last));
-                }
-                TableWriter::Log(table) => {
-                    if table.block.rows() >= 64 || table.amend.len() >= 64 {
-                        table.flush(&mut pending);
-                    }
-                }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
-            }
-            if pending_raw >= FLUSH_BATCH_RAW {
-                let batch = std::mem::take(&mut pending);
-                pending_raw = 0;
-                self.place(at, batch)?;
-            }
-        }
-        if !pending.is_empty() {
-            self.place(at, pending)?;
-        }
-        self.sink.flush_sink()?;
-        self.runs[at].sync_disk(true, true);
         Ok(())
     }
 
@@ -5995,7 +5642,7 @@ impl<S: Sink> FileWriter<S> {
                     }
                     table.flush(&mut pending);
                     if !finish {
-                        table.trim_after_commit(self.tight_memory, last);
+                        table.trim_after_commit(last);
                     }
                 }
                 TableWriter::Log(table) => {
@@ -6126,9 +5773,8 @@ impl<S: Sink> FileWriter<S> {
             open.push(self.settle_run(at, false, &[])?);
         }
         let rev = self.publish(open)?;
-        let tight = self.tight_memory;
         for run in &mut self.runs {
-            run.sync_disk(true, tight);
+            run.sync_disk(true);
         }
         Ok(rev)
     }

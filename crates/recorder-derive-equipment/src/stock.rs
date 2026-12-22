@@ -1,11 +1,12 @@
 
+use recorder_derive_framework::maps::HashMap;
 use recorder_derive_framework::{
     forces::{self, Owners},
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
 use replay_columnar::{leaf::Writer as Bytes, store::Kept};
 use replay_data::rows::{CountryLinkRow, StockpileRow, TableId};
-use std::{collections::HashMap, io};
+use std::io;
 
 const LINK: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);
 const STOCK: [usize; 2] = columns::<StockpileRow, 2>(["variant_handle", "amount_raw"]);
@@ -55,7 +56,7 @@ impl Stockpile {
     fn rebuild(&mut self, hour: &Hour<'_>, out: &mut Rows) -> io::Result<()> {
         self.owners.read_links(hour);
         self.unlinked = 0;
-        let mut sums: HashMap<u128, (i128, i64)> = HashMap::new();
+        let mut sums: HashMap<u128, (i128, i64)> = HashMap::default();
         for slot in hour.table(TableId::Stockpiles).rows() {
             let position = position(hour, slot)?;
             match self.owners.slot(position.country) {
@@ -81,7 +82,7 @@ impl Stockpile {
         if changes.whole || forces::links_moved(hour) {
             return Ok(false);
         }
-        let mut earlier: HashMap<(u32, u16), &Kept> = HashMap::new();
+        let mut earlier: HashMap<(u32, u16), &Kept> = HashMap::default();
         for (slot, column, cell) in hour.previous(TableId::Stockpiles) {
             earlier.entry((*slot, *column)).or_insert(cell);
         }
@@ -109,7 +110,7 @@ impl Stockpile {
             come.push(position(hour, slot)?);
         }
         let unlinked = self.unlinked;
-        let mut moved: HashMap<u128, (i128, i64)> = HashMap::new();
+        let mut moved: HashMap<u128, (i128, i64)> = HashMap::default();
         for (positions, sign) in [(&gone, -1_i64), (&come, 1)] {
             for position in positions {
                 match self.owners.slot(position.country) {

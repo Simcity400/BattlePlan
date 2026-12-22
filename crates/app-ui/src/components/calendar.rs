@@ -558,7 +558,11 @@ pub(crate) fn calendar_in(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, pla
     let ctx = m.ctx();
     let anchor = ctx.data(|data| data.get_temp::<Memory>(memory_key(id))).map(|memory| memory.anchor)?;
     let rect = m.prev_rect(anchor).unwrap_or_else(|| egui::Rect::from_min_size(m.ui.min_rect().min, Vec2::ZERO));
-    let kit = m.kit.clone();
+    calendar_at(m, id, rect, bounds, playhead, commit)
+}
+
+pub fn calendar_at(m: &mut Menu<'_>, id: Id, rect: egui::Rect, bounds: &CalendarBounds, playhead: Option<i32>, commit: &str) -> Option<Picked> {
+    let (ctx, kit) = (m.ctx(), m.kit.clone());
     let (picked, inside, escaped) = show(&ctx, &kit, id, AnchorRect::of(rect), bounds, playhead, commit)?;
     if inside {
         m.scope.keep_open();

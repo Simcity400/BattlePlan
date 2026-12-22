@@ -2241,6 +2241,7 @@ pub struct Pass {
     drawn: Drawn,
     changes: u64,
     lane: viewer_scene_base::lane::Lane<Advance>,
+    refused: BTreeSet<String>,
 }
 impl Pass {
     pub fn new(
@@ -2277,18 +2278,23 @@ impl Pass {
             drawn: Drawn::default(),
             changes: 0,
             lane: viewer_scene_base::lane::Lane::new("weather particles"),
+            refused: BTreeSet::new(),
         })
+    }
+    pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.refused.iter().cloned()
     }
     pub fn set_events(
         &mut self,
         events: Vec<viewer_models::entity_animation::Event>,
-    ) -> io::Result<Vec<viewer_scene_base::pointlights::Light>> {
+    ) -> Vec<viewer_scene_base::pointlights::Light> {
         let (events, lights) = advance_entity_effects(
             &mut self.entity_simulations,
             &self.assets.entities,
             &self.assets.lights,
             events,
-        )?;
+            &mut self.refused,
+        );
         static PROFILE: OnceLock<bool> = OnceLock::new();
         if *PROFILE.get_or_init(|| std::env::var_os("BATTLEPLAN_ANIMATION_PROFILE").is_some()) {
             eprintln!(
@@ -2302,7 +2308,7 @@ impl Pass {
             );
         }
         self.events = events;
-        Ok(lights)
+        lights
     }
     fn adopt_field(
         &mut self,
@@ -2546,6 +2552,7 @@ impl Pass {
                 view,
                 native_inputs,
                 &packets.draws,
+                &mut self.refused,
             )
             .map_err(|error| {
                 if error.to_string().starts_with("Map shader particles:") {
@@ -2562,12 +2569,16 @@ pub(crate) fn advance_entity_effects(
     entities: &BTreeMap<String, (f32, Vec<Emitter>)>,
     lights: &super::entity_effects::Lights,
     mut events: Vec<viewer_models::entity_animation::Event>,
-) -> io::Result<(
+    refused: &mut BTreeSet<String>,
+) -> (
     Vec<viewer_models::entity_animation::Event>,
     Vec<viewer_scene_base::pointlights::Light>,
-)> {
+) {
     let prepare_span = viewer_gpu::profiling::span("entity_prepare");
-    simulations.prepare(entities, &events)?;
+    for at in simulations.prepare(entities, &events).into_iter().rev() {
+        let name = events.remove(at).definition.particle.unwrap_or_default();
+        refused.insert(format!("Map shader particles: a second {name} with the identity of one already drawn is left out"));
+    }
     drop(prepare_span);
     let _lights_span = viewer_gpu::profiling::span("entity_lights");
     for event in &mut events {
@@ -2579,6 +2590,6 @@ pub(crate) fn advance_entity_effects(
         }
     }
     let lights = lights.evaluate(&events);
-    Ok((events, lights))
+    (events, lights)
 }
 

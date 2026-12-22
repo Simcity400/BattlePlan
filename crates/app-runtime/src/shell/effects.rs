@@ -226,7 +226,6 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 shell.dashboard.forget();
                 shell.details.forget();
                 shell.battles.forget();
-                shell.games.forget();
                 shell.art.retry();
                 shell.redraw = true;
             }

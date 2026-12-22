@@ -446,7 +446,7 @@ fn cpu_list(list: &str) -> Option<usize> {
     (mask != 0).then_some(mask)
 }
 
-pub(crate) fn background_thread() {
+pub fn background_thread() {
     BACKGROUND.set(true);
     enter_background_mode();
 }

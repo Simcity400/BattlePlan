@@ -84,6 +84,7 @@ timeline.workspace = true
 video-export.workspace = true
 video-plan.workspace = true
 viewer = { path = "../viewer" }
+viewer-window-host.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true

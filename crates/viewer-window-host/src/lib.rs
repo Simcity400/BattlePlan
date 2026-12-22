@@ -11,7 +11,7 @@ use std::{
     fmt,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -389,7 +389,7 @@ impl<V> WindowCache<V> {
 pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    arena: shader_pipeline::gpu::Arena,
+    arena: Mutex<shader_pipeline::gpu::Arena>,
     format: wgpu::TextureFormat,
 }
 
@@ -415,7 +415,7 @@ impl GpuContext {
     }
 
     pub fn in_frame(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let arena = shader_pipeline::gpu::Arena::new(&device);
+        let arena = Mutex::new(shader_pipeline::gpu::Arena::new(&device));
         Self {
             device,
             queue,
@@ -436,9 +436,6 @@ impl GpuContext {
         &self.queue
     }
 
-    pub fn arena(&self) -> &shader_pipeline::gpu::Arena {
-        &self.arena
-    }
 }
 
 pub struct SharedInterface {
@@ -471,7 +468,10 @@ impl SharedInterface {
                 GameWindowError::failed(format!("Could not determine game language: {error}"))
             })?,
         };
-        let localisation = localisation::read_shared(layers, &selected, localisation::read)
+        let localisation = localisation::read_shared(layers, &selected, |layers, language| match layers.cache_dir() {
+            Some(cache) => localisation::read_cached(layers, language, &cache),
+            None => localisation::read(layers, language),
+        })
             .map_err(|error| {
                 GameWindowError::failed(format!("Could not load game localisation: {error}"))
             })?;
@@ -1467,7 +1467,7 @@ pub(crate) fn render_batch_pixels(
     pass.upload(
         &gpu.device,
         &gpu.queue,
-        &gpu.arena,
+        &gpu.arena.lock().unwrap_or_else(|e| e.into_inner()),
         batch,
         pixel_size,
         scale,
@@ -2140,8 +2140,7 @@ enum Composed {
     Panel(Composition),
 }
 
-pub(crate) const ART_FROM_CURRENT_INSTALL: &str = "Artwork from current installation";
-const NO_DEVICE: &str = "The game window has no graphics device.";
+pub const ART_FROM_CURRENT_INSTALL: &str = "Artwork from current installation";
 const NOT_A_BITMAP: &str = "The game window was composed for the app's frame, not as a bitmap.";
 const NOT_A_PANEL: &str = "The game window was drawn as a bitmap, not composed for the app's frame.";
 
@@ -2172,10 +2171,69 @@ struct WindowLoadRequest<'a> {
 #[derive(Default)]
 pub struct Service {
     cache: Mutex<CacheState>,
-    gpu: Mutex<Option<GpuContext>>,
+    gpu: OnceLock<GpuContext>,
+    loading: Mutex<HashMap<WindowCacheKey, Arc<Mutex<()>>>>,
+    work: Mutex<Work>,
+    worked: Condvar,
+}
+
+#[derive(Default)]
+struct Work {
+    running: usize,
+    closed: bool,
+    abandoned: bool,
+}
+
+pub struct Working<'a>(&'a Service);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.work.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
+        self.0.worked.notify_all();
+    }
 }
 
 impl Service {
+    pub fn enter(&self) -> Option<Working<'_>> {
+        let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        if work.closed {
+            return None;
+        }
+        work.running += 1;
+        Some(Working(self))
+    }
+
+    pub fn close(&self) -> bool {
+        let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        work.closed = true;
+        let work = self.worked.wait_while(work, |work| work.running > 0 && !work.abandoned).unwrap_or_else(|e| e.into_inner());
+        work.running == 0
+    }
+
+    pub fn abandon(&self) {
+        let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        (work.closed, work.abandoned) = (true, true);
+        self.worked.notify_all();
+    }
+
+    pub fn holds(&self, source_id: &str) -> bool {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).windows.entries.keys().any(|key| key.source_id == source_id)
+    }
+
+    pub fn forget(&self, source_id: &str) {
+        let dropped = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            *cache.source_generations.entry(source_id.to_owned()).or_default() += 1;
+            let keys: Vec<WindowCacheKey> = cache.windows.entries.keys().filter(|key| key.source_id == source_id).cloned().collect();
+            let windows: Vec<_> = keys.iter().filter_map(|key| cache.windows.remove(key)).collect();
+            cache.art.retain(|key, _| key.source_id != source_id);
+            cache.frames.entries.retain(|(key, _)| key.source_id != source_id);
+            let interfaces: Vec<_> = cache.interfaces.extract_if(|key, _| key.source_id == source_id).collect();
+            (windows, interfaces)
+        };
+        drop(dropped);
+        self.loading.lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| key.source_id != source_id);
+    }
 
 
 
@@ -2325,14 +2383,36 @@ impl Service {
         &self,
         work: impl FnOnce(&GpuContext) -> Result<T, GameWindowError>,
     ) -> Result<T, GameWindowError> {
-        let mut guard = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(GpuContext::initialize()?);
+        if let Some(gpu) = self.gpu.get() {
+            return work(gpu);
         }
-        match guard.as_ref() {
-            Some(gpu) => work(gpu),
-            None => Err(GameWindowError::failed(NO_DEVICE)),
+        let opened = GpuContext::initialize()?;
+        work(self.gpu.get_or_init(|| opened))
+    }
+
+    fn window(&self, req: &WindowLoadRequest<'_>, cancel: &AtomicBool) -> Result<Arc<Mutex<CachedWindow>>, GameWindowError> {
+        let turn = Arc::clone(self.loading.lock().unwrap_or_else(|e| e.into_inner()).entry(req.key.clone()).or_default());
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let held = self.cache.lock().unwrap_or_else(|e| e.into_inner()).windows.get_mut(req.key).map(|entry| Arc::clone(entry));
+        match held {
+            Some(window) => Ok(window),
+            None => self.load_and_cache_window(req, cancel),
         }
+    }
+
+    fn interface(&self, key: &WindowCacheKey, layers: &ResolvedLayers, expected_gen: (u64, u64), cancel: &AtomicBool) -> Result<Arc<SharedInterface>, GameWindowError> {
+        let interface_key = key.interface_key();
+        if let Some(shared) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).interfaces.get(&interface_key) {
+            return Ok(Arc::clone(shared));
+        }
+        let requested = (!key.language.is_empty()).then_some(key.language.as_str());
+        let loaded = Arc::new(SharedInterface::load(layers, DEFAULT_VIEWPORT, requested)?);
+        if cancel.load(Ordering::SeqCst) || !self.is_fresh(&key.source_id, expected_gen) {
+            return Err(GameWindowError::Cancelled);
+        }
+        let replaced = self.cache.lock().unwrap_or_else(|e| e.into_inner()).interfaces.insert(interface_key, Arc::clone(&loaded));
+        drop(replaced);
+        Ok(loaded)
     }
 
     fn load_and_cache_window(
@@ -2531,56 +2611,12 @@ impl Service {
             admitted_gen,
             scroll,
         } = params;
-        let interface_key = key.interface_key();
-        let (expected_gen, cached_interface, cached_window) = {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            let current_gen = (
-                cache
-                    .source_generations
-                    .get(&key.source_id)
-                    .copied()
-                    .unwrap_or(0),
-                cache.global_generation,
-            );
-            if let Some(expected) = admitted_gen
-                && expected != current_gen
-            {
-                return Err(GameWindowError::Cancelled);
-            }
-            let iface = cache.interfaces.get(&interface_key).map(Arc::clone);
-            let win = cache.windows.get_mut(&key).map(|entry| Arc::clone(entry));
-            (admitted_gen.unwrap_or(current_gen), iface, win)
-        };
-
-        let shared = match cached_interface {
-            Some(shared) => shared,
-            None => {
-                let requested = (!key.language.is_empty()).then_some(key.language.as_str());
-                let loaded = Arc::new(SharedInterface::load(layers, DEFAULT_VIEWPORT, requested)?);
-                if cancel.load(Ordering::SeqCst) {
-                    return Err(GameWindowError::Cancelled);
-                }
-                let replaced = {
-                    let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    let current_gen = (
-                        cache
-                            .source_generations
-                            .get(&key.source_id)
-                            .copied()
-                            .unwrap_or(0),
-                        cache.global_generation,
-                    );
-                    if current_gen != expected_gen {
-                        return Err(GameWindowError::Cancelled);
-                    }
-                    cache
-                        .interfaces
-                        .insert(interface_key, Arc::clone(&loaded))
-                };
-                drop(replaced);
-                loaded
-            }
-        };
+        let current_gen = self.generations(&key.source_id);
+        let expected_gen = admitted_gen.unwrap_or(current_gen);
+        if expected_gen != current_gen {
+            return Err(GameWindowError::Cancelled);
+        }
+        let shared = self.interface(&key, layers, expected_gen, cancel)?;
 
         if shared.guis.template(window_name.as_bytes()).is_none() {
             return Err(GameWindowError::refused(missing_window_refusal(window_name)));
@@ -2619,10 +2655,7 @@ impl Service {
             extra_assets: &extra_assets,
             expected_gen,
         };
-        let window_entry = match cached_window {
-            Some(existing) => existing,
-            None => self.load_and_cache_window(&load_req, cancel)?,
-        };
+        let window_entry = self.window(&load_req, cancel)?;
 
         let scale = normalize_scale(scale);
         let physical_viewport = [
@@ -2636,7 +2669,7 @@ impl Service {
             Err(poisoned) => {
                 drop(poisoned);
                 self.discard_poisoned_window(&key, &window_entry);
-                reloaded_entry = self.load_and_cache_window(&load_req, cancel)?;
+                reloaded_entry = self.window(&load_req, cancel)?;
                 reloaded_entry.lock().map_err(|_| {
                     GameWindowError::failed(
                         "Game window renderer state became poisoned after reload.",
@@ -2907,7 +2940,10 @@ impl Service {
     pub fn in_frame(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self {
             cache: Mutex::new(CacheState::default()),
-            gpu: Mutex::new(Some(GpuContext::in_frame(device, queue, format))),
+            gpu: OnceLock::from(GpuContext::in_frame(device, queue, format)),
+            loading: Mutex::default(),
+            work: Mutex::default(),
+            worked: Condvar::new(),
         }
     }
 

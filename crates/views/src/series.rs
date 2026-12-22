@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use widget_data::hash::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -105,7 +106,7 @@ pub struct Family {
 
 impl Family {
     pub fn of(beside: &Beside<'_>, source: &'static Descriptor) -> Family {
-        let unnamed = |why: &str| Family { names: HashMap::new(), unnamed: Arc::from(why) };
+        let unnamed = |why: &str| Family { names: HashMap::default(), unnamed: Arc::from(why) };
         let state = match beside.of(source) {
             None => return unnamed(&format!("This chart reads no part names from {}, so its parts are not named.", source.name)),
             Some(crate::Side::Without(why)) => return unnamed(why),
@@ -114,7 +115,7 @@ impl Family {
         if let Some(why) = &state.missing {
             return unnamed(why);
         }
-        let mut names: HashMap<u32, (TextValue, Option<Paint>, u32)> = HashMap::new();
+        let mut names: HashMap<u32, (TextValue, Option<Paint>, u32)> = HashMap::default();
         for (at, column) in state.table.columns().iter().enumerate() {
             let Some(key) = column.key.strip_prefix(dataset::catalogue::PART) else { continue };
             let id = dataset::parts::series_id(key);
@@ -1959,7 +1960,7 @@ impl Window<'_, '_> {
                 )
             })
             .collect();
-        let mut by_key: HashMap<u64, Vec<(i32, i32)>> = HashMap::new();
+        let mut by_key: HashMap<u64, Vec<(i32, i32)>> = HashMap::default();
         for &(k, a, z) in segs {
             by_key.entry(k).or_default().push((a, z));
         }
@@ -2510,7 +2511,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         for (a, z, kind, why) in normalized_gaps(&markers.gaps, first, top_hour) {
             b.marker_gap(a, z, kind, &why);
         }
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         let mut entries: Vec<&MarkerEntry> = markers.markers.iter().filter(|m| m.hour >= first && m.hour <= top_hour).collect();
         entries.sort_by(|a, b| a.hour.cmp(&b.hour).then_with(|| a.key.cmp(&b.key)));
         for m in entries {
@@ -2707,7 +2708,7 @@ fn step_scaled_with(
     }
     let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).flat_map(|id| lines.widen(&id)).chain(lines.overlay.iter().map(|o| Arc::clone(&o.id))).collect());
     let mut fresh: Vec<Arc<str>> = Vec::new();
-    let mut met: HashSet<Arc<str>> = HashSet::new();
+    let mut met: HashSet<Arc<str>> = HashSet::default();
     let mut named: Vec<(Arc<str>, String, Format, i32, Value)> = Vec::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;

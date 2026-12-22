@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use content_reader_parser::parser::{self, Document};
 pub use crate::script_files::ScriptPath;
 
+pub mod executable;
 pub mod facts;
 mod cached;
 mod changes;
@@ -2991,6 +2992,17 @@ impl ResolvedLayers {
         }
     }
 
+    pub fn with_own_store(&self) -> Self {
+        let own = |layers: &Arc<Self>| Arc::new(layers.with_own_store());
+        Self {
+            derived: Default::default(),
+            recorded_projection: Default::default(),
+            presentation: self.presentation.as_ref().map(own),
+            presentation_defines: self.presentation_defines.as_ref().map(own),
+            ..self.clone()
+        }
+    }
+
     pub fn with_read_purpose(&self, purpose: impl Into<String>) -> Self {
         let Some(trace) = &self.read_trace else {
             return self.clone();
@@ -3474,23 +3486,7 @@ impl ResolvedLayers {
         if !self.generation_is_current() {
             return Err(invalid("content generation needs to be refreshed"));
         }
-        let force = force || self.generation.has_unwatched_roots();
-        let result = self.generation.changes.validate(force, || {
-            self.generation.witnesses.validate()?;
-            let inventories: Vec<_> = self.generation.inventories
-                .lock().unwrap_or_else(|error| error.into_inner())
-                .iter().filter_map(std::sync::Weak::upgrade).collect();
-            for inventory in inventories {
-                inventory.validate()?;
-            }
-            Ok(())
-        });
-        if result.is_err() {
-            self.generation
-                .stale
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        result
+        self.generation.validate(force)
     }
 
     pub fn enter_generation(&self) -> Generation {

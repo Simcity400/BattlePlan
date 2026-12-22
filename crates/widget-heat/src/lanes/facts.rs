@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use widget_core::date::format_hour_span;

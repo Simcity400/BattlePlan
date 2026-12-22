@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashMapExt, HashSet};
 
 use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower, smoothstep};
 use scene_marks::{Key, Nudge, Point, Scene, Transform, Wave};
@@ -439,7 +439,7 @@ impl Pose {
         });
 
         let shown_before = !self.ranks.is_empty();
-        let mut entering: HashMap<Key, f32> = HashMap::new();
+        let mut entering: HashMap<Key, f32> = HashMap::default();
         if shown_before && !laid {
             for r in picture.ranked.iter().filter(|r| !self.ranks.contains_key(&r.row)) {
                 let Some(enter) = r.enter else { continue };
@@ -532,7 +532,7 @@ impl Pose {
             let opacity = enter.progress(age);
             scene.set_transform(level.labels, labels.with_opacity(labels.opacity * opacity * opacity));
         }
-        let mut riders: HashMap<Key, Vec<Key>> = HashMap::new();
+        let mut riders: HashMap<Key, Vec<Key>> = HashMap::default();
         for e in &picture.eased {
             riders.entry(e.within).or_default().push(e.key);
         }
@@ -764,8 +764,8 @@ impl Pose {
         let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
         let axis_of: HashMap<Key, AxisKey> = picture.moving.iter().filter_map(|m| m.axis.map(|(axis, _)| (m.key, axis))).collect();
         let mut ratios = HashMap::with_capacity(picture.lengths.len());
-        let mut reached: HashMap<AxisKey, f32> = HashMap::new();
-        let mut aimed: HashMap<AxisKey, f32> = HashMap::new();
+        let mut reached: HashMap<AxisKey, f32> = HashMap::default();
+        let mut aimed: HashMap<AxisKey, f32> = HashMap::default();
         let mut kept = HashMap::with_capacity(picture.lengths.len());
         let mut moved = false;
         for l in &picture.lengths {
@@ -963,7 +963,7 @@ fn passing(rows: &[Row], pass: f32) -> HashMap<Key, f32> {
         }
     }
     let pitch = lines.iter().zip(lines.iter().skip(1)).map(|(a, b)| b.0 - a.0).fold(f32::INFINITY, f32::min);
-    let mut dims = HashMap::new();
+    let mut dims = HashMap::default();
     if !pitch.is_finite() {
         return dims;
     }

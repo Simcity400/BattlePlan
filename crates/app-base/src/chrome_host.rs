@@ -17,12 +17,12 @@ pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
 pub const CANCEL: &str = "Cancel";
 pub const RESET: &str = "Reset";
-pub const OPEN_RECORDING: &str = "Open A Recording…";
+pub const OPEN_RECORDING: &str = "Open A Recording";
 pub use app_kit::recorded::OpenFailure;
 pub const RECORDING_GAPS: &str = "Recording Gaps";
-pub const IMPORT_THEME: &str = "Import A Theme…";
-pub const EXPORT_THEME: &str = "Export…";
-pub const STORE_IMAGE: &str = "Choose An Image…";
+pub const IMPORT_THEME: &str = "Import A Theme";
+pub const EXPORT_THEME: &str = "Export";
+pub const STORE_IMAGE: &str = "Choose An Image";
 pub const FFMPEG_PATH: &str = "FFmpeg Location";
 pub const PINNED_OUTSIDE: &str = "The pinned moment is not in this campaign";
 
@@ -295,6 +295,10 @@ impl PreparedPass for Box<dyn ChromeHost> {
         clip: Option<crate::draw_pass::PixelClip>,
     ) {
         PreparedPass::render(&mut **self, device, queue, encoder, target, target_size, clip);
+    }
+
+    fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        PreparedPass::render_base(&mut **self, encoder, target);
     }
 }
 

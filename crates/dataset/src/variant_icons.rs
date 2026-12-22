@@ -616,6 +616,18 @@ impl HourFacts {
             (Err(a), Err(b)) if a == b => {}
             _ => return None,
         }
+        while let Ok(appearance) = &other.appearance {
+            let follows = |held: &Appearance| {
+                let Recorded::Value(Some(original)) = held.reference else { return false };
+                let Ok(original) = u32::try_from(original) else { return false };
+                [&self.links, &other.links].iter().any(|links| links.get(&original).is_some_and(|slot| slots.contains(slot)))
+            };
+            let made_from: Vec<u32> = appearance.iter().filter(|&(slot, held)| !slots.contains(slot) && follows(held)).map(|(&slot, _)| slot).collect();
+            if made_from.is_empty() {
+                break;
+            }
+            slots.extend(made_from);
+        }
         Some(slots)
     }
 }

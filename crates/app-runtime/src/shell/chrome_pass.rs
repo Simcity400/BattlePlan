@@ -130,6 +130,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
     });
     let tooltips = shell.tooltips();
     let row_choices = shell.row_choices();
+    let export_choices = shell.export_choices();
     let aircraft_flags = shell.aircraft_pass(header.as_ref());
     let windows = if shell.details_shown() {
         let mut windows = shell.details.access(shell.app.details(), shell.pixels_per_point, &shell.reader_windows);
@@ -140,7 +141,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
     } else {
         Vec::new()
     };
-    let inputs = ChromeInputs { export_preview, export_counts, export_encoder, export_summary, encoders, map, header, grid_height, inset, tooltips, row_choices, diagnostics, windows, aircraft_flags };
+    let inputs = ChromeInputs { export_preview, export_counts, export_encoder, export_summary, encoders, map, header, grid_height, inset, tooltips, row_choices, export_choices, diagnostics, windows, aircraft_flags };
     let zoom = zoom(&shell.app);
     shell.drawn_zoom = zoom;
     let (size, window_ppp) = (shell.size, shell.window_ppp);
@@ -300,11 +301,17 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
                     shell.intents(Some(at), intents);
                 }
             }
-            Act::PickTheme => shell.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
-            Act::PickImage(use_for) => shell.pool.run(
-                move || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for }) },
-                |why| panicked("file picker", why, Done::Chosen { job: None }),
-            ),
+            Act::PickTheme => {
+                let picker = shell.picker(false);
+                shell.pool.run(move || Done::Chosen { job: picker.or(|| crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json")).map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
+            }
+            Act::PickImage(use_for) => {
+                let picker = shell.picker(false);
+                shell.pool.run(
+                    move || Done::Chosen { job: picker.or(|| crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png")).map(|from| app_state::files::Job::StoreImage { from, use_for }) },
+                    |why| panicked("file picker", why, Done::Chosen { job: None }),
+                );
+            }
             Act::ForgetImage(name) => {
                 let draft = shell.app.theme().draft().is_some_and(|draft| draft.images().any(|held| held == name));
                 if !draft && !shell.app.settings().value().uses_image(&name) {
@@ -314,7 +321,8 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
             }
             Act::PickExport(theme) => {
                 let name = format!("{}.json", theme.name);
-                shell.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
+                let picker = shell.picker(true);
+                shell.pool.run(move || Done::Chosen { job: picker.or(|| crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name)).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
             }
             Act::UpdateAndReopen(role) => {
                 use app_state::update::{Offer, Updating};
@@ -331,9 +339,10 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
             }
             Act::PickRecording { replace_failed } => {
                 let replace_failed = replace_failed.and_then(|role| Some((role, shell.app.campaigns().slot(role)?.path()?.clone())));
+                let picker = shell.picker(false);
                 shell.pool.run(
                     move || Done::PickedRecording {
-                        path: crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION),
+                        path: picker.or(|| crate::io::pick_file(crate::chrome::OPEN_RECORDING, replay_files::recording_files::EXTENSION)),
                         replace_failed,
                     },
                     |why| panicked("file picker", why, Done::PickedRecording { path: None, replace_failed: None }),
@@ -342,7 +351,10 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
             #[cfg(windows)]
             Act::OpenRecorder => shell.pool.run(|| Done::RecorderPanel(crate::recorder_launch::open_panel()), |why| Done::RecorderPanel(Err(why))),
             Act::PickFolder(folder) => shell.pick_folder(folder),
-            Act::PickEncoder => shell.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),
+            Act::PickEncoder => {
+                let picker = shell.picker(false);
+                shell.pool.run(move || Done::EncoderPicked(picker.or(|| crate::io::pick_program(crate::settings_page::FFMPEG_PATH))), |why| panicked("file picker", why, Done::EncoderPicked(None)));
+            }
             Act::DetectFolders => {
                 let config_dir = shell.folders.documents.settings.parent().map(Path::to_path_buf);
                 let explicit_data = shell.folders.explicit_data;

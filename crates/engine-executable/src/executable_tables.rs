@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 pub type Tables = &'static ExecutableTables;
@@ -230,10 +230,14 @@ const FOLDING: &str = "diacritic folding table";
 const CURSORS: &str = "map cursor registry";
 
 pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> ExecutableTables {
+    decode_with(identity, bytes, variables::documentation(game_dir))
+}
+
+fn decode_with(identity: ExecutableIdentity, bytes: Vec<u8>, documentation: io::Result<String>) -> ExecutableTables {
     let image = PeImage::parse(bytes).map_err(|error| Withheld::new("executable image", error));
     let Ok(image) = &image else {
         let withheld = image.as_ref().unwrap_err();
-        let variables = table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity));
+        let variables = table(VARIABLES, || variables::VariableTables::decode(documentation, &identity));
         return ExecutableTables {
             identity,
             version: Err(withheld.requires("game version text")),
@@ -250,7 +254,7 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
     let table_identity = identity.clone();
     std::thread::scope(|scope| {
         let variables = scope.spawn(|| {
-            table(VARIABLES, || variables::VariableTables::decode(game_dir, &table_identity))
+            table(VARIABLES, || variables::VariableTables::decode(documentation, &table_identity))
         });
         let commands = scope.spawn(|| table(COMMANDS, || commands::CommandTables::decode(image)));
         let numeric = scope.spawn(|| table(NUMERIC, || numeric::NumericTables::decode(image)));
@@ -365,34 +369,21 @@ pub fn recorded_facts() -> Result<Vec<u8>, String> {
         .ok_or_else(|| "the game's executable tables were not loaded".to_owned())
 }
 
-pub fn installed(game_dir: &Path) -> io::Result<Tables> {
-    type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
-    static READ: Mutex<Vec<(Stamp, Tables)>> = Mutex::new(Vec::new());
-    let exe_path = game_dir.join("hoi4.exe");
-    let metadata = fs::metadata(&exe_path)?;
-    let stamp = (exe_path, metadata.len(), metadata.modified().ok());
-    let mut read = READ.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some((_, tables)) = read.iter().find(|(kept, _)| *kept == stamp) {
-        return Ok(tables);
-    }
-    let bytes = fs::read(&stamp.0)?;
-    let tables = register(decode(ExecutableIdentity::of(&bytes), bytes, game_dir));
-    read.retain(|(kept, _)| kept.0 != stamp.0);
-    read.push((stamp, tables));
-    Ok(tables)
+pub fn installed_files(game_dir: &Path) -> [PathBuf; 2] {
+    [game_dir.join("hoi4.exe"), game_dir.join(variables::DOCUMENTATION_FILE)]
 }
 
-pub fn or_installed<T>(game_dir: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    if current().is_some() {
-        return work();
-    }
-    let tables = installed(game_dir).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("{}: {error}", game_dir.join("hoi4.exe").display()),
-        )
-    })?;
-    scope(Some(tables), work)
+pub struct Installed {
+    pub tables: Tables,
+    pub read_whole: bool,
+}
+
+pub fn installed(game_dir: &Path) -> io::Result<Installed> {
+    let bytes = fs::read(game_dir.join("hoi4.exe"))?;
+    let documentation = variables::documentation(game_dir);
+    let read_whole = documentation.as_ref().err().is_none_or(|error| error.kind() == io::ErrorKind::NotFound);
+    let tables = register(decode_with(ExecutableIdentity::of(&bytes), bytes, documentation));
+    Ok(Installed { tables, read_whole })
 }
 
 pub fn initialize_recorded(bytes: &[u8]) -> io::Result<Tables> {

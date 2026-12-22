@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet, HashSetExt};
 use std::fmt;
 use std::sync::Arc;
 
@@ -581,8 +581,8 @@ fn meter_heading(meters: &MeterModel, i: usize) -> bool {
     meters.rows.column(crate::meter::col::SECTION).is_some_and(|c| !matches!(meters.rows.cell(i, c), Cell::Empty))
 }
 
-pub(crate) fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
-    let mut placed: HashSet<&RowKey> = HashSet::new();
+pub fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
+    let mut placed: HashSet<&RowKey> = HashSet::default();
     if let Cell::Key(k) = head.get(profile::METER) {
         if meters.rows.position(k).is_none() {
             return Err(BuildError::MeterMissing(k.clone()));
@@ -656,7 +656,7 @@ fn admits(m: &CardModel, d: &CardDelta) -> Result<(), Refusal> {
     for (k, c) in &d.head.set {
         check_scalar(spec, k, c)?;
     }
-    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::default();
     for (k, c, cell) in &d.rows.cells {
         if let Ok(c) = usize::try_from(*c) {
             changed.entry(k).or_default().push((c, cell));
@@ -1146,7 +1146,7 @@ impl CardBuilder {
             spec.heroes.push(h);
         }
         let mut tips = Table::new(tip_columns());
-        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::default();
         for (target, label, value, tone) in tip_rows {
             let n = counts.entry(target.clone()).or_default();
             let key = RowKey::new(format!("{target}/{n}"));

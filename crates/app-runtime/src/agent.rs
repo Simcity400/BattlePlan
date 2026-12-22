@@ -139,10 +139,10 @@ fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot
         "session start" => session_start(request, ctx),
         "session list" => return session_list(request).unwrap_or_else(Reply::failed),
         "session stop" => session_stop(request),
-        "record status" | "record start" | "record stop" => return record(request, ctx.cancel),
+        name if name.starts_with("record ") => return record(request, ctx.cancel),
         "dev widgets" => return widgets::run(request, ctx),
         name if name.starts_with("dev ") && command.runs != Runs::App => return dev_child(request, ctx.cancel),
-        name if name.starts_with("app ") || command.runs == Runs::App => match ctx.local.as_deref_mut() {
+        _ if command.runs == Runs::App => match ctx.local.as_deref_mut() {
             Some(app) => return app.run(request, ctx.cancel),
             None => Err(Failure::internal("an app command reached a process without an app")),
         },
@@ -723,6 +723,13 @@ fn protected_roots(data: Option<&Path>) -> Result<(crate::publish::Protection, V
     Ok((protection, extra))
 }
 
+pub(super) fn unwritable(path: &Path, data: Option<&Path>) -> Option<Failure> {
+    let mut request = Request::new(registry::find("render").expect("registered"), Default::default());
+    request.args.insert("out".into(), json!(path));
+    request.data = data.map(Path::to_path_buf);
+    check_out(&request, &["json", "mp4", "gif", "webp", "png"], None).err()
+}
+
 #[derive(Debug)]
 struct Output {
     path: PathBuf,
@@ -751,7 +758,7 @@ fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path>) -
         return Err(refuse("path.isRecording", format!("{} is a recording name; BattlePlan never writes into a recording.", out.display())));
     }
     if !extensions.contains(&extension.as_str()) {
-        return Err(refuse("path.extension", format!("--out must end in .{}, not {}.", extensions.join(" or ."), out.display())));
+        return Err(refuse("path.extension", format!("The file written must end in .{}, not {}.", extensions.join(" or ."), out.display())));
     }
     if out.is_dir() {
         return Err(refuse("path.protected", format!("{} is a folder.", out.display())));
@@ -808,13 +815,17 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
     let stray = if map {
         [("follow-pinned", request.flag("followPinned")), ("framing", framings.iter().any(|framing| !framing.contains(':')))].into_iter().find(|(_, given)| *given)
     } else {
-        ["camera", "viewport", "crop", "follow", "country", "follow-zoom"].into_iter().map(|key| (key, request.get(&registry::camel(key)).is_some())).chain([("framing", framings.iter().any(|framing| framing.contains(':')))]).find(|(_, given)| *given)
+        let map_only = ["camera", "viewport", "crop", "follow", "country", "follow-zoom", "layout", "corner"].into_iter().map(|key| (key, request.get(&registry::camel(key)).is_some()));
+        map_only.chain([("framing", framings.iter().any(|framing| framing.contains(':')))]).find(|(_, given)| *given)
     };
     if request.flag("audio") {
         return Err(Failure::usage("options.invalid", if map { app_base::export_meta::NO_MAP_AUDIO } else { app_base::export_meta::NO_AUDIO_SOURCE }));
     }
     if let Some((key, _)) = stray {
         return Err(Failure::usage("options.invalid", format!("--{key} is for {}, and --target is {target}.", if map { "pages and widgets" } else { "the map" })));
+    }
+    if target.starts_with("widget:") && !request.list("slot").is_empty() {
+        return Err(Failure::usage("options.invalid", format!("--slot is for the map and pages, and --target is {target}.")));
     }
     push("--out", out.display().to_string());
     if let Some(data) = &request.data {
@@ -833,7 +844,7 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
             _ => {}
         }
     }
-    for key in ["size", "date-stamp", "preset", "interface-scale", "camera", "viewport", "crop", "quality", "seam", "follow", "country"] {
+    for key in ["size", "date-stamp", "preset", "interface-scale", "camera", "viewport", "crop", "quality", "seam", "follow", "country", "layout", "corner"] {
         if let Some(value) = request.str(&registry::camel(key)) {
             push(&format!("--{key}"), value.to_owned());
         }
@@ -848,8 +859,10 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
             push(&format!("--{key}"), value.to_string());
         }
     }
-    for framing in request.list("framing") {
-        push("--framing", framing);
+    for key in ["framing", "slot"] {
+        for value in request.list(key) {
+            push(&format!("--{key}"), value);
+        }
     }
     for join in request.list("join") {
         let (child, parent) = join.split_once(':').ok_or_else(|| Failure::usage("join.invalid", format!("--join takes CHILD:PARENT, not {join:?}.")))?;
@@ -916,6 +929,9 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         if let Some(backend) = finished.backend {
             out["backend"] = json!(backend);
         }
+        if !finished.left_out.is_empty() {
+            out["leftOut"] = json!(finished.left_out);
+        }
         let mut reply = Reply::ok(out);
         reply.warnings.extend(finished.warnings.into_iter().map(|warning| Warning::new("export.warning", warning)));
         Ok(reply)
@@ -940,7 +956,16 @@ fn from_wire(reply: &Value, session: &str) -> Reply {
     reply
 }
 
-pub(crate) const REPLY_GRACE: Duration = Duration::from_secs(120);
+pub const REPLY_GRACE: Duration = Duration::from_secs(120);
+const OPEN_SECONDS: f64 = 60.0;
+
+fn app_reply_within(own: f64) -> Duration {
+    Duration::from_secs_f64(own) + WAIT + REPLY_GRACE
+}
+
+pub(crate) fn open_reply_within() -> Duration {
+    app_reply_within(OPEN_SECONDS)
+}
 
 fn reply_within(request: &Request) -> Option<Duration> {
     let seconds = |default: f64| request.number("timeout").unwrap_or(default);
@@ -949,11 +974,11 @@ fn reply_within(request: &Request) -> Option<Duration> {
         "record start" => return Some(Duration::from_secs_f64(seconds(120.0)) + WAIT),
         "record stop" => return Some(Duration::from_secs_f64(seconds(60.0)) + WAIT),
         _ if request.command.runs != Runs::App => return None,
-        "app open" => seconds(60.0),
+        "app open" => seconds(OPEN_SECONDS),
         "app wait" => seconds(30.0).max(request.number("seconds").unwrap_or(0.0)),
         _ => seconds(10.0) * 2.0,
     };
-    Some(Duration::from_secs_f64(own) + WAIT + REPLY_GRACE)
+    Some(app_reply_within(own))
 }
 
 fn bounded(endpoint: &str, wire: Value, within: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, std::io::Error> {
@@ -1040,6 +1065,7 @@ fn launch_window(data: Option<&Path>, endpoint: &str, cancel: &AtomicBool) -> Re
         command.arg("--data").arg(data);
     }
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::entry::leave_driver_shaders_to(&mut command);
     detach(&mut command);
     private_std_handles();
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
@@ -1493,10 +1519,17 @@ fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
         Err(failure) => return Reply::failed(failure),
     };
     let status = request.command.name == "record status";
+    let mut wire = request.wire();
+    if request.str("waiting").is_some() {
+        wire["command"] = json!("record finish");
+    }
     let asked = || {
-        bounded(&endpoint, request.wire(), reply_within(request).unwrap_or(WAIT), cancel).map(|reply| {
+        bounded(&endpoint, wire.clone(), reply_within(request).unwrap_or(WAIT), cancel).map(|reply| {
             let mut reply = from_wire(&reply, "recorder");
             reply.session = None;
+            if reply.result.as_ref().is_err_and(|failure| failure.code == "command.unknown") {
+                return Reply::failed(Failure::failed("recorder.refused", "The BattlePlan Recorder that is running is from an older build, which can't do this.").hint("Close it from the tray and start it again."));
+            }
             reply
         })
     };
@@ -1510,7 +1543,8 @@ fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
         Ok(reply) => reply,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => match request.command.name {
             "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
-            "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
+            "record settings" if request.get("set").or(request.get("campaign")).is_none() => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so its settings can't be read. A change starts it.")),
+            "record stop" if request.str("waiting").is_none() => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
             _ => match start_recorder(cancel) {
                 Ok(()) => asked().unwrap_or_else(unanswered),
                 Err(failure) => Reply::failed(failure),
@@ -1637,6 +1671,9 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
+    if matches!(request.command.name, "mcp" | "render" | "export" | "dev widgets") && let Ok(agent) = sessions::agent_dir() {
+        crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
+    }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
         return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data) {

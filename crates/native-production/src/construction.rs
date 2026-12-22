@@ -12,7 +12,7 @@ use widget_data::model::{Cell, CodecError, Reader, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::spending::{MISSED_AT_LOAD, put_spent, spent_of, stirred, sum_spent, top};
-use crate::tree::{self, Id, Part, Tree, ic, not_recorded};
+use crate::tree::{self, Id, Part, Path, Tree, ic, not_recorded};
 
 const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Construction IC spent on the country's projects since the branch began, across loads: ConstructionSpend.total of this run added to what earlier runs of the branch handed over at each carried join, five decimals")
     .label("Used")
@@ -146,6 +146,40 @@ impl Acc {
     }
 }
 
+struct Laid {
+    tree: Tree,
+    figures: BTreeMap<Path, Value>,
+}
+
+impl Laid {
+    fn raise(&mut self, shown: &mut Shown<Id>, slot: u32, figures: &BTreeMap<Path, Value>) -> bool {
+        if !self.figures.keys().eq(figures.keys()) {
+            return false;
+        }
+        let mut raised = BTreeSet::new();
+        for ((&path, was), now) in self.figures.iter_mut().zip(figures.values()).filter(|((_, was), now)| was != now) {
+            if !self.tree.shift(path, was, now) {
+                return false;
+            }
+            was.clone_from(now);
+            raised.insert(path);
+        }
+        self.tree.show_figures(shown, slot, &raised);
+        true
+    }
+}
+
+fn building_code(railway: bool, token: u32) -> u64 {
+    match (railway, token) {
+        (true, _) => MID_RAILWAY,
+        (false, TagHolderRow::NONE) => MID_NONE,
+        (false, token) => MID_BUILDING | u64::from(token),
+    }
+}
+
+const NEW: u64 = 1;
+const REPAIR: u64 = 2;
+
 pub struct Construction {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -159,6 +193,8 @@ pub struct Construction {
     missed: Kept<u8, ()>,
     uncounted: dataset::uncounted::Uncounted,
     emitted: HashMap<u32, Vec<Id>>,
+    laid: HashMap<u32, Laid>,
+    buildings: HashMap<u64, Part>,
     unplaced: BTreeSet<u128>,
     refused: bool,
     reread: bool,
@@ -180,6 +216,8 @@ impl Construction {
             missed: Kept::new(),
             uncounted: dataset::uncounted::Uncounted::new(),
             emitted: HashMap::new(),
+            laid: HashMap::new(),
+            buildings: HashMap::new(),
             unplaced: BTreeSet::new(),
             refused: true,
             reread: false,
@@ -201,6 +239,7 @@ impl Construction {
         self.shown.clear();
         self.keyed.clear();
         self.emitted.clear();
+        self.laid.clear();
         self.unplaced.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
@@ -251,7 +290,6 @@ impl Construction {
     fn emit_slot(&mut self, at: &Hour<'_>, slot: u32) {
         let holders = at.holders();
         let lexical = at.input(LEXICAL);
-        let old = self.emitted.remove(&slot);
         let (lo, hi) = Self::slot_bounds(slot);
         let mut keys: BTreeSet<u128> = self.held.range(lo..=hi).map(|(&k, _)| k).collect();
         keys.extend(self.banked.range(lo..=hi).map(|(&k, _)| k));
@@ -283,6 +321,18 @@ impl Construction {
             }
             acc.unknown |= spent.unknown;
         }
+        let figures: BTreeMap<Path, Value> = parts.iter().filter_map(|(&(repair, railway, token), acc)| Some(([if repair { REPAIR } else { NEW }, building_code(railway, token)], acc.value()?))).collect();
+        let missed = self.missed.contains_key(&JOINED).then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
+        if country.is_some()
+            && !holders.changed().contains(&slot)
+            && let Some(laid) = self.laid.get_mut(&slot)
+            && laid.tree.bound().map(widget_data::Reason::as_str) == missed.as_deref()
+            && laid.raise(&mut self.shown, slot, &figures)
+        {
+            return;
+        }
+        self.laid.remove(&slot);
+        let old = self.emitted.remove(&slot);
         let Some(country) = country.filter(|_| !parts.is_empty()) else {
             if let Some(old) = old {
                 for id in old {
@@ -294,11 +344,19 @@ impl Construction {
         let mut tree = Tree::default();
         for (&(repair, railway, token), acc) in &parts {
             let Some(value) = acc.value() else { continue };
-            let purpose = if repair { top(2, "repair", "Repairs", true) } else { top(1, "new", "New buildings", true) };
-            tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
+            let purpose = if repair { top(REPAIR, "repair", "Repairs", true) } else { top(NEW, "new", "New buildings", true) };
+            let building = match self.buildings.get(&building_code(railway, token)) {
+                Some(building) => building.clone(),
+                None => {
+                    let building = self.building(&lexical, railway, token);
+                    self.buildings.insert(building.code, building.clone());
+                    building
+                }
+            };
+            tree.add(&[purpose, building], &value);
         }
-        if self.missed.contains_key(&JOINED) {
-            tree.at_least(&self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
+        if let Some(why) = &missed {
+            tree.at_least(why);
         }
         let mut ids = Vec::new();
         tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, Some(&mut self.keyed));
@@ -311,6 +369,7 @@ impl Construction {
             }
         }
         self.emitted.insert(slot, ids);
+        self.laid.insert(slot, Laid { tree, figures });
     }
 
     fn populate_unplaced(&mut self, at: &Hour<'_>) {
@@ -320,6 +379,7 @@ impl Construction {
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
+        self.buildings.clear();
         let spend = at.input(SPEND);
         let now: BTreeMap<u128, Spent> = spend.rows().into_iter().map(|(row, key)| (key, Spent { total: spend.number(self.total, row), unknown: spend.number(self.unknown, row).unwrap_or(0) > 0 })).collect();
         self.held.retain(|key, _| now.contains_key(key));
@@ -331,6 +391,7 @@ impl Construction {
         self.missed.remove(&STALE);
         self.missed.remove(&UNREAD);
         self.emitted.clear();
+        self.laid.clear();
         self.unplaced.clear();
         let before: Vec<Id> = self.shown.ids().collect();
         let mut slots: BTreeSet<u32> = self.held.keys().chain(self.banked.keys()).map(|&key| field_of_key(key, 90)).collect();
@@ -356,7 +417,6 @@ impl Construction {
 
 impl Construction {
     fn settle_kept(&mut self) {
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
         self.held.settle();
         self.banked.settle();
@@ -453,18 +513,21 @@ impl Fold for Construction {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.settle_kept();
         taken
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         let taken = self.shown.take_changed(out);
+        tree::drop_removed(&mut self.keyed, &self.shown, out);
         self.settle_kept();
         taken
     }
 
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.settle_kept();
         settled
     }

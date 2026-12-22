@@ -148,6 +148,7 @@ const STATS: &[(&str, &str, bool)] = &[
     ("supply_consumption", "STAT_SYNTHETIC_SUPPLY_CONSUMPTION", false),
 ];
 const PINNED_STATS: &[(usize, (&str, &str, bool))] = &[
+    (33, ("naval_speed", "STAT_SYNTHETIC", false)),
     (
         crate::equipment_stats::RELIABILITY_STAT,
         ("reliability", "STAT_SYNTHETIC_RELIABILITY", false),

@@ -1108,8 +1108,9 @@ impl Designs {
                 let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
                 let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
                 let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                let fresh = Arc::new(ResolvedDesign::new(design, shared));
-                cache.put_resolved(&self.names, query, fresh)
+                let entry = cache.put_resolved(&self.names, query, Arc::new(ResolvedDesign::new(design, Arc::clone(&shared))));
+                entry.ensure_shared(|| shared);
+                entry
             }
         };
         (entry, digest, token, slots, false)

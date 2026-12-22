@@ -283,7 +283,10 @@ pub unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
         let _ = fs::write(path.with_file_name("collector.error.txt"), error);
     }
     finish_worker(&SHARED, witness, |witness| {
-        let resident = resident_reason(collector_workers::module_threads::started_in(module));
+        let resident = resident_reason(collector_workers::module_threads::outlasting(
+            THREADS_END,
+            || collector_workers::module_threads::started_in(module),
+        ));
         if let Some(reason) = &resident
             && let Ok(path) = module_path(module)
         {
@@ -303,13 +306,15 @@ pub unsafe extern "system" fn worker(module: *mut c_void) -> u32 {
 }
 
 const RESIDENT_FILE: &str = "collector.resident.txt";
+const THREADS_END: Duration = Duration::from_secs(5);
 
 fn resident_reason(threads: Result<Vec<u32>, String>) -> Option<String> {
     match threads {
         Ok(threads) if threads.is_empty() => None,
         Ok(threads) => Some(format!(
-            "collector stays loaded: {} of its threads are still running",
-            threads.len()
+            "collector stays loaded: {} of its threads are still running after {} s",
+            threads.len(),
+            THREADS_END.as_secs()
         )),
         Err(reason) => Some(format!("collector stays loaded: {reason}")),
     }

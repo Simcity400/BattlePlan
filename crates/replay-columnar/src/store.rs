@@ -355,6 +355,39 @@ fn get_u128_varint(bytes: &[u8], at: &mut usize) -> io::Result<u128> {
     }
 }
 
+const FILTERED_KEYS: u64 = 8 * GIVEN_CHUNK_RANGES as u64;
+const KEYS_A_FILTER_WORD: u64 = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyFilter(Vec<u64>);
+
+impl KeyFilter {
+    fn of(ranges: &[(u128, u128)]) -> Option<Self> {
+        let keys = ranges.iter().try_fold(0_u64, |keys, &(start, end)| keys.checked_add(u64::try_from(end - start).ok()?)?.checked_add(1)).filter(|&keys| keys <= FILTERED_KEYS)?;
+        let mut filter = Self(vec![0; (keys / KEYS_A_FILTER_WORD + 1) as usize]);
+        for &(start, end) in ranges {
+            for key in start..=end {
+                let (word, bits) = filter.place(key);
+                filter.0[word] |= bits;
+            }
+        }
+        Some(filter)
+    }
+
+    fn place(&self, key: u128) -> (usize, u64) {
+        let mixed = u128::from(key as u64 ^ 0x9e37_79b9_7f4a_7c15) * u128::from((key >> 64) as u64 ^ 0xd6e8_feb8_6659_fd93);
+        let hash = (mixed as u64 ^ (mixed >> 64) as u64).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        let word = ((hash >> 32) * self.0.len() as u64) >> 32;
+        let bits = (0..4).fold(0, |bits, at| bits | 1 << (hash >> (6 * at) & 63));
+        (word as usize, bits)
+    }
+
+    fn may_hold(&self, key: u128) -> bool {
+        let (word, bits) = self.place(key);
+        self.0[word] & bits == bits
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GivenChunk {
     min: u128,
@@ -362,6 +395,7 @@ struct GivenChunk {
     count: u32,
     raw_len: u32,
     compressed: Vec<u8>,
+    filter: Option<KeyFilter>,
 }
 
 impl GivenChunk {
@@ -390,6 +424,7 @@ impl GivenChunk {
             count: u32::try_from(ranges.len()).expect("given chunk count fits u32"),
             raw_len,
             compressed,
+            filter: KeyFilter::of(ranges),
         }
     }
 
@@ -418,7 +453,7 @@ impl GivenChunk {
     }
 
     fn holds(&self, key: u128) -> bool {
-        if key < self.min || key > self.max {
+        if key < self.min || key > self.max || self.filter.as_ref().is_some_and(|filter| !filter.may_hold(key)) {
             return false;
         }
         let Ok(raw) = self.decompress() else { return false };
@@ -477,6 +512,11 @@ impl PartialEq for Given {
 }
 
 impl Given {
+    pub fn bytes(&self) -> usize {
+        let cold: usize = self.cold.iter().map(|chunk| chunk.compressed.capacity() + chunk.filter.as_ref().map_or(0, |filter| filter.0.capacity() * size_of::<u64>())).sum();
+        self.hot.len() * size_of::<(u128, u128)>() + self.cold.capacity() * size_of::<GivenChunk>() + cold
+    }
+
     pub fn holds(&self, key: u128) -> bool {
         if self.hot.range(..=key).next_back().is_some_and(|(_, &end)| key <= end) {
             return true;
@@ -617,7 +657,12 @@ impl Given {
             let len = get_varint(bytes, at)? as usize;
             let raw = bytes.get(*at..at.saturating_add(len)).ok_or_else(|| invalid("Adapter state ends inside a given chunk"))?;
             *at += len;
-            cold.push(GivenChunk { min, max, count, raw_len, compressed: raw.to_vec() });
+            let mut chunk = GivenChunk { min, max, count, raw_len, compressed: raw.to_vec(), filter: None };
+            let mut ranges = Vec::new();
+            if chunk.decode_into(&mut ranges).is_ok() {
+                chunk.filter = KeyFilter::of(&ranges);
+            }
+            cold.push(chunk);
         }
         let hot_count = get_varint(bytes, at)? as usize;
         if hot_count > bytes.len().saturating_sub(*at) {
@@ -3105,11 +3150,16 @@ pub struct TableHour {
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
     pub witnessed: Vec<u32>,
+    same_view: bool,
     truncated_before: bool,
 }
 
 impl TableHour {
-    pub(crate) fn note_written(&mut self, slot: u32, column: u16) {
+    pub fn view_kept(&self) -> bool {
+        self.same_view && self.inserted.is_empty() && self.deleted.is_empty()
+    }
+
+    pub fn note_written(&mut self, slot: u32, column: u16) {
         let col = usize::from(column);
         if self.written_cols.len() <= col {
             self.written_cols.resize_with(col + 1, Vec::new);
@@ -3644,6 +3694,7 @@ impl Store {
             held.previous.clear();
             held.dropped.clear();
             held.witnessed.clear();
+            held.same_view = false;
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -4106,12 +4157,14 @@ impl TableChanges<'_> {
         }
         let hour = &mut log.tables[table];
         hour.witnessed.clear();
-        if hour.truncated_before {
-            hour.witnessed.extend_from_slice(&state.view);
+        hour.same_view = hour.truncated_before && state.view == slots;
+        if !hour.same_view {
+            if hour.truncated_before {
+                hour.witnessed.extend_from_slice(&state.view);
+            }
+            state.view.clear();
+            state.view.extend_from_slice(slots);
         }
-        let state = self.state();
-        state.view.clear();
-        state.view.extend_from_slice(slots);
         if let Some(encoder) = &mut self.store.encoder {
             encoder.read_rows(self.table, slots);
         }
@@ -4127,8 +4180,17 @@ impl TableChanges<'_> {
             let state = &mut self.store.tables[table];
             state.view.clear();
             state.view.extend(state.live.ones());
-            self.store.log.tables[table].witnessed.clear();
+            let hour = &mut self.store.log.tables[table];
+            hour.witnessed.clear();
+            hour.same_view = false;
             return;
+        }
+        let hour = &mut self.store.log.tables[table];
+        if hour.view_kept() {
+            return;
+        }
+        if std::mem::take(&mut hour.same_view) {
+            hour.witnessed.extend_from_slice(&self.store.tables[table].view);
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);
         let state = &mut self.store.tables[table];

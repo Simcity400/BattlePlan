@@ -432,6 +432,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     Step::MapInteractions { name, seconds } => measured.map_interactions(&mut shell, &mut paced, name, seconds)?,
                     Step::Storm { name, seed, transitions, pages, mix, seconds } => measured.storm(&mut shell, &mut paced, name, seed, transitions, &pages, mix, seconds)?,
                     Step::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
+                    Step::Surfaced { name, seconds } => measured.surfaced(&mut shell, &mut paced, name, seconds)?,
                     _ => {}
                 }
             }

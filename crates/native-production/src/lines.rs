@@ -641,6 +641,14 @@ impl ProductionLines {
         let mut unplaced_changed = false;
         for handle in dirty_handles {
             if let Some(&row) = self.line_rows.get(&handle) {
+                let elsewhere = self.designs.slot(at, row.country).is_ok_and(|slot| holders.country(slot).is_some() && !holders.shows(slot, self.only_prefix.as_deref()));
+                if elsewhere {
+                    if let Some((old_slot, old_key)) = self.emitted.remove(&handle) {
+                        self.shown.remove((old_slot, handle));
+                        self.keyed.forget(&old_key);
+                    }
+                    continue;
+                }
                 let summary_now = if output_refusal.is_none() { self.held.get(&handle).copied() } else { None };
                 match self.build_line(at, handle, row, output_refusal.as_deref(), summary_now, lost.as_deref()) {
                     Some((country_slot, row_key, cells, name_key)) => {

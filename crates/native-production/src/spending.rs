@@ -923,7 +923,7 @@ impl Spending {
             let hi = all.partition_point(|id| id.0 <= slot);
             all[lo..hi].to_vec()
         };
-        let Some(country) = holders.country(slot) else {
+        let Some(country) = holders.country(slot).filter(|_| holders.shows(slot, self.only_prefix.as_deref())) else {
             if !old.is_empty() {
                 self.pruned = true;
             }
@@ -1026,12 +1026,6 @@ impl Spending {
         }
         let mut shown: HashSet<Id> = HashSet::new();
         for slot in slots {
-            if let Some(ref prefix) = self.only_prefix {
-                let matched = holders.country(slot).is_some_and(|c| c.key.as_str().starts_with(prefix.as_str()));
-                if !matched {
-                    continue;
-                }
-            }
             shown.extend(self.emit_slot(at, holders, slot));
         }
         for id in before.into_iter().filter(|id| !shown.contains(id)) {

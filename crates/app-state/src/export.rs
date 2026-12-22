@@ -6,10 +6,16 @@ use playback_clock::Extent;
 use serde::{Deserialize, Serialize};
 use widget_data::format::{grouped, percent_text};
 
-use crate::layout::{PageId, Placement, PlacementId, Reads};
+use crate::layout::{Catalogue, PageId, Placement, PlacementId, Reads};
 use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Refusal, Token};
 use crate::map::Place;
 use crate::session::{Campaigns, Joins, Recording, RecordingId, Role};
+
+mod board;
+mod memory;
+
+pub use board::{Arrange, Board, Edges, Laid, MAP_TILE, NO_PAGE, NO_PLACEMENT, Placed, STEP_SHARE, Sheet, Stage, Tile, reading};
+pub use memory::{Exports, NAME_A_PRESET, Preset, lenient};
 
 pub const BUSY: &str = "Another video export is already running. Wait for it to finish or cancel it first.";
 pub const TOO_LARGE: &str = "Sizes go up to 2160p (3840 × 2160)";
@@ -22,17 +28,15 @@ pub const SIZE_LIMIT_INVALID: &str = "Choose a size above 0 MB.";
 pub const MAP_INTERFACE_HELD: &str = "The game's map interface goes up to 300%";
 pub(crate) const MAP_INTERFACE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const INTERFACE_STEPS: [u16; 4] = [75, 125, 150, 200];
-pub(crate) const TALL_LAYOUT_WIDTH: f32 = 390.0;
-pub const DEFAULT_WIDGETS: usize = 2;
-pub(crate) const MIXED_CAMPAIGNS: &str = "An export can show one campaign at a time. Export the widgets separately or choose widgets from the same campaign.";
-pub(crate) const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
-pub(crate) const BESIDE_SHARE: f32 = 1.0 / 3.0;
-pub(crate) const BELOW_SHARE: f32 = 0.42;
-pub(crate) const STAMP_SHARE: f32 = 0.12;
-pub(crate) const FRAMING_SLACK: f32 = 1e-3;
-pub(crate) const CORNER_SHARE: f32 = 0.3;
-pub(crate) const TALL_WIDGETS: &str = "A 9:16 frame holds three widgets";
-pub(crate) const SQUARE_WIDGETS: &str = "A 1:1 frame holds four widgets";
+pub const TALL_LAYOUT_WIDTH: f32 = 390.0;
+pub const MIXED_CAMPAIGNS: &str = "An export can show one campaign at a time. Export the widgets separately or choose widgets from the same campaign.";
+pub const SQUARE_LAYOUT_WIDTH: f32 = 540.0;
+pub const READABLE: f32 = 1.0;
+pub const STAMP_READING: f32 = 1.5;
+pub const HOURS_A_DAY: f64 = 24.0;
+const DAYS_A_YEAR: i64 = 365;
+const DAYS_A_MONTH: i64 = 30;
+pub const FRAMING_SLACK: f32 = 1e-3;
 pub const CHOOSE_A_UNIT: &str = "Choose a unit to follow";
 pub const CHOOSE_A_COUNTRY: &str = "Choose a country to follow";
 pub const LOOP_FPS: [u32; 4] = [10, 15, 20, 25];
@@ -47,16 +51,16 @@ impl Job {
         let [width, height] = THUMB_SIZE;
         let config = ExportConfig { output: Output::Picture, at: f64::from(framing.hour), width, height, crop: Crop::FULL, date_stamp: false, size_limit: None, ..self.config };
         let camera = CameraSpec { mode: CameraMode::Fixed, ..(*self.framed.camera).clone() };
-        let framed = Framed { place: Some(framing.place), camera: Box::new(camera), layout: Box::default(), preview: None, pending: None, ..self.framed.clone() };
+        let framed = Framed { place: Some(framing.place), camera: Box::new(camera), board: Box::new(Board { map: true, ..Board::default() }), preview: None, pending: None, ..self.framed.clone() };
         Job { config, framed, ..self.clone() }
     }
 }
 pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
 pub(crate) const DEFAULT_LOOP_SECONDS: f64 = 6.0;
 pub const DEFAULT_LOOP_SIZE: [u32; 2] = [480, 480];
-pub(crate) const CROP_MIN: f32 = 0.05;
+const LOOP_BOUND: [u32; 2] = [720, 720];
+pub const CROP_MIN: f32 = 0.05;
 pub const CUT_SECONDS: std::ops::RangeInclusive<f64> = 0.25..=5.0;
-pub(crate) const PREVIEW_BOUND: [u32; 2] = [1280, 720];
 pub const BAD_CROP: &str = "The crop must lie inside the map's frame.";
 pub(crate) const NO_VIEW_SIZE: &str = "The shown view has no size.";
 
@@ -106,7 +110,7 @@ pub fn within(size: [u32; 2], bound: [u32; 2]) -> [u32; 2] {
     [even(f64::from(size[0]) * factor), even(f64::from(size[1]) * factor)]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Shape {
     View,
     #[default]
@@ -120,7 +124,7 @@ impl Shape {
 
     pub fn label(self) -> &'static str {
         match self {
-            Shape::View => "View",
+            Shape::View => "Custom",
             Shape::Wide => "16:9",
             Shape::Tall => "9:16",
             Shape::Square => "1:1",
@@ -145,6 +149,20 @@ impl Shape {
         }
     }
 
+    pub fn usual_size(self, looped: bool, size: [u32; 2]) -> [u32; 2] {
+        if looped {
+            let sizes = self.loop_sizes();
+            return sizes.get(sizes.len() / 2).copied().unwrap_or_else(|| within(size, LOOP_BOUND));
+        }
+        match self.sizes().iter().map(|(_, size)| *size).find(|size| size[0].min(size[1]) == DEFAULT_SIZE[1]) {
+            Some(size) => size,
+            None => {
+                let grown = f64::from(DEFAULT_SIZE[1]) / f64::from(size[0].min(size[1]).max(1));
+                within(size.map(|side| even(f64::from(side) * grown.max(1.0))), [LONG_SIDE, SHORT_SIDE])
+            }
+        }
+    }
+
     pub fn aspect(self, viewport: Option<[u32; 2]>) -> Option<f32> {
         match self {
             Shape::View => viewport.filter(|view| !view.contains(&0)).map(|[width, height]| width as f32 / height as f32),
@@ -162,13 +180,6 @@ impl Shape {
         }
     }
 
-    pub fn widget_limit(self) -> Option<(usize, &'static str)> {
-        match self {
-            Shape::Tall => Some((3, TALL_WIDGETS)),
-            Shape::Square => Some((4, SQUARE_WIDGETS)),
-            Shape::View | Shape::Wide => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,10 +209,9 @@ pub fn auto_scale(size: [u32; 2]) -> f32 {
     size[0].min(size[1]) as f32 / 1080.0
 }
 
-pub fn widget_scale(shape: Shape, size: [u32; 2], interface: InterfaceScale) -> f32 {
-    shape.reflow_base() * auto_scale(size) * interface.factor()
+pub fn stamp_scale(size: [u32; 2], interface: InterfaceScale) -> f32 {
+    auto_scale(size) * STAMP_READING * interface.factor()
 }
-
 
 pub fn map_interface_scale(size: [u32; 2], interface: InterfaceScale) -> f32 {
     (auto_scale(size) * interface.factor()).clamp(*MAP_INTERFACE.start(), *MAP_INTERFACE.end())
@@ -229,6 +239,29 @@ const SECONDS_A_MINUTE: f64 = 60.0;
 
 pub fn megabytes_estimate(megabytes: f64) -> String {
     if megabytes >= 10.0 { format!("{} MB", grouped(megabytes.round() as u64)) } else { format!("{megabytes:.1} MB") }
+}
+
+pub fn span_text(hours: i64) -> String {
+    let counted = |count: i64, one: &str| if count == 1 { format!("1 {one}") } else { format!("{} {one}s", grouped(count.unsigned_abs())) };
+    let days = hours / HOURS_A_DAY as i64;
+    let (years, months) = (days / DAYS_A_YEAR, (days % DAYS_A_YEAR) / DAYS_A_MONTH);
+    match (years, months, days) {
+        (0, 0, 0) => counted(hours, "hour"),
+        (0, 0, days) => counted(days, "day"),
+        (0, months, _) => counted(months, "month"),
+        (years, 0, _) => counted(years, "year"),
+        (years, months, _) => format!("{} {}", counted(years, "year"), counted(months, "month")),
+    }
+}
+
+pub fn read_speed(text: &str, days: bool) -> Option<f64> {
+    let text = text.trim().to_ascii_lowercase();
+    let (number, hours) = match (text.strip_suffix('d'), text.strip_suffix('h')) {
+        (Some(number), _) => (number, HOURS_A_DAY),
+        (_, Some(number)) => (number, 1.0),
+        _ => (text.as_str(), if days { HOURS_A_DAY } else { 1.0 }),
+    };
+    number.trim().parse::<f64>().ok().map(|speed| speed * hours).filter(|speed| speed.is_finite() && *speed > 0.0)
 }
 
 pub fn clock(seconds: f64) -> String {
@@ -345,111 +378,6 @@ impl CameraSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Template {
-    #[default]
-    MapOnly,
-    Beside,
-    TwoBeside,
-    Corner,
-    TwoCorners,
-}
-
-impl Template {
-    pub const ALL: [Template; 5] = [Template::MapOnly, Template::Beside, Template::TwoBeside, Template::Corner, Template::TwoCorners];
-
-    pub fn slots(self) -> usize {
-        match self {
-            Template::MapOnly => 0,
-            Template::Beside | Template::Corner => 1,
-            Template::TwoBeside | Template::TwoCorners => 2,
-        }
-    }
-
-    pub fn label(self, shape: Shape) -> &'static str {
-        match (self, shape) {
-            (Template::MapOnly, _) => "Map Only",
-            (Template::Beside, Shape::Tall) => "Below",
-            (Template::Beside, _) => "Beside",
-            (Template::TwoBeside, Shape::Tall) => "Two Below",
-            (Template::TwoBeside, _) => "Two Beside",
-            (Template::Corner, _) => "Corner",
-            (Template::TwoCorners, _) => "Two Corners",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Corner {
-    TopLeft,
-    #[default]
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct LayoutSpec {
-    pub template: Template,
-    pub slots: Vec<Option<(PageId, PlacementId)>>,
-    pub corner: Corner,
-    #[serde(default)]
-    pub widgets: Vec<PlacementId>,
-    #[serde(default)]
-    pub placed: Vec<Option<Placed>>,
-}
-
-pub(crate) const MIN_PLACED: f32 = 0.12;
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Placed {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Placed {
-    pub fn of(rect: crate::layout::Rect, size: [u32; 2]) -> Self {
-        let [width, height] = [size[0].max(1) as f32, size[1].max(1) as f32];
-        Placed { x: rect.x / width, y: rect.y / height, w: rect.w / width, h: rect.h / height }
-    }
-
-    pub fn clamped(self) -> Self {
-        let (w, h) = (self.w.clamp(MIN_PLACED, 1.0), self.h.clamp(MIN_PLACED, 1.0));
-        Placed { x: self.x.clamp(0.0, 1.0 - w), y: self.y.clamp(0.0, 1.0 - h), w, h }
-    }
-
-    pub fn moved(self, by: [f32; 2]) -> Self {
-        Placed { x: self.x + by[0], y: self.y + by[1], ..self }.clamped()
-    }
-
-    pub fn resized(self, by: [f32; 2]) -> Self {
-        let (w, h) = ((self.w + by[0]).clamp(MIN_PLACED, 1.0 - self.x), (self.h + by[1]).clamp(MIN_PLACED, 1.0 - self.y));
-        Placed { w, h, ..self }.clamped()
-    }
-
-    pub fn rect(self, size: [u32; 2]) -> crate::layout::Rect {
-        let [width, height] = [size[0] as f32, size[1] as f32];
-        crate::layout::Rect { x: (self.x * width).round(), y: (self.y * height).round(), w: (self.w * width).round(), h: (self.h * height).round() }
-    }
-}
-
-impl LayoutSpec {
-    pub fn with_template(&self, template: Template) -> Self {
-        LayoutSpec { template, placed: Vec::new(), ..self.clone() }
-    }
-
-    pub fn place(&self, slot: usize, placed: Placed) -> Self {
-        let mut next = self.clone();
-        if next.placed.len() <= slot {
-            next.placed.resize(slot + 1, None);
-        }
-        next.placed[slot] = Some(placed.clamped());
-        next
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Gesture {
     pub from: Place,
@@ -457,68 +385,6 @@ pub struct Gesture {
     pub notches: i32,
     pub at: [f32; 2],
     pub frame: [u32; 2],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Regions {
-    pub map: crate::layout::Rect,
-    pub widgets: [Option<crate::layout::Rect>; 2],
-    pub stamp_left: bool,
-}
-
-pub fn regions(layout: &LayoutSpec, shape: Shape, size: [u32; 2]) -> Regions {
-    use crate::layout::Rect;
-    let [width, height] = [size[0] as f32, size[1] as f32];
-    let whole = Rect { x: 0.0, y: 0.0, w: width, h: height };
-    let split = |count: usize| -> Regions {
-        let place = |at: usize| -> Rect {
-            if shape == Shape::Tall {
-                let band = (height * BELOW_SHARE).round();
-                let each = band / count as f32;
-                Rect { x: 0.0, y: height - band + each * at as f32, w: width, h: each }
-            } else {
-                let column = (width * BESIDE_SHARE).round();
-                let each = height / count as f32;
-                Rect { x: width - column, y: each * at as f32, w: column, h: each }
-            }
-        };
-        let map = if shape == Shape::Tall { Rect { h: height - (height * BELOW_SHARE).round(), ..whole } } else { Rect { w: width - (width * BESIDE_SHARE).round(), ..whole } };
-        Regions { map, widgets: [Some(place(0)), (count > 1).then(|| place(1))], stamp_left: false }
-    };
-    let corner = |at: Corner| -> Rect {
-        let (w, h) = ((width * CORNER_SHARE).round(), (height * CORNER_SHARE).round());
-        let x = if matches!(at, Corner::TopLeft | Corner::BottomLeft) { 0.0 } else { width - w };
-        let y = if matches!(at, Corner::TopLeft | Corner::TopRight) { 0.0 } else { height - h };
-        Rect { x, y, w, h }
-    };
-    let mut drawn = match layout.template {
-        Template::MapOnly => Regions { map: whole, widgets: [None, None], stamp_left: false },
-        Template::Beside => split(1),
-        Template::TwoBeside => split(2),
-        Template::Corner => Regions { map: whole, widgets: [Some(corner(layout.corner)), None], stamp_left: layout.corner == Corner::BottomRight },
-        Template::TwoCorners => Regions { map: whole, widgets: [Some(corner(Corner::TopLeft)), Some(corner(Corner::TopRight))], stamp_left: false },
-    };
-    for (at, widget) in drawn.widgets.iter_mut().enumerate() {
-        if let (Some(rect), Some(Some(placed))) = (widget.as_mut(), layout.placed.get(at)) {
-            *rect = placed.rect(size);
-        }
-    }
-    let stamp = Rect { x: width * (1.0 - STAMP_SHARE), y: height * (1.0 - STAMP_SHARE), w: width * STAMP_SHARE, h: height * STAMP_SHARE };
-    let overlaps = |rect: &Rect| rect.x < stamp.x + stamp.w && stamp.x < rect.x + rect.w && rect.y < stamp.y + stamp.h && stamp.y < rect.y + rect.h;
-    drawn.stamp_left = drawn.widgets.iter().flatten().any(overlaps);
-    drawn
-}
-
-pub fn toggle_widget(chosen: &[PlacementId], order: &[PlacementId], widget: PlacementId, shape: Shape) -> Result<Vec<PlacementId>, &'static str> {
-    if chosen.contains(&widget) {
-        return Ok(chosen.iter().copied().filter(|held| *held != widget).collect());
-    }
-    if let Some((most, why)) = shape.widget_limit()
-        && chosen.len() >= most
-    {
-        return Err(why);
-    }
-    Ok(order.iter().copied().filter(|held| *held == widget || chosen.contains(held)).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -558,7 +424,7 @@ pub struct Framed {
     #[serde(default)]
     pub camera: Box<CameraSpec>,
     #[serde(default)]
-    pub layout: Box<LayoutSpec>,
+    pub board: Box<Board>,
     #[serde(skip)]
     pub preview: Option<i32>,
     #[serde(skip)]
@@ -616,13 +482,6 @@ pub enum Quality {
     Max,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Framing {
-    FullPage,
-    Viewport,
-    Portrait,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoopFormat {
     #[default]
@@ -649,8 +508,8 @@ pub enum Seam {
 impl Seam {
     pub fn label(self) -> &'static str {
         match self {
-            Seam::StartEqualsEnd => "Start Equals End",
-            Seam::PingPong => "Ping-Pong",
+            Seam::StartEqualsEnd => "Jump To Start",
+            Seam::PingPong => "Back And Forth",
         }
     }
 }
@@ -704,7 +563,6 @@ pub struct ExportConfig {
     pub height: u32,
     pub fps: Fps,
     pub quality: Quality,
-    pub framing: Framing,
     pub date_stamp: bool,
     pub audio: bool,
     #[serde(default = "video")]
@@ -779,7 +637,6 @@ impl ExportConfig {
             height: 1080,
             fps: Fps::Sixty,
             quality: Quality::High,
-            framing: Framing::Viewport,
             date_stamp: true,
             audio: false,
             output: Output::Video,
@@ -805,9 +662,10 @@ impl ExportConfig {
     pub fn edited(self, mut next: ExportConfig) -> ExportConfig {
         let looped = matches!(next.output, Output::Loop(_));
         let loop_changed = looped != matches!(self.output, Output::Loop(_));
+        if loop_changed {
+            [next.width, next.height] = next.shape.usual_size(looped, [next.width, next.height]);
+        }
         if looped && loop_changed {
-            [next.width, next.height] = DEFAULT_LOOP_SIZE;
-            next.shape = Shape::Square;
             next.loop_fps = loop_fps();
             next.seam = Seam::StartEqualsEnd;
         }
@@ -863,54 +721,40 @@ pub struct Job {
     pub framed: Framed,
 }
 
-pub fn page_widgets<'a>(placements: &'a [Placement], wanted: &[PlacementId], shape: Shape) -> Vec<&'a Placement> {
-    let mut order: Vec<_> = placements.iter().collect();
-    order.sort_by_key(|p| (p.cell.y, p.cell.x, p.id));
-    if let Some((most, _)) = shape.widget_limit() {
-        if wanted.is_empty() {
-            order.truncate(DEFAULT_WIDGETS);
-        } else {
-            order.retain(|p| wanted.contains(&p.id));
-        }
-        order.truncate(most);
-    }
-    order
-}
-
 impl Job {
-    pub fn widget<'a>(&'a self, placements: &'a [Placement], id: PlacementId) -> Option<&'a Placement> {
-        self.framed.drill.as_ref().and_then(|drill| drill.drawn.as_ref()).or_else(|| placements.iter().find(|placement| placement.id == id))
+    pub fn map(&self) -> bool {
+        self.framed.board.map
     }
 
-    pub fn source_role(&self, pages: &crate::pages::Pages, shown: Role) -> Result<Role, &'static str> {
-        fn single(mut roles: impl Iterator<Item = Role>, shown: Role) -> Result<Role, &'static str> {
-            let first = roles.next().unwrap_or(shown);
-            roles.all(|other| other == first).then_some(first).ok_or(MIXED_CAMPAIGNS)
-        }
+    pub fn size(&self) -> PixelSize {
+        [self.config.width, self.config.height]
+    }
 
-        let layout = &self.framed.layout;
-        let role = |placement: &Placement| match placement.reads {
+    pub fn at(&self) -> (Shape, PixelSize, InterfaceScale) {
+        (self.config.shape, self.size(), self.config.interface)
+    }
+
+    pub fn shows(&self, id: PlacementId) -> bool {
+        (self.map() && id == MAP_TILE) || self.framed.board.shown(self.size()).contains(&id)
+    }
+
+    fn keep_preview_inside(&mut self) {
+        let (from, to) = (self.config.from, self.config.to);
+        self.framed.preview = self.framed.preview.map(|hour| hour.clamp(from, to));
+    }
+
+    pub fn placements(&self) -> Vec<Placement> {
+        self.framed.board.placements(self.size())
+    }
+
+    pub fn source_role(&self, shown: Role) -> Result<Role, &'static str> {
+        let read = self.placements().into_iter().map(|placement| match placement.reads {
             Reads::Shown => shown,
             Reads::Role(role) => role,
-        };
-        let widget = |page: &PageId, id: PlacementId| {
-            pages.placements_of(page)?.iter().find(|p| p.id == id).map(role)
-        };
-        match &self.target {
-            Target::Widget(page, id) => Ok(widget(page, *id).unwrap_or(shown)),
-            Target::Map => {
-                let slots = layout.slots.iter().take(layout.template.slots()).flatten();
-                single(std::iter::once(shown).chain(slots.filter_map(|(page, id)| widget(page, *id))), shown)
-            }
-            Target::Page(page) => {
-                let places = pages.placements_of(page).unwrap_or_default();
-                if self.config.shape.widget_limit().is_none() {
-                    return single(places.iter().map(role), shown);
-                }
-                let chosen = page_widgets(places, &layout.widgets, self.config.shape);
-                single(chosen.into_iter().map(role), shown)
-            }
-        }
+        });
+        let mut roles = self.map().then_some(shown).into_iter().chain(read);
+        let first = roles.next().unwrap_or(shown);
+        roles.all(|other| other == first).then_some(first).ok_or(MIXED_CAMPAIGNS)
     }
 
     pub fn bound_recording<'a>(&self, campaigns: &'a Campaigns) -> Option<(Role, &'a Recording)> {
@@ -935,7 +779,10 @@ impl Job {
     }
 
     pub fn preview_hour(&self) -> i32 {
-        self.framed.preview.unwrap_or_else(|| self.config.first_hour())
+        match self.config.output {
+            Output::Picture => self.config.first_hour(),
+            Output::Video | Output::Loop(_) => self.framed.preview.unwrap_or_else(|| self.config.first_hour()),
+        }
     }
 
     pub fn fixed_framing(&self, crop: Crop, to: Place, fit_height: f32) -> ExportEvent {
@@ -959,27 +806,21 @@ impl Job {
         }
     }
 
-    pub fn whole(&self) -> Job {
-        let [width, height] = within(self.source(), PREVIEW_BOUND);
-        Job { config: ExportConfig { crop: Crop::FULL, width, height, ..self.config }, ..self.clone() }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
     Stale,
     Rendering(Token),
-    RenderingWhole(Token),
     Shown,
-    Whole,
     Failed(String),
 }
 
 impl Preview {
     pub fn rendering(&self) -> Option<Token> {
         match self {
-            Preview::Rendering(token) | Preview::RenderingWhole(token) => Some(*token),
-            Preview::Stale | Preview::Shown | Preview::Whole | Preview::Failed(_) => None,
+            Preview::Rendering(token) => Some(*token),
+            Preview::Stale | Preview::Shown | Preview::Failed(_) => None,
         }
     }
 }
@@ -1006,7 +847,7 @@ pub enum Exporting {
     Idle,
     Configuring { job: Job, preview: Preview, picking: Option<Token> },
     Running { job: Job, token: Token, progress: Progress },
-    Done { job: Job, output: PathBuf, warnings: Vec<String> },
+    Done { job: Job, output: PathBuf, warnings: Vec<String>, bytes: Option<u64>, size: Option<[u32; 2]> },
     Failed { job: Job, why: String, partial: Option<i32>, token: Token },
     Saving { job: Job, token: Token },
     Cancelled { job: Job },
@@ -1017,8 +858,48 @@ pub struct Export {
     state: Exporting,
     mint: Mint,
     behind: bool,
-    advanced: bool,
+    selected: Option<PlacementId>,
+    history: History,
     rendering_hour: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Draft {
+    config: ExportConfig,
+    board: Box<Board>,
+    camera: Box<CameraSpec>,
+    place: Option<Place>,
+}
+
+impl Draft {
+    fn of(job: &Job) -> Self {
+        Draft { config: job.config, board: job.framed.board.clone(), camera: job.framed.camera.clone(), place: job.framed.place }
+    }
+
+    fn onto(self, job: &mut Job) {
+        (job.config, job.framed.board, job.framed.camera, job.framed.place) = (self.config, self.board, self.camera, self.place);
+        job.framed.pending = None;
+        job.keep_preview_inside();
+    }
+}
+
+const FRAMING_BURST: &str = "framing";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct History {
+    undo: Vec<Draft>,
+    redo: Vec<Draft>,
+    burst: Option<String>,
+}
+
+impl History {
+    fn note(&mut self, before: Draft, burst: Option<String>) {
+        if burst.is_none() || self.burst != burst {
+            self.undo.push(before);
+        }
+        self.redo.clear();
+        self.burst = burst;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1030,29 +911,33 @@ pub enum ExportEvent {
     Edit(ExportConfig),
     Drilled(Option<Drill>),
     Camera(CameraSpec),
-    Layout(LayoutSpec),
-    Widgets(Vec<PlacementId>),
+    Board(Box<Board>),
+    Select(Option<PlacementId>),
+    Undo,
+    Redo,
+    Placed(Place),
     Seek(i32),
     Frame(Place),
     Refix(Place),
     ResetFraming,
     Reframe(Gesture),
-    Advanced(bool),
     Destination(PathBuf),
     Viewport([u32; 2]),
     Preview,
-    PreviewWhole,
     PreviewShown { token: Token },
     PreviewFailed { token: Token, why: String },
     Start,
     Picked { token: Token, path: Option<PathBuf> },
     Progress { token: Token, progress: Progress },
-    Finished { token: Token, output: PathBuf, warnings: Vec<String> },
+    Finished { token: Token, output: PathBuf, warnings: Vec<String>, bytes: Option<u64>, size: Option<[u32; 2]> },
     NotFinished { token: Token, why: String, partial: Option<i32> },
     Cancel,
     Retry,
     SavePartial,
     Reveal,
+    OpenFile,
+    CopyFile,
+    Another,
     Dismiss,
     Hide,
     Show,
@@ -1069,6 +954,8 @@ pub enum ExportEffect {
     SavePartial { token: Token, job: Box<Job> },
     Forget { token: Token },
     Reveal { path: PathBuf },
+    Open { path: PathBuf },
+    Copy { path: PathBuf },
     Reframe { gesture: Box<Gesture>, job: Box<Job> },
 }
 
@@ -1088,7 +975,7 @@ impl Event for ExportEvent {
 
 impl Default for Export {
     fn default() -> Self {
-        Export { state: Exporting::Idle, mint: Mint::default(), behind: false, advanced: false, rendering_hour: None }
+        Export { state: Exporting::Idle, mint: Mint::default(), behind: false, selected: None, history: History::default(), rendering_hour: None }
     }
 }
 
@@ -1105,15 +992,91 @@ impl Export {
         self.behind
     }
 
-    pub fn advanced(&self) -> bool {
-        self.advanced
+    pub fn selected(&self) -> Option<PlacementId> {
+        self.selected
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
+    pub(crate) fn wear(&mut self, dress: impl FnOnce(&Job) -> Option<Job>, undoable: bool) -> Outcome<ExportEffect> {
+        let Exporting::Configuring { job, preview, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(next) = dress(job).filter(|next| next != job) else { return Outcome::Ignored(Ignored::Unchanged) };
+        let before = Draft::of(job);
+        *job = next;
+        job.keep_preview_inside();
+        *preview = Preview::Stale;
+        self.rendering_hour = None;
+        self.selected = self.selected.filter(|id| job.shows(*id));
+        if undoable {
+            self.history.note(before, None);
+        }
+        Outcome::none()
+    }
+
+    pub(crate) fn change(&mut self, catalogue: &Catalogue, id: PlacementId, change: crate::layout::Change) -> Outcome<ExportEffect> {
+        let Exporting::Configuring { job, .. } = &self.state else { return Outcome::Ignored(Ignored::NotNow) };
+        let Some(tile) = job.framed.board.tile(id) else { return Outcome::refuse(crate::pages::NO_WIDGET) };
+        let burst = match &change {
+            crate::layout::Change::Zoom(_) => Some(format!("zoom {}", id.0)),
+            crate::layout::Change::Option(name, crate::layout::OptionValue::Count(_)) => Some(format!("{name} {}", id.0)),
+            _ => None,
+        };
+        match catalogue.changed(&tile.placement, change) {
+            Ok(placement) => {
+                let board = job.framed.board.changed(id, placement);
+                self.edit(ExportEvent::Board(Box::new(board)), burst)
+            }
+            Err(refusal) => Outcome::Refused(refusal),
+        }
+    }
+
+    pub(crate) fn saved(&mut self, id: PlacementId, placement: Option<Placement>) {
+        if let Exporting::Configuring { job, .. } = &mut self.state
+            && let (Some(placement), Some(tile)) = (placement, job.framed.board.tiles.iter_mut().find(|tile| tile.id() == id))
+        {
+            tile.opened = Placement { id, cell: tile.opened.cell, ..placement };
+        }
+    }
+
+    fn edit(&mut self, event: ExportEvent, burst: Option<String>) -> Outcome<ExportEffect> {
+        let before = match &self.state {
+            Exporting::Configuring { job, .. } => Some(Draft::of(job)),
+            _ => None,
+        };
+        let outcome = self.act(event);
+        if let (Some(before), Exporting::Configuring { job, .. }) = (before, &self.state)
+            && outcome.applied()
+            && before != Draft::of(job)
+        {
+            self.history.note(before, burst);
+        }
+        outcome
+    }
+
+    fn turned_back(&mut self, redo: bool) -> Outcome<ExportEffect> {
+        let Exporting::Configuring { job, preview, .. } = &mut self.state else { return Outcome::Ignored(Ignored::NotNow) };
+        let (from, to) = if redo { (&mut self.history.redo, &mut self.history.undo) } else { (&mut self.history.undo, &mut self.history.redo) };
+        let Some(draft) = from.pop() else { return Outcome::Ignored(Ignored::Unchanged) };
+        to.push(Draft::of(job));
+        draft.onto(job);
+        self.history.burst = None;
+        self.selected = self.selected.filter(|id| job.shows(*id));
+        self.rendering_hour = None;
+        *preview = Preview::Stale;
+        Outcome::none()
     }
 
     fn start(&mut self, job: Job) -> Outcome<ExportEffect> {
-        let job = Job { framed: Framed { preview: None, pending: None, ..job.framed }, ..job };
         let token = self.mint.next();
         self.rendering_hour = None;
         self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.first_hour(), ..Progress::default() } };
+        let job = Job { framed: Framed { preview: None, pending: None, ..job.framed }, ..job };
         Outcome::one(ExportEffect::Start { token, job: Box::new(job) })
     }
 
@@ -1146,12 +1109,54 @@ impl Machine for Export {
                 return Outcome::Ignored(Ignored::Stale);
             }
         }
+        match event {
+            ExportEvent::Undo => self.turned_back(false),
+            ExportEvent::Redo => self.turned_back(true),
+            ExportEvent::Edit(_) | ExportEvent::Camera(_) | ExportEvent::Board(_) | ExportEvent::ResetFraming => {
+                let zoomed = match (&self.state, &event) {
+                    (Exporting::Configuring { job, .. }, ExportEvent::Edit(next)) => ExportConfig { crop: next.crop, ..job.config } == *next,
+                    (Exporting::Configuring { job, .. }, ExportEvent::Camera(next)) => CameraSpec { zoom: next.zoom, ..(*job.framed.camera).clone() } == *next,
+                    _ => false,
+                };
+                self.edit(event, zoomed.then(|| FRAMING_BURST.to_owned()))
+            }
+            ExportEvent::Frame(_) | ExportEvent::Refix(_) => self.edit(event, Some(FRAMING_BURST.to_owned())),
+            event => self.act(event),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.state {
+            Exporting::Idle => "idle",
+            Exporting::Configuring { .. } => "configuring",
+            Exporting::Running { .. } => "running",
+            Exporting::Done { .. } => "done",
+            Exporting::Failed { .. } => "failed",
+            Exporting::Saving { .. } => "saving",
+            Exporting::Cancelled { .. } => "cancelled",
+        }
+    }
+
+    fn awaiting(&self) -> Vec<Token> {
+        match &self.state {
+            Exporting::Configuring { preview: Preview::Rendering(token), picking, .. } => std::iter::once(*token).chain(*picking).collect(),
+            Exporting::Configuring { picking: Some(token), .. } | Exporting::Running { token, .. } | Exporting::Saving { token, .. } => vec![*token],
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Export {
+    fn act(&mut self, event: ExportEvent) -> Outcome<ExportEffect> {
         match (&mut self.state, event) {
             (Exporting::Running { .. } | Exporting::Saving { .. }, ExportEvent::Configure { .. }) => Outcome::refuse(BUSY),
             (_, ExportEvent::Configure { recording, branch, extent, target, framed }) => {
                 self.behind = false;
                 let framed = Framed { opened: framed.opened.or(framed.place), ..framed };
-                let job = Job { recording, branch, extent, target, config: ExportConfig::opening(extent, framed.hour, framed.span), destination: None, framed };
+                (self.selected, self.history) = (None, History::default());
+                let config = ExportConfig::opening(extent, framed.hour, framed.span);
+                let framed = Framed { preview: Some(framed.hour.clamp(config.from, config.to)), ..framed };
+                let job = Job { recording, branch, extent, target, config, destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
             (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, span, reader, map }) => {
@@ -1168,10 +1173,11 @@ impl Machine for Export {
                     job.extent = extent;
                     job.framed.reader = reader;
                     job.framed.hour = hour.clamp(extent.first, extent.last);
-                    job.framed.preview = None;
+                    job.framed.preview = Some(job.framed.hour.clamp(job.config.from, job.config.to));
                     job.framed.pending = None;
-                    job.framed.camera.choose_country(None, None);
+                    job.framed.camera.choose_country(map.country.clone(), map.country_slot);
                     job.framed.camera.unit = None;
+                    self.history = History::default();
                 }
                 job.framed.map = map;
                 self.rendering_hour = None;
@@ -1180,7 +1186,10 @@ impl Machine for Export {
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Edit(config)) => {
-                let config = job.config.edited(config);
+                let mut config = job.config.edited(config);
+                if config.output == Output::Picture && job.config.output.moving() {
+                    config.at = f64::from(job.preview_hour().clamp(job.extent.first, job.extent.last));
+                }
                 if config == job.config {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
@@ -1191,24 +1200,27 @@ impl Machine for Export {
                     job.destination = None;
                 }
                 if config.output != job.config.output || (config.output == Output::Picture && config.at != job.config.at) {
-                    job.framed.preview = None;
+                    job.framed.preview = Some((config.at.floor() as i32).clamp(config.from, config.to)).filter(|_| job.config.output == Output::Picture).or(job.framed.preview);
                     job.framed.pending = None;
                 } else if config.output.moving() && (config.from, config.to) != (job.config.from, job.config.to) {
                     job.framed.preview = job.framed.preview.map(|hour| hour.clamp(config.from, config.to));
                     job.framed.pending = None;
                 }
-                let crop_only = ExportConfig { crop: config.crop, ..job.config } == config;
                 job.config = config;
-                if !(crop_only && *preview == Preview::Whole) {
-                    self.rendering_hour = None;
-                    *preview = Preview::Stale;
-                }
+                self.selected = self.selected.filter(|id| job.shows(*id));
+                self.rendering_hour = None;
+                *preview = Preview::Stale;
                 Outcome::none()
             }
             (Exporting::Configuring { job, .. }, ExportEvent::Drilled(_)) if !matches!(job.target, Target::Widget(..)) => Outcome::Ignored(Ignored::NotNow),
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Drilled(drill)) => {
                 if job.framed.drill == drill {
                     return Outcome::Ignored(Ignored::Unchanged);
+                }
+                if let Some(drawn) = drill.as_ref().and_then(|drill| drill.drawn.clone())
+                    && let Some(id) = job.framed.board.tiles.first().map(Tile::id)
+                {
+                    *job.framed.board = job.framed.board.changed(id, drawn);
                 }
                 job.framed.drill = drill;
                 self.rendering_hour = None;
@@ -1224,27 +1236,31 @@ impl Machine for Export {
                 *preview = Preview::Stale;
                 Outcome::none()
             }
-            (Exporting::Configuring { job, preview, .. }, ExportEvent::Layout(layout)) => {
-                if *job.framed.layout == layout {
+            (Exporting::Configuring { job, preview, .. }, ExportEvent::Board(board)) => {
+                if job.framed.board == board {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                *job.framed.layout = layout;
+                job.framed.board = board;
+                self.selected = self.selected.filter(|id| job.shows(*id));
                 self.rendering_hour = None;
                 *preview = Preview::Stale;
                 Outcome::none()
             }
-            (Exporting::Configuring { job, preview, .. }, ExportEvent::Widgets(widgets)) => {
-                if job.framed.layout.widgets == widgets {
+            (Exporting::Configuring { job, .. }, ExportEvent::Select(chosen)) => {
+                if chosen.is_some_and(|id| !job.framed.board.holds(id)) {
+                    return Outcome::refuse(crate::pages::NO_WIDGET);
+                }
+                if self.selected == chosen {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                if let Some((most, why)) = job.config.shape.widget_limit()
-                    && widgets.len() > most
-                {
-                    return Outcome::refuse(why);
+                self.selected = chosen;
+                Outcome::none()
+            }
+            (Exporting::Configuring { job, .. }, ExportEvent::Placed(place)) => {
+                if job.framed.place.is_some() {
+                    return Outcome::Ignored(Ignored::Unchanged);
                 }
-                job.framed.layout.widgets = widgets;
-                self.rendering_hour = None;
-                *preview = Preview::Stale;
+                (job.framed.place, job.framed.opened) = (Some(place), Some(place));
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::Seek(hour)) => {
@@ -1320,17 +1336,10 @@ impl Machine for Export {
                 Outcome::none()
             }
             (Exporting::Configuring { job, .. }, ExportEvent::Reframe(gesture)) => {
-                if !matches!(job.target, Target::Map) {
+                if !job.map() {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
                 Outcome::one(ExportEffect::Reframe { gesture: Box::new(gesture), job: Box::new(job.clone()) })
-            }
-            (Exporting::Idle | Exporting::Configuring { .. }, ExportEvent::Advanced(open)) => {
-                if self.advanced == open {
-                    return Outcome::Ignored(Ignored::Unchanged);
-                }
-                self.advanced = open;
-                Outcome::none()
             }
             (Exporting::Configuring { job, .. }, ExportEvent::Destination(path)) => match destination_for(&path, job.config.output) {
                 Ok(path) if job.destination.as_ref() == Some(&path) => Outcome::Ignored(Ignored::Unchanged),
@@ -1356,12 +1365,6 @@ impl Machine for Export {
                 *preview = Preview::Rendering(token);
                 Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) })
             }
-            (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewWhole) => {
-                let token = self.mint.next();
-                self.rendering_hour = None;
-                *preview = Preview::RenderingWhole(token);
-                Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.whole()) })
-            }
             (Exporting::Configuring { preview, .. }, ExportEvent::PreviewShown { token } | ExportEvent::PreviewFailed { token, .. })
                 if preview.rendering() != Some(token) =>
             {
@@ -1376,7 +1379,7 @@ impl Machine for Export {
                     return Outcome::one(ExportEffect::RenderPreview { token, job: Box::new(job.clone()) });
                 }
                 self.rendering_hour = None;
-                *preview = if matches!(preview, Preview::RenderingWhole(_)) { Preview::Whole } else { Preview::Shown };
+                *preview = Preview::Shown;
                 Outcome::none()
             }
             (Exporting::Configuring { job, preview, .. }, ExportEvent::PreviewFailed { why, .. }) => {
@@ -1412,7 +1415,10 @@ impl Machine for Export {
             }
             (Exporting::Configuring { job, picking, .. }, ExportEvent::Picked { path: Some(path), .. }) => {
                 *picking = None;
-                let Ok(path) = destination_for(&path, job.config.output) else { return Outcome::none() };
+                let path = match destination_for(&path, job.config.output) {
+                    Ok(path) => path,
+                    Err(why) => return Outcome::Refused(why),
+                };
                 job.destination = Some(path);
                 let job = job.clone();
                 self.start(job)
@@ -1424,8 +1430,8 @@ impl Machine for Export {
                 *progress = next;
                 Outcome::none()
             }
-            (Exporting::Running { job, .. } | Exporting::Saving { job, .. }, ExportEvent::Finished { output, warnings, .. }) => {
-                self.state = Exporting::Done { job: job.clone(), output, warnings };
+            (Exporting::Running { job, .. } | Exporting::Saving { job, .. }, ExportEvent::Finished { output, warnings, bytes, size, .. }) => {
+                self.state = Exporting::Done { job: job.clone(), output, warnings, bytes, size };
                 Outcome::none()
             }
             (Exporting::Running { job, token, .. } | Exporting::Saving { job, token }, ExportEvent::NotFinished { why, partial, .. }) => {
@@ -1451,6 +1457,13 @@ impl Machine for Export {
                 Outcome::one(ExportEffect::SavePartial { token, job: Box::new(job) })
             }
             (Exporting::Done { output, .. }, ExportEvent::Reveal) => Outcome::one(ExportEffect::Reveal { path: output.clone() }),
+            (Exporting::Done { output, .. }, ExportEvent::OpenFile) => Outcome::one(ExportEffect::Open { path: output.clone() }),
+            (Exporting::Done { output, .. }, ExportEvent::CopyFile) => Outcome::one(ExportEffect::Copy { path: output.clone() }),
+            (Exporting::Done { job, .. } | Exporting::Failed { job, .. } | Exporting::Cancelled { job }, ExportEvent::Another) => {
+                self.behind = false;
+                let job = Job { destination: None, ..job.clone() };
+                self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
+            }
             (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } | Exporting::Saving { .. }, ExportEvent::Dismiss) => {
                 self.behind = false;
                 self.leave_failed(Exporting::Idle)
@@ -1463,26 +1476,6 @@ impl Machine for Export {
                 Outcome::none()
             }
             _ => Outcome::Ignored(Ignored::NotNow),
-        }
-    }
-
-    fn kind(&self) -> &'static str {
-        match self.state {
-            Exporting::Idle => "idle",
-            Exporting::Configuring { .. } => "configuring",
-            Exporting::Running { .. } => "running",
-            Exporting::Done { .. } => "done",
-            Exporting::Failed { .. } => "failed",
-            Exporting::Saving { .. } => "saving",
-            Exporting::Cancelled { .. } => "cancelled",
-        }
-    }
-
-    fn awaiting(&self) -> Vec<Token> {
-        match &self.state {
-            Exporting::Configuring { preview: Preview::Rendering(token) | Preview::RenderingWhole(token), picking, .. } => std::iter::once(*token).chain(*picking).collect(),
-            Exporting::Configuring { picking: Some(token), .. } | Exporting::Running { token, .. } | Exporting::Saving { token, .. } => vec![*token],
-            _ => Vec::new(),
         }
     }
 }

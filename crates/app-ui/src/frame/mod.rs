@@ -3,6 +3,7 @@ pub mod layout;
 pub mod line;
 pub mod motion;
 pub mod paint;
+pub mod track;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -315,6 +316,16 @@ pub struct Timeline {
     pub playing: bool,
     pub dim: f32,
     pub key: u64,
+    pub clock: bool,
+    pub trim: Option<(f64, f64)>,
+    pub bands: Vec<(f64, f64, scene_style::ColourRole)>,
+    pub framings: Vec<(f64, bool)>,
+}
+
+impl Timeline {
+    pub fn knob_width(&self, c: &scene_style::ChromeStyle) -> f32 {
+        c.line_knob_width + if self.clock { c.line_knob_clock_width } else { 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -510,42 +521,7 @@ pub struct Frame {
     pub scroll: Scroll,
     pub current_page: Option<usize>,
     pub library_query: Option<String>,
-    pub view: Option<(u64, line::View, line::View)>,
-    pub least: f64,
-}
-
-impl Frame {
-    pub fn view(&self, timeline: &Timeline) -> line::View {
-        match self.view {
-            Some((key, _, shown)) if key == timeline.key => shown,
-            _ => line::View::whole(timeline.extent),
-        }
-    }
-
-    pub fn goal(&self, timeline: &Timeline) -> line::View {
-        match self.view {
-            Some((key, goal, _)) if key == timeline.key => goal,
-            _ => line::View::whole(timeline.extent),
-        }
-    }
-
-    pub(crate) fn set_goal(&mut self, timeline: &Timeline, goal: line::View) {
-        let shown = self.view(timeline);
-        self.view = Some((timeline.key, goal, shown));
-    }
-
-    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64), snap: f64) -> bool {
-        let mut goal = self.goal(timeline).within(timeline.extent, least);
-        let (ahead, behind) = follow;
-        let ahead_of = timeline.position > goal.from + goal.span() * ahead && goal.to < timeline.extent.last;
-        if timeline.enabled && timeline.playing && (!goal.shown(timeline.position) || ahead_of) {
-            let span = goal.span();
-            goal = line::View { from: timeline.position - span * behind, to: timeline.position - span * behind + span }.within(timeline.extent, least);
-        }
-        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep, snap);
-        self.view = Some((timeline.key, goal, shown));
-        shown != goal
-    }
+    pub zoom: track::Zoom,
 }
 
 pub fn contains(rect: Rect, x: f32, y: f32) -> bool {

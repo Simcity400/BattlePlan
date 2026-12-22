@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_agent::channel;
 pub use app_agent::channel::Call as Control;
 
-pub(crate) const ACKNOWLEDGE_WITHIN: Duration = Duration::from_secs(10);
-pub(crate) const NOT_ACKNOWLEDGED: &str = "The BattlePlan already running on this data folder didn’t say it took the recording, so nothing was opened";
+pub const ACKNOWLEDGE_WITHIN: Duration = Duration::from_secs(10);
+pub const NOT_ACKNOWLEDGED: &str = "The BattlePlan already running on this data folder didn’t say it took the recording, so nothing was opened";
+pub const NOT_SEEN_OPEN: &str = "The BattlePlan already running on this data folder took the recording, but didn’t say it opened";
 pub const CLOSING: &str = "The BattlePlan already running on this data folder is closing, so it can’t take the recording; open it again once it has closed";
 pub const GONE: &str = "The BattlePlan that was running on this data folder closed before it took the recording; open it again";
 pub const TOO_LONG: &str = "The path handed to the running BattlePlan is longer than any path the system allows";
@@ -75,6 +76,37 @@ pub fn decode(message: &[u8]) -> Result<Arrival, String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handed {
+    Took,
+    Ending(String),
+    Refused(String),
+    Unclear(String),
+}
+
+pub struct Asked {
+    pub arrival: Arrival,
+    answer: Sender<bool>,
+}
+
+impl Asked {
+    pub fn answer(self, takes: bool) {
+        let _ = self.answer.send(takes);
+    }
+}
+
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+fn unanswered() -> Handed {
+    Handed::Unclear(format!("{NOT_ACKNOWLEDGED} within {} seconds", ACKNOWLEDGE_WITHIN.as_secs()))
+}
+
+fn unclear(error: &std::io::Error) -> Handed {
+    Handed::Unclear(format!("{NOT_ACKNOWLEDGED}: {error}"))
+}
+
 type Wake = Box<dyn Fn() + Send + Sync>;
 type Closing = Box<dyn Fn() -> bool + Send + Sync>;
 
@@ -86,37 +118,41 @@ struct Shared {
 }
 
 impl Shared {
-    fn answer(&self, queue: &Mutex<Sender<Arrival>>, message: &[u8]) -> Vec<u8> {
+    fn refuses(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.closing.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|closing| closing())
+    }
+
+    fn answer(&self, queue: &Mutex<Sender<Asked>>, message: &[u8]) -> Vec<u8> {
         let refused = |why: &str| [&[REFUSED][..], why.as_bytes()].concat();
         let arrival = match decode(message) {
             Ok(arrival) => arrival,
             Err(why) => return refused(&why),
         };
-        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|closing| closing());
-        if self.closed.load(Ordering::Acquire) || closing || queue.lock().unwrap_or_else(PoisonError::into_inner).send(arrival).is_err() {
+        let (answer, answered) = mpsc::channel();
+        if self.refuses() || queue.lock().unwrap_or_else(PoisonError::into_inner).send(Asked { arrival, answer }).is_err() {
             return refused(CLOSING);
         }
         if let Some(wake) = self.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             wake();
         }
-        vec![QUEUED]
+        if answered.recv() == Ok(true) { vec![QUEUED] } else { refused(CLOSING) }
     }
 }
 
 pub struct Arrivals {
-    queue: Receiver<Arrival>,
+    queue: Receiver<Asked>,
     shared: Arc<Shared>,
     _lock: Option<std::fs::File>,
     controls: Option<Receiver<Control>>,
 }
 
 impl Arrivals {
-    fn new(lock: Option<std::fs::File>) -> (Self, Arc<Mutex<Sender<Arrival>>>) {
+    fn new(lock: Option<std::fs::File>) -> (Self, Arc<Mutex<Sender<Asked>>>) {
         let (sender, queue) = mpsc::channel();
         (Self { queue, shared: Arc::default(), _lock: lock, controls: None }, Arc::new(Mutex::new(sender)))
     }
 
-    pub(crate) fn wake_with(&self, wake: impl Fn() + Send + Sync + 'static) {
+    pub fn wake_with(&self, wake: impl Fn() + Send + Sync + 'static) {
         *self.shared.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(wake));
     }
 
@@ -128,7 +164,7 @@ impl Arrivals {
         self.shared.closed.store(true, Ordering::Release);
     }
 
-    pub fn take(&self) -> Vec<Arrival> {
+    pub fn take(&self) -> Vec<Asked> {
         self.queue.try_iter().collect()
     }
 
@@ -161,15 +197,62 @@ fn answer_control(mut stream: channel::Stream, sender: &Sender<Control>, shared:
             continue;
         }
         let enqueue = |call| {
-            if !shared.closed.load(Ordering::Acquire) && sender.send(call).is_ok()
+            if !shared.refuses() && sender.send(call).is_ok()
                 && let Some(wake) = shared.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             {
                 wake();
             }
         };
-        let closing = || app_agent::Reply::failed(app_agent::Failure::unavailable("window.notOpen", CLOSING)).into_envelope("window");
-        if channel::relay(&mut stream, request, enqueue, closing).is_err() {
+        if channel::relay(&mut stream, request, enqueue, closing_reply).is_err() {
             return;
+        }
+    }
+}
+
+pub fn closing_reply() -> serde_json::Value {
+    app_agent::Reply::failed(app_agent::Failure::unavailable("window.notOpen", CLOSING)).into_envelope("window")
+}
+
+pub fn taken() -> serde_json::Value {
+    serde_json::json!({ "handoff": "taken" })
+}
+
+pub fn ask_window(name: String, asked: serde_json::Value, deadline: Instant) -> Handed {
+    enum Told {
+        Taken,
+        Done(std::io::Result<serde_json::Value>),
+    }
+    let (told, hears) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        let progress = |value: serde_json::Value| {
+            if value == taken() {
+                let _ = told.send(Told::Taken);
+            }
+        };
+        let reply = channel::ask_cancellable(&name, &asked, remaining(deadline), &progress, &cancelled);
+        let _ = told.send(Told::Done(reply));
+    });
+    let opens_within = crate::agent::open_reply_within();
+    let mut opens = None;
+    loop {
+        match hears.recv_timeout(remaining(opens.unwrap_or(deadline))).ok() {
+            Some(Told::Taken) => opens = Some(Instant::now() + opens_within),
+            Some(Told::Done(Ok(reply))) => {
+                return match app_agent::Reply::from_envelope(&reply).map(|reply| reply.result) {
+                    Some(Ok(_)) => Handed::Took,
+                    Some(Err(failure)) if failure.message == CLOSING => Handed::Ending(failure.message),
+                    Some(Err(failure)) => Handed::Refused(failure.message),
+                    None => Handed::Unclear(NOT_ACKNOWLEDGED.to_owned()),
+                };
+            }
+            Some(Told::Done(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => return Handed::Ending(GONE.to_owned()),
+            Some(Told::Done(Err(error))) => return unclear(&error),
+            None => {
+                cancel.store(true, Ordering::Release);
+                return if opens.is_some() { Handed::Refused(format!("{NOT_SEEN_OPEN} within {} seconds", opens_within.as_secs())) } else { unanswered() };
+            }
         }
     }
 }
@@ -178,12 +261,13 @@ pub fn control_name(config: &Path) -> Result<String, String> {
     Ok(Endpoint::for_profile(config)?.control())
 }
 
-fn reply(answer: &[u8]) -> Result<(), String> {
+fn reply(answer: &[u8]) -> Handed {
     match answer {
-        [QUEUED] => Ok(()),
-        [REFUSED, why @ ..] => Err(String::from_utf8_lossy(why).into_owned()),
-        [] => Err(NOT_ACKNOWLEDGED.to_owned()),
-        _ => Err(format!("{NOT_ACKNOWLEDGED}: it answered in a way this BattlePlan doesn’t understand")),
+        [QUEUED] => Handed::Took,
+        [REFUSED, why @ ..] if why == CLOSING.as_bytes() => Handed::Ending(CLOSING.to_owned()),
+        [REFUSED, why @ ..] => Handed::Refused(String::from_utf8_lossy(why).into_owned()),
+        [] => Handed::Unclear(NOT_ACKNOWLEDGED.to_owned()),
+        _ => Handed::Refused(format!("{NOT_ACKNOWLEDGED}: it answered in a way this BattlePlan doesn’t understand")),
     }
 }
 
@@ -224,7 +308,7 @@ mod pipe {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
+    use std::time::Instant;
 
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
@@ -233,7 +317,7 @@ mod pipe {
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
-    use super::{Arrival, Arrivals, Claimed, LONGEST_MESSAGE};
+    use super::{Arrival, Arrivals, Claimed, Handed, LONGEST_MESSAGE};
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Endpoint {
@@ -367,39 +451,55 @@ mod pipe {
     }
 
     impl Running {
-        pub(crate) fn hand_off(self, arrival: &Arrival, within: Duration) -> Result<(), String> {
-            let message = super::encode(arrival)?;
-            let open = || std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION).open(&self.endpoint.name);
-            let busy = |error: &std::io::Error| error.raw_os_error().map(|code| code as u32) == Some(ERROR_PIPE_BUSY);
-            let deadline = std::time::Instant::now() + within;
+        fn open(&self, deadline: Instant) -> std::io::Result<std::fs::File> {
             let name = wide(&self.endpoint.name);
-            let mut pipe = loop {
-                match open() {
-                    Err(error) if busy(&error) && std::time::Instant::now() < deadline => {
-                        let limit = u32::try_from(deadline.saturating_duration_since(std::time::Instant::now()).as_millis()).unwrap_or(u32::MAX).max(1);
+            loop {
+                match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION).open(&self.endpoint.name) {
+                    Err(error) if error.raw_os_error().map(|code| code as u32) == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                        let limit = u32::try_from(super::remaining(deadline).as_millis()).unwrap_or(u32::MAX).max(1);
                         // SAFETY: the name is NUL-terminated and outlives the wait.
                         unsafe { WaitNamedPipeW(name.as_ptr(), limit) };
                     }
-                    opened => break opened,
+                    opened => return opened,
                 }
             }
-            .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound { super::GONE.to_owned() } else { format!("{}: {error}", super::NOT_ACKNOWLEDGED) })?;
+        }
+
+        pub fn owner(&self, deadline: Instant) -> Option<u32> {
+            let pipe = self.open(deadline).ok()?;
+            let mut server = 0_u32;
+            // SAFETY: the handle is the client end of the pipe just opened, and the call only reads its server's id.
+            (unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut server) } != 0).then_some(server)
+        }
+
+        pub fn hand_off(self, arrival: &Arrival, deadline: Instant) -> Handed {
+            let message = match super::encode(arrival) {
+                Ok(message) => message,
+                Err(why) => return Handed::Refused(why),
+            };
+            let mut pipe = match self.open(deadline) {
+                Ok(pipe) => pipe,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Handed::Ending(super::GONE.to_owned()),
+                Err(error) => return super::unclear(&error),
+            };
             let mut server = 0_u32;
             // SAFETY: the handle is the client end of the pipe just opened; the calls only read its server's id and let that process take the foreground.
             if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut server) } != 0 {
                 unsafe { AllowSetForegroundWindow(server) };
             }
-            pipe.write_all(&message).map_err(|error| format!("{}: {error}", super::NOT_ACKNOWLEDGED))?;
+            let mut reading = match pipe.write_all(&message).and_then(|()| pipe.try_clone()) {
+                Ok(reading) => reading,
+                Err(error) => return super::unclear(&error),
+            };
             let (sender, answer) = mpsc::channel();
-            let mut reading = pipe.try_clone().map_err(|error| format!("{}: {error}", super::NOT_ACKNOWLEDGED))?;
             std::thread::spawn(move || {
                 let mut reply = [0_u8; 1024];
                 let _ = sender.send(reading.read(&mut reply).map(|read| reply[..read].to_vec()));
             });
-            match answer.recv_timeout(within) {
+            match answer.recv_timeout(super::remaining(deadline)) {
                 Ok(Ok(reply)) => super::reply(&reply),
-                Ok(Err(_)) => Err(super::NOT_ACKNOWLEDGED.to_owned()),
-                Err(_) => Err(format!("{} within {} seconds", super::NOT_ACKNOWLEDGED, within.as_secs())),
+                Ok(Err(_)) => Handed::Unclear(super::NOT_ACKNOWLEDGED.to_owned()),
+                Err(_) => super::unanswered(),
             }
         }
     }
@@ -412,9 +512,9 @@ mod socket {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::{Arrival, Arrivals, Claimed, LONGEST_MESSAGE};
+    use super::{Arrival, Arrivals, Claimed, Handed, LONGEST_MESSAGE};
 
     pub(crate) const RUNTIME_SHARED: &str = "The runtime folder BattlePlan would hand recordings through can be entered by other users, so it is not used";
     pub(crate) const SOCKET_TOO_LONG: &str = "The path of the socket a second BattlePlan would hand recordings through is longer than a socket path may be";
@@ -541,17 +641,30 @@ mod socket {
     }
 
     impl Running {
-        pub(crate) fn hand_off(mut self, arrival: &Arrival, within: Duration) -> Result<(), String> {
-            let message = super::encode(arrival)?;
-            let failed = |error: std::io::Error| format!("{}: {error}", super::NOT_ACKNOWLEDGED);
-            self.stream.write_all(&message).map_err(failed)?;
-            self.stream.shutdown(std::net::Shutdown::Write).map_err(failed)?;
-            self.stream.set_read_timeout(Some(within.max(Duration::from_nanos(1)))).map_err(failed)?;
+        pub fn owner(&self, _deadline: Instant) -> Option<u32> {
+            let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+            let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+            // SAFETY: the socket is open for as long as self, and peer has the size the call is told.
+            let read = unsafe { libc::getsockopt(std::os::fd::AsRawFd::as_raw_fd(&self.stream), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &raw mut size) };
+            (read == 0).then(|| u32::try_from(peer.pid).ok()).flatten()
+        }
+
+        pub fn hand_off(mut self, arrival: &Arrival, deadline: Instant) -> Handed {
+            let message = match super::encode(arrival) {
+                Ok(message) => message,
+                Err(why) => return Handed::Refused(why),
+            };
             let mut reply = Vec::new();
-            match (&mut self.stream).take(1024).read_to_end(&mut reply) {
+            let exchanged = self
+                .stream
+                .write_all(&message)
+                .and_then(|()| self.stream.shutdown(std::net::Shutdown::Write))
+                .and_then(|()| self.stream.set_read_timeout(Some(super::remaining(deadline).max(Duration::from_nanos(1)))))
+                .and_then(|()| (&mut self.stream).take(1024).read_to_end(&mut reply));
+            match exchanged {
                 Ok(_) => super::reply(&reply),
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Err(format!("{} within {} seconds", super::NOT_ACKNOWLEDGED, within.as_secs())),
-                Err(error) => Err(failed(error)),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => super::unanswered(),
+                Err(error) => super::unclear(&error),
             }
         }
     }

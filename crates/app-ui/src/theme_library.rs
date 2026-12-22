@@ -80,15 +80,14 @@ pub const EDIT: &str = "Edit Theme";
 pub const COPY_JSON: &str = "Copy Theme As JSON";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
-pub(crate) const IMPORT_TITLE: &str = "Import A Theme";
-pub(crate) const PASTE_HERE: &str = "Paste Theme JSON";
-pub(crate) const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
-pub(crate) const PASTE_READY: &str = "Press Ctrl+V to paste.";
-pub(crate) const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
-pub(crate) const CHOOSE_FILE: &str = "Choose A File…";
-pub(crate) const THEME_NOT_READ: &str = "Theme Not Read";
-pub(crate) const PASTED: &str = "Pasted Theme";
-pub(crate) const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
+pub const PASTE_HERE: &str = "Paste Theme JSON";
+pub const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
+pub const PASTE_READY: &str = "Press Ctrl+V to paste.";
+pub const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
+pub const CHOOSE_FILE: &str = "Choose A File";
+pub const THEME_NOT_READ: &str = "Theme Not Read";
+pub const PASTED: &str = "Pasted Theme";
+pub const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardAct {
@@ -140,7 +139,7 @@ pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::A
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let gap = m.kit.space(SpaceRole::Md);
         m.column(gap, |m| {
-            m.text(IMPORT_TITLE, TypeRole::BodyStrong, c.overlay_ink);
+            m.text(page::IMPORT_THEME, TypeRole::BodyStrong, c.overlay_ink);
             let zone = Style { size: Size { width: auto(), height: length(c.settings_import_drop_height) }, padding: build::pad(gap, gap), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
             let focused = ctx.memory(|memory| memory.has_focus(id.with("paste")));
             let (target, ()) = m.hit(id.with("paste"), Look::Tile { selected: focused, filled: false }, Sense::click(), zone, |m, response| {
@@ -188,9 +187,11 @@ struct Card<'a> {
     built_in: bool,
 }
 
-fn orb(theme: &Theme, mode: Mode, share: f32) -> Option<Orb> {
-    let derived = app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
-    let inputs = derived.inputs();
+fn orb(theme: &Theme, mode: Mode, share: f32, built_in: bool) -> Option<Orb> {
+    let (inputs, _) = app_state::look::inputs(theme.half(app_state::look::half(mode))?, mode).ok()?;
+    if !built_in {
+        app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
+    }
     let toward = if mode == Mode::Dark { Srgb8::new(0, 0, 0) } else { Srgb8::new(u8::MAX, u8::MAX, u8::MAX) };
     let solid = |srgb: Srgb8| Colour::opaque(srgb).into();
     let base = inputs.canvas.mixed(toward, 1.0 - share);
@@ -203,12 +204,12 @@ struct Orbs {
     dark: Option<Orb>,
 }
 
-fn orbs(ctx: &egui::Context, theme: &Theme, share: f32) -> Orbs {
-    let key = egui::Id::new(("theme orbs", share.to_bits(), format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
+fn orbs(ctx: &egui::Context, theme: &Theme, share: f32, built_in: bool) -> Orbs {
+    let key = egui::Id::new(("theme orbs", share.to_bits(), built_in, format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
     if let Some(held) = ctx.data(|data| data.get_temp::<Orbs>(key)) {
         return held;
     }
-    let made = Orbs { light: orb(theme, Mode::Light, share), dark: orb(theme, Mode::Dark, share) };
+    let made = Orbs { light: orb(theme, Mode::Light, share, built_in), dark: orb(theme, Mode::Dark, share, built_in) };
     ctx.data_mut(|data| data.insert_temp(key, made));
     made
 }
@@ -238,7 +239,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let chosen = settings.appearance.theme == theme.id;
     let id = egui::Id::new(("theme card", theme.id.clone()));
     let ctx = m.ctx();
-    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio);
+    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio, card.built_in && scene_style::live::generation() == 0);
     let pad = c.settings_theme_card_pad;
     let picked = chosen.then_some(m.kit.tokens.mode);
     let mut pressed = None;

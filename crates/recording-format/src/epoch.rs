@@ -11,6 +11,8 @@ pub use recording_index::{ALL_CHUNKS, CHUNK, ChunkRange, chunks_of};
 
 const BATCH: usize = 4 * CHUNK;
 
+type FastMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
+
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
 const PLANE: u8 = 1;
@@ -418,7 +420,7 @@ fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
 fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], vals: &[(&[u8], usize)]) {
     let total_raw: usize = vals.iter().map(|&(s, _)| s.len()).sum();
     if vals.len() >= 4 && total_raw >= 32 {
-        let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(vals.len());
+        let mut seen: FastMap<&[u8], u32> = FastMap::with_capacity_and_hasher(vals.len(), Default::default());
         let mut unique: Vec<&[u8]> = Vec::with_capacity(vals.len());
         let mut dict_expanded = 0usize;
         for &(slice, _) in vals {
@@ -4383,14 +4385,95 @@ impl EpochSink for EpochBuild {
     }
 }
 
+const FAR: i32 = i32::MIN;
+
+#[derive(Clone, Debug, Default)]
+struct Deltas {
+    near: Vec<i32>,
+    far: Vec<i64>,
+}
+
+impl Deltas {
+    fn push(&mut self, delta: i64) {
+        match i32::try_from(delta) {
+            Ok(near) if near != FAR => self.near.push(near),
+            _ => {
+                self.near.push(FAR);
+                self.far.push(delta);
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = i64> + '_ {
+        let mut far = self.far.iter().copied();
+        self.near.iter().map(move |&near| if near == FAR { far.next().expect("a far delta per mark") } else { i64::from(near) })
+    }
+
+    fn truncate(&mut self, count: usize) {
+        self.near.truncate(count);
+        self.far.truncate(self.near.iter().filter(|&&near| near == FAR).count());
+    }
+
+    fn append(&mut self, later: Deltas) {
+        self.near.extend(later.near);
+        self.far.extend(later.far);
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.near.capacity() * size_of::<i32>() + self.far.capacity() * size_of::<i64>()
+    }
+}
+
+impl FromIterator<i64> for Deltas {
+    fn from_iter<I: IntoIterator<Item = i64>>(deltas: I) -> Self {
+        let mut far = Vec::new();
+        let near = deltas
+            .into_iter()
+            .map(|delta| match i32::try_from(delta) {
+                Ok(near) if near != FAR => near,
+                _ => {
+                    far.push(delta);
+                    FAR
+                }
+            })
+            .collect();
+        Self { near, far }
+    }
+}
+
+fn in_key_order<T: Copy>(keys: &[Ordinal], events: Vec<T>) -> Vec<T> {
+    if keys.is_sorted() {
+        return events;
+    }
+    let most = keys.iter().copied().max().unwrap_or(0) as usize;
+    if most > keys.len().saturating_mul(4).max(4096) {
+        let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+        order.sort_by_key(|&at| keys[at as usize]);
+        return order.into_iter().map(|at| events[at as usize]).collect();
+    }
+    let mut next = vec![0_u32; most + 2];
+    for &key in keys {
+        next[key as usize + 1] += 1;
+    }
+    for at in 1..next.len() {
+        next[at] += next[at - 1];
+    }
+    let mut ordered = events.clone();
+    for (&key, event) in keys.iter().zip(events) {
+        let at = &mut next[key as usize];
+        ordered[*at as usize] = event;
+        *at += 1;
+    }
+    ordered
+}
+
 #[derive(Clone, Debug)]
 pub struct ChangeRun {
     first: Hour,
     groups: Vec<(Hour, u32)>,
     keys: Vec<Ordinal>,
-    states: Vec<u8>,
-    marked: bool,
-    numbers: Vec<i64>,
+    marked: Option<Vec<u8>>,
+    numbers: Deltas,
     edits: Out,
 }
 
@@ -4638,19 +4721,23 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
 
 impl ChangeRun {
     pub fn new(first: Hour) -> ChangeRun {
-        ChangeRun { first, groups: Vec::new(), keys: Vec::new(), states: Vec::new(), marked: false, numbers: Vec::new(), edits: Out::new() }
+        ChangeRun { first, groups: Vec::new(), keys: Vec::new(), marked: None, numbers: Deltas::default(), edits: Out::new() }
     }
 
     pub(crate) fn memory_bytes(&self) -> usize {
         self.groups.capacity() * size_of::<(Hour, u32)>()
             + self.keys.capacity() * size_of::<Ordinal>()
-            + self.states.capacity()
-            + self.numbers.capacity() * 8
+            + self.marked.as_ref().map_or(0, Vec::capacity)
+            + self.numbers.memory_bytes()
             + self.edits.bytes.capacity()
     }
 
     pub fn first(&self) -> Hour {
         self.first
+    }
+
+    fn state(&self, at: usize) -> u8 {
+        self.marked.as_ref().map_or(VALUE, |states| states[at])
     }
 
     pub fn len(&self) -> usize {
@@ -4695,8 +4782,12 @@ impl ChangeRun {
         }
         self.keys.push(key);
         let state = cell.state() as u8;
-        self.marked |= state != VALUE;
-        self.states.push(state);
+        if state != VALUE {
+            self.marked.get_or_insert_with(|| vec![VALUE; self.keys.len() - 1]);
+        }
+        if let Some(states) = &mut self.marked {
+            states.push(state);
+        }
         let (number, delta_cost) = match (cell, prior) {
             (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => (now.wrapping_sub(before), crate::close::CloseRule::NUMBER_BYTES),
             (Cell::Value(Value::Number(now)), _) => (now, crate::close::CloseRule::NUMBER_BYTES),
@@ -4736,14 +4827,13 @@ impl ChangeRun {
             }
             let mut entries = vec![(0 as Hour, VALUE, 0i64); count];
             let mut idx = 0usize;
-            let mut ni = 0usize;
+            let mut numbers = self.numbers.iter();
             for &(hour, held) in &self.groups {
                 for _ in 0..held {
                     let k = self.keys[idx] as usize;
-                    let st = self.states[idx];
+                    let st = self.state(idx);
                     let val = if carries(st) {
-                        let v = self.numbers[ni];
-                        ni += 1;
+                        let v = numbers.next().expect("a number per carrying change");
                         v
                     } else {
                         0
@@ -4771,13 +4861,12 @@ impl ChangeRun {
             }
             let mut flat = Vec::with_capacity(count);
             let mut idx = 0usize;
-            let mut ni = 0usize;
+            let mut numbers = self.numbers.iter();
             for &(hour, held) in &self.groups {
                 for _ in 0..held {
-                    let st = self.states[idx];
+                    let st = self.state(idx);
                     let val = if carries(st) {
-                        let v = self.numbers[ni];
-                        ni += 1;
+                        let v = numbers.next().expect("a number per carrying change");
                         v
                     } else {
                         0
@@ -4980,14 +5069,13 @@ impl ChangeRun {
     pub(crate) fn extract_numeric_events(&self) -> Vec<(Ordinal, Hour, u8, i64)> {
         let mut events = Vec::with_capacity(self.keys.len());
         let mut idx = 0usize;
-        let mut ni = 0usize;
+        let mut numbers = self.numbers.iter();
         for &(hour, held) in &self.groups {
             for _ in 0..held {
                 let ord = self.keys[idx];
-                let st = self.states[idx];
+                let st = self.state(idx);
                 let val = if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     v
                 } else {
                     0
@@ -4996,7 +5084,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        events
+        in_key_order(&self.keys, events)
     }
 
     fn encode_key_major_bytes(&self, snapshot: Option<(&[u8], usize)>, out: &mut Out) -> bool {
@@ -5010,8 +5098,8 @@ impl ChangeRun {
         let mut fbm_spans: Vec<(u32, u32)> = Vec::new();
         {
             let mut er = Bytes::new(&self.edits.bytes);
-            for &st in &self.states {
-                if st == VALUE {
+            for at in 0..self.keys.len() {
+                if self.state(at) == VALUE {
                     let start = er.at();
                     let (Ok(_), Ok(_), Ok(_)) = (er.count(), er.count(), er.blob()) else {
                         return false;
@@ -5030,15 +5118,14 @@ impl ChangeRun {
 
         let mut flat: Vec<(Ordinal, Hour, u8, i64, u32, u32)> = Vec::with_capacity(count);
         let mut idx = 0usize;
-        let mut ni = 0usize;
+        let mut numbers = self.numbers.iter();
         let mut fi = 0usize;
         for &(hour, held) in &self.groups {
             for _ in 0..held {
                 let ord = self.keys[idx];
-                let st = self.states[idx];
+                let st = self.state(idx);
                 let val = if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     v
                 } else {
                     0
@@ -5054,7 +5141,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        flat.sort_by_key(|&(ord, hour, ..)| (ord, hour));
+        let flat = in_key_order(&self.keys, flat);
 
         let mut key_spans: Vec<(Ordinal, usize, usize)> = Vec::new();
         let mut pos = 0usize;
@@ -5086,7 +5173,7 @@ impl ChangeRun {
 
         let mut sub_codec = BYTES_KM_FBM;
         let mut vdict_sorted: Vec<Vec<u8>> = Vec::new();
-        let mut vdict_index: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut vdict_index: FastMap<Vec<u8>, u32> = FastMap::default();
         let mut sparse_scratch = SparseScratch::new();
         let mut sparse_cache = Out::new();
         let mut sparse_spans: Vec<(u32, u32)> = Vec::new();
@@ -5101,7 +5188,7 @@ impl ChangeRun {
             let mut fbm_bytes = 0usize;
             let mut sparse_est_bytes = 0usize;
             let mut vdict_alive = true;
-            let mut vdict_set: HashMap<Vec<u8>, ()> = HashMap::new();
+            let mut vdict_set: FastMap<Vec<u8>, ()> = FastMap::default();
             let mut vdict_raw_bytes = 0usize;
             let mut cur_buf = Vec::new();
             let mut next_buf = Vec::new();
@@ -5469,24 +5556,24 @@ impl ChangeRun {
             at += held as usize;
         }
         out.pack_varint(&deltas);
-        if self.marked {
+        if let Some(states) = &self.marked {
             out.u8(1);
-            out.plane(&self.states);
+            out.plane(states);
         } else {
             out.u8(0);
         }
-        let packed_size = Out::pack_signed_size(&self.numbers);
-        let d1_size = Out::zigzag_varint_size(&self.numbers);
-        if kind == ColumnKind::Number && !self.numbers.is_empty() {
-            let mut d2_nums = Vec::with_capacity(self.numbers.len());
-            let mut prev: HashMap<Ordinal, i64> = HashMap::new();
-            let mut ni = 0usize;
+        let deltas: Vec<i64> = self.numbers.iter().collect();
+        let packed_size = Out::pack_signed_size(&deltas);
+        let d1_size = Out::zigzag_varint_size(&deltas);
+        if kind == ColumnKind::Number && !deltas.is_empty() {
+            let mut d2_nums = Vec::with_capacity(deltas.len());
+            let mut prev: FastMap<Ordinal, i64> = FastMap::default();
+            let mut numbers = self.numbers.iter();
             for i in 0..self.keys.len() {
-                let st = self.states[i];
+                let st = self.state(i);
                 let ord = self.keys[i];
                 if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     if st == VALUE {
                         let entry = prev.entry(ord).or_insert(0);
                         let d2 = v.wrapping_sub(*entry);
@@ -5506,17 +5593,17 @@ impl ChangeRun {
                 out.pack_zigzag_varint(&d2_nums);
             } else if d1_size < packed_size {
                 out.u8(NUM_VARINT_D1);
-                out.pack_zigzag_varint(&self.numbers);
+                out.pack_zigzag_varint(&deltas);
             } else {
                 out.u8(NUM_PACKED);
-                out.pack_signed(&self.numbers);
+                out.pack_signed(&deltas);
             }
         } else if d1_size < packed_size {
             out.u8(NUM_VARINT_D1);
-            out.pack_zigzag_varint(&self.numbers);
+            out.pack_zigzag_varint(&deltas);
         } else {
             out.u8(NUM_PACKED);
-            out.pack_signed(&self.numbers);
+            out.pack_signed(&deltas);
         }
         if kind == ColumnKind::Bytes {
             self.encode_edits(out);
@@ -5528,14 +5615,10 @@ impl ChangeRun {
             out.u8(EDITS_INLINE);
             return;
         }
-        let value_edits = if self.marked {
-            self.states.iter().filter(|&&s| s == VALUE).count()
-        } else {
-            self.keys.len()
-        };
+        let value_edits = self.marked.as_ref().map_or(self.keys.len(), |states| states.iter().filter(|&&s| s == VALUE).count());
         if value_edits >= 4 {
             let mut reader = Bytes::new(&self.edits.bytes);
-            let mut dict_map: HashMap<&[u8], u64> = HashMap::new();
+            let mut dict_map: FastMap<&[u8], u64> = FastMap::default();
             let mut dict: Vec<&[u8]> = Vec::new();
             let mut ids = Vec::with_capacity(value_edits);
             let mut fronts = Vec::with_capacity(value_edits);
@@ -5935,10 +6018,9 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
     let mut parsed = Run::default();
     parsed.parse(raw, kind, PartHead { start, after, through, count }, None)?;
     let groups = parsed.groups.iter().map(|&(hour, held)| (hour, held as u32)).collect();
-    let keys = parsed.ordinals.clone();
-    let states = if parsed.planed { parsed.states.clone() } else { vec![VALUE; count] };
-    let marked = parsed.planed;
-    let numbers = parsed.numbers.clone();
+    let keys = std::mem::take(&mut parsed.ordinals);
+    let marked = parsed.planed.then(|| std::mem::take(&mut parsed.states));
+    let numbers = parsed.numbers.iter().copied().collect();
     let edits = match parsed.bytes_mode {
         BytesEditMode::Inline => Out { bytes: std::mem::take(&mut parsed.edits) },
         BytesEditMode::Dict => {
@@ -5969,7 +6051,7 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
             let mode = parsed.bytes_mode;
             for i in 0..count {
                 let k = keys[i] as usize;
-                let st = states[i];
+                let st = marked.as_ref().map_or(VALUE, |states| states[i]);
                 if k >= prior.numbers.len() {
                     prior.numbers.resize(k + 1, 0);
                     prior.states.resize(k + 1, ABSENT);
@@ -6008,7 +6090,7 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
             expanded
         }
     };
-    Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, states, marked, numbers, edits } })
+    Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, marked, numbers, edits } })
 }
 
 impl ChangeRun {
@@ -6020,8 +6102,8 @@ impl ChangeRun {
         let keep = self.len() - count as usize;
         if kind == ColumnKind::Bytes {
             let mut edits = Bytes::new(&self.edits.bytes);
-            for &state in &self.states[..keep] {
-                if state == VALUE {
+            for at in 0..keep {
+                if self.state(at) == VALUE {
                     edits.count()?;
                     edits.count()?;
                     edits.blob()?;
@@ -6031,17 +6113,25 @@ impl ChangeRun {
         }
         self.groups.pop();
         self.keys.truncate(keep);
-        self.states.truncate(keep);
-        self.numbers.truncate(self.states.iter().filter(|&&state| carries(state)).count());
+        if let Some(states) = &mut self.marked {
+            states.truncate(keep);
+        }
+        self.numbers.truncate(self.marked.as_ref().map_or(keep, |states| states.iter().filter(|&&state| carries(state)).count()));
         Ok(true)
     }
 
     pub(crate) fn append(&mut self, later: ChangeRun) {
+        let held = self.keys.len();
         self.groups.extend(later.groups);
         self.keys.extend(later.keys);
-        self.states.extend(later.states);
-        self.marked |= later.marked;
-        self.numbers.extend(later.numbers);
+        if self.marked.is_some() || later.marked.is_some() {
+            let states = self.marked.get_or_insert_with(|| vec![VALUE; held]);
+            match later.marked {
+                Some(later) => states.extend(later),
+                None => states.resize(self.keys.len(), VALUE),
+            }
+        }
+        self.numbers.append(later.numbers);
         self.edits.bytes.extend(later.edits.bytes);
     }
 }

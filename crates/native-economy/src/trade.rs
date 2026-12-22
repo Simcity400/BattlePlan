@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-pub use dataset::factories::output::CivilianSpeed;
-use dataset::factories::output::{Output, civilian_output};
+use dataset::factories::output::{CivilianOutputs, Output};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
@@ -73,7 +72,7 @@ pub(crate) static TOTALS_DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS, gap: recording_line::GAP }).independent_rates(), facts, TOTALS_DATASET.inputs),
+    open: |_, facts| fold::lent(dataset::totals::Totals::new(Box::new(Trade::new(facts)), dataset::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS, gap: recording_line::GAP }).independent_rates(), facts, TOTALS_DATASET.inputs),
 };
 
 const INPUTS: [Input; 7] = [
@@ -149,6 +148,8 @@ fn amount_format() -> Format {
     Format::Number(NumberFormat::new(DECIMALS))
 }
 
+const BASE_WIDTH: usize = 4;
+
 fn base_columns() -> Vec<Column> {
     vec![
         Column::new(FROM, "Exporter").format(Format::Integer),
@@ -181,25 +182,101 @@ fn ic_value(ic: &Result<i128, Arc<str>>) -> Value {
     }
 }
 
+type Pair = (u32, u32);
+
+fn pair_of(key: u128) -> Pair {
+    (field_of_key(key, 104), field_of_key(key, 56))
+}
+
+fn buyer_of(key: u128) -> u32 {
+    field_of_key(key, 32)
+}
+
+#[derive(Default)]
+struct Pairs {
+    deals: BTreeMap<u128, Deal>,
+    of: BTreeMap<Pair, BTreeSet<u128>>,
+    bought: HashMap<u32, BTreeSet<Pair>>,
+    dealt: BTreeMap<u32, u32>,
+    unplaced: u32,
+}
+
+impl Pairs {
+    fn count(&mut self, key: u128, held: bool) {
+        let pair = pair_of(key);
+        if pair.0 == TagHolderRow::NONE || pair.1 == TagHolderRow::NONE {
+            self.unplaced = if held { self.unplaced.saturating_add(1) } else { self.unplaced.saturating_sub(1) };
+            return;
+        }
+        if pair.0 == pair.1 {
+            return;
+        }
+        if held {
+            self.of.entry(pair).or_default().insert(key);
+            self.bought.entry(buyer_of(key)).or_default().insert(pair);
+            *self.dealt.entry(key as u32).or_default() += 1;
+            return;
+        }
+        if let Some(keys) = self.of.get_mut(&pair) {
+            keys.remove(&key);
+            let buyer = buyer_of(key);
+            if !keys.iter().any(|&other| buyer_of(other) == buyer)
+                && let Some(bought) = self.bought.get_mut(&buyer)
+            {
+                bought.remove(&pair);
+                if bought.is_empty() {
+                    self.bought.remove(&buyer);
+                }
+            }
+            if keys.is_empty() {
+                self.of.remove(&pair);
+            }
+        }
+        if let Some(deals) = self.dealt.get_mut(&(key as u32)) {
+            *deals -= 1;
+            if *deals == 0 {
+                self.dealt.remove(&(key as u32));
+            }
+        }
+    }
+
+    fn set(&mut self, key: u128, deal: Deal) -> bool {
+        let was = self.deals.insert(key, deal);
+        if was.is_none() {
+            self.count(key, true);
+        }
+        was != Some(deal)
+    }
+
+    fn remove(&mut self, key: u128) -> bool {
+        let held = self.deals.remove(&key).is_some();
+        if held {
+            self.count(key, false);
+        }
+        held
+    }
+}
+
 pub struct Trade {
     shown: Shown<u64>,
     names: Arc<Names>,
     delivered_col: usize,
     factories_col: usize,
-    power_col: usize,
-    trees_col: usize,
     link_col: usize,
-    deals: BTreeMap<u128, Deal>,
+    pairs: Pairs,
     flows_complete: bool,
-    speed: Result<CivilianSpeed, Arc<str>>,
+    prices: CivilianOutputs,
     raw_outputs: BTreeMap<u128, Output>,
     raw_outputs_loaded: bool,
-    outputs: BTreeMap<u32, Output>,
+    outputs: HashMap<u32, Option<Output>>,
     outputs_refused: Option<Arc<str>>,
     outputs_read: bool,
+    by_place: BTreeSet<Pair>,
     defs: ResourceDefs,
     parts: Vec<PartCol>,
-    keys: BTreeSet<u64>,
+    owners: BTreeSet<u32>,
+    stale: BTreeSet<Pair>,
+    stale_all: bool,
     refused: Option<String>,
     seen_holding: u64,
 }
@@ -211,20 +288,21 @@ impl Trade {
             names: Arc::clone(&facts.names),
             delivered_col: fold::column(TableId::TradeFlows, "delivered"),
             factories_col: fold::column(TableId::TradeFlows, "factories"),
-            power_col: fold::column(TableId::CountryProductionModifiers, "power_raw"),
-            trees_col: fold::column(TableId::CountryProductionModifiers, "trees"),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
-            deals: BTreeMap::new(),
+            pairs: Pairs::default(),
             flows_complete: false,
-            speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            prices: CivilianOutputs::new(&facts.definitions, "importer"),
             raw_outputs: BTreeMap::new(),
             raw_outputs_loaded: false,
-            outputs: BTreeMap::new(),
+            outputs: HashMap::new(),
             outputs_refused: None,
             outputs_read: false,
+            by_place: BTreeSet::new(),
             defs: ResourceDefs::new(),
             parts: Vec::new(),
-            keys: BTreeSet::new(),
+            owners: BTreeSet::new(),
+            stale: BTreeSet::new(),
+            stale_all: true,
             refused: None,
             seen_holding: u64::MAX,
         }
@@ -251,7 +329,8 @@ impl Trade {
             self.parts.clear();
             self.shown.reset(base_columns());
         }
-        self.keys.clear();
+        self.owners.clear();
+        self.stale_all = true;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_string());
@@ -261,105 +340,162 @@ impl Trade {
         Deal { delivered: flows_in.number(self.delivered_col, slot), factories: flows_in.number(self.factories_col, slot) }
     }
 
-    fn update_flows(&mut self, flows_in: &In<'_>) -> bool {
+    fn update_flows(&mut self, flows_in: &In<'_>) {
         if !flows_in.complete() {
-            let changed = self.flows_complete;
-            self.deals.clear();
+            self.pairs = Pairs::default();
             self.flows_complete = false;
-            return changed;
+            self.stale_all = true;
+            return;
         }
         if flows_in.whole || !self.flows_complete {
-            self.deals.clear();
+            self.pairs = Pairs::default();
             for (slot, key) in flows_in.rows() {
-                self.deals.insert(key, self.deal(flows_in, slot));
+                let deal = self.deal(flows_in, slot);
+                self.pairs.set(key, deal);
             }
             self.flows_complete = true;
-            return true;
+            self.stale_all = true;
+            return;
         }
         if flows_in.quiet() {
-            return false;
+            return;
         }
-        let mut changed = false;
         for &(_, key) in flows_in.deleted() {
-            changed |= self.deals.remove(&key).is_some();
+            if self.pairs.remove(key) {
+                self.stale.insert(pair_of(key));
+            }
         }
         for (slot, key) in flows_in.touched() {
             let deal = self.deal(flows_in, slot);
-            changed |= self.deals.insert(key, deal) != Some(deal);
+            if self.pairs.set(key, deal) {
+                self.stale.insert(pair_of(key));
+            }
         }
-        changed
     }
 
-    fn output_of(&self, mods_in: &In<'_>, slot: u32) -> Output {
-        civilian_output(&self.speed, mods_in, slot, (self.power_col, self.trees_col), "importer")
-    }
-
-    fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) -> bool {
+    fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) {
         if self.outputs_read && self.outputs_refused.is_none() && mods_in.complete() && links_in.complete() && mods_in.quiet() && links_in.quiet() && !mods_in.moved && !links_in.moved {
-            return false;
+            return;
         }
-        let was_read = self.outputs_read;
         self.outputs_read = true;
-        if !mods_in.complete() {
-            let earlier_refused = self.outputs_refused.take();
-            let had_outputs = !self.outputs.is_empty();
-            self.outputs.clear();
+        self.outputs.clear();
+        if let Some(why) = [mods_in, links_in].into_iter().find(|input| !input.complete()).map(|input| Arc::<str>::from(input.refusal())) {
+            self.stale_all |= !self.raw_outputs.is_empty() || self.outputs_refused.as_ref() != Some(&why);
             self.raw_outputs.clear();
             self.raw_outputs_loaded = false;
-            self.outputs_refused = Some(Arc::from(mods_in.refusal()));
-            return had_outputs || self.outputs_refused != earlier_refused;
+            self.outputs_refused = Some(why);
+            return;
         }
-        if !links_in.complete() {
-            let earlier_refused = self.outputs_refused.take();
-            let had_outputs = !self.outputs.is_empty();
-            self.outputs.clear();
-            self.raw_outputs.clear();
-            self.raw_outputs_loaded = false;
-            self.outputs_refused = Some(Arc::from(links_in.refusal()));
-            return had_outputs || self.outputs_refused != earlier_refused;
-        }
-        let mut raw_changed = !was_read || self.outputs_refused.is_some();
+        self.stale_all |= self.outputs_refused.take().is_some();
         if !self.raw_outputs_loaded || mods_in.whole || mods_in.moved {
-            self.raw_outputs.clear();
-            for (slot, key) in mods_in.rows() {
-                self.raw_outputs.insert(key, self.output_of(mods_in, slot));
-            }
+            self.raw_outputs = mods_in.rows().into_iter().map(|(slot, key)| (key, self.prices.read(mods_in, slot, key))).collect();
             self.raw_outputs_loaded = true;
-            raw_changed = true;
-        } else if !mods_in.quiet() {
-            for &(_, key) in mods_in.deleted() {
-                raw_changed |= self.raw_outputs.remove(&key).is_some();
-            }
-            for (slot, key) in mods_in.touched() {
-                let next = self.output_of(mods_in, slot);
-                raw_changed |= self.raw_outputs.insert(key, next.clone()).as_ref() != Some(&next);
+            self.stale_all = true;
+            return;
+        }
+        let mut moved = Vec::new();
+        for &(_, key) in mods_in.deleted() {
+            if self.raw_outputs.remove(&key).is_some() {
+                moved.push(key);
             }
         }
-        let links_changed = links_in.whole || links_in.moved || !links_in.quiet();
-        if !raw_changed && !links_changed {
-            return false;
+        for (slot, key) in mods_in.touched() {
+            let next = self.prices.read(mods_in, slot, key);
+            if self.raw_outputs.get(&key) != Some(&next) {
+                self.raw_outputs.insert(key, next);
+                moved.push(key);
+            }
         }
-        let (earlier, earlier_refused) = (std::mem::take(&mut self.outputs), self.outputs_refused.take());
+        for buyer in moved.iter().filter_map(|&key| u32::try_from(key).ok()) {
+            self.stale.extend(self.pairs.bought.get(&buyer).into_iter().flatten());
+        }
+        self.stale.extend(&self.by_place);
+    }
+
+    fn output_at(&mut self, links_in: &In<'_>, place: u32) -> Option<Output> {
+        if let Some(known) = self.outputs.get(&place) {
+            return known.clone();
+        }
+        let mut found: Option<Output> = None;
         for (&key, output) in &self.raw_outputs {
-            let Some(canonical) = links_in.find(key).and_then(|link| links_in.number(self.link_col, link)).and_then(|slot| u32::try_from(slot).ok()) else {
+            let canonical = links_in.find(key).and_then(|link| links_in.number(self.link_col, link)).and_then(|slot| u32::try_from(slot).ok());
+            if canonical != Some(place) {
                 continue;
-            };
-            let merged = match self.outputs.remove(&canonical) {
+            }
+            found = Some(match found {
                 Some(earlier) if &earlier != output => Err(Arc::from("The importer's civilian factory output is not known at this hour because two countries share its place")),
                 _ => output.clone(),
-            };
-            self.outputs.insert(canonical, merged);
+            });
         }
-        raw_changed || self.outputs != earlier || self.outputs_refused != earlier_refused
+        self.outputs.insert(place, found.clone());
+        found
     }
 
-    fn buyer_output(&self, slot: u32, buyer: u32) -> Option<Output> {
-        if let Ok(speed) = &self.speed && speed.powered == speed.unpowered {
-            return Some(Ok(speed.powered));
+    fn buyer_output(&mut self, links_in: &In<'_>, pair: Pair, buyer: u32) -> Option<Output> {
+        if let Some(output) = self.prices.same_for_all() {
+            return Some(Ok(output));
         }
-        match &self.outputs_refused {
-            Some(why) => Some(Err(Arc::clone(why))),
-            None => self.raw_outputs.get(&u128::from(buyer)).or_else(|| self.outputs.get(&slot)).cloned(),
+        if let Some(why) = &self.outputs_refused {
+            return Some(Err(Arc::clone(why)));
+        }
+        if let Some(output) = self.raw_outputs.get(&u128::from(buyer)) {
+            return Some(output.clone());
+        }
+        self.by_place.insert(pair);
+        self.output_at(links_in, pair.1)
+    }
+
+    fn show_pair(&mut self, links_in: &In<'_>, pair: Pair) {
+        self.by_place.remove(&pair);
+        let (from, to) = pair;
+        let Some(keys) = self.pairs.of.get(&pair) else {
+            self.shown.remove(pair_key(from, to));
+            return;
+        };
+        let deals: Vec<(u128, Deal)> = keys.iter().filter_map(|key| Some((*key, *self.pairs.deals.get(key)?))).collect();
+        let mut amounts: BTreeMap<u32, Amount> = BTreeMap::new();
+        for (key, deal) in deals {
+            let output = self.buyer_output(links_in, pair, buyer_of(key));
+            amounts.entry(key as u32).or_insert(Amount::ZERO).add(deal, output.as_ref());
+        }
+        let mut total = Amount::ZERO;
+        for amount in amounts.values() {
+            total.units = total.units.zip(amount.units).and_then(|(sum, val)| sum.checked_add(val));
+            if let Ok(sum) = total.ic {
+                total.ic = amount.ic.clone().and_then(|val| sum.checked_add(val).ok_or_else(|| Arc::from(OUTPUT_OUT_OF_RANGE)));
+            }
+        }
+        let mut cells = Vec::with_capacity(BASE_WIDTH + 2 * self.parts.len());
+        cells.push(count(Some(i64::from(from)), None, None));
+        cells.push(count(Some(i64::from(to)), None, None));
+        cells.push(Cell::Value(units_value(total.units)));
+        cells.push(Cell::Value(ic_value(&total.ic)));
+        cells.extend(self.parts.iter().map(|part| Cell::Value(amounts.get(&part.id).map_or(Value::Zero, |amount| units_value(amount.units)))));
+        cells.extend(self.parts.iter().map(|part| Cell::Value(amounts.get(&part.id).map_or(Value::Zero, |amount| ic_value(&amount.ic)))));
+        self.shown.set(pair_key(from, to), RowKey::new(format!("{from}>{to}")), cells);
+    }
+
+    fn show_owner(&mut self, slot: u32) {
+        let mut cells = vec![count(Some(i64::from(slot)), None, None), Cell::Empty, Cell::Value(Value::Zero), Cell::Value(Value::Zero)];
+        cells.resize(BASE_WIDTH + 2 * self.parts.len(), Cell::Empty);
+        self.shown.set(owner_key(slot), RowKey::new(slot.to_string()), cells);
+    }
+
+    fn name_parts(&mut self, tokens_in: &In<'_>) {
+        let resolved = self.defs.resolved(tokens_in, &self.names);
+        let parts: Vec<PartCol> = self
+            .pairs
+            .dealt
+            .keys()
+            .map(|&id| {
+                let res = resolved.get(&id).cloned().unwrap_or_else(|| unresolved_resource(id, self.defs.missing_reason()));
+                PartCol { id, key: res.column_key(PART), ic_key: res.column_key(IC_PART), label: res.column_label(), paint: res.paint() }
+            })
+            .collect();
+        if parts != self.parts {
+            self.parts = parts;
+            self.shown.reset(self.columns());
+            self.stale_all = true;
         }
     }
 }
@@ -371,13 +507,10 @@ impl Fold for Trade {
         let holders_changed = holding.version() != self.seen_holding || held.whole();
         self.seen_holding = holding.version();
 
-        let flows_in = at.input(FLOWS_AT);
-        let defs_in = at.input(DEFS_AT);
-        let tokens_in = at.input(TOKENS_AT);
-
-        let flows_changed = self.update_flows(&flows_in);
-        let defs_changed = self.defs.update(&defs_in, &tokens_in);
-        let outputs_changed = self.update_outputs(&at.input(MODIFIERS_AT), &at.input(LINKS_AT));
+        let (flows_in, tokens_in, links_in) = (at.input(FLOWS_AT), at.input(TOKENS_AT), at.input(LINKS_AT));
+        self.update_flows(&flows_in);
+        let defs_changed = self.defs.update(&at.input(DEFS_AT), &tokens_in);
+        self.update_outputs(&at.input(MODIFIERS_AT), &links_in);
 
         let why = holding
             .refused()
@@ -387,96 +520,37 @@ impl Fold for Trade {
             self.refuse(why);
             return;
         }
-
-        let was_refused = self.refused.is_some();
-        if was_refused {
+        if self.refused.take().is_some() {
             self.shown.refuse(None);
-            self.refused = None;
-        } else if !holders_changed && !flows_changed && !defs_changed && !outputs_changed {
+        } else if !holders_changed && !defs_changed && !self.stale_all && self.stale.is_empty() {
             return;
         }
 
-        let mut pairs: BTreeMap<(u32, u32), BTreeMap<u32, Amount>> = BTreeMap::new();
-        let mut dealt: BTreeSet<u32> = BTreeSet::new();
-        let mut unplaced: u32 = 0;
-
-        for (&key, &deal) in &self.deals {
-            let seller_slot = field_of_key(key, 104);
-            let buyer_slot = field_of_key(key, 56);
-            let resource = key as u32;
-            if seller_slot == TagHolderRow::NONE || buyer_slot == TagHolderRow::NONE {
-                unplaced = unplaced.saturating_add(1);
-                continue;
+        if self.stale_all || defs_changed || !self.parts.iter().map(|part| part.id).eq(self.pairs.dealt.keys().copied()) {
+            self.name_parts(&tokens_in);
+        }
+        let stale_all = std::mem::take(&mut self.stale_all);
+        let mut stale = std::mem::take(&mut self.stale);
+        if stale_all || holders_changed {
+            let owners: BTreeSet<u32> = held.slots().collect();
+            let new: Vec<u32> = owners.iter().copied().filter(|slot| stale_all || !self.owners.contains(slot)).collect();
+            for &slot in self.owners.difference(&owners) {
+                self.shown.remove(owner_key(slot));
             }
-            if seller_slot == buyer_slot {
-                continue;
+            self.owners = owners;
+            for slot in new {
+                self.show_owner(slot);
             }
-            dealt.insert(resource);
-            let output = self.buyer_output(buyer_slot, field_of_key(key, 32));
-            pairs.entry((seller_slot, buyer_slot)).or_default().entry(resource).or_insert(Amount::ZERO).add(deal, output.as_ref());
+        }
+        if stale_all {
+            stale = self.pairs.of.keys().copied().collect();
+            stale.extend(self.shown.ids().map(|key| ((key >> 32) as u32, key as u32)));
+        }
+        for pair in stale.into_iter().filter(|&(_, to)| to != TagHolderRow::NONE) {
+            self.show_pair(&links_in, pair);
         }
 
-        let resolved = self.defs.resolved(&tokens_in, &self.names);
-        let next_parts: Vec<PartCol> = dealt
-            .iter()
-            .map(|&id| {
-                let res = resolved.get(&id).cloned().unwrap_or_else(|| unresolved_resource(id, self.defs.missing_reason()));
-                PartCol { id, key: res.column_key(PART), ic_key: res.column_key(IC_PART), label: res.column_label(), paint: res.paint() }
-            })
-            .collect();
-
-        if next_parts != self.parts {
-            self.parts = next_parts;
-            self.shown.reset(self.columns());
-            self.keys.clear();
-        }
-
-        let mut slots: Vec<u32> = held.slots().collect();
-        slots.sort_unstable();
-        let mut next_keys: BTreeSet<u64> = BTreeSet::new();
-        let width = base_columns().len() + 2 * self.parts.len();
-
-        for slot in slots {
-            let key = owner_key(slot);
-            next_keys.insert(key);
-            let mut cells = Vec::with_capacity(width);
-            cells.push(count(Some(i64::from(slot)), None, None));
-            cells.push(Cell::Empty);
-            cells.push(Cell::Value(Value::Zero));
-            cells.push(Cell::Value(Value::Zero));
-            cells.resize(width, Cell::Empty);
-            self.shown.set(key, RowKey::new(slot.to_string()), cells);
-        }
-
-        for ((from, to), amounts) in pairs {
-            let key = pair_key(from, to);
-            next_keys.insert(key);
-            let mut total = Amount::ZERO;
-            for amount in amounts.values() {
-                total.units = total.units.zip(amount.units).and_then(|(sum, val)| sum.checked_add(val));
-                if let Ok(sum) = total.ic {
-                    total.ic = amount.ic.clone().and_then(|val| sum.checked_add(val).ok_or_else(|| Arc::from(OUTPUT_OUT_OF_RANGE)));
-                }
-            }
-            let mut cells = Vec::with_capacity(width);
-            cells.push(count(Some(i64::from(from)), None, None));
-            cells.push(count(Some(i64::from(to)), None, None));
-            cells.push(Cell::Value(units_value(total.units)));
-            cells.push(Cell::Value(ic_value(&total.ic)));
-            for part in &self.parts {
-                cells.push(Cell::Value(amounts.get(&part.id).map_or(Value::Zero, |amount| units_value(amount.units))));
-            }
-            for part in &self.parts {
-                cells.push(Cell::Value(amounts.get(&part.id).map_or(Value::Zero, |amount| ic_value(&amount.ic))));
-            }
-            self.shown.set(key, RowKey::new(format!("{from}>{to}")), cells);
-        }
-
-        for &old in self.keys.difference(&next_keys) {
-            self.shown.remove(old);
-        }
-        self.keys = next_keys;
-
+        let unplaced = self.pairs.unplaced;
         let refused = if unplaced > 0 {
             let (noun, verb) = if unplaced == 1 { ("deal", "it is") } else { ("deals", "they are") };
             Some(reason(&format!("{unplaced} trade {noun} name a country the recording cannot link at this hour, so {verb} withheld")))
@@ -487,9 +561,11 @@ impl Fold for Trade {
     }
 
     fn gap(&mut self, why: &str) {
-        self.deals.clear();
+        self.pairs = Pairs::default();
         self.flows_complete = false;
         self.outputs.clear();
+        self.by_place.clear();
+        self.stale.clear();
         self.outputs_refused = None;
         self.outputs_read = false;
         self.defs.forget();

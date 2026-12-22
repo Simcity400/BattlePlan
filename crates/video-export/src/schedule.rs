@@ -260,7 +260,7 @@ impl FrameSchedule {
                 let span_total = span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
                 if target <= stretch.last || idx + 1 == self.summary.stretches.len() {
                     let eff_target = target.clamp(stretch.first, stretch.last);
-                    let (local, whole, fraction) =
+                    let (local, ..) =
                         select_span_sample(stretch.first, stretch.last, eff_target, step_hours);
                     let frame_index = base_index + local;
                     let reset_continuity = local == 0;
@@ -272,7 +272,7 @@ impl FrameSchedule {
                             stretch.first,
                             stretch.last,
                             local,
-                            whole,
+                            eff_target,
                             step_hours,
                             &self.summary.stretches,
                             self.fps,
@@ -284,8 +284,8 @@ impl FrameSchedule {
                         frame: mk_frame(
                             frame_index,
                             FrameKind::Recorded {
-                                hour: whole,
-                                fraction,
+                                hour: eff_target,
+                                fraction: 0.0,
                                 reset_continuity,
                                 cut_banner: None,
                             },
@@ -310,18 +310,18 @@ impl FrameSchedule {
         }
         let from = self.summary.from_hour;
         let to = self.summary.to_hour;
-        let (local, whole, fraction) = select_span_sample(from, to, target, step_hours);
+        let (local, ..) = select_span_sample(from, to, target, step_hours);
         let prev_whole = if local > 0 {
             let (pw, _) = eval_span_step(from, to, local - 1, step_hours);
             Some(pw)
         } else {
             None
         };
-        if stretch_at(&self.summary.stretches, whole).is_some() {
+        if stretch_at(&self.summary.stretches, target).is_some() {
             let cut_banner = prev_whole
-                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[]));
+                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, target, &[]));
             let reset_continuity = prev_whole
-                .is_none_or(|prev| has_discontinuity(&self.summary.stretches, prev, whole));
+                .is_none_or(|prev| has_discontinuity(&self.summary.stretches, prev, target));
             let seed_frames = if reset_continuity {
                 Vec::new()
             } else {
@@ -330,7 +330,7 @@ impl FrameSchedule {
                     from,
                     to,
                     local,
-                    whole,
+                    target,
                     step_hours,
                     &self.summary.stretches,
                     self.fps,
@@ -342,8 +342,8 @@ impl FrameSchedule {
                 frame: mk_frame(
                     local,
                     FrameKind::Recorded {
-                        hour: whole,
-                        fraction,
+                        hour: target,
+                        fraction: 0.0,
                         reset_continuity,
                         cut_banner,
                     },
@@ -351,14 +351,14 @@ impl FrameSchedule {
                 seed_frames,
             }
         } else {
-            let gap = gap_at(&self.gaps, whole);
+            let gap = gap_at(&self.gaps, target);
             let crossed_gap = prev_whole
-                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, whole, &[gap.first]));
+                .and_then(|prev| traversed_gap_notice(&self.gaps, prev, target, &[gap.first]));
             PreviewFrame {
                 frame: mk_frame(
                     local,
                     FrameKind::GapCard {
-                        hour: whole,
+                        hour: target,
                         gap_first: gap.first,
                         gap_last: gap.last,
                         kind: gap.kind,

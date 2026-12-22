@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
@@ -239,13 +239,13 @@ impl Cols {
             self.other.sort_unstable();
             self.other_paint = Some(other);
         }
-        let mut kept: Vec<scene_style::Srgb8> = Vec::new();
+        let mut kept: Vec<scene_style::Seen> = Vec::new();
         self.alike.clear();
         for &c in self.parts.iter().filter(|&&c| !hatched.contains(&column(c).key)) {
             let Some(paint) = self.part_paint(t, c) else { continue };
             let drawn = paint.resolve(tokens);
-            let drawn = scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b());
-            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|&k| !scene_style::series_apart(k, drawn)) {
+            let drawn = scene_style::Seen::of(scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|k| !k.apart(drawn)) {
                 self.alike.push(column(c).key.clone());
             } else {
                 kept.push(drawn);
@@ -959,7 +959,7 @@ fn names(part: &str, drill_key: Option<&Arc<str>>) -> bool {
 type Drawn = (Arc<str>, Rect, Color);
 
 fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let (origin, per_unit) = l.axes.first().map_or((0.0, 1.0), |a| (a.origin, a.sign * a.scale()));
     for p in &l.visible {
         let mut owner: Option<(&Arc<str>, bool, Option<Drill>)> = None;
@@ -1004,7 +1004,7 @@ fn union(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 type Gone = (Arc<str>, Rect, Option<Drill>, Color);
 
 fn drills(before: &Before, row: &RowKey, now: &[Drawn], origin: f32) -> (HashMap<Arc<str>, Drill>, Vec<Gone>) {
-    let mut drills = HashMap::new();
+    let mut drills = HashMap::default();
     let Some(whole) = union(now.iter().map(|d| d.1)) else { return (drills, Vec::new()) };
     let here = |r: Rect, s: &Span0| {
         let (a, b) = match s.per_unit {
@@ -1876,7 +1876,6 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let sides = std::iter::once((cols.name, cols.art)).chain(opponent);
     let mut flag_names = true;
     let mut has_name = false;
-    let mut flag_width = 0.0f32;
     let mut flagged: Vec<String> = Vec::new();
     for (name, art) in sides {
         for &i in rows {
@@ -1890,13 +1889,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             } else if cx.names {
                 let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
                 let label = widget_core::format::name_or_tag(name_of(text), alt);
-                flag_width = flag_width.max(cx.shape(&label.drawn, st.name_font, None).width);
                 flagged.push(label.drawn);
             }
         }
     }
     let flag_names = flag_names && has_name && !spec.require_names;
-    let flag_least = cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
+    let flag_width = cx.text.widest(flagged.iter().map(String::as_str), &cx.ty(st.name_font));
+    let flag_least = cx.least_widest(&flagged, st.name_font);
     let named_keep = |room: f32| cx.styles.frame.named_plot_least.min((room * cx.styles.frame.plot_least_ratio).floor()).max(keep);
     let widest = if flag_names {
         flag_width
@@ -2009,7 +2008,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             }
             let least = |name: Option<usize>, art: Option<usize>| {
                 let flagged: Vec<String> = rows.iter().copied().filter(|&i| !is_section(t, cols, i) && cell(t, i, art).art().is_some_and(Art::is_flag)).filter_map(|i| cell(t, i, name).text().map(|text| name_of(text).drawn)).collect();
-                cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max)
+                cx.least_widest(&flagged, st.name_font)
             };
             split_least = Some((least(cols.name, cols.art), least(cols.opp_name, cols.opp_art)));
             let plot = (room - f32::midpoint(l, r)).max(0.0);

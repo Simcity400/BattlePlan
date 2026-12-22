@@ -793,6 +793,10 @@ fn class(log: bool) -> &'static str {
 }
 
 impl Writers {
+    pub fn past_key_bytes(&self) -> usize {
+        self.given.iter().flatten().map(Given::bytes).sum()
+    }
+
     pub fn new(writers: Vec<Box<dyn Writer>>) -> Self {
         let withheld = vec![None; writers.len()];
         let ran = vec![false; writers.len()];

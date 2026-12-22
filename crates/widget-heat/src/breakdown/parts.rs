@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use scene_marks::{Corners, Key, Rect, Stamp};
 
@@ -83,7 +83,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     let mut marks = Vec::new();
     let content = layout::split_outside(c, body, &mut marks);
-    let mut anchors = HashMap::new();
+    let mut anchors = HashMap::default();
     let whole_missing = c.level.depth == 0 && c.model.spec.0.whole.measured().is_none() && c.level.parts.is_empty();
     if whole_missing {
         layout::missing_whole(c, content, &mut marks);

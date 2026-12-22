@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
@@ -677,23 +677,23 @@ fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, c
 
 
 pub fn series_of(model: &TimelineModel, tokens: &scene_style::Tokens) -> Dealt<u8> {
-    let mut paints: std::collections::HashSet<Paint> = model.spec.0.legend.iter().filter_map(|e| e.paint).collect();
+    let mut paints: widget_core::hash::HashSet<Paint> = model.spec.0.legend.iter().filter_map(|e| e.paint).collect();
     paints.extend(model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint)));
     paints.extend(model.lanes.rows().iter().filter_map(|r| r.cells.get(L::Swatch.at()).and_then(widget_core::model::Cell::paint)));
     SeriesColours::new(tokens).deal(paints.into_iter().map(|p| (if let Paint::Series(s) = p { s } else { 0 }, p)).collect::<Vec<_>>())
 }
 
-pub(crate) fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
-    let srgb = |c: Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+pub fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
+    let seen = |c: Color| scene_style::Seen::of(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
     let legend = model.spec.0.legend.iter().filter_map(|e| e.paint);
     let runs = model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint));
-    let (mut kept, mut alike): (Vec<(Paint, scene_style::Srgb8)>, Vec<Paint>) = (Vec::new(), Vec::new());
+    let (mut kept, mut alike): (Vec<(Paint, scene_style::Seen)>, Vec<Paint>) = (Vec::new(), Vec::new());
     for p in legend.chain(runs).filter_map(|p| drawn(series, Some(p))) {
         if kept.iter().any(|(k, _)| *k == p) || alike.contains(&p) {
             continue;
         }
-        let colour = srgb(ink_of(Some(p), cx));
-        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|&(_, c)| !scene_style::series_apart(c, colour)) {
+        let colour = seen(ink_of(Some(p), cx));
+        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|(_, c)| !c.apart(colour)) {
             alike.push(p);
         } else {
             kept.push((p, colour));

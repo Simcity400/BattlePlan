@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use widget_data::legend_at::LegendAt;
@@ -335,7 +335,7 @@ impl Model for MatrixModel {
         }
         self.rows.check(&d.rows).map_err(|e| Refusal::new(e.to_string()))?;
         let spec = &self.spec.0;
-        let mut changed: HashMap<&RowKey, Vec<(usize, &MCell)>> = HashMap::new();
+        let mut changed: HashMap<&RowKey, Vec<(usize, &MCell)>> = HashMap::default();
         for (k, c, cell) in &d.rows.cells {
             changed.entry(k).or_default().push((*c as usize, cell));
         }
@@ -468,9 +468,9 @@ impl MatrixBuilder {
             spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None, axes: None, chosen: None },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
-            pending: HashMap::new(),
-            facts: HashMap::new(),
-            parts: HashMap::new(),
+            pending: HashMap::default(),
+            facts: HashMap::default(),
+            parts: HashMap::default(),
             error: None,
         }
     }
@@ -551,9 +551,9 @@ impl MatrixBuilder {
         let mut cells: Vec<MCell> = head_cells(&head).into_iter().map(MCell::Base).collect();
         cells.extend([MCell::Base(Cell::Empty), MCell::Base(Cell::Empty), MCell::Base(Cell::Empty)]);
         cells.push(MCell::Entry(Entry::Value(Value::Zero)));
-        cells.push(MCell::Entries(Arc::from([])));
-        cells.push(MCell::Facts(Arc::from([])));
-        cells.push(MCell::Parts(Arc::from([])));
+        cells.push(MCell::Entries(Arc::default()));
+        cells.push(MCell::Facts(Arc::default()));
+        cells.push(MCell::Parts(Arc::default()));
         cells.push(MCell::Base(Cell::Empty));
         let k = RowKey::from(key);
         match self.rows.push(k.clone(), cells) {

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet, HashSetExt};
 use std::fmt;
 use std::sync::Arc;
 
@@ -227,7 +227,7 @@ fn admits(t: &Table, d: &TableDelta) -> Result<(), BuildError> {
         check(reset)?;
     }
     let base = d.reset.as_ref().unwrap_or(t);
-    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::default();
     for (k, c, cell) in &d.cells {
         if let Ok(c) = usize::try_from(*c) {
             changed.entry(k).or_default().push((c, cell));

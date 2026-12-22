@@ -735,6 +735,7 @@ impl LiveWriter {
             ("store".to_owned(), store.total() as u64),
             ("of the store, strings".to_owned(), store.strings as u64),
             ("writers' definitions".to_owned(), self.writers.definitions().bytes() as u64),
+            ("past log keys".to_owned(), (self.adapter.past_key_bytes() + self.writers.past_key_bytes()) as u64),
         ]
     }
 
@@ -1430,9 +1431,6 @@ impl LiveWriter {
                 file.shed_forms(false, &engine_allocation::collect_now);
             }
             engine_allocation::collect_now();
-            if let Some(file) = self.file.as_mut() {
-                file.refresh_memory_pressure();
-            }
         }
         self.spent.ending += ending.elapsed();
         if let Some(witness) = witness {
@@ -1445,13 +1443,6 @@ impl LiveWriter {
             if self.file.as_ref().is_some_and(HourWriter::due) {
                 let at = Position { segment: self.segments, read: self.read + 1 };
                 self.publish(host, at, false)?;
-            } else if !self.finalizing && self.file.as_ref().is_some_and(HourWriter::due_trim) {
-                if let Some(file) = self.file.as_mut() {
-                    file.flush_deferred()?;
-                }
-                self.store.trim_tables();
-                self.adapter.shed(&mut self.store);
-                engine_allocation::collect_now();
             }
         }
         Ok(Taken::Moved)
@@ -1699,15 +1690,6 @@ impl LiveWriter {
         records::append(file.file(), &chunk)?;
         drop(chunk);
         let stopping = self.finalizing || self.cycles.promoted();
-        let tight = !stopping && self.file.as_ref().is_some_and(HourWriter::tight_memory);
-        if tight {
-            self.store.trim_tables();
-            self.adapter.shed(&mut self.store);
-            if let Some(file) = self.file.as_mut() {
-                file.shed_forms(false, &engine_allocation::collect_now);
-            }
-            engine_allocation::collect_now();
-        }
         let resume = self.resume_state(at, saves)?;
         if finishing && self.finished {
             self.store.release();
@@ -1730,19 +1712,15 @@ impl LiveWriter {
         let committed = Committed { revision, saved: saves, hours: std::mem::take(&mut self.hours), finished: self.finished };
         host.committed(&committed);
         if !stopping {
-            if !tight {
-                let (store_bytes, _) = self.store.bytes();
-                if store_bytes.total() >= (96 << 20) {
-                    self.store.trim_tables();
-                    self.adapter.shed(&mut self.store);
-                }
-                if let Some(file) = self.file.as_mut() {
-                    file.shed_forms(false, &engine_allocation::collect);
-                }
-                engine_allocation::collect();
-            } else {
-                engine_allocation::collect_now();
+            let (store_bytes, _) = self.store.bytes();
+            if store_bytes.total() >= (96 << 20) {
+                self.store.trim_tables();
+                self.adapter.shed(&mut self.store);
             }
+            if let Some(file) = self.file.as_mut() {
+                file.shed_forms(false, &engine_allocation::collect);
+            }
+            engine_allocation::collect();
         }
         Ok(revision)
     }
@@ -1774,7 +1752,6 @@ impl LiveWriter {
         let path = self.path.clone();
         let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };
-        let tight = file.tight_memory();
         let before = self.cycles.newest();
         if end {
             self.cycles.end(file, &reader)?;
@@ -1782,7 +1759,7 @@ impl LiveWriter {
             self.cycles.at_commit(file, &reader)?;
         }
         let newest = self.cycles.newest().filter(|newest| Some(*newest) != before);
-        if tight || newest.is_some() {
+        if newest.is_some() {
             engine_allocation::collect_now();
         }
         let Some(newest) = newest else { return Ok(revision) };

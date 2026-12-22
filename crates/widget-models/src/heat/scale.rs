@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use widget_data::hash::{HashSet, HashSetExt};
 use std::sync::Arc;
 
 use widget_data::model::{Paint, Refusal};

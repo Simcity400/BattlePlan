@@ -310,6 +310,10 @@ fn within(slots: &[u32], of: &[u32]) -> bool {
 }
 
 impl Journal {
+    pub fn past_key_bytes(&self) -> usize {
+        self.logs.iter().flatten().map(|log| log.given.bytes()).sum()
+    }
+
     pub fn leaving(tables: &[usize], names: Names) -> Self {
         let mut adapter = Self { names, ..Self::default() };
         for &table in tables {

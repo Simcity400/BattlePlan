@@ -129,6 +129,7 @@ pub enum Kind {
     Ring { left: f32, role: ColourRole },
     Spinner { reduced: bool },
     Focus { radius: f32 },
+    Line(Box<crate::frame::track::Line>),
 }
 
 impl Kind {

@@ -1,6 +1,6 @@
 mod history;
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::fmt;
 
 use scene_marks::Key;
@@ -263,7 +263,7 @@ impl Series {
             return Err(SeriesError::Backwards { hour });
         }
         let delta = SeriesDelta { hour: (hour != self.hour).then_some(hour), ..SeriesDelta::default() };
-        Ok(SeriesStep { base: self, hour, delta, at: HashMap::new(), raw: Vec::new(), fresh: Vec::new(), fresh_at: HashMap::new() })
+        Ok(SeriesStep { base: self, hour, delta, at: HashMap::default(), raw: Vec::new(), fresh: Vec::new(), fresh_at: HashMap::default() })
     }
 }
 
@@ -330,7 +330,7 @@ impl SeriesStep<'_> {
         let mut raw = std::mem::take(&mut self.raw);
         raw.sort_by_key(|(line, hour, _, _)| (*hour, *line));
         let base = &self.base.reasons;
-        let mut slots: HashMap<usize, usize> = HashMap::new();
+        let mut slots: HashMap<usize, usize> = HashMap::default();
         let mut order: Vec<usize> = Vec::new();
         for (line, hour, key, value) in raw {
             let fresh = &mut self.delta.reasons;
@@ -398,7 +398,7 @@ impl Series {
             Some(l) if !d.removed.contains(key) => (l.history.last().map(|p| p.at), l.history.filled()),
             _ => (None, 0),
         };
-        let mut tails: HashMap<&RowKey, (Option<u32>, u64)> = HashMap::new();
+        let mut tails: HashMap<&RowKey, (Option<u32>, u64)> = HashMap::default();
         let replaced = d.replaced.iter().map(|(k, _, p)| (k, p, true));
         for (key, points, fresh) in replaced.chain(d.appended.iter().map(|(k, p)| (k, p, false))) {
             let (mut last, mut filled) = if fresh { (None, 0) } else { tails.get(key).copied().unwrap_or_else(|| held(key)) };

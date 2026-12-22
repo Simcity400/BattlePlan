@@ -53,10 +53,12 @@ impl winit::raw_window_handle::HasDisplayHandle for Drawable {
         Ok(unsafe { winit::raw_window_handle::DisplayHandle::borrow_raw(self.display) })
     }
 }
-pub(crate) const LONGEST_WAIT: f64 = 1.0;
-pub(crate) const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
-pub(crate) const CLICK_LOST: &str = "A native click did not come back to the window";
-pub(crate) const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
+pub const LONGEST_WAIT: f64 = 1.0;
+const RAISE_AGAIN: Duration = Duration::from_secs(1);
+pub const STOPPED: &str = "BattlePlan stopped unexpectedly, so it closed";
+pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
+pub const CLICK_LOST: &str = "A native click did not come back to the window";
+pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
 const POPOUT_SHOT_HEADLESS: &str = "A pop-out shot is taken in a headless run, where the pop-out draws offscreen";
 pub(crate) const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
 pub(crate) const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
@@ -107,6 +109,7 @@ struct Driver {
     delivering: Option<(String, egui::Pos2, u64)>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
+    line: Option<Receiver<Result<(), String>>>,
     window: Option<Arc<Winit>>,
 }
 
@@ -136,6 +139,25 @@ impl Driver {
         }
         while self.wait <= 0.0 {
             let Some(step) = self.actions.pop_front() else { return Ok(()) };
+            if matches!(step, Step::WaitInput) {
+                let line = self.line.get_or_insert_with(|| {
+                    let (told, hears) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || drop(told.send(crate::script::wait_input())));
+                    hears
+                });
+                match line.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.actions.push_front(step);
+                        self.wait = f64::MIN_POSITIVE;
+                        app.push(AppEvent::Tick(0.0));
+                    }
+                    read => {
+                        self.line = None;
+                        read.map_err(|error| error.to_string())??;
+                    }
+                }
+                continue;
+            }
             match crate::script::shared(step, shell, app, events, &mut self.pointer)? {
                 Some(Step::Press(label)) => {
                     let now = shell.find(&label);
@@ -253,6 +275,7 @@ enum Message {
     Redraw,
     Wake,
     Open(std::path::PathBuf),
+    Arrived(crate::instance::Asked),
     PopOutMade(app_state::Token, Drawable),
     PopOutNotMade(app_state::Token, String),
     PopOutMoved(app_state::Token, Result<(), String>),
@@ -273,6 +296,7 @@ enum Back {
     PopOutPlatform(Box<egui::PlatformOutput>),
     Window(FullScreen, crate::chrome::WindowAsk),
     Show,
+    Hide,
     OverlayPixels(crate::overlay_window::Pixels),
 }
 
@@ -355,22 +379,25 @@ struct Main {
     popout: Option<(Arc<Winit>, egui_winit::State)>,
     overlay: Option<(crate::overlay_window::OverlayWindow, egui_winit::State)>,
     arrivals: Option<crate::instance::Arrivals>,
+    asked_at: Option<Instant>,
 }
 
 impl Main {
-    fn arrived(&self) {
+    fn arrived(&mut self) {
         let (Some(arrivals), Some(sender), Some(window)) = (&self.arrivals, &self.sender, &self.window) else { return };
         for control in arrivals.take_controls() {
             drop(sender.send(Message::Control(control)));
         }
         let arrived = arrivals.take();
-        if arrived.is_empty() {
+        if arrived.is_empty() || self.close.takes_no_more() {
             return;
         }
-        for arrival in arrived {
-            if let crate::instance::Arrival::Open(path) = arrival {
-                drop(sender.send(Message::Open(path)));
-            }
+        for asked in arrived {
+            drop(sender.send(Message::Arrived(asked)));
+        }
+        let now = Instant::now();
+        if self.asked_at.replace(now).is_some_and(|last| now.duration_since(last) < RAISE_AGAIN) {
+            return;
         }
         window.set_minimized(false);
         window.focus_window();
@@ -450,7 +477,7 @@ impl ApplicationHandler<Back> for Main {
         let (proxy, failed, close) = (self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
             viewer_runtime::worker_priority::frame_priority();
-            if let Err(error) = frames(drawn, prepared_gpu, inputs, build, &proxy, close) {
+            if let Some(error) = ended(|| frames(drawn, prepared_gpu, inputs, build, &proxy, close)) {
                 *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
             }
             let _ = proxy.send_event(Back::Exit);
@@ -518,6 +545,12 @@ impl ApplicationHandler<Back> for Main {
             Back::Show => {
                 if let Some(window) = &self.window {
                     window.set_visible(true);
+                }
+            }
+            Back::Hide => {
+                self.overlay = None;
+                for window in self.window.iter().chain(self.popout.as_ref().map(|(window, _)| window)) {
+                    window.set_visible(false);
                 }
             }
             Back::OverlayPixels(pixels) => {
@@ -762,6 +795,36 @@ impl Main {
     }
 }
 
+pub fn ended(run: impl FnOnce() -> Result<(), String>) -> Option<String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(ran) => ran.err(),
+        Err(payload) => {
+            let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+            Some(format!("{STOPPED}: {said}"))
+        }
+    }
+}
+
+fn answer_arrived(arrived: &mut Vec<crate::instance::Asked>, shell: &mut Shell) -> bool {
+    let any = !arrived.is_empty();
+    for asked in arrived.drain(..) {
+        let takes = shell.takes_recordings();
+        if takes && let crate::instance::Arrival::Open(path) = &asked.arrival {
+            shell.take_recording(opening(path.clone()));
+        }
+        asked.answer(takes);
+    }
+    any
+}
+
+fn opening(path: std::path::PathBuf) -> AppEvent {
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
+        AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))
+    } else {
+        AppEvent::Open(path)
+    }
+}
+
 fn refresh_rate(window: &Winit) -> Option<f64> {
     window.current_monitor()?.refresh_rate_millihertz().map(|millihertz| f64::from(millihertz) / 1000.0)
 }
@@ -799,11 +862,12 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut pending = FrameInput { dt: 0.0, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
     let mut popped: Option<Popped> = None;
     let mut controls = std::collections::VecDeque::new();
+    let mut arrived = Vec::new();
     let last_user = std::cell::Cell::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now));
     let mut agents = crate::agent::window::Agents::default();
     let mut turns = || -> Result<(), String> {
     loop {
-        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, pending: &mut FrameInput| match message {
+        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, arrived: &mut Vec<crate::instance::Asked>, pending: &mut FrameInput| match message {
             Message::Events(FullScreen::Main, more) => {
                 if more.iter().any(crate::agent::window::user_input) {
                     last_user.set(Instant::now());
@@ -826,8 +890,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
-            Message::Open(path) if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) => pending.app.push(AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))),
-            Message::Open(path) => pending.app.push(AppEvent::Open(path)),
+            Message::Open(path) => pending.app.push(opening(path)),
+            Message::Arrived(asked) => arrived.push(asked),
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
             Message::PopOutMade(token, drawable) => {
                 let window = Arc::clone(&drawable.window);
@@ -881,9 +945,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         };
         let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
+            let answered = answer_arrived(&mut arrived, &mut shell);
             let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
-            let timeout = if !waiting {
+            let timeout = if !waiting || answered {
                 Duration::ZERO
             } else if agents.busy() {
                 Duration::from_secs_f64(longest.min(0.05))
@@ -892,7 +957,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             } else {
                 Duration::from_secs_f64(longest)
             };
-            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut pending);
+            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
             match inputs.recv_timeout(timeout) {
                 Ok(message) => take(message),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -908,13 +973,23 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             controls.clear();
         }
         if !agents.busy() && pending.events.is_empty() && pending.app.is_empty() && let Some(control) = controls.pop_front() {
+            if control.request["command"] == "app open" && !shell.takes_recordings() {
+                control.finish(crate::instance::closing_reply());
+                continue;
+            }
+            if control.request["handoff"] == true {
+                control.progress(crate::instance::taken());
+            }
             let (size, ppp, held_focus) = (state.size, pending.pixels_per_point, pending.focused);
             let user_active = || last_user.get().elapsed() < crate::agent::window::USER_QUIET;
             let cancel = Arc::clone(&control.cancel);
+            let popout_of = |popped: &Option<Popped>| popped.as_ref().map(|held| crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible: true, maximised: held.window.is_maximized(), events: Vec::new() });
+            let popout = std::cell::RefCell::new(popout_of(&popped));
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
+                answer_arrived(&mut arrived, shell);
                 for message in inputs.try_iter() {
                     let closing = matches!(message, Message::Close(FullScreen::Main));
-                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut pending);
+                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
                     if closing {
                         controls.clear();
                         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -953,6 +1028,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     return Err("the graphics device was lost".to_owned());
                 }
                 after_frame(shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
+                popout.replace(popout_of(&popped));
                 if output.exit {
                     cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -965,7 +1041,15 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.turn_offscreen(input, &shown, &target.texture);
                 target.shot(shell.gpu())
             };
-            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active: &user_active, lease: false };
+            let mut shoot_popout = |shell: &mut Shell| -> Result<Option<(app_capture::Shot, f32)>, String> {
+                let Some(frame) = popout.take() else { return Ok(None) };
+                let (target, scale) = (crate::headless::Offscreen::new(shell.gpu(), frame.size), frame.pixels_per_point * shell.interface_zoom());
+                if !shell.popout_turn(frame, Some(&target.texture)).drawn {
+                    return Err("the popped-out map wasn't drawn".to_owned());
+                }
+                target.shot(shell.gpu()).map(|shot| Some((shot, scale)))
+            };
+            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, shoot_popout: &mut shoot_popout, size, scale: ppp, user_active: &user_active, lease: false };
             crate::agent::window::answer(&mut agents, live, control);
             if std::mem::take(&mut shell.agent_stop) {
                 agents.stop();
@@ -1094,9 +1178,24 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     }
     };
     let turned = turns();
-    drop(agents);
-    let ended = shell.end(pending.app, pending.events);
-    shell.shutdown();
+    close.leave();
+    drop((inputs, controls, arrived, agents));
+    let end = || {
+        let ended = shell.end(pending.app, pending.events);
+        shell.shutdown();
+        ended
+    };
+    #[cfg(windows)]
+    let ended = {
+        let _ = proxy.send_event(Back::Hide);
+        app_update::saving::shown_if_slow(crate::chrome::app_name(), app_state::leaving::CLOSING, end)
+    };
+    #[cfg(not(windows))]
+    let ended = {
+        let ended = end();
+        let _ = proxy.send_event(Back::Hide);
+        ended
+    };
     let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
@@ -1214,17 +1313,13 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
     if let Some(arrivals) = &arrivals {
         let (proxy, leaving) = (event_loop.create_proxy(), Arc::clone(&close));
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
-        arrivals.refuse_when(move || leaving.committed());
+        arrivals.refuse_when(move || leaving.takes_no_more());
     }
-    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
+    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals, asked_at: None };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();
-        for arrival in arrivals.take() {
-            if let crate::instance::Arrival::Open(path) = arrival {
-                eprintln!("BattlePlan closed before it could open {}, which a second launch handed it; open it again.", path.display());
-            }
-        }
+        drop((arrivals.take(), arrivals.take_controls()));
     }
     ran?;
     drop(main.sender.take());

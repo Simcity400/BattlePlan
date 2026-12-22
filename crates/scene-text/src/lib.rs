@@ -5,7 +5,7 @@ pub use atlas::{AtlasEntry, GlyphAtlas};
 pub use fonts::{Catalogue, FontData, FontRole, InstalledFamily, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
-use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{BidiMirroringGlyph, Script};
 use icu_properties::script::ScriptWithExtensions;
@@ -19,7 +19,8 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use foldhash::HashMap;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, RwLock};
 
 thread_local! {
@@ -137,7 +138,10 @@ pub(crate) struct MissingBox {
     pub height: u16,
 }
 const SHAPE_CACHE_ENTRIES: usize = 16_384;
-const TABULAR_SAFE: &str = "0123456789,.% /kMBK\u{2265}";
+
+fn tabular_safe(c: char) -> bool {
+    matches!(c, '0'..='9' | ',' | '.' | '%' | ' ' | '/' | 'k' | 'M' | 'B' | 'K' | '\u{2265}')
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TextStats {
@@ -152,8 +156,36 @@ struct Numerals {
     other: Vec<(char, Option<(GlyphId, f32)>)>,
 }
 
+impl Numerals {
+    fn width(&self, text: &str, size: f32) -> Option<f32> {
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (_, adv) = self.held(c).filter(|_| tabular_safe(c))??;
+            pen += adv * size;
+        }
+        Some(pen)
+    }
+
+    fn held(&self, c: char) -> Option<Option<(GlyphId, f32)>> {
+        match c {
+            c if c.is_ascii() => self.ascii[c as usize],
+            c => self.other.iter().find(|(o, _)| *o == c).map(|(_, v)| *v),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PlanKey {
+    face: u16,
+    weight_q: Option<u16>,
+    script: Option<harfrust::Script>,
+    direction: Direction,
+    tabular: bool,
+}
+
 struct Inner {
     fonts: Fonts,
+    plans: RwLock<HashMap<PlanKey, Arc<ShapePlan>>>,
     numerals: HashMap<(u32, u16), Box<Numerals>>,
     glyphs: HashMap<GlyphKey, GlyphId>,
     keys: HashMap<u32, GlyphKey>,
@@ -213,12 +245,13 @@ impl TextSystem {
         TextSystem {
             inner: RwLock::new(Inner {
                 fonts,
-                numerals: HashMap::new(),
-                glyphs: HashMap::new(),
-                keys: HashMap::new(),
-                instances: HashMap::new(),
-                cache: HashMap::new(),
-                tabular: HashMap::new(),
+                plans: RwLock::new(HashMap::default()),
+                numerals: HashMap::default(),
+                glyphs: HashMap::default(),
+                keys: HashMap::default(),
+                instances: HashMap::default(),
+                cache: HashMap::default(),
+                tabular: HashMap::default(),
                 tick: AtomicU64::new(0),
                 buffer: Some(UnicodeBuffer::new()),
             }),
@@ -347,7 +380,7 @@ impl TextSystem {
                     self.stats.cached.fetch_add(1, Ordering::Relaxed);
                     return hit;
                 }
-                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(tabular_safe)) {
                     inner.try_shape_parallel(text, style, max_width, first).map(|shaped| (first, shaped))
                 } else {
                     None
@@ -388,7 +421,7 @@ impl TextSystem {
                     self.stats.cached.fetch_add(1, Ordering::Relaxed);
                     return hit;
                 }
-                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+                if !(first.is_none() && style.tabular && style.tracking == 0.0 && text.chars().all(tabular_safe)) {
                     inner.try_shape_parallel(text, style, None, first).map(|shaped| (first, shaped))
                 } else {
                     None
@@ -410,6 +443,29 @@ impl TextSystem {
             return w;
         }
         inner.cached(text, style, None, first, &self.stats, |s| s.width)
+    }
+
+    fn widest_style<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &Style) -> f32 {
+        let mut widest = 0.0f32;
+        let mut unmet: Vec<&str> = Vec::new();
+        let (mut composed, mut cached) = (0, 0);
+        {
+            let inner = self.read();
+            let first = inner.fonts.first_cached(style.family, style.weight);
+            let numerals = first.and_then(|first| inner.numerals_for(style, first));
+            for text in texts {
+                let whole = normalize_text(text);
+                let sum = numerals.and_then(|numerals| numerals.width(&whole, style.size)).inspect(|_| composed += 1);
+                match sum.or_else(|| inner.lookup_cached(&whole, style, None, first?, |s| s.width).inspect(|_| cached += 1)) {
+                    Some(width) => widest = widest.max(width),
+                    None => unmet.push(text),
+                }
+            }
+        }
+        self.stats.calls.fetch_add(composed + cached, Ordering::Relaxed);
+        self.stats.composed.fetch_add(composed, Ordering::Relaxed);
+        self.stats.cached.fetch_add(cached, Ordering::Relaxed);
+        unmet.into_iter().map(|text| self.width_style(text, style)).fold(widest, f32::max)
     }
 }
 
@@ -519,20 +575,25 @@ impl Laid {
 }
 
 impl Inner {
+    fn plan(&self, shaper: &harfrust::Shaper<'_>, (face, weight_q): (u16, Option<u16>), buffer: &UnicodeBuffer, tabular: bool, features: &[Feature]) -> Arc<ShapePlan> {
+        let script = Some(buffer.script()).filter(|script| *script != harfrust::script::UNKNOWN);
+        let key = PlanKey { face, weight_q, script, direction: buffer.direction(), tabular };
+        if let Some(plan) = self.plans.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            return Arc::clone(plan);
+        }
+        let plan = Arc::new(ShapePlan::new(shaper, key.direction, script, None, features));
+        Arc::clone(self.plans.write().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key).or_insert(plan))
+    }
+
     fn cache_hash(text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> (u64, [u32; 4], u32) {
         let first_bits = first.map_or(u32::MAX, u32::from);
         let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
-        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
-        for &b in text.as_bytes() {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-        }
-        for v in bits {
-            hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
-        }
-        if first.is_some() {
-            hash = (hash ^ u64::from(first_bits)).wrapping_mul(0x0100_0000_01b3);
-        }
-        (hash, bits, first_bits)
+        let mut hasher = foldhash::fast::FixedState::default().build_hasher();
+        hasher.write(text.as_bytes());
+        hasher.write_u64(u64::from(bits[0]) << 32 | u64::from(bits[1]));
+        hasher.write_u64(u64::from(bits[2]) << 32 | u64::from(bits[3]));
+        hasher.write_u64(u64::from(first_bits) << 1 | u64::from(style.tabular));
+        (hasher.finish(), bits, first_bits)
     }
 
     fn lookup_cached<R>(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, read: impl FnOnce(&ShapedText) -> R) -> Option<R> {
@@ -652,7 +713,8 @@ impl Inner {
             }
             let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
-            shaper.shape(buffer, ShapeOptions::new().features(features))
+            let plan = self.plan(&shaper, (face, f.has_weight_axis.then_some(weight_q)), &buffer, style.tabular, features);
+            shaper.shape(buffer, ShapeOptions::new().plan(Some(&plan)).features(features))
         });
         let px = size_dev / f.upem;
         let size_q = (size_dev * 64.0).round() as u32;
@@ -860,36 +922,25 @@ impl Inner {
         Some(ParallelShaped { laid, truncated, ascent, descent })
     }
 
-    fn numeral_cached(&self, c: char, style: &Style) -> Option<Option<(GlyphId, f32)>> {
-        let key = (style.size.to_bits(), style.weight.round() as u16);
-        let table = self.numerals.get(&key)?;
-        match c {
-            c if c.is_ascii() => table.ascii[c as usize],
-            c => table.other.iter().find(|(o, _)| *o == c).map(|(_, v)| *v),
-        }
+    fn numerals_for(&self, style: &Style, first: Option<u16>) -> Option<&Numerals> {
+        let safe = style.tabular && style.tracking == 0.0 && first.is_none();
+        self.numerals.get(&(style.size.to_bits(), style.weight.round() as u16)).filter(|_| safe).map(|table| &**table)
     }
 
     fn numeral_width_cached(&self, text: &str, style: &Style, first: Option<u16>) -> Option<f32> {
-        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) || first.is_some() {
-            return None;
-        }
-        let mut pen = 0.0f32;
-        for c in text.chars() {
-            let (_, adv) = self.numeral_cached(c, style)??;
-            pen += adv * style.size;
-        }
-        Some(pen)
+        self.numerals_for(style, first)?.width(text, style.size)
     }
 
     fn compose_cached(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> Option<ShapedText> {
-        let width = self.numeral_width_cached(text, style, first)?;
+        let table = self.numerals_for(style, first)?;
+        let width = table.width(text, style.size)?;
         if max_width.is_some_and(|m| width > m + 0.01) {
             return None;
         }
         let mut glyphs = Vec::with_capacity(text.len());
         let mut pen = 0.0f32;
         for c in text.chars() {
-            let (id, adv) = self.numeral_cached(c, style)??;
+            let (id, adv) = table.held(c)??;
             glyphs.push(PlacedGlyph { id, x: pen.round() as i32, y: 0 });
             pen += adv * style.size;
         }
@@ -921,7 +972,7 @@ impl Inner {
     }
 
     fn numeral_width(&mut self, text: &str, style: &Style) -> Option<f32> {
-        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) || self.fonts.first(style.family, style.weight).is_some() {
+        if !(style.tabular && style.tracking == 0.0 && text.chars().all(tabular_safe)) || self.fonts.first(style.family, style.weight).is_some() {
             return None;
         }
         let mut pen = 0.0f32;
@@ -992,7 +1043,8 @@ impl Inner {
             let f = &self.fonts.faces[usize::from(face)];
             let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
-            shaper.shape(buffer, ShapeOptions::new().features(features))
+            let plan = self.plan(&shaper, (face, instance_key.map(|(_, weight_q)| weight_q)), &buffer, style.tabular, features);
+            shaper.shape(buffer, ShapeOptions::new().plan(Some(&plan)).features(features))
         };
         let px = size_dev / self.fonts.faces[usize::from(face)].upem;
         let tracking = style.tracking;
@@ -1172,5 +1224,9 @@ impl TextMeasure for TextSystem {
 
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
         self.width_style(text, &Style::of(style))
+    }
+
+    fn widest<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        self.widest_style(texts, &Style::of(style))
     }
 }

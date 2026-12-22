@@ -10,7 +10,7 @@ use replay_data::rows::{Recorded, TableId, VariantDesignState, VariantStatsRow};
 use widget_data::model::{Cell, Column, RowKey, Table};
 use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::designs::{UNLISTED, hash_mix};
+use crate::designs::{UNLISTED, hash_bytes_128, hash_mix, hash_raw};
 use crate::organisations::stirred;
 
 pub const STATS: ColumnSpec = ColumnSpec::new(
@@ -417,20 +417,6 @@ fn linked_slot(links: &In<'_>, link_col: usize, raw: u32) -> Option<u32> {
     links.find(u128::from(raw)).and_then(|slot| links.number(link_col, slot)).and_then(|slot| u32::try_from(slot).ok())
 }
 
-fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
-    hash_mix(h1, h2, bytes.len() as u64);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        hash_mix(h1, h2, u64::from_le_bytes(chunk.try_into().unwrap()));
-    }
-    let rem = chunks.remainder();
-    if !rem.is_empty() {
-        let mut tail = [0u8; 8];
-        tail[..rem.len()].copy_from_slice(rem);
-        hash_mix(h1, h2, u64::from_le_bytes(tail));
-    }
-}
-
 fn row_signature(
     country_slot: u32,
     country_key: &str,
@@ -463,13 +449,7 @@ fn row_signature(
     } else {
         hash_mix(&mut h1, &mut h2, 4);
     }
-    match definitions.text(design_col, def_slot) {
-        Some(bytes) => {
-            hash_mix(&mut h1, &mut h2, 5);
-            hash_bytes_128(&mut h1, &mut h2, bytes);
-        }
-        None => hash_mix(&mut h1, &mut h2, 6),
-    }
+    hash_raw(&mut h1, &mut h2, definitions.raw(design_col, def_slot));
     (u128::from(h1) << 64) | u128::from(h2)
 }
 

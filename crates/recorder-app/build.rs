@@ -21,6 +21,10 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=battleplan-recorder=/DELAYLOAD:opengl32.dll");
+        println!("cargo:rustc-link-arg-bin=battleplan-recorder=delayimp.lib");
+    }
     let version = env::var("BATTLEPLAN_VERSION").ok().filter(|version| !version.is_empty()).unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap_or_default());
     let name = format!("BattlePlan Recorder ({})", label::channel_label(&version));
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo names the manifest directory"));

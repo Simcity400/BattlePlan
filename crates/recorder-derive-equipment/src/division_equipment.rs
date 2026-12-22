@@ -2,6 +2,7 @@
 mod inputs;
 mod need;
 
+use recorder_derive_framework::maps::{HashMap, HashSet};
 use recorder_derive_framework::{
     forces::{self, Owners},
     framework::{Columns, Definition, Hour, Output, Read, Rows, Uses, Value, Watch, Writer, columns},
@@ -15,10 +16,7 @@ use replay_data::{
     cadence::STAGGER_PERIOD,
     rows::{CountryLinkRow, CountryRow, EquipmentLossTotalRow, TableId},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-};
+use std::io;
 
 const SLOT: [usize; 1] = columns::<CountryRow, 1>(["canonical_slot"]);
 const LINK: [usize; 1] = columns::<CountryLinkRow, 1>(["canonical_slot"]);
@@ -294,7 +292,7 @@ impl DivisionEquipment {
     }
 
     fn reread(&mut self, hour: &Hour<'_>, handles: &[u64]) -> io::Result<HashSet<u64>> {
-        let mut moved = HashSet::new();
+        let mut moved = HashSet::default();
         for &handle in handles {
             if !self.templates.contains_key(&handle) {
                 continue;
@@ -400,11 +398,14 @@ impl DivisionEquipment {
         })
     }
 
-    fn shift(&mut self, core: &Core, numbers: &Numbers, sign: i64) {
+    fn shift(&mut self, core: &Core, numbers: &Numbers, sign: i64, beside: Option<&Core>) {
+        let beside = beside.filter(|other| other.sides == core.sides && other.compared.is_some() == core.compared.is_some());
+        let types: Vec<&TypeShare> = core.types.iter().filter(|share| beside.is_none_or(|other| !other.types.contains(share))).collect();
+        let designs: Vec<&(Option<u32>, Option<u32>, i128)> = core.designs.iter().filter(|design| beside.is_none_or(|other| !other.designs.contains(design))).collect();
         let wide = i128::from(sign);
         let known = core.compared.is_some();
         let mark = !self.rebuilding;
-        for &(_, variant, _) in &core.designs {
+        for &&(_, variant, _) in &designs {
             let holders = self.designs.entry(variant).or_default();
             *holders = holders.wrapping_add_signed(sign as i32);
             if *holders == 0 {
@@ -423,7 +424,7 @@ impl DivisionEquipment {
             side.short += sign * i64::from(known && !core.short.is_empty());
             side.unpooled += sign * i64::from(!core.pooled);
             side.unclassified += sign * i64::from(core.unclassified);
-            for share in &core.types {
+            for share in &types {
                 let sum = side.types.entry(share.archetype).or_default();
                 sum.refs += sign;
                 sum.held += wide * share.held;
@@ -441,7 +442,7 @@ impl DivisionEquipment {
                     self.dirty.types.insert((slot, side_at, share.archetype));
                 }
             }
-            for &(archetype, variant, amount) in &core.designs {
+            for &&(archetype, variant, amount) in &designs {
                 let sum = side.designs.entry((archetype, variant)).or_default();
                 sum.holders += sign;
                 sum.held += wide * amount;
@@ -492,19 +493,25 @@ impl DivisionEquipment {
 
     fn place(&mut self, hour: &Hour<'_>, id: u64, division: Option<Division>) -> io::Result<()> {
         let was = self.divisions.remove(&id);
-        if let Some(division) = division {
-            let core = self.core(hour, id, &division)?;
-            let numbers = self.numbers(hour, id, &division)?;
-            if let Some(core) = &core {
-                self.shift(core, &numbers, 1);
+        let now = match division {
+            Some(division) => {
+                let core = self.core(hour, id, &division)?;
+                let numbers = self.numbers(hour, id, &division)?;
+                Some(Entry { division, core, numbers })
             }
-            self.divisions.insert(id, Entry { division, core, numbers });
+            None => None,
+        };
+        let before = was.as_ref().and_then(|entry| Some((entry.core.as_ref()?, &entry.numbers)));
+        let after = now.as_ref().and_then(|entry| Some((entry.core.as_ref()?, &entry.numbers)));
+        if let Some((core, numbers)) = after {
+            self.shift(core, numbers, 1, before.map(|(core, _)| core));
         }
-        if let Some(entry) = was
-            && let Some(core) = &entry.core
-        {
-            self.shift(core, &entry.numbers, -1);
+        if let Some((core, numbers)) = before {
+            self.shift(core, numbers, -1, after.map(|(core, _)| core));
             self.release(core.template);
+        }
+        if let Some(entry) = now {
+            self.divisions.insert(id, entry);
         }
         Ok(())
     }
@@ -564,7 +571,7 @@ impl DivisionEquipment {
     }
 
     fn restock(&mut self, hour: &Hour<'_>) {
-        let mut now = HashMap::new();
+        let mut now = HashMap::default();
         for (key, amount) in inputs::stocks(hour) {
             let (slot, variant) = inputs::stock_of(key);
             add_stock(&mut now, slot, inputs::archetype(hour, variant), amount, 1);
@@ -644,7 +651,7 @@ impl DivisionEquipment {
                 self.dirty.types.extend(held.types.keys().map(|&archetype| (slot, side, archetype)));
             }
         }
-        let mut replace: HashSet<u64> = HashSet::new();
+        let mut replace: HashSet<u64> = HashSet::default();
         let icons = hour.changes(TableId::DivisionTemplateIcons);
         let mut handles: Vec<u64> = hour.deleted_keys(TableId::DivisionTemplateIcons).map(|key| key as u64).collect();
         let view = hour.table(TableId::DivisionTemplateIcons);
@@ -707,7 +714,7 @@ impl DivisionEquipment {
                 }
             }
         }
-        let mut renumber: HashMap<u64, (Option<Division>, u8)> = HashMap::new();
+        let mut renumber: HashMap<u64, (Option<Division>, u8)> = HashMap::default();
         for key in hour.deleted_keys(TableId::Divisions).collect::<Vec<_>>() {
             replace.remove(&(key as u64));
             self.place(hour, key as u64, None)?;
@@ -758,7 +765,7 @@ impl DivisionEquipment {
             return Ok(true);
         }
         let changes = hour.changes(TableId::StockByVariant);
-        let mut earlier: HashMap<u32, &Kept> = HashMap::new();
+        let mut earlier: HashMap<u32, &Kept> = HashMap::default();
         for (slot, column, cell) in hour.previous(TableId::StockByVariant) {
             if usize::from(*column) == inputs::STOCK[0] {
                 earlier.entry(*slot).or_insert(cell);

@@ -590,6 +590,8 @@ pub struct Settings {
     pub widgets: crate::widget_defaults::WidgetDefaults,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: crate::keys::Overrides,
+    #[serde(default, deserialize_with = "crate::export::lenient", skip_serializing_if = "crate::export::Exports::is_empty")]
+    pub exports: crate::export::Exports,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -707,6 +709,7 @@ impl Default for Settings {
             windows: WindowViews::default(),
             widgets: crate::widget_defaults::WidgetDefaults::default(),
             keys: BTreeMap::new(),
+            exports: crate::export::Exports::default(),
         }
     }
 }

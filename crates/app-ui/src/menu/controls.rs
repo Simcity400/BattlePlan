@@ -23,7 +23,7 @@ pub struct Search {
 }
 
 pub(crate) const DECREASE: &str = "Decrease";
-pub(crate) const INCREASE: &str = "Increase";
+pub const INCREASE: &str = "Increase";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldExtras<'a> {

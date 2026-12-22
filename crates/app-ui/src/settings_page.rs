@@ -14,7 +14,7 @@ pub use crate::menu::build::Height;
 use crate::menu::build::{Segments, Steps};
 use crate::menu::{Kind as Mark, Menu, build};
 
-pub const CHOOSE: &str = "Choose…";
+pub const CHOOSE: &str = "Choose";
 pub use app_base::chrome_host::{EXPORT_THEME, Encoders, IMPORT_THEME, STORE_IMAGE};
 pub const NEW_THEME: &str = "New Theme";
 pub(crate) const DELETE_THEME: &str = "Delete";

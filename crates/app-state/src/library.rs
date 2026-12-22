@@ -234,6 +234,7 @@ pub struct Edits {
     task: Task,
     flags: Flags,
     written: bool,
+    renamed: Option<PathBuf>,
     mint: Mint,
 }
 
@@ -263,7 +264,7 @@ impl Event for EditsEvent {
 
 impl Default for Edits {
     fn default() -> Self {
-        Edits { task: Task::Idle, flags: Flags::new(), written: false, mint: Mint::default() }
+        Edits { task: Task::Idle, flags: Flags::new(), written: false, renamed: None, mint: Mint::default() }
     }
 }
 
@@ -276,6 +277,10 @@ impl Edits {
         self.flags.get(recording).map(String::as_str)
     }
 
+    pub fn renamed(&self) -> Option<&PathBuf> {
+        self.renamed.as_ref()
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self.task, Task::Running { .. })
     }
@@ -283,6 +288,7 @@ impl Edits {
     fn run(&mut self, job: Job) -> Outcome<EditsEffect> {
         let token = self.mint.next();
         self.task = Task::Running { job: job.clone(), token };
+        self.renamed = None;
         Outcome::one(EditsEffect::Run { token, job })
     }
 }
@@ -302,7 +308,8 @@ impl Machine for Edits {
             (_, EditsEvent::Do(job)) => self.run(job),
             (Task::Running { job, .. }, EditsEvent::Done { result, .. }) => {
                 self.task = match result {
-                    Ok(Finished { warning, flags, .. }) => {
+                    Ok(Finished { warning, flags, renamed }) => {
+                        self.renamed = renamed;
                         if let Some(flags) = flags {
                             self.flags = flags;
                             self.written = true;

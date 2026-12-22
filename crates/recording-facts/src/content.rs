@@ -1,4 +1,5 @@
 use content_reader_key_names::key_name_products::shared_key_names;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -147,7 +148,7 @@ impl Mounted {
 
 pub struct Content {
     pack: FactSlice,
-    pack_digest: OnceLock<[u8; 32]>,
+    unread: Mutex<BTreeSet<String>>,
     identity: Identity,
     cache_hold: Mutex<CacheHold>,
     holding: AtomicBool,
@@ -158,7 +159,7 @@ impl Content {
     pub(crate) fn new(pack: FactSlice, identity: Identity) -> Self {
         Self {
             pack,
-            pack_digest: OnceLock::new(),
+            unread: Mutex::default(),
             identity,
             cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }),
             holding: AtomicBool::new(false),
@@ -306,7 +307,7 @@ impl Content {
 
     fn opened(&self) -> Result<Arc<Opened>, String> {
         let mounted = self.mounted();
-        self.opened_in(&mounted)
+        self.opened_in(&mounted).inspect_err(|why| self.unread(why))
     }
 
     pub(crate) fn language(&self) -> &str {
@@ -314,23 +315,8 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
-    pub(crate) fn pack_digest(&self) -> [u8; 32] {
-        *self.pack_digest.get_or_init(|| {
-            let mut hasher = blake3::Hasher::new();
-            let total = self.pack.len();
-            let mut buf = vec![0u8; (total as usize).min(64 << 10)];
-            let mut at = 0u64;
-            while at < total {
-                let take = ((total - at) as usize).min(buf.len());
-                if self.pack.read_at(at, &mut buf[..take]).is_err() {
-                    break;
-                }
-                hasher.update(&buf[..take]);
-                at += take as u64;
-            }
-            self.pack.release();
-            *hasher.finalize().as_bytes()
-        })
+    pub(crate) fn each_unread(&self, each: impl FnMut(&String)) {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(each);
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
@@ -350,7 +336,7 @@ impl Content {
             .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
             self.release_if_unheld(&opened.content.layers);
             result
-        }).clone()
+        }).clone().inspect_err(|why| self.unread(why))
     }
 
     pub(crate) fn scripting(&self) -> Result<Scripting, String> {
@@ -464,7 +450,7 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             self.release_if_unheld(layers);
             result
-        }).clone()?;
+        }).clone().inspect_err(|why| self.unread(why))?;
         Ok(HeldTags::Direct(tags))
     }
 
@@ -488,7 +474,7 @@ impl Holder for Content {
             drop(_loading);
             self.release_if_unheld(layers);
             result
-        }).clone()
+        }).clone().inspect_err(|why| self.unread(why))
     }
 
     fn static_characters(&self) -> Result<Arc<StaticCharacters>, String> {
@@ -512,7 +498,7 @@ impl Holder for Content {
             drop(_loading);
             self.release_if_unheld(layers);
             result
-        }).clone()
+        }).clone().inspect_err(|why| self.unread(why))
     }
 
     fn ideas(&self) -> Result<Arc<IdeaContent>, String> {
@@ -529,7 +515,7 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             self.release_if_unheld(layers);
             result
-        }).as_ref().map_err(Clone::clone)?;
+        }).as_ref().map_err(Clone::clone).inspect_err(|why| self.unread(why))?;
         Ok(Arc::clone(&ideas.ideas))
     }
 
@@ -547,7 +533,7 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             self.release_if_unheld(layers);
             result
-        }).as_ref().map_err(Clone::clone)?;
+        }).as_ref().map_err(Clone::clone).inspect_err(|why| self.unread(why))?;
         Ok(Arc::clone(&characters.characters))
     }
 
@@ -562,13 +548,17 @@ impl Holder for Content {
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             self.release_if_unheld(layers);
             result
-        }).clone()
+        }).clone().inspect_err(|why| self.unread(why))
     }
 
     fn events(&self) -> Result<Arc<LazyEvents>, String> {
         let opened = self.opened()?;
         let heavy = self.heavy();
         Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content), |layers| shared_key_names(layers, content_reader_defines::defines::read))))))
+    }
+
+    fn unread(&self, why: &str) {
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner).insert(why.to_owned());
     }
 
     fn release_if_unheld(&self) {

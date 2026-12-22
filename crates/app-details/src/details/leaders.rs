@@ -645,6 +645,10 @@ impl Leaders {
         accepted
     }
 
+    pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.held.iter().filter(|(id, held)| matches!(self.reads.get(&held.read_key(**id)), None | Some(Read::Loading))).map(|_| "a commander's dossier is being read")
+    }
+
     pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
         let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {

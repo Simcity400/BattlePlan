@@ -449,6 +449,7 @@ dependencies = [
  "app-content",
  "app-details",
  "app-state",
+ "arboard",
  "catalogue",
  "content-reader-layers",
  "content-reader-settings",
@@ -607,6 +608,7 @@ dependencies = [
  "viewer-chrome",
  "viewer-game-windows",
  "viewer-tooltip",
+ "viewer-window-host",
  "views",
  "wgpu",
  "widget-bars",
@@ -8374,6 +8376,7 @@ dependencies = [
  "content-reader-regions",
  "engine-allocation",
  "engine-executable",
+ "foldhash 0.2.0",
  "recording-query",
  "replay-columnar",
  "replay-data",
@@ -9243,6 +9246,7 @@ dependencies = [
  "blake3",
  "engine-allocation",
  "fold-shapes",
+ "foldhash 0.2.0",
  "lz4_flex",
  "proptest",
  "rayon",
@@ -9813,6 +9817,7 @@ dependencies = [
 name = "scene-text"
 version = "0.1.0"
 dependencies = [
+ "foldhash 0.2.0",
  "fontdb",
  "harfrust 0.13.3",
  "icu_normalizer",

@@ -10,7 +10,7 @@ use std::{
 };
 use windows_sys::{
     Wdk::System::{
-        SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
+        SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS, SystemProcessInformation},
         Threading::{NtQueryInformationProcess, ProcessBasicInformation},
     },
     Win32::{
@@ -76,15 +76,55 @@ pub fn game_present(pid: u32, start_time: u64) -> Result<bool, String> {
 
 pub(crate) fn game_processes_named(name: &str) -> Result<Vec<GameProcess>, String> {
     let mut found = Vec::new();
-    visit_named_processes(name, |game, _| found.push(game))?;
+    if !runs_nowhere(name) {
+        visit_named_processes(name, |game, _| found.push(game))?;
+    }
     Ok(found)
+}
+
+const SYSTEM_BASIC_PROCESS_INFORMATION: SYSTEM_INFORMATION_CLASS = 252;
+
+#[repr(C)]
+struct BasicProcess {
+    next: u32,
+    _pid: HANDLE,
+    _parent: HANDLE,
+    _sequence: u64,
+    image: UNICODE_STRING,
+}
+
+fn is_named(image: &UNICODE_STRING, name: &str) -> bool {
+    !image.Buffer.is_null()
+        && image.Buffer.is_aligned()
+        // SAFETY: both callers pass a name NtQuerySystemInformation wrote: Buffer points at Length bytes of UTF-16 inside the listing they still hold.
+        && OsString::from_wide(unsafe { std::slice::from_raw_parts(image.Buffer, usize::from(image.Length) / 2) })
+            .to_string_lossy()
+            .eq_ignore_ascii_case(name)
+}
+
+fn runs_nowhere(name: &str) -> bool {
+    let Ok(listing) = system_listing(SYSTEM_BASIC_PROCESS_INFORMATION) else { return false };
+    let mut rest = listing.as_slice();
+    while let Some(entry) = rest.get(..size_of::<BasicProcess>() / size_of::<u64>()) {
+        // SAFETY: entry spans a whole BasicProcess inside the listing, is aligned as u64 (the structure's own alignment), and any bits are valid for its fields.
+        let entry = unsafe { &*entry.as_ptr().cast::<BasicProcess>() };
+        if is_named(&entry.image, name) {
+            return false;
+        }
+        match entry.next as usize {
+            0 => return true,
+            next if next % size_of::<u64>() == 0 => rest = rest.get(next / size_of::<u64>()..).unwrap_or_default(),
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn visit_named_processes(
     name: &str,
     mut on_match: impl FnMut(GameProcess, &[Thread]),
 ) -> Result<(), String> {
-    let listing = system_processes()?;
+    let listing = system_listing(SystemProcessInformation)?;
     let bytes_len = listing.len() * size_of::<u64>();
     let base = listing.as_ptr().cast::<u8>();
     let mut offset = 0usize;
@@ -104,15 +144,7 @@ fn visit_named_processes(
         // SAFETY: header_ptr is aligned and offset..header_end lies within the OS-owned listing.
         let entry = unsafe { &*header_ptr };
         let image = &entry.ImageName;
-        if !image.Buffer.is_null()
-            && image.Buffer.is_aligned()
-            // SAFETY: NtQuerySystemInformation populated ImageName.Buffer with ImageName.Length bytes of UTF-16 inside listing.
-            && OsString::from_wide(unsafe {
-                std::slice::from_raw_parts(image.Buffer, usize::from(image.Length) / 2)
-            })
-            .to_string_lossy()
-            .eq_ignore_ascii_case(name)
-        {
+        if is_named(image, name) {
             let count = entry.NumberOfThreads as usize;
             let raw_threads = if count == 0 {
                 &[]
@@ -165,14 +197,14 @@ fn visit_named_processes(
     Ok(())
 }
 
-fn system_processes() -> Result<Vec<u64>, String> {
+fn system_listing(class: SYSTEM_INFORMATION_CLASS) -> Result<Vec<u64>, String> {
     let mut needed = 0u32;
     let mut buffer: Vec<u64> = Vec::new();
     loop {
         let bytes = (buffer.len() * size_of::<u64>()) as u32;
         let status = unsafe {
             NtQuerySystemInformation(
-                SystemProcessInformation,
+                class,
                 buffer.as_mut_ptr().cast(),
                 bytes,
                 &raw mut needed,

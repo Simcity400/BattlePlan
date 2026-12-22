@@ -11,16 +11,16 @@ use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem, PopoverAlign,
 use crate::icons::Icon;
 use crate::menu::{Look, Menu, build};
 
-pub(crate) const CHANGE_ICON: &str = "Change Icon…";
-pub(crate) const CHANGE_COLOUR: &str = "Change Icon Colour…";
-pub(crate) const UPLOAD_IMAGE: &str = "Use An Image…";
-pub(crate) const RESET_ICON: &str = "Reset Icon";
-pub(crate) const RESET_COLOUR: &str = "Reset Icon Colour";
-pub(crate) const SEARCH_ICONS: &str = "Search Icons";
-pub(crate) const IMAGE_COLOURS: &str = "An image keeps its own colours.";
-pub(crate) const ICON_MENU: &str = "Icon";
-pub(crate) const PICK_ICON: &str = "Choose an icon, or use an image of your own.";
-pub(crate) const PICK_COLOUR: &str = "Choose the colour this icon is drawn in.";
+pub const CHANGE_ICON: &str = "Change Icon";
+pub const CHANGE_COLOUR: &str = "Change Icon Colour";
+pub const UPLOAD_IMAGE: &str = "Use An Image";
+pub const RESET_ICON: &str = "Reset Icon";
+pub const RESET_COLOUR: &str = "Reset Icon Colour";
+pub const SEARCH_ICONS: &str = "Search Icons";
+pub const IMAGE_COLOURS: &str = "An image keeps its own colours.";
+pub const ICON_MENU: &str = "Icon";
+pub const PICK_ICON: &str = "Choose an icon, or use an image of your own.";
+pub const PICK_COLOUR: &str = "Choose the colour this icon is drawn in.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {

@@ -59,3 +59,69 @@ fn a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_
     assert_eq!(icon("zz_kit", "ZZB").as_deref(), Some("GFX_archetype_zz_kit_medium"));
     assert_eq!(icon("zz_kit", "ZZA").as_deref(), Some("GFX_ZZA_zz_kit_medium"));
 }
+
+#[test]
+fn the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-events-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let recording = root.0.join("events.battleplan");
+    recorder::Campaign::modded(&root.0).with_events(&recording, 0..2);
+
+    let reply = recorder::read(&root.0, [OsStr::new("data"), OsStr::new("read"), recording.as_os_str(), OsStr::new("politics.feed"), OsStr::new("--from"), OsStr::new("0"), OsStr::new("--to"), OsStr::new("1")]);
+    assert_eq!(reply["ok"], true, "the feed is read: {reply}");
+    let result = &reply["result"];
+    let kind = result["columns"].as_array().unwrap().iter().position(|column| column["key"] == "kind").expect("the feed has a kind column");
+    let mut kinds: Vec<&Value> = result["occurrences"].as_array().unwrap().iter().map(|occurrence| &occurrence["cells"][kind]).filter(|kind| kind.to_string().contains("event")).collect();
+    kinds.sort_by_key(|kind| kind.to_string());
+    assert_eq!(kinds, ["Air ace event", "Country event"], "both events say what they are: {result}");
+}
+
+#[test]
+fn content_read_again_is_refused_only_when_its_files_changed() {
+    use content_reader_layers::content::facts::{Pack, Source, write_manifest_only_to};
+    use std::sync::Arc;
+
+    app_shell::install();
+    dashboard_base::test_fixtures::game::enter();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-reread-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let game = root.0.join("game");
+    let (first, second) = ("common/ideas/zz_first.txt", "common/ideas/zz_second.txt");
+    let files = [(first, "ideas = { }"), (second, "ideas = { hidden_ideas = { } }")];
+    let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &files);
+    let options = options.options;
+    let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
+        game_dir: options.game_dir.clone(),
+        user_dir: options.user_dir.clone(),
+        cache_dir: options.cache_dir.clone(),
+        dlc_order: Some(Vec::new()),
+    })
+    .unwrap();
+    let source = Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
+    let mut pack = Vec::new();
+    write_manifest_only_to(&source, &identity, Err("no tables".into()), "no equipment", &mut pack).unwrap();
+    let length = pack.len() as u64;
+    let pack = Arc::new(pack);
+    for (last, changed) in [(&[first][..], first), (&[first, second], second)] {
+        for (file, text) in files {
+            std::fs::write(options.game_dir.join(file), text).unwrap();
+        }
+        let content = content_reader_layers::playback(&identity, Ok(Arc::new(Pack::open(pack.clone(), 0, length).unwrap())), &options).unwrap();
+        let layers = &content.layers;
+        layers.release_caches();
+        let again = |files: &[&str]| {
+            let read = layers.product("zz read again", 1, &[], |layers| files.iter().map(|file| layers.read(file).map(|bytes| bytes.to_vec())).collect::<std::io::Result<Vec<_>>>());
+            layers.release_caches();
+            read.map(|read| read.len())
+        };
+        assert_eq!(again(&[first]).unwrap(), 1);
+        assert_eq!(again(&[first, second]).unwrap(), 2, "a build that also reads another unchanged file is no change");
+        assert_eq!(again(&[first]).unwrap(), 1, "nor is one that reads fewer");
+        assert_eq!(again(last).unwrap(), last.len());
+        std::fs::write(options.game_dir.join(changed), "ideas = { changed = { } }").unwrap();
+        let refused = again(&[first]).expect_err("a file that changed since the last build is refused, even one this build does not read");
+        assert!(refused.to_string().contains("changed"), "{refused}");
+    }
+}

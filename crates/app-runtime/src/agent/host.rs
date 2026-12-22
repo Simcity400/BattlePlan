@@ -120,6 +120,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
             return 2;
         }
     };
+    crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&options.agent));
     let folder = sessions::folder(&options.agent, &options.id);
     let mut held = sessions::hold(&folder);
     for _ in 0..20 {
@@ -209,11 +210,11 @@ impl Frames for Headless {
         self.driver.shot_region(&self.shell, clip)
     }
 
-    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
+    fn popout_shot(&mut self) -> Result<Option<(app_capture::Shot, f32)>, String> {
         if self.driver.popout.is_none() {
             return Ok(None);
         }
-        self.driver.popout_shot(&self.shell).map(Some)
+        self.driver.popout_shot(&self.shell).map(|shot| Some((shot, self.shell.pixels_per_point)))
     }
 
     fn drawing(&self) -> bool {
@@ -398,6 +399,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
     let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
+    shell.agent_file = Some(crate::shell::AgentFile::default());
     let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
     if let Some(scheme) = &options.scheme {
         let chosen = match scheme.as_str() {
