@@ -528,6 +528,7 @@ pub(super) fn assemble(
         naval_hover: app_state::details::Reads::default(),
         naval_hover_key: None,
         lent: None,
+        lent_from: None,
         popout_asks: Vec::new(),
         window_asks: Vec::new(),
         renderer_size: [0, 0],

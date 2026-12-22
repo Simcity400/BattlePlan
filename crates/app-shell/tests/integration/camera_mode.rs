@@ -10,7 +10,7 @@ use app_state::input::{Delivery, InputEffect, InputEvent, Surface};
 use app_state::layout::GridMetrics;
 use app_state::leaving::{Leave, Leaving};
 use app_state::library::{Entry, LibraryEffect, LibraryEvent};
-use app_state::map::{Camera, CameraMode, MapEffect, MapEvent, MapSurface, ViewerChange};
+use app_state::map::{Borrow, Camera, CameraMode, MapEffect, MapEvent, MapSurface, ViewerChange};
 use app_state::notice::Restored;
 use app_state::pages::PagesEvent;
 use app_state::playback::PlaybackEvent;
@@ -779,6 +779,13 @@ fn the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_
     assert_eq!(app.map_place(), Some(MapSurface::Page));
     run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(!labelled(&chrome, IN_POPOUT) && button_id(&chrome, POP_OUT).is_some(), "the map plays on the Map page again");
+    for (borrow, place) in [(Borrow::Read, MapSurface::Page), (Borrow::Show, MapSurface::Battle), (Borrow::None, MapSurface::Page)] {
+        let effects = app.step(AppEvent::MapBorrowed(borrow)).effects();
+        assert_eq!(app.map_place(), Some(place), "a battle that only reads from the map leaves it on the page");
+        assert!(!effects.iter().any(|e| matches!(e, AppEffect::Map(_, MapEffect::Create { .. } | MapEffect::Destroy { .. }))), "and none makes another map: {effects:?}");
+        run_chrome(&mut chrome, &app, None, Vec::new());
+        assert_eq!(labelled(&chrome, app_shell::map::IN_BATTLE), place == MapSurface::Battle);
+    }
 }
 
 fn playing_page(entries: usize, added_pages: usize) -> App {

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
+use app_state::map::Borrow;
 use app_state::settings::{BattleSide, BattleView};
 use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
@@ -1410,8 +1411,14 @@ impl Battles {
         self.reduced = reduced;
     }
 
-    pub fn borrow_map(&self) -> bool {
-        self.held.values().any(|held| !held.showing_unlinked_sinking())
+    pub fn borrow_map(&self, details: &Details) -> Borrow {
+        if self.lend(details).is_some() {
+            Borrow::Show
+        } else if self.held.values().any(|held| !held.showing_unlinked_sinking()) {
+            Borrow::Read
+        } else {
+            Borrow::None
+        }
     }
 
     pub fn unfinished(&self) -> Vec<&'static str> {

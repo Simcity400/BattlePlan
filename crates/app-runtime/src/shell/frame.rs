@@ -73,7 +73,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     let sample = shell.app.sample();
     let location = shell.app.page();
     shell.battles_pass(dt);
-    let borrow = shell.battles.borrow_map();
+    let borrow = shell.battles.borrow_map(shell.app.details());
     if borrow != shell.app.map_borrowed() {
         shell.drain([AppEvent::MapBorrowed(borrow)].into());
     }
@@ -91,7 +91,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         _ => None,
     };
     match (place, lend.as_ref(), tile) {
-        (Some(MapSurface::PopOut), _, _) => shell.lent = None,
+        (Some(MapSurface::PopOut), _, _) => shell.take_back_map(),
         (_, Some(lend), _) => shell.map_pass(sample, input.focused, MapAt::Lend(lend)),
         (Some(MapSurface::Page), None, _) => shell.map_pass(sample, input.focused, MapAt::Page),
         (Some(MapSurface::Widget(_)), None, Some((id, area))) => {
@@ -100,7 +100,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
             shell.map_pass(sample, input.focused, MapAt::Tile { area, follows_main });
         }
         _ => {
-            shell.lent = None;
+            shell.take_back_map();
             shell.map.release_input();
             if shell.battles.waiting(embed::BATTLE_WAITS) {
                 shell.map_settle(sample);

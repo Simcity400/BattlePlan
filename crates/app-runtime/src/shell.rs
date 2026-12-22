@@ -1239,6 +1239,7 @@ pub struct Shell {
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
     naval_hover_key: Option<(app_state::layout::PlacementId, app_state::details::ReadKey)>,
     lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
+    lent_from: Option<app_state::map::Place>,
     popout_asks: Vec<app_state::map::PopOutEffect>,
     window_asks: Vec<crate::chrome::WindowAsk>,
     renderer_size: Pixels,
@@ -3260,6 +3261,12 @@ impl Shell {
         }
     }
 
+    fn take_back_map(&mut self) {
+        if self.lent.take().is_some() {
+            self.map.take_back(self.lent_from.take());
+        }
+    }
+
     fn battle_map_options(&self) -> dashboard_core::protocol::MapOptions {
         let (country, country_slot) = self.app.map_observer();
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
@@ -3360,6 +3367,9 @@ impl Shell {
                 let options = self.battle_map_options();
                 if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
                     let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
+                    if self.lent.is_none() {
+                        self.lent_from = self.map.drawn_from().filter(|_| self.app.map().camera().mode == app_state::map::CameraMode::Map);
+                    }
                     self.map.lend(&options, fresh.then_some((lend.province, lend.combat, lend.naval)));
                     self.lent = Some((lend.id, options));
                 }
@@ -3367,19 +3377,19 @@ impl Shell {
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
             MapAt::Page => {
-                self.lent = None;
+                self.take_back_map();
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
-                self.lent = None;
+                self.take_back_map();
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
-                self.lent = None;
+                self.take_back_map();
                 map_ppp = pixels_per_point;
                 self.map.options(&self.app.map_options());
                 (area, focused, sample)
