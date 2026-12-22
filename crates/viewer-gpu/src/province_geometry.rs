@@ -1,3 +1,4 @@
+use crate::province_map::ProvinceMap;
 use content_reader_map::map::MapData;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,43 +60,64 @@ impl ProvinceGeometry {
         let height = map.height as usize;
         let largest = map.province_ids.iter().copied().max().unwrap_or(0) as usize;
         let mut sums = vec![(0u64, 0u64, 0u64); largest + 1];
-        let mut edge_pixels = Vec::new();
+        let raster = ProvinceMap { width: map.width, height: map.height, ids: &map.province_ids };
+        let mut edges: Vec<(u32, u64)> = Vec::new();
+        let mut starts = vec![0usize; largest + 2];
+        let mut edge = |from: u32, to: u32, z: usize, x: usize| {
+            let [z, x] = [z, x].map(|value| u64::from(u16::try_from(value).expect("province border pixel fits in u16")));
+            starts[from as usize + 1] += 1;
+            edges.push((from, u64::from(to) << 32 | z << 16 | x));
+        };
         for row in 0..height {
-            for column in 0..width {
-                let id = map.province_ids[row * width + column];
+            let line = &map.province_ids[row * width..(row + 1) * width];
+            let z = height - 1 - row;
+            for (span, id) in raster.row_runs(row) {
+                let (start, end) = (span.start as u64, span.end as u64);
                 let entry = &mut sums[id as usize];
-                entry.0 += column as u64;
-                entry.1 += (height - 1 - row) as u64;
-                entry.2 += 1;
-                let right = map.province_ids[row * width + (column + 1) % width];
-                if right != id {
-                    edge_pixels.push((id, right, (height - 1 - row) as u32, column as u32));
-                    edge_pixels.push((
-                        right,
-                        id,
-                        (height - 1 - row) as u32,
-                        ((column + 1) % width) as u32,
-                    ));
+                entry.0 += (end - start) * (start + end - 1) / 2;
+                entry.1 += (end - start) * z as u64;
+                entry.2 += end - start;
+                let (last, after) = (span.end - 1, span.end % width);
+                if line[after] != id {
+                    edge(id, line[after], z, last);
+                    edge(line[after], id, z, after);
                 }
-                if row + 1 < height {
-                    let below = map.province_ids[(row + 1) * width + column];
-                    if below != id {
-                        edge_pixels.push((id, below, (height - 1 - row) as u32, column as u32));
-                        edge_pixels.push((below, id, (height - 2 - row) as u32, column as u32));
+            }
+            if row + 1 < height {
+                let below = &map.province_ids[(row + 1) * width..(row + 2) * width];
+                for (column, (&id, &below)) in line.iter().zip(below).enumerate() {
+                    if id != below {
+                        edge(id, below, z, column);
+                        edge(below, id, z - 1, column);
                     }
                 }
             }
         }
-        edge_pixels.sort_unstable();
-        edge_pixels.dedup();
-        let mut ranges: Vec<(u32, u32, usize, usize)> = Vec::new();
-        let mut offset = 0;
-        while offset < edge_pixels.len() {
-            let (a, b, _, _) = edge_pixels[offset];
-            let count = edge_pixels[offset..].partition_point(|p| (p.0, p.1) == (a, b));
-            ranges.push((a, b, offset, offset + count));
-            offset += count;
+        for province in 0..=largest {
+            starts[province + 1] += starts[province];
         }
+        let mut keys = vec![0u64; edges.len()];
+        let mut next_at = starts.clone();
+        for (from, key) in edges {
+            keys[next_at[from as usize]] = key;
+            next_at[from as usize] += 1;
+        }
+        let mut edge_pixels: Vec<u64> = Vec::with_capacity(keys.len());
+        let mut ranges: Vec<(u32, u32, usize, usize)> = Vec::new();
+        for province in 0..=largest {
+            let own = &mut keys[starts[province]..starts[province + 1]];
+            own.sort_unstable();
+            for pair in own.chunk_by(|left, right| left >> 32 == right >> 32) {
+                let start = edge_pixels.len();
+                for &key in pair {
+                    if edge_pixels.len() == start || edge_pixels.last() != Some(&key) {
+                        edge_pixels.push(key);
+                    }
+                }
+                ranges.push((province as u32, (pair[0] >> 32) as u32, start, edge_pixels.len()));
+            }
+        }
+        let point = |key: &u64| [f32::from(*key as u16), f32::from((*key >> 16) as u16)];
         let sorted_groups: Vec<Vec<[u16; 2]>> = if ranges.len() >= 16 {
             let threads = std::thread::available_parallelism()
                 .map_or(1, usize::from)
@@ -118,7 +140,7 @@ impl ProvinceGeometry {
                             }
                             let (_, _, start, end) = ranges_ref[idx];
                             points.clear();
-                            points.extend(edges_ref[start..end].iter().map(|p| [p.3 as f32, p.2 as f32]));
+                            points.extend(edges_ref[start..end].iter().map(point));
                             let sorted = sort_edge_pixels(&points);
                             let packed: Vec<[u16; 2]> = sorted
                                 .into_iter()
@@ -142,10 +164,7 @@ impl ProvinceGeometry {
             ranges
                 .iter()
                 .map(|&(_, _, start, end)| {
-                    let points: Vec<_> = edge_pixels[start..end]
-                        .iter()
-                        .map(|p| [p.3 as f32, p.2 as f32])
-                        .collect();
+                    let points: Vec<_> = edge_pixels[start..end].iter().map(point).collect();
                     sort_edge_pixels(&points)
                         .into_iter()
                         .map(|p| {

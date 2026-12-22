@@ -28,25 +28,24 @@ impl TerrainSight {
         if width == 0 || rows < 2 || field.values.len() < (width as usize) * (rows as usize) {
             return Self::default();
         }
-        let sample = |column: u32, bottom: u32| {
-            let row = (rows - 1 - bottom) as usize;
-            field.values[row * width as usize + (column % width) as usize]
-        };
+        let line = |bottom: u32| &field.values[(rows - 1 - bottom) as usize * width as usize..][..width as usize];
         let cell_rows = rows - 1;
         let first_columns = width.div_ceil(2);
         let first_rows = cell_rows.div_ceil(2);
-        let mut max = Vec::with_capacity((first_columns * first_rows) as usize);
+        let mut max = Vec::with_capacity(first_columns as usize * first_rows as usize);
+        let mut highest = Vec::with_capacity(width as usize + 2);
         for block_row in 0..first_rows {
-            let bottoms = 2 * block_row..=(2 * block_row + 2).min(rows - 1);
-            for block_column in 0..first_columns {
-                let mut high = 0;
-                for bottom in bottoms.clone() {
-                    for column in 2 * block_column..=2 * block_column + 2 {
-                        high = high.max(sample(column, bottom));
-                    }
+            highest.clear();
+            highest.extend_from_slice(line(2 * block_row));
+            for bottom in 2 * block_row + 1..=(2 * block_row + 2).min(rows - 1) {
+                for (high, &value) in highest.iter_mut().zip(line(bottom)) {
+                    *high = (*high).max(value);
                 }
-                max.push(high);
             }
+            for column in 0..2 {
+                highest.push(highest[column % width as usize]);
+            }
+            max.extend((0..first_columns as usize).map(|block| highest[2 * block].max(highest[2 * block + 1]).max(highest[2 * block + 2])));
         }
         let mut levels = vec![Level {
             columns: first_columns,
