@@ -668,6 +668,15 @@ impl Operator<'_> {
         Ok(())
     }
 
+    fn steady(&mut self, request: &Request) -> Result<(), Failure> {
+        self.hands_off()?;
+        if request.flag("noSettle") || self.pictured().0 {
+            return Ok(());
+        }
+        self.settle(request)?;
+        self.hands_off()
+    }
+
     fn state(&mut self, fields: &[String]) -> Value {
         let session = self.frames.session();
         let window = self.frames.window();
@@ -1175,7 +1184,7 @@ impl Operator<'_> {
                 return self.with_observations(request, out, settled);
             }
             "app hover" => {
-                self.hands_off()?;
+                self.steady(request)?;
                 let (at, node) = self.target(request, "target")?;
                 self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at)])?;
                 let frames = (HOVER_SECONDS * 20.0) as usize;
@@ -1189,7 +1198,7 @@ impl Operator<'_> {
                 out.insert("tooltip".into(), self.tooltip());
             }
             "app click" => {
-                self.hands_off()?;
+                self.steady(request)?;
                 let (at, node) = self.target(request, "target")?;
                 if let Some(name) = node.as_ref().and_then(|node| node["name"].as_str())
                     && !self.memory.nodes.iter().any(|node| node.visible && !node.actions.is_empty() && node.rect.contains(at))
@@ -1220,7 +1229,7 @@ impl Operator<'_> {
                 self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;
             }
             "app scroll" => {
-                self.hands_off()?;
+                self.steady(request)?;
                 let (at, node) = self.target(request, "target")?;
                 let unit = match request.str("unit") {
                     Some("point") => egui::MouseWheelUnit::Point,
@@ -1232,7 +1241,7 @@ impl Operator<'_> {
                 out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
             }
             "app drag" => {
-                self.hands_off()?;
+                self.steady(request)?;
                 let (from, node) = self.target(request, "target")?;
                 let to = match (request.str("to"), request.str("by")) {
                     (Some(_), _) => self.target(request, "to")?.0,

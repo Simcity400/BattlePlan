@@ -603,6 +603,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {
+        let params = crate::agent_contract::carried(&params, false);
         writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).unwrap();
         loop {
             let line = lines.next().expect("a reply").unwrap();
@@ -612,8 +613,8 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
             }
         }
     };
-    let init = ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }));
-    assert_eq!(init["result"]["serverInfo"]["name"], "battleplan");
+    let found = ask(1, "server/discover", json!({}));
+    assert_eq!(found["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "battleplan");
     let listed = ask(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "data_read") && !tools.iter().any(|tool| tool["name"].as_str().unwrap().starts_with("dev_")), "developer tools only when asked");

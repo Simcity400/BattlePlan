@@ -73,7 +73,7 @@ It is also an MCP server, so an AI agent can answer questions about your campaig
 claude mcp add --scope user battleplan -- battleplan-cli mcp
 ```
 
-Other MCP clients run the command `battleplan-cli` with the argument `mcp`. The agent works in its own hidden copy of the app. It needs your yes before it writes a file, records the game or touches your open window, and it never writes to the game, your save games or a recording.
+Other MCP clients run the command `battleplan-cli` with the argument `mcp`; they need to support MCP version 2026-07-28 or newer. The agent works in its own hidden copy of the app. It needs your yes before it writes a file, records the game or touches your open window, and it never writes to the game, your save games or a recording.
 
 `battleplan-cli --help` lists the commands, and `battleplan-cli data --help` a group of them.
 

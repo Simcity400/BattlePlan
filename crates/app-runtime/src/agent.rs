@@ -955,7 +955,7 @@ fn reply_within(request: &Request) -> Option<Duration> {
         _ if request.command.runs != Runs::App => return None,
         "app open" => seconds(60.0),
         "app wait" => seconds(30.0).max(request.number("seconds").unwrap_or(0.0)),
-        _ => seconds(10.0),
+        _ => seconds(10.0) * 2.0,
     };
     Some(Duration::from_secs_f64(own) + WAIT + REPLY_GRACE)
 }

@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -12,8 +11,7 @@ use crate::envelope::{Failure, Reply};
 use crate::registry::{self, Command, Effect, Kind};
 use crate::request::{self, Request};
 
-pub const STATELESS: &str = "2026-07-28";
-pub const PROTOCOLS: [&str; 5] = [STATELESS, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOL: &str = "2026-07-28";
 pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.
 Values that weren't recorded are objects naming why, never 0. A time is a game hour or a date YEAR.MONTH.DAY[.HOUR].
 Writing a file, recording, or changing the user's window needs the user's yes. Leave confirm out and BattlePlan asks them itself where the client can; pass confirm: true only when they have already agreed.
@@ -24,21 +22,22 @@ const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER: &str = "io.modelcontextprotocol/serverInfo";
 const CONSENT: &str = "confirm";
 const NOTE_EVERY: Duration = Duration::from_millis(100);
+const ANSWER_WITHIN: u64 = 600;
 const LIST_KEPT_MS: u64 = 3_600_000;
 
 const BRIEF: [(&str, &str); 19] = [
-    ("confirm", "true once the user agreed; left out, they are asked"),
+    ("confirm", "true once the user agreed; omit it to have them asked"),
     ("overwrite", "replace out if it exists"),
     ("session", "window, or a headless session id"),
-    ("recording", "path of a .battleplan recording"),
+    ("recording", "a .battleplan path"),
     ("hour", "game hour or date"),
     ("from", "first game hour or date"),
     ("to", "last game hour or date"),
-    ("branch", "history number from recording_branches"),
-    ("join", "CHILD:PARENT runs from recording_branches"),
+    ("branch", "history number"),
+    ("join", "CHILD:PARENT runs"),
     ("limit", "page size; 0 = all"),
     ("after", "next cursor of a cut reply"),
-    ("target", "exact accessible name, ref:eN, at:X,Y or map:X,Z"),
+    ("target", "exact name, ref:eN, at:X,Y or map:X,Z"),
     ("role", "only nodes of this role"),
     ("within", "only inside the node with this name"),
     ("timeout", "seconds to wait"),
@@ -158,9 +157,10 @@ pub fn tool(command: &Command) -> Value {
     let destructive = matches!(command.effect, Effect::WritesFile) || command.name == "record stop";
     json!({
         "name": command.tool(),
+        "title": command.name,
         "description": in_tool_words(&format!("{} {}", command.summary, effect(command))),
         "inputSchema": input_schema(command),
-        "annotations": { "title": command.name, "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
+        "annotations": { "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
     })
 }
 
@@ -202,68 +202,8 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-struct Batch {
-    left: usize,
-    replies: Vec<Value>,
-}
-
-struct Back<W> {
-    out: Arc<Out<W>>,
-    batch: Option<Arc<Mutex<Batch>>>,
-}
-
-impl<W> Clone for Back<W> {
-    fn clone(&self) -> Self {
-        Back { out: Arc::clone(&self.out), batch: self.batch.clone() }
-    }
-}
-
-impl<W: Write> Back<W> {
-    fn done(&self, reply: Option<Value>) {
-        let Some(batch) = &self.batch else {
-            if let Some(reply) = reply {
-                self.out.send(&reply);
-            }
-            return;
-        };
-        let mut batch = batch.lock().unwrap_or_else(PoisonError::into_inner);
-        batch.left -= 1;
-        batch.replies.extend(reply);
-        if batch.left == 0 && !batch.replies.is_empty() {
-            self.out.send(&Value::Array(std::mem::take(&mut batch.replies)));
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Caller {
-    stateless: bool,
-    asks: bool,
-}
-
 fn can_ask(capabilities: &Value) -> bool {
     capabilities["elicitation"].as_object().is_some_and(|modes| modes.is_empty() || modes.contains_key("form"))
-}
-
-fn question(asked: &str) -> Value {
-    json!({ "mode": "form", "message": asked, "requestedSchema": { "type": "object", "properties": {} } })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    Yes,
-    No,
-    Dismissed,
-}
-
-impl Answer {
-    fn of(result: &Value) -> Self {
-        match result["action"].as_str() {
-            Some("accept") => Answer::Yes,
-            Some("decline") => Answer::No,
-            _ => Answer::Dismissed,
-        }
-    }
 }
 
 fn declined() -> Reply {
@@ -271,16 +211,15 @@ fn declined() -> Reply {
 }
 
 struct Server<W> {
-    out: Arc<Out<W>>,
+    out: Out<W>,
     groups: Vec<String>,
     executor: Arc<dyn Executor>,
     build: String,
     cwd: PathBuf,
     data: Option<PathBuf>,
-    asks: AtomicBool,
-    questions: Mutex<HashMap<String, Sender<Value>>>,
-    asked: AtomicU64,
     key: [u8; 32],
+    asked: AtomicU64,
+    answered: Mutex<HashMap<String, u64>>,
 }
 
 struct Worker {
@@ -292,10 +231,19 @@ struct Worker {
 struct Call {
     command: &'static Command,
     request: Request,
-    caller: Caller,
+    asks: bool,
     token: Value,
-    answers: Value,
+    answer: Value,
     state: Value,
+}
+
+enum Refused {
+    Protocol(String),
+    Command(&'static Command, Failure),
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn random_key() -> [u8; 32] {
@@ -308,95 +256,64 @@ fn random_key() -> [u8; 32] {
 }
 
 impl<W: Write + Send + 'static> Server<W> {
-    fn info(&self) -> Value {
-        json!({ "name": "battleplan", "title": "BattlePlan", "version": self.build })
-    }
-
-    fn initialize(&self, params: &Value) -> Value {
-        self.asks.store(can_ask(&params["capabilities"]), Ordering::Release);
-        let legacy = &PROTOCOLS[1..];
-        let version = legacy.iter().find(|known| Some(**known) == params["protocolVersion"].as_str()).copied().unwrap_or(legacy[0]);
-        json!({ "protocolVersion": version, "capabilities": { "tools": { "listChanged": false } }, "serverInfo": self.info(), "instructions": INSTRUCTIONS })
-    }
-
-    fn caller(&self, id: &Value, params: &Value) -> Result<Caller, Value> {
-        let meta = &params["_meta"];
-        let Some(version) = meta.get(VERSION) else {
-            return Ok(Caller { stateless: false, asks: self.asks.load(Ordering::Acquire) });
-        };
-        if version != STATELESS {
-            let mut refused = error(id, -32022, "Unsupported protocol version");
-            refused["error"]["data"] = json!({ "supported": PROTOCOLS, "requested": version });
-            return Err(refused);
+    fn complete(&self, mut result: Value) -> Value {
+        if result.get("resultType").is_none() {
+            result["resultType"] = json!("complete");
         }
-        if !meta[CAPABILITIES].is_object() {
-            return Err(error(id, -32602, &format!("_meta needs {CAPABILITIES}.")));
-        }
-        Ok(Caller { stateless: true, asks: can_ask(&meta[CAPABILITIES]) })
-    }
-
-    fn complete(&self, caller: Caller, mut result: Value) -> Value {
-        if caller.stateless {
-            if result.get("resultType").is_none() {
-                result["resultType"] = json!("complete");
-            }
-            result["_meta"] = json!({ SERVER: self.info() });
-        }
+        result["_meta"] = json!({ SERVER: { "name": "battleplan", "title": "BattlePlan", "version": self.build } });
         result
     }
 
-    fn kept(&self, caller: Caller, mut result: Value) -> Value {
-        if caller.stateless {
-            result["ttlMs"] = json!(LIST_KEPT_MS);
-            result["cacheScope"] = json!("public");
-        }
-        self.complete(caller, result)
+    fn kept(&self, mut result: Value) -> Value {
+        result["ttlMs"] = json!(LIST_KEPT_MS);
+        result["cacheScope"] = json!("public");
+        self.complete(result)
     }
 
-    fn receive(self: &Arc<Self>, message: Value, back: &Back<W>, workers: &mut Vec<Worker>) {
+    fn receive(self: &Arc<Self>, message: &Value, workers: &mut Vec<Worker>) {
         let id = message.get("id").cloned();
         let Some(method) = message["method"].as_str() else {
-            if message.get("result").is_some() || message.get("error").is_some() {
-                let waiting = id.as_ref().and_then(Value::as_str).and_then(|id| self.questions.lock().unwrap_or_else(PoisonError::into_inner).remove(id));
-                if let Some(waiting) = waiting {
-                    let _ = waiting.send(message["result"].clone());
-                }
-                return back.done(None);
+            if message.get("result").is_none() && message.get("error").is_none() {
+                self.out.send(&error(&Value::Null, -32600, "Send one request or notification a line; it names a method."));
             }
-            return back.done(Some(error(&id.unwrap_or(Value::Null), -32600, "The message names no method.")));
+            return;
         };
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let params = &message["params"];
         let Some(id) = id else {
             if method == "notifications/cancelled" {
                 for worker in workers.iter().filter(|worker| worker.id == params["requestId"]) {
                     worker.cancel.store(true, Ordering::Release);
                 }
             }
-            return back.done(None);
+            return;
         };
         if !(id.is_string() || id.is_number()) {
-            return back.done(Some(error(&Value::Null, -32600, "A request's id is a string or a number.")));
+            return self.out.send(&error(&Value::Null, -32600, "A request's id is a string or a number."));
         }
-        let caller = match self.caller(&id, &params) {
-            Ok(caller) => caller,
-            Err(refused) => return back.done(Some(refused)),
-        };
+        let (version, capabilities) = (&params["_meta"][VERSION], &params["_meta"][CAPABILITIES]);
+        let asked = if method == "initialize" { &params["protocolVersion"] } else { version };
+        if method == "initialize" || version.as_str().is_some_and(|version| version != PROTOCOL) {
+            let mut refused = error(&id, -32022, &format!("BattlePlan's MCP server speaks protocol version {PROTOCOL}. Update this MCP client to one that does."));
+            refused["error"]["data"] = json!({ "supported": [PROTOCOL], "requested": asked });
+            return self.out.send(&refused);
+        }
+        if !version.is_string() || !capabilities.is_object() {
+            return self.out.send(&error(&id, -32602, &format!("Each request's _meta names its {VERSION} and {CAPABILITIES}.")));
+        }
         let answered = match method {
-            "initialize" => reply(&id, self.initialize(&params)),
-            "server/discover" => reply(&id, self.kept(Caller { stateless: true, ..caller }, json!({ "supportedVersions": PROTOCOLS, "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS }))),
-            "ping" => reply(&id, self.complete(caller, json!({}))),
-            "tools/list" => reply(&id, self.kept(caller, tools(&self.groups))),
-            "tools/call" => match self.call(&params, caller) {
-                Ok(call) => return self.start(id, call, back, workers),
+            "server/discover" => reply(&id, self.kept(json!({ "supportedVersions": [PROTOCOL], "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS }))),
+            "tools/list" => reply(&id, self.kept(tools(&self.groups))),
+            "tools/call" => match self.call(params, can_ask(capabilities)) {
+                Ok(call) => return self.start(id, call, workers),
                 Err(Refused::Protocol(message)) => error(&id, -32602, &message),
-                Err(Refused::Command(command, failure)) => reply(&id, self.complete(caller, result(command, Reply::failed(failure)))),
+                Err(Refused::Command(command, failure)) => reply(&id, self.complete(result(command, Reply::failed(failure)))),
             },
             method => error(&id, -32601, &format!("BattlePlan's MCP server has no method {method}.")),
         };
-        back.done(Some(answered));
+        self.out.send(&answered);
     }
 
-    fn call(&self, params: &Value, caller: Caller) -> Result<Call, Refused> {
+    fn call(&self, params: &Value, asks: bool) -> Result<Call, Refused> {
         let name = params["name"].as_str().unwrap_or_default();
         let offered = offered(&self.groups);
         let Some(command) = offered.iter().copied().find(|command| command.tool() == name) else {
@@ -414,110 +331,102 @@ impl<W: Write + Send + 'static> Server<W> {
             Refused::Command(command, failure)
         })?;
         request.data = request.data.or_else(|| self.data.clone());
-        Ok(Call { command, request, caller, token: params["_meta"]["progressToken"].clone(), answers: params["inputResponses"].clone(), state: params["requestState"].clone() })
+        Ok(Call { command, request, asks, token: params["_meta"]["progressToken"].clone(), answer: params["inputResponses"][CONSENT].clone(), state: params["requestState"].clone() })
     }
 
-    fn start(self: &Arc<Self>, id: Value, call: Call, back: &Back<W>, workers: &mut Vec<Worker>) {
+    fn start(self: &Arc<Self>, id: Value, call: Call, workers: &mut Vec<Worker>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (server, done, cancelled, asked) = (Arc::clone(self), back.clone(), Arc::clone(&cancel), id.clone());
+        let (server, cancelled, asked) = (Arc::clone(self), Arc::clone(&cancel), id.clone());
         let worker = std::thread::Builder::new().name("battleplan tool".into()).stack_size(self.executor.stack_bytes()).spawn(move || {
-            let caller = call.caller;
-            let finished = server.complete(caller, server.run(call, &cancelled));
-            done.done((!cancelled.load(Ordering::Acquire)).then(|| reply(&asked, finished)));
+            let finished = server.complete(server.run(call, &cancelled));
+            if !cancelled.load(Ordering::Acquire) {
+                server.out.send(&reply(&asked, finished));
+            }
         });
         match worker {
             Ok(handle) => workers.push(Worker { id, cancel, handle }),
-            Err(why) => back.done(Some(error(&id, -32603, &format!("The tool couldn't start: {why}")))),
+            Err(why) => self.out.send(&error(&id, -32603, &format!("The tool couldn't start: {why}"))),
         }
     }
 
     fn run(&self, mut call: Call, cancel: &Arc<AtomicBool>) -> Value {
-        let noted: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+        let noted: Mutex<Option<(Instant, f64)>> = Mutex::new(None);
         let progress = |value: Value| {
-            if call.token.is_null() {
+            if call.token.is_null() || cancel.load(Ordering::Acquire) {
                 return;
             }
-            let (done, total) = (value.get("done").or(value.get("progress")).cloned().unwrap_or(json!(0)), value.get("of").cloned());
+            let (done, total) = (value["done"].as_f64().unwrap_or(0.0), value["of"].as_f64());
             let mut noted = noted.lock().unwrap_or_else(PoisonError::into_inner);
-            let last = total.as_ref() == Some(&done);
-            if !last && noted.as_ref().is_some_and(|(at, what)| at.elapsed() < NOTE_EVERY && *what == value["what"]) {
+            if noted.as_ref().is_some_and(|(at, before)| done <= *before || (at.elapsed() < NOTE_EVERY && total != Some(done))) {
                 return;
             }
-            *noted = Some((Instant::now(), value["what"].clone()));
-            let mut note = Map::new();
-            note.insert("progressToken".into(), call.token.clone());
-            note.insert("progress".into(), done);
-            note.extend(total.map(|total| ("total".to_owned(), total)));
-            note.extend(value.get("reason").or(value.get("what")).map(|what| ("message".to_owned(), what.clone())));
+            *noted = Some((Instant::now(), done));
+            let mut note = json!({ "progressToken": call.token, "progress": done });
+            if let Some(total) = total {
+                note["total"] = json!(total);
+            }
+            if let Some(message) = value["reason"].as_str().or(value["what"].as_str()) {
+                note["message"] = json!(message);
+            }
             self.out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": note }));
         };
         let first = self.executor.execute(call.request.clone(), &progress, cancel);
-        let wanted = match &first.result {
-            Err(failure) if failure.code == "confirm.required" && call.caller.asks => failure.details.as_ref().and_then(|details| details["question"].as_str()).map(str::to_owned),
+        let asked = match &first.result {
+            Err(failure) if failure.code == "confirm.required" && call.asks => failure.details.as_ref().and_then(|details| details["question"].as_str()).map(str::to_owned),
             _ => None,
         };
-        let Some(asked) = wanted else { return result(call.command, first) };
-        let answer = if call.caller.stateless {
-            let state = self.state(&call.request);
-            if call.answers[CONSENT].is_null() || call.state != state {
-                return json!({ "resultType": "input_required", "inputRequests": { CONSENT: { "method": "elicitation/create", "params": question(&asked) } }, "requestState": state });
-            }
-            Answer::of(&call.answers[CONSENT])
-        } else {
-            self.ask(&asked, cancel)
-        };
+        let Some(asked) = asked else { return result(call.command, first) };
+        let answer = call.answer["action"].as_str().filter(|_| call.state.as_str().is_some_and(|state| self.answers(state, &call.request)));
         match answer {
-            Answer::Yes => {
+            Some("accept") => {
                 call.request.args.insert("confirm".into(), Value::Bool(true));
                 result(call.command, self.executor.execute(call.request.clone(), &progress, cancel))
             }
-            Answer::No => result(call.command, declined()),
-            Answer::Dismissed => result(call.command, first),
+            Some("decline") => result(call.command, declined()),
+            Some(_) => result(call.command, first),
+            None => json!({
+                "resultType": "input_required",
+                "inputRequests": { CONSENT: { "method": "elicitation/create", "params": { "mode": "form", "message": asked, "requestedSchema": { "type": "object", "properties": {} } } } },
+                "requestState": self.question(&call.request),
+            }),
         }
     }
 
-    fn state(&self, request: &Request) -> String {
-        blake3::keyed_hash(&self.key, request.wire().to_string().as_bytes()).to_hex().to_string()
+    fn question(&self, request: &Request) -> String {
+        let (at, number) = (now(), self.asked.fetch_add(1, Ordering::Relaxed));
+        format!("{at}.{number}.{}", self.seal(at, number, request))
     }
 
-    fn ask(&self, asked: &str, cancel: &AtomicBool) -> Answer {
-        let id = format!("battleplan-{}", self.asked.fetch_add(1, Ordering::Relaxed));
-        let (sent, answer) = mpsc::channel();
-        self.questions.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), sent);
-        self.out.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": question(asked) }));
-        loop {
-            match answer.recv_timeout(NOTE_EVERY) {
-                Ok(result) => return Answer::of(&result),
-                Err(RecvTimeoutError::Timeout) if !cancel.load(Ordering::Acquire) => {}
-                Err(_) => {
-                    self.questions.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-                    self.out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }));
-                    return Answer::Dismissed;
-                }
-            }
+    fn seal(&self, at: u64, number: u64, request: &Request) -> String {
+        blake3::keyed_hash(&self.key, format!("{at}.{number}.{}", request.wire()).as_bytes()).to_hex().to_string()
+    }
+
+    fn answers(&self, state: &str, request: &Request) -> bool {
+        let parts: Vec<&str> = state.split('.').collect();
+        let [at, number, seal] = parts[..] else { return false };
+        let (Ok(at), Ok(number)) = (at.parse::<u64>(), number.parse::<u64>()) else { return false };
+        let oldest = now().saturating_sub(ANSWER_WITHIN);
+        if at < oldest || blake3::Hash::from_hex(self.seal(at, number, request)).ok() != blake3::Hash::from_hex(seal).ok() {
+            return false;
         }
+        let mut answered = self.answered.lock().unwrap_or_else(PoisonError::into_inner);
+        answered.retain(|_, asked| *asked >= oldest);
+        answered.insert(state.to_owned(), at).is_none()
     }
-}
-
-enum Refused {
-    Protocol(String),
-    Command(&'static Command, Failure),
 }
 
 pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: &Path, data: Option<PathBuf>) -> io::Result<()> {
     let mut input = io::stdin().lock();
-    let out = Arc::new(Out(Mutex::new(io::stdout())));
     let server = Arc::new(Server {
-        out: Arc::clone(&out),
+        out: Out(Mutex::new(io::stdout())),
         groups,
         executor,
         build: build.to_owned(),
         cwd: cwd.to_owned(),
         data,
-        asks: AtomicBool::new(false),
-        questions: Mutex::default(),
-        asked: AtomicU64::new(1),
         key: random_key(),
+        asked: AtomicU64::new(1),
+        answered: Mutex::default(),
     });
     let mut workers: Vec<Worker> = Vec::new();
     let mut line = Vec::new();
@@ -532,16 +441,9 @@ pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd:
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let alone = Back { out: Arc::clone(&out), batch: None };
         match serde_json::from_slice::<Value>(&line) {
-            Err(_) => alone.done(Some(error(&Value::Null, -32700, "The message isn't JSON."))),
-            Ok(Value::Array(batch)) if !batch.is_empty() => {
-                let back = Back { batch: Some(Arc::new(Mutex::new(Batch { left: batch.len(), replies: Vec::new() }))), ..alone };
-                for message in batch {
-                    server.receive(message, &back, &mut workers);
-                }
-            }
-            Ok(message) => server.receive(message, &alone, &mut workers),
+            Ok(message) => server.receive(&message, &mut workers),
+            Err(_) => server.out.send(&error(&Value::Null, -32700, "The message isn't JSON.")),
         }
         workers.retain(|worker| !worker.handle.is_finished());
     };

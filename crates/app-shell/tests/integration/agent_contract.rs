@@ -363,7 +363,7 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     run(&["app", "widget", "1", "--zoom", "1"]);
     run(&["app", "widget", "1", "--undo"]);
     run(&["app", "widget", "1", "--reset", "--values"]);
-    let hovered = run(&["app", "hover", "Scoreboard", "--role", "group", "--within", "Scoreboard", "--no-settle"]).clone();
+    let hovered = run(&["app", "hover", "Scoreboard", "--role", "group", "--within", "Scoreboard", "--no-settle"]);
     assert!(hovered["target"].is_object());
     run(&["app", "drag", "at:200,300", "--by", "0,5"]);
     run(&["app", "drag", "at:200,300", "--to", "at:201,301"]);
@@ -527,6 +527,7 @@ impl Client {
     }
 
     fn ask(&mut self, id: u64, method: &str, params: Value) -> Value {
+        let params = if params.get("_meta").is_some() { params } else { carried(&params, false) };
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let reply = self.next();
         assert_eq!(reply["id"], id, "{reply}");
@@ -543,35 +544,35 @@ fn envelope(reply: &Value) -> Value {
     serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no envelope: {reply}"))).unwrap()
 }
 
-fn stateless(params: &Value, elicits: bool) -> Value {
+pub(crate) fn carried(params: &Value, elicits: bool) -> Value {
     let mut params = params.clone();
-    let capabilities = if elicits { json!({ "elicitation": {} }) } else { json!({}) };
-    params["_meta"] = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": capabilities });
+    let capabilities = if elicits { json!({ "elicitation": { "form": {}, "url": {} } }) } else { json!({}) };
+    params["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2026-07-28");
+    params["_meta"]["io.modelcontextprotocol/clientCapabilities"] = capabilities;
     params
 }
 
 #[test]
-fn the_mcp_server_survives_malformed_input_and_answers_batches() {
+fn the_mcp_server_survives_malformed_input_and_says_what_was_wrong() {
     let root = state_only("mcp-input");
     let mut client = Client::new(&root, &[]);
-    client.raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"x\":\"\xff\xfe\"}}");
+    client.raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"x\":\"\xff\xfe\"}}");
     assert_eq!(client.next()["error"]["code"], -32700);
     client.raw(b"{not json");
     assert_eq!(client.next()["error"]["code"], -32700);
-    client.raw(b"[]");
+    client.send(&json!([{ "jsonrpc": "2.0", "id": 5, "method": "tools/list" }]));
+    assert_eq!(client.next()["error"]["code"], -32600, "a line holds one message");
+    client.send(&json!({ "jsonrpc": "2.0", "id": null, "method": "tools/list" }));
     assert_eq!(client.next()["error"]["code"], -32600);
-    client.send(&json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }));
-    assert_eq!(client.next()["error"]["code"], -32600);
-    client.send(&json!([{ "jsonrpc": "2.0", "id": 5, "method": "ping" }, { "jsonrpc": "2.0", "method": "notifications/initialized" }, { "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "data_datasets", "arguments": { "match": "fuel" } } }]));
-    let batch = client.next();
-    let ids: BTreeSet<u64> = batch.as_array().expect("a batch is answered as one").iter().map(|reply| reply["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids, BTreeSet::from([5, 6]));
+    client.send(&json!({ "jsonrpc": "2.0", "id": "stray", "result": {} }));
     let odd = client.ask(7, "tools/call", json!({ "name": "data_datasets", "arguments": [1] }));
     assert_eq!(odd["error"]["code"], -32602);
     let typo = client.ask(8, "tools/call", json!({ "name": "data_raed" }));
     assert!(typo["error"]["message"].as_str().unwrap().contains("data_read"), "{typo}");
-    assert_eq!(client.ask(9, "resources/list", json!({}))["error"]["code"], -32601);
-    assert!(client.ask(10, "ping", json!({}))["result"].is_object(), "the server is still there");
+    for gone in ["ping", "resources/list"] {
+        assert_eq!(client.ask(9, gone, json!({}))["error"]["code"], -32601);
+    }
+    assert!(client.ask(10, "tools/list", json!({}))["result"]["tools"].is_array(), "the server is still there");
     client.close();
 }
 
@@ -615,67 +616,70 @@ fn every_mcp_tool_describes_every_argument_and_advises_in_its_own_words() {
 }
 
 #[test]
-fn a_client_that_can_ask_the_user_is_asked_instead_of_trusting_the_agent() {
-    let root = state_only("mcp-consent");
-    let recording = root.recording();
+fn every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak() {
+    let root = state_only("mcp-version");
     let mut client = Client::new(&root, &[]);
-    let hello = client.ask(1, "initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": { "elicitation": {} }, "clientInfo": { "name": "test", "version": "0" } }));
-    assert_eq!(hello["result"]["protocolVersion"], "2025-11-25");
-    let out = root.path.join("asked.json");
-    let export = json!({ "name": "data_export", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 3, "out": out } });
-    for (id, answer, code) in [(2, "decline", "confirm.declined"), (3, "cancel", "confirm.required")] {
-        client.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": export }));
-        let question = client.next();
-        assert_eq!(question["method"], "elicitation/create", "{question}");
-        assert!(question["params"]["message"].as_str().unwrap().contains("asked.json"));
-        client.send(&json!({ "jsonrpc": "2.0", "id": question["id"], "result": { "action": answer } }));
-        assert_eq!(envelope(&client.next())["error"]["code"], code);
-        assert!(!out.exists(), "{answer} writes nothing");
+    let found = client.ask(1, "server/discover", json!({}));
+    assert_eq!(found["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert!(found["result"]["instructions"].is_string() && found["result"]["capabilities"]["tools"].is_object());
+    let listed = client.ask(2, "tools/list", json!({}));
+    for reply in [&found, &listed] {
+        assert_eq!(reply["result"]["resultType"], "complete");
+        assert!(reply["result"]["ttlMs"].is_number() && reply["result"]["cacheScope"].is_string());
+        assert_eq!(reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "battleplan");
     }
-    client.send(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": export }));
-    let question = client.next();
-    client.send(&json!({ "jsonrpc": "2.0", "id": question["id"], "result": { "action": "accept", "content": {} } }));
-    assert_eq!(envelope(&client.next())["ok"], true);
-    assert!(out.is_file());
+    let mut old = carried(&json!({}), false);
+    old["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("1900-01-01");
+    let handshake = json!({ "protocolVersion": "1900-01-01", "capabilities": {}, "clientInfo": { "name": "old", "version": "0" }, "_meta": {} });
+    for (id, method, params) in [(3, "tools/list", old), (4, "initialize", handshake)] {
+        let refused = client.ask(id, method, params);
+        assert_eq!((refused["error"]["code"].as_i64(), &refused["error"]["data"]), (Some(-32022), &json!({ "supported": ["2026-07-28"], "requested": "1900-01-01" })), "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().contains("2026-07-28"));
+    }
+    for (id, meta) in [(5, json!({})), (6, json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" }))] {
+        assert_eq!(client.ask(id, "tools/list", json!({ "_meta": meta }))["error"]["code"], -32602, "a request without its metadata is malformed");
+    }
     client.close();
 }
 
 #[test]
-fn the_stateless_protocol_carries_its_version_capabilities_and_consent_on_each_request() {
-    let root = state_only("mcp-stateless");
+fn the_user_is_asked_through_the_client_and_each_yes_covers_one_call() {
+    let root = state_only("mcp-consent");
     let recording = root.recording();
     let mut client = Client::new(&root, &[]);
-    let found = client.ask(1, "server/discover", stateless(&json!({}), false));
-    assert_eq!(found["result"]["resultType"], "complete");
-    assert!(found["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2026-07-28")));
-    let tools = client.ask(2, "tools/list", stateless(&json!({}), false));
-    assert!(tools["result"]["ttlMs"].is_number() && tools["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "battleplan");
-    let mut old = stateless(&json!({}), false);
-    old["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("1900-01-01");
-    let unsupported = client.ask(3, "tools/list", old);
-    assert_eq!((unsupported["error"]["code"].as_i64(), unsupported["error"]["data"]["requested"].as_str()), (Some(-32022), Some("1900-01-01")));
-    let bare = client.ask(4, "tools/list", json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }));
-    assert_eq!(bare["error"]["code"], -32602);
-    let out = root.path.join("stateless.json");
-    let call = |out: &std::path::Path| json!({ "name": "data_export", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 3, "out": out } });
-    let silent = client.ask(5, "tools/call", stateless(&call(&out), false));
+    let (out, elsewhere) = (root.path.join("asked.json"), root.path.join("elsewhere.json"));
+    let call = |out: &std::path::Path| json!({ "name": "data_export", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 3, "out": out, "overwrite": true } });
+    let silent = client.ask(1, "tools/call", carried(&call(&out), false));
     assert_eq!(envelope(&silent)["error"]["code"], "confirm.required", "a client that can't ask is told to");
-    let asked = client.ask(6, "tools/call", stateless(&call(&out), true));
-    assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
-    assert_eq!(asked["result"]["inputRequests"]["confirm"]["method"], "elicitation/create");
-    let answered = |out: &std::path::Path, action: &str| {
-        let mut params = stateless(&call(out), true);
+    let mut id = 1;
+    let mut send = |params: Value| {
+        id += 1;
+        client.ask(id, "tools/call", params)
+    };
+    let answer = |out: &std::path::Path, question: &Value, action: &str| {
+        let mut params = carried(&call(out), true);
         params["inputResponses"] = json!({ "confirm": { "action": action } });
-        params["requestState"] = asked["result"]["requestState"].clone();
+        params["requestState"] = question["result"]["requestState"].clone();
         params
     };
-    let elsewhere = root.path.join("elsewhere.json");
-    let moved = client.ask(7, "tools/call", answered(&elsewhere, "accept"));
-    assert_eq!(moved["result"]["resultType"], "input_required", "a yes to one file is not a yes to another");
-    assert_eq!(envelope(&client.ask(8, "tools/call", answered(&out, "decline")))["error"]["code"], "confirm.declined");
-    assert!(!out.exists() && !elsewhere.exists());
-    assert_eq!(envelope(&client.ask(9, "tools/call", answered(&out, "accept")))["ok"], true);
+    let asked = |reply: &Value| reply["result"]["resultType"] == "input_required";
+    let question = send(carried(&call(&out), true));
+    assert!(asked(&question), "{question}");
+    let request = &question["result"]["inputRequests"]["confirm"];
+    assert_eq!(request["method"], "elicitation/create");
+    assert!(request["params"]["message"].as_str().unwrap().contains("asked.json"));
+    assert!(asked(&send(answer(&elsewhere, &question, "accept"))), "a yes to one file is not a yes to another");
+    let mut forged = answer(&out, &question, "accept");
+    forged["requestState"] = json!("1.1.00");
+    assert!(asked(&send(forged)), "a state this server didn't make is no answer");
+    for (action, code) in [("decline", "confirm.declined"), ("cancel", "confirm.required")] {
+        let question = send(carried(&call(&out), true));
+        assert_eq!(envelope(&send(answer(&out, &question, action)))["error"]["code"], code);
+    }
+    assert!(!out.exists() && !elsewhere.exists(), "nothing is written without a yes");
+    assert_eq!(envelope(&send(answer(&out, &question, "accept")))["ok"], true);
     assert!(out.is_file());
+    assert!(asked(&send(answer(&out, &question, "accept"))), "a yes is spent once used");
     client.close();
 }
 
@@ -685,14 +689,14 @@ fn a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_r
     let recording = root.recording();
     ok(&root, &["session", "start"]);
     let mut client = Client::new(&root, &[]);
-    client.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "app_wait", "arguments": { "shown": "Never shown", "timeout": 60, "session": "default" } } }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": carried(&json!({ "name": "app_wait", "arguments": { "shown": "Never shown", "timeout": 60, "session": "default" } }), false) }));
     busy(&root, "default");
     client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } }));
-    client.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": carried(&json!({}), false) }));
     assert_eq!(client.next()["id"], 2, "a cancelled call is not answered");
     let (_, state) = cli(&root, &["app", "state", "--fields", "location", "--session", "default"]);
     assert_eq!(state["ok"], true, "the session is free again: {state}");
-    client.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "from": 0, "to": 47, "limit": 0 }, "_meta": { "progressToken": "t" } } }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": carried(&json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "from": 0, "to": 47, "limit": 0 }, "_meta": { "progressToken": "t" } }), false) }));
     let mut notes = Vec::new();
     let reply = loop {
         let message = client.next();
@@ -702,7 +706,9 @@ fn a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_r
         notes.push(message);
     };
     assert_eq!(envelope(&reply)["result"]["readings"].as_array().unwrap().len(), 48);
-    assert!(notes.iter().all(|note| note["params"]["progressToken"] == "t" && note["params"]["total"] == 48), "{notes:?}");
+    assert!(notes.iter().all(|note| note["params"]["progressToken"] == "t" && note["params"]["total"] == 48.0), "{notes:?}");
+    let steps: Vec<f64> = notes.iter().map(|note| note["params"]["progress"].as_f64().unwrap()).collect();
+    assert!(steps.is_sorted_by(|a, b| a < b), "progress only ever increases: {steps:?}");
     assert!(notes.len() < 24, "one note a tenth of a second at most, not one an hour read: {}", notes.len());
     client.close();
     let (_, cancelled) = (0, "request.cancelled");
