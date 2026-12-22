@@ -842,6 +842,7 @@ pub(crate) fn load_scene_in_order(
             .filter(|&part| !scene.has_part(part))
             .collect();
         scene.expect_parts(&missing);
+        let coming_trains = std::sync::Mutex::new(scene.take_coming_trains());
         let _ = maker.set(scene.maker());
         let _ = startup_parts.set(missing);
         let parts = startup_parts.get().map_or(&[][..], Vec::as_slice);
@@ -854,6 +855,14 @@ pub(crate) fn load_scene_in_order(
                     let _entered = parts_stop.enter();
                     content_reader_layers::stop::check()?;
                     let _stage = viewer_runtime::load_record::stage(part.name());
+                    if part == Part::Trains
+                        && let Some(trains) = coming_trains.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                    {
+                        viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
+                        if let Some(made) = arrived(&trains)? {
+                            return Ok((part, Ok(viewer_world::scene::parts::Prepared::trains(made))));
+                        }
+                    }
                     let maker = maker.get().expect("the first scene made the maker");
                     let prepared = late_input(document, part)
                         .and_then(|input| maker.prepare(device, queue, input))
@@ -868,6 +877,17 @@ pub(crate) fn load_scene_in_order(
         document.release_loading();
     }
     built
+}
+
+fn arrived(trains: &viewer_world::scene::ComingTrains) -> std::io::Result<Option<viewer_world::scene::MadeTrains>> {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        match trains.made.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(made) => return Ok(Some(made)),
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => content_reader_layers::stop::check()?,
+        }
+    }
 }
 
 fn late_input(
@@ -2740,8 +2760,13 @@ impl Viewer {
         }
     }
 
-    fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback) {
-        if self.shown_whole || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
+    fn awaits_drawn_trains(&self, railway_cutoff: f32) -> bool {
+        self.scene.as_ref().is_some_and(|scene| scene.awaits(Part::Trains))
+            && self.camera.iter().chain(self.zoom.target().iter()).any(|camera| camera.height < railway_cutoff || !matches!(camera.pose, viewer_gpu::camera::Pose::Map))
+    }
+
+    fn complete_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32) {
+        if self.shown_whole || self.awaits_drawn_trains(railway_cutoff) || !self.playhead.is_some_and(|head| self.picture_whole(head, self.playing)) {
             return;
         }
         self.shown_whole = true;
@@ -2754,10 +2779,10 @@ impl Viewer {
         }
     }
 
-    fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, art_busy: bool, overlay_fresh: bool) -> bool {
+    fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32, art_busy: bool, overlay_fresh: bool) -> bool {
         let loaded = self.load_complete(art_busy, overlay_fresh);
         if self.dashboard_map || self.tile_map || loaded {
-            self.complete_first_picture(playback);
+            self.complete_first_picture(playback, railway_cutoff);
         }
         loaded && (self.dashboard_map || self.shown_whole)
     }
@@ -3318,6 +3343,7 @@ impl Viewer {
                     .shared_pool
                     .as_ref()
                     .map_or_else(Default::default, |pool| pool.workers()),
+                camera: self.camera.or(self.options.camera),
             }
         });
         let spawned = content_load::start(
@@ -7980,7 +8006,7 @@ impl Viewer {
             None => true,
         };
         let art_busy = document.icons.lazy.busy();
-        if self.finish_first_picture(&mut document.playback, art_busy, overlay_fresh) {
+        if self.finish_first_picture(&mut document.playback, document.content.map_defines.railway_cutoff, art_busy, overlay_fresh) {
             if let Some(scene) = &mut self.scene {
                 scene.enable_deferred_sprite_builds();
             }
@@ -8534,6 +8560,7 @@ impl Viewer {
         let dropper = self.dropper.take();
         let worker_pool = self.worker_pool.take();
         let shared_pool = self.shared_pool.take();
+        let late_work = document.as_ref().map(|document| document.content.late_work());
         Box::new(move || {
             drop(scene_build);
             trees_work.shutdown();
@@ -8555,6 +8582,9 @@ impl Viewer {
             ));
             if let Some(parts) = scene_parts {
                 parts.shutdown();
+            }
+            if let Some(late_work) = late_work {
+                late_work.finish_if_stopped();
             }
             if let Some(loading) = loading {
                 loading.shutdown();
