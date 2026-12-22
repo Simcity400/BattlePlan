@@ -454,13 +454,13 @@ impl SceneTextures {
         sources: &TerrainSources,
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<Self>> {
-        Self::new_with_warnings(device, queue, assets, sources, Vec::new(), icon_textures)
+        Self::new_with_warnings(device, queue, &assets.heightmap, sources, Vec::new(), icon_textures)
     }
 
     pub fn new_with_warnings(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        assets: &MapAssets,
+        heights: &content_reader_image::IndexedImage,
         sources: &TerrainSources,
         warnings: Vec<String>,
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
@@ -480,7 +480,7 @@ impl SceneTextures {
         )?);
         let (height_size, height_texels) = match &sources.padded_heights {
             Some((size, texels)) => (*size, texels.as_slice()),
-            None => ([assets.heightmap.width, assets.heightmap.height], assets.heightmap_texels()),
+            None => ([heights.width, heights.height], &heights.indices[..]),
         };
         let heightmap = Arc::new(data_texture(
             device,
@@ -493,7 +493,7 @@ impl SceneTextures {
         let terrain_ids = Arc::new(viewer_gpu::textures::terrain_id_texture(
             device,
             queue,
-            [assets.heightmap.width, assets.heightmap.height],
+            [heights.width, heights.height],
             &sources.terrain_indices,
             &sources.atlas_of_palette,
         )?);
@@ -505,9 +505,9 @@ impl SceneTextures {
                     device,
                     queue,
                     "unknown snow/mud hatch heights",
-                    [assets.heightmap.width, assets.heightmap.height],
+                    [heights.width, heights.height],
                     wgpu::TextureFormat::R8Unorm,
-                    assets.heightmap_texels(),
+                    &heights.indices,
                 )
             })
             .transpose()?
@@ -649,14 +649,14 @@ impl TextureCache {
         queue: &wgpu::Queue,
         assets: &MapAssets,
     ) -> io::Result<Arc<SceneTextures>> {
-        self.warm_with(device, queue, assets, || self.icons(device, queue))
+        self.warm_with(device, queue, &assets.heightmap, || self.icons(device, queue))
     }
 
     fn warm_with(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        assets: &MapAssets,
+        heightmap: &content_reader_image::IndexedImage,
         icons: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<SceneTextures>> {
         let lock = || self.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -677,8 +677,8 @@ impl TextureCache {
             Arc::new(rebound)
         } else {
             viewer_runtime::load_record::count("scene textures read", 1, 0);
-            let (sources, warnings) = reader.read(&assets.heightmap)?;
-            let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, icons)?;
+            let (sources, warnings) = reader.read(heightmap)?;
+            let made = SceneTextures::new_with_warnings(device, queue, heightmap, &sources, warnings, icons)?;
             viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
             made
         };
@@ -799,7 +799,8 @@ pub struct IconParts {
 }
 
 pub struct PrebuildChannels {
-    pub assets: std::sync::mpsc::Receiver<(Arc<MapAssets>, TextureCache)>,
+    pub textures: std::sync::mpsc::Receiver<(Arc<content_reader_image::IndexedImage>, TextureCache)>,
+    pub assets: std::sync::mpsc::Receiver<Arc<MapAssets>>,
     pub icons: std::sync::mpsc::Receiver<IconParts>,
     pub borders: std::sync::mpsc::Receiver<(Arc<BorderAssets>, Arc<BorderMeshes>, Arc<Vec<StraitVertex>>)>,
     pub river_assets: std::sync::mpsc::Receiver<Arc<RiverAssets>>,
@@ -831,6 +832,7 @@ impl PrebuiltScene {
         let samples = graphics.samples;
         let high = graphics.high_gfx_shaders;
         let PrebuildChannels {
+            textures: textures_rx,
             assets: assets_rx,
             icons: icons_rx,
             borders: borders_rx,
@@ -843,32 +845,34 @@ impl PrebuiltScene {
             trains,
         } = channels;
         let assets_ready = viewer_runtime::deferred::Deferred::lazy(move || assets_rx.recv().ok());
+        let textures_ready = viewer_runtime::deferred::Deferred::lazy(move || textures_rx.recv().ok());
         let icons_ready = {
-            let (assets, device, queue) = (assets_ready.clone(), device.clone(), queue.clone());
+            let (textures, device, queue) = (textures_ready.clone(), device.clone(), queue.clone());
             viewer_runtime::deferred::Deferred::lazy(move || {
                 let parts = icons_rx.recv().ok()?;
-                let (_, cache) = assets.get().as_ref()?;
+                let (_, cache) = textures.get().as_ref()?;
                 Some(cache.icons(&device, &queue).map(|icons| (icons, parts)))
             })
         };
         let need_assets = || assets_ready.get().as_ref().ok_or_else(content_reader_layers::stop::stopped);
+        let need_textures = || textures_ready.get().as_ref().ok_or_else(content_reader_layers::stop::stopped);
         let need_icons = || match icons_ready.get() {
             Some(Ok(ready)) => Ok(ready),
             Some(Err(error)) => Err(io::Error::new(error.kind(), error.to_string())),
             None => Err(content_reader_layers::stop::stopped()),
         };
-        let (need_assets, need_icons) = (&need_assets, &need_icons);
+        let (need_assets, need_textures, need_icons) = (&need_assets, &need_textures, &need_icons);
         let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains, names) =
             std::thread::scope(|scope| -> io::Result<_> {
                 let dev_n = &device;
                 let h_names = content_reader_layers::parallel::spawn(scope, move || {
-                    let ((assets, _), (icons, _)) = (need_assets()?, need_icons()?);
+                    let (assets, (icons, _)) = (need_assets()?, need_icons()?);
                     let _s = viewer_runtime::load_record::stage("prebuild.names");
                     text_passes(dev_n, samples, icons, assets)
                 });
                 let dev_a = &device;
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let assets = need_assets()?.0.as_ref();
+                    let assets = need_assets()?.as_ref();
                     std::thread::scope(|inner| -> io::Result<_> {
                         let h_terrain = content_reader_layers::parallel::spawn(inner, || -> io::Result<_> {
                             let _s = viewer_runtime::load_record::stage("prebuild.terrain");
@@ -1027,9 +1031,9 @@ impl PrebuiltScene {
                 });
                 let dev_t = &device;
                 let h_textures = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let (assets, cache) = need_assets()?;
+                    let (heightmap, cache) = need_textures()?;
                     let _s = viewer_runtime::load_record::stage("prebuild.textures");
-                    cache.warm_with(dev_t, queue, assets, || need_icons().map(|(icons, _)| Arc::clone(icons)))
+                    cache.warm_with(dev_t, queue, heightmap, || need_icons().map(|(icons, _)| Arc::clone(icons)))
                 });
                 let dev_s = &device;
                 let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {

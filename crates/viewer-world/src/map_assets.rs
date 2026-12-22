@@ -88,203 +88,227 @@ pub fn load_with_products(
     decode: Decode,
 ) -> io::Result<(MapAssets, SceneSources, LoadMasks)> {
     let bitmaps = load_asset_bitmaps(products, layers, map, definitions, default_map)?;
-    load_with_products_and_bitmaps(
-        layers,
-        defines,
-        art_defines,
-        map,
-        default_map,
-        || Ok(bitmaps),
-        warnings,
-        quality,
-        decode,
-    )
+    let reader = TerrainReader::new(layers, default_map, &bitmaps, quality, decode)?;
+    let (assets, masks) = Shaders::load(layers, defines, art_defines, map, decode)?.with_bitmaps(bitmaps, warnings);
+    Ok((assets, SceneSources { reader }, masks))
 }
 
-#[expect(clippy::too_many_arguments, reason = "The loader needs recorded geometry, presentation artwork, pre-decoded bitmaps, and decode settings together.")]
-pub fn load_with_products_and_bitmaps(
-    layers: &ResolvedLayers,
-    defines: &content_reader_defines::defines::Defines,
-    art_defines: &content_reader_defines::defines::Defines,
+pub struct Shaders {
     map: MapSize,
-    default_map: &DefaultMap,
-    bitmaps: impl FnOnce() -> io::Result<AssetBitmaps>,
-    warnings: &mut Vec<String>,
-    quality: u8,
-    decode: Decode,
-) -> io::Result<(MapAssets, SceneSources, LoadMasks)> {
-    if quality > 2 {
-        return Err(invalid("Invalid texture quality"));
+    mesh_limit: i32,
+    audit_warnings: Vec<String>,
+    terrain: Arc<shader_pipeline::library::Effect>,
+    water: Arc<shader_pipeline::library::Effect>,
+    sky: Arc<shader_pipeline::library::Effect>,
+    name: Arc<shader_pipeline::library::Effect>,
+    arrow: Arc<shader_pipeline::library::Effect>,
+    movement_arrows: crate::movement_arrows::Assets,
+    order_label: (Arc<shader_pipeline::library::Effect>, String),
+    tree: Arc<shader_pipeline::library::Effect>,
+    post: Arc<PostAssets>,
+    shadow_blur: Arc<shader_pipeline::library::Effect>,
+}
+
+impl Shaders {
+    pub fn with_bitmaps(self, bitmaps: AssetBitmaps, warnings: &mut Vec<String>) -> (MapAssets, LoadMasks) {
+        warnings.extend(self.audit_warnings);
+        warnings.push("Selected arrow routes use viewer-local selection and animation; particle retained state follows the viewer's submitted world, arrows, labels and meshes.".into());
+        warnings.extend(bitmaps.warnings);
+        let assets = MapAssets {
+            map: self.map,
+            mesh_limit: self.mesh_limit,
+            terrain_shader: self.terrain,
+            water_shader: self.water,
+            sky_shader: self.sky,
+            name_shader: self.name,
+            arrow_shader: self.arrow,
+            movement_arrows: self.movement_arrows,
+            order_label_shader: self.order_label,
+            tree_shader: self.tree,
+            heightmap: bitmaps.heightmap,
+            post: self.post,
+            shadow_blur: self.shadow_blur,
+            spawn_city: bitmaps.spawn_city,
+            sight: Default::default(),
+        };
+        (assets, LoadMasks { rivers: bitmaps.rivers, trees: bitmaps.trees, perm_snow: bitmaps.perm_snow })
     }
-    let defines_for = |stack: &ResolvedLayers| {
-        if stack.shows_visual_mods() {
-            art_defines
-        } else {
-            defines
-        }
-    };
-    let size = [map.width, map.height];
-    let shader = |name: &str, load: fn(&ResolvedLayers, [u32; 2], Decode) -> io::Result<Arc<shader_pipeline::library::Effect>>| {
-        layers.artwork(name, |stack| {
-            let mut h = content_reader_layers::disk_cache::KeyHasher::new();
-            h.update_str(name);
-            h.update_u32(size[0]);
-            h.update_u32(size[1]);
-            h.update_bool(decode.force_pow2_textures);
-            let key = h.finish();
-            stack
-                .retained_product("map-shader-v1", 1, &key.0, |s| load(s, size, decode))
-                .map(|arc| Arc::clone(&*arc))
-        })
-    };
-    let (
-        audit_warnings,
-        (arrow_shader, movement_arrows, order_label_shader),
-        terrain_shader,
-        water_shader,
-        sky_shader,
-        name_shader,
-        tree_shader,
-        post,
-        shadow_blur,
-    ) = std::thread::scope(|scope| -> io::Result<_> {
-        let h_audit = content_reader_layers::parallel::spawn(scope, || {
-            layers.artwork("shader source audit", |stack| {
-                let digest = stack.context_digest();
+
+    pub fn load(
+        layers: &ResolvedLayers,
+        defines: &content_reader_defines::defines::Defines,
+        art_defines: &content_reader_defines::defines::Defines,
+        map: MapSize,
+        decode: Decode,
+    ) -> io::Result<Self> {
+        let defines_for = |stack: &ResolvedLayers| {
+            if stack.shows_visual_mods() {
+                art_defines
+            } else {
+                defines
+            }
+        };
+        let size = [map.width, map.height];
+        let shader = |name: &str, load: fn(&ResolvedLayers, [u32; 2], Decode) -> io::Result<Arc<shader_pipeline::library::Effect>>| {
+            layers.artwork(name, |stack| {
                 let mut h = content_reader_layers::disk_cache::KeyHasher::new();
-                h.update_str("shader_audit/v1");
-                h.update_fixed(&digest);
-                h.update_fixed(&stack.art_stack_key());
-                h.update_bool(content_reader_layers::content::is_strict());
-                stack.cached_serde(
-                    "shaders",
-                    "audit",
-                    1,
-                    h.finish(),
-                    |stack| {
-                        let mut lines = Vec::new();
-                        viewer_gpu::shader_sources::check(stack, &mut lines).map(|()| lines)
-                    },
-                )
-            })
-        });
-        let h_arrows = content_reader_layers::parallel::spawn(scope, || {
-            layers.artwork("map arrows", |stack| {
-                let mut h = content_reader_layers::disk_cache::KeyHasher::new();
-                h.update_str("map-arrows-v1");
+                h.update_str(name);
                 h.update_u32(size[0]);
                 h.update_u32(size[1]);
                 h.update_bool(decode.force_pow2_textures);
                 let key = h.finish();
-                let arrow = stack
-                    .retained_product("map-shader-v1", 1, &key.0, |s| {
-                        viewer_aircraft::arrow_shader::load(s, size, decode, "map arrows")
-                    })
-                    .map(|arc| Arc::clone(&*arc))?;
-                let label = stack
-                    .retained_product("map-shader-label-v1", 1, &key.0, |s| {
-                        Ok((
-                            viewer_aircraft::arrow_shader::load(s, size, decode, "order labels")?,
-                            viewer_gpu::ribbon_content::ArrowTypes::parse(
-                                &s.read_uncovered(viewer_gpu::ribbon_content::MAPARROWS)?,
-                            )?
-                            .text_technique,
-                        ))
-                    })
-                    .map(|arc| (*arc).clone())?;
-                Ok((
-                    arrow,
-                    crate::movement_arrows::Assets::load(stack, defines_for(stack), size, decode)?,
-                    label,
-                ))
+                stack
+                    .retained_product("map-shader-v1", 1, &key.0, |s| load(s, size, decode))
+                    .map(|arc| Arc::clone(&*arc))
             })
-        });
-        let h_terrain = content_reader_layers::parallel::spawn(scope, || {
-            shader("terrain shader", viewer_terrain::terrain_shader::load)
-        });
-        let h_water = content_reader_layers::parallel::spawn(scope, || {
-            shader("water shader", viewer_terrain::water_shader::load)
-        });
-        let h_sky = content_reader_layers::parallel::spawn(scope, || {
-            shader("sky shader", viewer_terrain::sky_shader::load)
-        });
-        let h_name = content_reader_layers::parallel::spawn(scope, || {
-            shader("map name shader", viewer_map_text::name_shader::load)
-        });
-        let h_tree = content_reader_layers::parallel::spawn(scope, || {
-            shader("tree shadow shader", viewer_scene_base::tree_caster::load)
-        });
-        let h_post = content_reader_layers::parallel::spawn(scope, || {
-            layers.artwork("post-processing", |stack| {
-                let mut h = content_reader_layers::disk_cache::KeyHasher::new();
-                h.update_str("post-assets-v1");
-                h.update_u32(map.width);
-                h.update_u32(map.height);
-                h.update_bool(decode.force_pow2_textures);
-                let key = h.finish();
-                stack.retained_product("map-post-assets-v1", 1, &key.0, |s| {
-                    PostAssets::load(s, defines_for(s), map, decode)
-                })
-            })
-        });
-        let shadow_blur = shader("shadow blur shader", viewer_gpu::shadow_blur::load)?;
-        Ok((
-            content_reader_layers::parallel::join(h_audit)?,
-            content_reader_layers::parallel::join(h_arrows)?,
-            content_reader_layers::parallel::join(h_terrain)?,
-            content_reader_layers::parallel::join(h_water)?,
-            content_reader_layers::parallel::join(h_sky)?,
-            content_reader_layers::parallel::join(h_name)?,
-            content_reader_layers::parallel::join(h_tree)?,
-            content_reader_layers::parallel::join(h_post)?,
+        };
+        let (
+            audit_warnings,
+            (arrow, movement_arrows, order_label),
+            terrain,
+            water,
+            sky,
+            name,
+            tree,
+            post,
             shadow_blur,
-        ))
-    })?;
-    let bitmaps = bitmaps()?;
-    warnings.extend(audit_warnings);
-    warnings.push("Selected arrow routes use viewer-local selection and animation; particle retained state follows the viewer's submitted world, arrows, labels and meshes.".into());
-    warnings.extend(bitmaps.warnings);
-    let terrain_path = format!("map/{}", default_map.terrain);
-    let reader = TerrainReader {
-        layers: Arc::new(layers.clone()),
-        terrain: terrain_path,
-        heightmap_is_default: default_map.heightmap.eq_ignore_ascii_case("heightmap.bmp"),
-        atlas_of_palette: bitmaps.atlas_of_palette,
-        terrain_indices: Some(bitmaps.terrain_indices),
-        quality,
-        decode,
-    };
-    let assets = MapAssets {
-        map,
-        mesh_limit: graphics_define(layers, "mesh budget", art_defines, defines, |defines| {
-            viewer_scene_base::mesh_budget::Budget::read(defines)
-        })?,
-        terrain_shader,
-        water_shader,
-        sky_shader,
-        name_shader,
-        arrow_shader,
-        movement_arrows,
-        order_label_shader,
-        tree_shader,
-        heightmap: bitmaps.heightmap,
-        post,
-        shadow_blur,
-        spawn_city: bitmaps.spawn_city,
-        sight: Default::default(),
-    };
-    Ok((
-        assets,
-        SceneSources { reader },
-        LoadMasks {
-            rivers: bitmaps.rivers,
-            trees: bitmaps.trees,
-            perm_snow: bitmaps.perm_snow,
-        },
-    ))
+        ) = std::thread::scope(|scope| -> io::Result<_> {
+            let h_audit = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.audit");
+                layers.artwork("shader source audit", |stack| {
+                    let digest = stack.context_digest();
+                    let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                    h.update_str("shader_audit/v1");
+                    h.update_fixed(&digest);
+                    h.update_fixed(&stack.art_stack_key());
+                    h.update_bool(content_reader_layers::content::is_strict());
+                    stack.cached_serde(
+                        "shaders",
+                        "audit",
+                        1,
+                        h.finish(),
+                        |stack| {
+                            let mut lines = Vec::new();
+                            viewer_gpu::shader_sources::check(stack, &mut lines).map(|()| lines)
+                        },
+                    )
+                })
+            });
+            let h_arrows = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.arrows");
+                layers.artwork("map arrows", |stack| {
+                    let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                    h.update_str("map-arrows-v1");
+                    h.update_u32(size[0]);
+                    h.update_u32(size[1]);
+                    h.update_bool(decode.force_pow2_textures);
+                    let key = h.finish();
+                    let arrow = stack
+                        .retained_product("map-shader-v1", 1, &key.0, |s| {
+                            viewer_aircraft::arrow_shader::load(s, size, decode, "map arrows")
+                        })
+                        .map(|arc| Arc::clone(&*arc))?;
+                    let label = stack
+                        .retained_product("map-shader-label-v1", 1, &key.0, |s| {
+                            Ok((
+                                viewer_aircraft::arrow_shader::load(s, size, decode, "order labels")?,
+                                viewer_gpu::ribbon_content::ArrowTypes::parse(
+                                    &s.read_uncovered(viewer_gpu::ribbon_content::MAPARROWS)?,
+                                )?
+                                .text_technique,
+                            ))
+                        })
+                        .map(|arc| (*arc).clone())?;
+                    Ok((
+                        arrow,
+                        crate::movement_arrows::Assets::load(stack, defines_for(stack), size, decode)?,
+                        label,
+                    ))
+                })
+            });
+            let h_terrain = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.terrain_shader");
+                shader("terrain shader", viewer_terrain::terrain_shader::load)
+            });
+            let h_water = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.water_shader");
+                shader("water shader", viewer_terrain::water_shader::load)
+            });
+            let h_sky = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.sky_shader");
+                shader("sky shader", viewer_terrain::sky_shader::load)
+            });
+            let h_name = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.name_shader");
+                shader("map name shader", viewer_map_text::name_shader::load)
+            });
+            let h_tree = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.tree_shader");
+                shader("tree shadow shader", viewer_scene_base::tree_caster::load)
+            });
+            let h_post = content_reader_layers::parallel::spawn(scope, || {
+                let _stage = viewer_runtime::load_record::stage("assets.post");
+                layers.artwork("post-processing", |stack| {
+                    let mut h = content_reader_layers::disk_cache::KeyHasher::new();
+                    h.update_str("post-assets-v1");
+                    h.update_u32(map.width);
+                    h.update_u32(map.height);
+                    h.update_bool(decode.force_pow2_textures);
+                    let key = h.finish();
+                    stack.retained_product("map-post-assets-v1", 1, &key.0, |s| {
+                        PostAssets::load(s, defines_for(s), map, decode)
+                    })
+                })
+            });
+            let shadow_blur = shader("shadow blur shader", viewer_gpu::shadow_blur::load)?;
+            Ok((
+                content_reader_layers::parallel::join(h_audit)?,
+                content_reader_layers::parallel::join(h_arrows)?,
+                content_reader_layers::parallel::join(h_terrain)?,
+                content_reader_layers::parallel::join(h_water)?,
+                content_reader_layers::parallel::join(h_sky)?,
+                content_reader_layers::parallel::join(h_name)?,
+                content_reader_layers::parallel::join(h_tree)?,
+                content_reader_layers::parallel::join(h_post)?,
+                shadow_blur,
+            ))
+        })?;
+        Ok(Self {
+            map,
+            mesh_limit: graphics_define(layers, "mesh budget", art_defines, defines, |defines| {
+                viewer_scene_base::mesh_budget::Budget::read(defines)
+            })?,
+            audit_warnings,
+            terrain,
+            water,
+            sky,
+            name,
+            arrow,
+            movement_arrows,
+            order_label,
+            tree,
+            post,
+            shadow_blur,
+        })
+    }
 }
 
 impl TerrainReader {
+    pub fn new(layers: &ResolvedLayers, default_map: &DefaultMap, bitmaps: &AssetBitmaps, quality: u8, decode: Decode) -> io::Result<Self> {
+        if quality > 2 {
+            return Err(invalid("Invalid texture quality"));
+        }
+        Ok(Self {
+            layers: Arc::new(layers.clone()),
+            terrain: format!("map/{}", default_map.terrain),
+            heightmap_is_default: default_map.heightmap.eq_ignore_ascii_case("heightmap.bmp"),
+            atlas_of_palette: bitmaps.atlas_of_palette,
+            terrain_indices: Some(bitmaps.terrain_indices.clone()),
+            quality,
+            decode,
+        })
+    }
+
     pub fn read(&self, heightmap: &IndexedImage) -> io::Result<(TerrainSources, Vec<String>)> {
         let mut warnings = Vec::new();
         let sources = read_terrain_sources(self, heightmap, &mut warnings)?;

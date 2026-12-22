@@ -2200,6 +2200,9 @@ impl Document {
             let (river_mesh_tx, river_mesh_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
+            let (textures_tx, textures_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
             let (assets_tx, assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
@@ -2285,39 +2288,34 @@ impl Document {
                     Ok((loaded, std::sync::Mutex::new(images)))
                 })
             };
-            let h_assets = {
+            let h_bitmaps = {
                 let size = MapSize::of(&map);
-                let map_cache = &map_cache;
-                let terrain = &terrain;
-                let default_map = &default_map;
-                let defines = &defines;
-                let art_defines = &art_defines;
+                let (map_cache, terrain, default_map) = (&map_cache, &terrain, &default_map);
+                dag.add(&[], move || {
+                    let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
+                    map_cache.asset_bitmaps(|| viewer_world::map_assets::load_asset_bitmaps(Some(product_loader), layers, size, terrain, default_map))
+                })
+            };
+            let h_shaders = {
+                let size = MapSize::of(&map);
+                let (defines, art_defines) = (&defines, &art_defines);
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.assets");
                     let _startup = crate::perf_log::StartupSpan::new("document_assets");
+                    viewer_world::map_assets::Shaders::load(layers, defines, art_defines, size, decode).map(|shaders| std::sync::Mutex::new(Some(shaders)))
+                })
+            };
+            let h_assets = {
+                let (h_bitmaps, h_shaders) = (h_bitmaps.clone(), h_shaders.clone());
+                dag.add(&[h_bitmaps.id(), h_shaders.id()], move || {
+                    let shaders = lock(h_shaders.read()?).take().ok_or_else(|| io::Error::other("the map's shaders were already taken"))?;
                     let mut warnings = Vec::new();
-                    let loaded = std::thread::scope(|scope| {
-                        let bitmaps = content_reader_layers::parallel::spawn(scope, || {
-                            let _stage = viewer_runtime::load_record::stage("assets.bitmaps");
-                            map_cache.asset_bitmaps(|| {
-                                viewer_world::map_assets::load_asset_bitmaps(
-                                    Some(product_loader), layers, size, terrain, default_map,
-                                )
-                            })
-                        });
-                        let bitmaps = std::cell::Cell::new(Some(bitmaps));
-                        let loaded = viewer_world::map_assets::load_with_products_and_bitmaps(
-                            layers, defines, art_defines, size, default_map,
-                            || content_reader_layers::parallel::join(bitmaps.take().expect("the asset bitmaps are joined once")),
-                            &mut warnings, texture_quality, decode,
-                        );
-                        if let Some(unjoined) = bitmaps.take() {
-                            let _ = content_reader_layers::parallel::join(unjoined);
-                        }
-                        loaded
-                    })?;
-                    let (assets, sources, masks) = loaded;
-                    Ok((Arc::new(assets), std::sync::Mutex::new(Some(sources.reader)), masks, warnings))
+                    let (assets, masks) = shaders.with_bitmaps(h_bitmaps.read()?.clone(), &mut warnings);
+                    let assets = Arc::new(assets);
+                    if let Some(tx) = assets_tx {
+                        let _ = tx.send(Arc::clone(&assets));
+                    }
+                    Ok((assets, masks, warnings))
                 })
             };
             let h_audio = {
@@ -2704,11 +2702,11 @@ impl Document {
             let h_borders = {
                 let (map, regions) = (&*map, &*regions);
                 let map_cache = &map_cache;
-                let h_assets = h_assets.clone();
+                let h_bitmaps = h_bitmaps.clone();
                 let h_borders_in = h_borders_in.clone();
-                dag.add(&[h_borders_in.id(), h_assets.id()], move || {
+                dag.add(&[h_borders_in.id(), h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.borders");
-                    let heightmap = &h_assets.read()?.0.heightmap;
+                    let heightmap = &h_bitmaps.read()?.heightmap;
                     let started = Instant::now();
                     let (straits, border_meshes) =
                         map_cache.borders(map_defines.border_width, || {
@@ -2759,12 +2757,12 @@ impl Document {
             };
             let h_rivers = {
                 let (defines, art_defines) = (&defines, &art_defines);
-                let h_assets = h_assets.clone();
+                let h_bitmaps = h_bitmaps.clone();
                 let rivers_path = format!("map/{}", default_map.rivers);
-                dag.add(&[h_assets.id()], move || -> io::Result<_> {
+                dag.add(&[h_bitmaps.id()], move || -> io::Result<_> {
                     let _stage = viewer_runtime::load_record::stage("wave2.rivers");
-                    let (assets, _, masks, _) = h_assets.read()?;
-                    let (heightmap, rivers) = (&assets.heightmap, &masks.rivers);
+                    let bitmaps = h_bitmaps.read()?;
+                    let (heightmap, rivers) = (&bitmaps.heightmap, &bitmaps.rivers);
                     let heights = HeightField {
                         width: heightmap.width,
                         height: heightmap.height,
@@ -2818,11 +2816,11 @@ impl Document {
                 })
             };
             let h_frame = {
-                let h_assets = h_assets.clone();
+                let h_bitmaps = h_bitmaps.clone();
                 let product_loader = &product_loader;
-                dag.add(&[h_assets.id()], move || {
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.frame");
-                    let heightmap = &h_assets.read()?.0.heightmap;
+                    let heightmap = &h_bitmaps.read()?.heightmap;
                     let trigger_loader = map_content::loader::TriggerLoader::new(layers, Some(product_loader));
                     let dlcs = trigger_loader.dlcs()?;
                     let tag_aliases = Arc::new(trigger_loader.tag_aliases()?);
@@ -2872,10 +2870,10 @@ impl Document {
             let h_snow = {
                 let map = Arc::clone(&map);
                 let map_cache = &map_cache;
-                let h_assets = h_assets.clone();
-                dag.add(&[h_assets.id()], move || {
+                let h_bitmaps = h_bitmaps.clone();
+                dag.add(&[h_bitmaps.id()], move || {
                     let _stage = viewer_runtime::load_record::stage("wave2.snow");
-                    let perm_snow = &h_assets.read()?.2.perm_snow;
+                    let perm_snow = &h_bitmaps.read()?.perm_snow;
                     let cells = map_cache
                         .snow_cells(|| map_snow::SnowCells::new(&map, perm_snow))?;
                     Ok(map_products::display::PreparedSnowCells::prepare(
@@ -2899,13 +2897,14 @@ impl Document {
             let products_stage = viewer_runtime::load_record::stage("products");
             let prebuilt_scene_slot = Arc::new(std::sync::Mutex::new(None));
             let h_scene_textures = {
-                let h_assets = h_assets.clone();
-                dag.add(&[h_assets.id()], move || {
-                    let (assets, reader, ..) = h_assets.read()?;
-                    let reader = lock(reader).take().ok_or_else(|| io::Error::other("the scene's sources were already taken"))?;
+                let h_bitmaps = h_bitmaps.clone();
+                let default_map = &default_map;
+                dag.add(&[h_bitmaps.id()], move || {
+                    let bitmaps = h_bitmaps.read()?;
+                    let reader = viewer_world::scene_content::TerrainReader::new(layers, default_map, bitmaps, texture_quality, decode)?;
                     let scene_textures = viewer_world::scene::TextureCache::new(reader);
-                    if let Some(tx) = assets_tx {
-                        let _ = tx.send((Arc::clone(assets), scene_textures.clone()));
+                    if let Some(tx) = textures_tx {
+                        let _ = tx.send((Arc::clone(&bitmaps.heightmap), scene_textures.clone()));
                     }
                     Ok(scene_textures)
                 })
@@ -2927,6 +2926,7 @@ impl Document {
             }
             if let (
                 Some(prebuild),
+                Some(textures),
                 Some(assets),
                 Some(icons),
                 Some(borders),
@@ -2936,6 +2936,7 @@ impl Document {
                 Some(frame),
             ) = (
                 prebuild_gpu,
+                textures_rx,
                 assets_rx,
                 icons_rx,
                 borders_rx,
@@ -2947,6 +2948,7 @@ impl Document {
                 let (pre_map, pre_regions, pre_political) = (Arc::clone(&map), Arc::clone(&regions), political_gpu.clone());
                 let field = map_defines.gradient_field;
                 let channels = viewer_world::scene::PrebuildChannels {
+                    textures,
                     assets,
                     icons,
                     borders,
@@ -2982,7 +2984,8 @@ impl Document {
             dag.run()?;
             drop(products_stage);
             let (icons, _) = h_icons.take()?;
-            let (assets, _, masks, mut joined_warnings) = h_assets.take()?;
+            let (assets, masks, mut joined_warnings) = h_assets.take()?;
+            drop((h_bitmaps.take()?, h_shaders.take()?));
             let scene_textures = h_scene_textures.take()?;
             let mut raid_assets = h_raids.take()?;
             let (audio, audio_notes) = h_audio.take()?;
