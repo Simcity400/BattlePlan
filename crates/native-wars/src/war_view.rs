@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::handover::{self, Kept, Scalars, StateKey};
@@ -243,21 +244,26 @@ impl Reader {
         if scores.complete() {
             for (row, key) in sorted(&scores) {
                 let slot = add(key as u32)?;
-                let score = Score {
-                    major: number(&scores, f.major, row)? as u8,
-                    divisions: number(&scores, f.divisions, row)? as i32,
-                    factories: number(&scores, f.factories, row)? as i32,
-                    view_subject: number(&scores, f.view_subject, row)? as u8,
-                    score_available: number(&scores, f.available, row)? as u8,
-                };
-                world.scores.insert(slot, score);
+                world.scores.insert(slot, self.score(&scores, row)?);
             }
         }
         Ok(Read { world, view, ids })
     }
+
+    fn score(&self, scores: &In<'_>, row: u32) -> Result<Score, String> {
+        let f = self.fields;
+        let number = |column: usize| scores.number(column, row).ok_or(CELL_NOT_RECORDED);
+        Ok(Score {
+            major: number(f.major)? as u8,
+            divisions: number(f.divisions)? as i32,
+            factories: number(f.factories)? as i32,
+            view_subject: number(f.view_subject)? as u8,
+            score_available: number(f.available)? as u8,
+        })
+    }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Current {
     pub blob: Blob,
     pub pairs: Vec<Pair>,
@@ -329,7 +335,7 @@ impl WarId {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct War {
     pub index: usize,
     pub id: WarId,
@@ -348,13 +354,63 @@ pub struct Seen {
     pub wars: Vec<War>,
 }
 
+impl Seen {
+    fn same(&self, other: &Seen) -> bool {
+        let (a, b) = (&self.read, &other.read);
+        a.view == b.view
+            && a.ids == b.ids
+            && self.groups == other.groups
+            && self.wars == other.wars
+            && a.world.relations == b.world.relations
+            && a.world.owned == b.world.owned
+            && a.world.adjacent == b.world.adjacent
+            && a.world.factions == b.world.factions
+    }
+}
+
+struct Held {
+    hour: i32,
+    version: u64,
+    seen: Arc<Seen>,
+    world: World,
+    settled: bool,
+}
+
+fn rescored(reader: &Reader, at: &Hour<'_>, kept: &mut Held) -> bool {
+    let scores = at.input(SCORES);
+    if scores.moved || scores.whole {
+        return false;
+    }
+    if scores.quiet() {
+        return true;
+    }
+    if !kept.settled || !scores.deleted().is_empty() || scores.len() != kept.world.scores.len() {
+        return false;
+    }
+    let (holders, links, canonical) = (at.holders(), at.input(LINKS), reader.canonical());
+    let mut moved = HashSet::new();
+    for (row, key) in scores.touched() {
+        let Ok(slot) = resolve(&links, canonical, holders, key as u32) else { return false };
+        let (Ok(score), Some(was)) = (reader.score(&scores, row), kept.world.scores.get_mut(&slot)) else { return false };
+        if *was != score {
+            *was = score;
+            moved.insert(slot);
+        }
+    }
+    let (world, seen) = (&kept.world, &kept.seen);
+    seen.groups.iter().filter(|group| group.blob.first.iter().chain(&group.blob.second).any(|slot| moved.contains(slot))).all(|group| {
+        let representative = world.representative(&group.blob, &group.pairs, &mut Vec::new()).ok().map(|p| (p, seen.read.key(p)));
+        representative == group.representative
+    })
+}
+
 #[derive(Default)]
 pub struct Follow {
     wars: usize,
     open: Kept<u64, Open>,
     view: Option<(u32, u32)>,
     told: Scalars,
-    cached: Option<(i32, u64, Seen)>,
+    held: Option<Held>,
 }
 
 impl Follow {
@@ -387,40 +443,45 @@ impl Follow {
         let (wars, view) = one_record(records, fields, "war follow's fields", |r| Ok((r.usize()?, r.opt(|r| Ok((number_of(r)?, number_of(r)?)))?)))?;
         self.wars = wars;
         self.view = view;
-        self.cached = None;
+        self.held = None;
         self.told.import();
         self.open.import(open, records, open_of)
     }
 
-    pub fn step(&mut self, reader: &Reader, at: &Hour<'_>) -> Result<Seen, String> {
+    pub fn step(&mut self, reader: &Reader, at: &Hour<'_>) -> Result<Arc<Seen>, String> {
         let held = at.holders();
         let version = held.holding().version();
         let all_complete = held.holding().refused().is_none()
             && [LINKS, RELATIONS, OWNED, FACTIONS, SCORES, RULES, LOCAL].iter().all(|&i| at.input(i).complete());
-        let quiet = all_complete
+        let still = all_complete
             && !at.fresh
             && !held.whole()
             && !held.renamed()
-            && [LINKS, RELATIONS, OWNED, FACTIONS, SCORES, RULES, LOCAL]
-                .iter()
-                .all(|&i| {
-                    let input = at.input(i);
-                    !input.moved && input.quiet()
-                });
-        if quiet
-            && let Some((previous, cached_version, cached)) = &mut self.cached
-            && previous.checked_add(1) == Some(at.hour)
-            && *cached_version == version
+            && [LINKS, RELATIONS, OWNED, FACTIONS, RULES, LOCAL].iter().all(|&i| {
+                let input = at.input(i);
+                !input.moved && input.quiet()
+            });
+        let mut previous = self.held.take().filter(|kept| kept.hour.checked_add(1) == Some(at.hour) && kept.version == version);
+        if still
+            && let Some(kept) = &mut previous
+            && rescored(reader, at, kept)
         {
-            *previous = at.hour;
-            return Ok(cached.clone());
+            kept.hour = at.hour;
+            let seen = Arc::clone(&kept.seen);
+            self.held = previous;
+            return Ok(seen);
         }
-        let result = reader.read(at).map(|read| self.see(read, at.hour));
-        self.cached = match (&result, all_complete) {
-            (Ok(seen), true) => Some((at.hour, version, seen.clone())),
-            _ => None,
-        };
-        result
+        let read = reader.read(at)?;
+        let world = read.world.clone();
+        let mut seen = self.see(read, at.hour);
+        seen.read.world.scores = HashMap::new();
+        let repeats = previous.filter(|kept| kept.seen.same(&seen));
+        let settled = repeats.is_some();
+        let seen = repeats.map_or_else(|| Arc::new(seen), |kept| kept.seen);
+        if all_complete {
+            self.held = Some(Held { hour: at.hour, version, seen: Arc::clone(&seen), world, settled });
+        }
+        Ok(seen)
     }
 
     pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
