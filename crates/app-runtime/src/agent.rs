@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use app_agent::registry::{self, Effect, Runs};
-use app_agent::request::{self, Asked, Request};
+use app_agent::request::{self, Asked, Request, Topic};
 use app_agent::sessions::{self, Standing};
 use app_agent::{Failure, Reply, Warning};
 use serde_json::{Value, json};
@@ -66,13 +66,6 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     let command = request.command;
     if ctx.cancel.load(Ordering::Acquire) {
         return Reply::failed(cancelled());
-    }
-    if command.runs == Runs::App {
-        for key in ["timeout", "seconds"] {
-            if request.number(key).is_some_and(|seconds| !(0.0..=3600.0).contains(&seconds)) {
-                return Reply::failed(Failure::usage("args.invalid", format!("--{key} takes a duration from 0 to 3600 seconds.")));
-            }
-        }
     }
     let window = matches!(request.session(), Some(sessions::WINDOW));
     if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
@@ -148,11 +141,11 @@ fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot
         "data read" | "data export" => return data_run(request, ctx, app_agent::channel::LONGEST_FRAME, snapshot.data),
         "render" | "export" => return export_command(request, ctx, snapshot.media),
         "session start" => session_start(request, ctx),
-        "session list" => session_list(request),
+        "session list" => return session_list(request).unwrap_or_else(Reply::failed),
         "session stop" => session_stop(request),
-        "record status" | "record start" | "record stop" => return record(request),
+        "record status" | "record start" | "record stop" => return record(request, ctx.cancel),
         "dev widgets" => return widgets::run(request, ctx),
-        name if name.starts_with("dev ") && command.runs != Runs::App => return dev_child(request),
+        name if name.starts_with("dev ") && command.runs != Runs::App => return dev_child(request, ctx.cancel),
         name if name.starts_with("app ") || command.runs == Runs::App => match ctx.local.as_deref_mut() {
             Some(app) => return app.run(request, ctx.cancel),
             None => Err(Failure::internal("an app command reached a process without an app")),
@@ -165,6 +158,19 @@ fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot
     }
 }
 
+fn consent_question(command: &registry::Command, request: &Request) -> String {
+    match (command.effect, command.name) {
+        (Effect::WritesFile, _) => {
+            let out = request.str("out").unwrap_or("a file");
+            if request.flag("overwrite") && Path::new(out).exists() { format!("Let the agent replace {out}?") } else { format!("Let the agent write {out}?") }
+        }
+        (_, "record stop") if request.flag("discard") => "Let the agent stop the recording and throw it away?".into(),
+        (_, "record stop") => "Let the agent stop the recording and save it?".into(),
+        (Effect::Records, _) => "Let the agent record the game?".into(),
+        _ => "Let the agent change your open BattlePlan window?".into(),
+    }
+}
+
 pub fn confirm_refusal(command: &registry::Command, request: &Request) -> Failure {
     let what = match command.effect {
         Effect::WritesFile => format!("This writes {}.", request.str("out").unwrap_or("a file")),
@@ -172,8 +178,8 @@ pub fn confirm_refusal(command: &registry::Command, request: &Request) -> Failur
         Effect::DrivesApp => "This changes the user's visible BattlePlan window.".to_owned(),
         Effect::Read | Effect::Sessions => "This changes something the user owns.".to_owned(),
     };
-    let hint = if command.effect == Effect::DrivesApp { "Ask the user, then add --confirm; or pass --session default to drive a headless session instead." } else { "Ask the user, then add --confirm." };
-    Failure::refused("confirm.required", format!("{what} Ask the user, then add --confirm.")).hint(hint).details(json!({ "effect": command.effect.name() }))
+    let hint = if command.effect == Effect::DrivesApp { "Ask the user, then add --confirm; or give --session default to drive a headless session instead." } else { "Ask the user, then add --confirm." };
+    Failure::refused("confirm.required", format!("{what} It needs the user's yes.")).hint(hint).details(json!({ "effect": command.effect.name(), "question": consent_question(command, request) }))
 }
 
 fn schema(request: &Request) -> Result<Value, Failure> {
@@ -192,15 +198,14 @@ fn library_folder(request: &Request) -> Result<PathBuf, Failure> {
     if let Some(folder) = request.path("folder") {
         return Ok(folder);
     }
-    let shared = shared_folders(&user_folders(request.data.as_deref())).map_err(|error| Failure::failed("library.unreadable", error.to_string()))?;
-    if let Some(folder) = shared.recordings {
-        return Ok(folder);
-    }
-    dashboard_core::config::Config::recording_library().map_err(|error| Failure::unavailable("library.noFolder", format!("No library folder is set and none was given: {error}")).hint("Pass --folder."))
+    let unreadable = |error: std::io::Error| Failure::failed("library.unreadable", error.to_string());
+    let store = replay_settings::shared_folders::Store::in_folders(&user_folders(request.data.as_deref())).map_err(unreadable)?;
+    let folder = store.effective_recordings(&store.peek().map_err(unreadable)?);
+    if folder.is_dir() { Ok(folder) } else { Err(Failure::unavailable("library.noFolder", format!("The library folder {} doesn't exist.", folder.display())).hint("Give the folder with --folder.")) }
 }
 
 fn limit(request: &Request, default: usize) -> usize {
-    request.int("limit").map_or(default, |limit| usize::try_from(limit.max(0)).unwrap_or(default))
+    request.int("limit").map_or(default, |limit| usize::try_from(limit).unwrap_or(default))
 }
 
 fn library_list(request: &Request) -> Result<Value, Failure> {
@@ -349,6 +354,27 @@ fn recording_branches(request: &Request, path: &Path, recorded: &replay::campaig
     Ok(json!({ "main": main, "branches": branches, "reasons": reasons.into_json() }))
 }
 
+pub(super) fn history_to_open(path: &Path, joins: &BTreeMap<u64, u64>, branch: Option<i64>, hour: Option<i32>) -> Result<Option<u64>, Failure> {
+    let viewed = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::bounded(), None).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    let reader = viewed.recorded.reader();
+    let runs = &reader.branches().runs;
+    let choices = data::reader::chosen(runs, joins).map_err(|why| Failure::usage("join.invalid", why).hint("`recording branches` lists the history numbers."))?;
+    let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
+    let asked = branch.map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
+    let wanted = asked.or_else(|| hour.and_then(|_| data::reader::main_of(runs, &lines)));
+    let held = lines.iter().find(|(id, _)| Some(*id) == wanted);
+    if let (Some(branch), None) = (branch, held) {
+        return Err(Failure::usage("branch.unknown", format!("The recording holds no history {branch}.")).hint("`recording branches` lists them."));
+    }
+    if let (Some(hour), Some((id, line))) = (hour, held)
+        && let (Some(first), Some(last)) = (line.stretches.first(), line.stretches.last())
+        && !(first.first..=last.last).contains(&hour)
+    {
+        return Err(data::outside(hour, *id, timeline::Span::new(first.first, last.last).expect("a recorded history has a valid span")));
+    }
+    Ok(wanted)
+}
+
 pub struct Readers {
     held: Vec<(ReaderKey, data::reader::Opened)>,
 }
@@ -398,12 +424,15 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         (Some(hour), None, None) => (hour, hour),
         (None, Some(from), Some(to)) if from <= to => (from, to),
         (None, Some(from), Some(to)) => return Err(Failure::usage("args.invalid", format!("--from {from} comes after --to {to}."))),
-        _ => return Err(Failure::usage("args.missing", "Give either --hour, or both --from and --to.").hint(format!("Example: {CLI_NAME} {}", request.command.example))),
+        _ => return Err(Failure::usage("args.missing", "Give either --hour, or both --from and --to.").hint(format!("Example: `{CLI_NAME} {}`.", request.command.example))),
     };
+    let every = request.int("every").map(|hours| u32::try_from(hours).unwrap_or(u32::MAX));
+    let ask = data::Ask { from, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc"), ..Default::default() };
+    data::check_selection(&instance, &ask)?;
     let export = request.command.name == "data export";
     let out = if export { Some(check_out(request, &["json", "csv"], Some(&path))?) } else { None };
     let page = data::PageAsk {
-        limit: if request.str("format") == Some("csv") { request.int("limit").map_or(0, |l| usize::try_from(l.max(0)).unwrap_or(0)) } else { limit(request, 200) },
+        limit: if request.str("format") == Some("csv") { limit(request, 0) } else { limit(request, 200) },
         after: data::cursor(request.str("after"))?,
     };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
@@ -455,8 +484,6 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         return_reader(key, opened);
         return Err(outside);
     }
-    let every = request.int("every").map(|hours| u32::try_from(hours.max(1)).unwrap_or(u32::MAX));
-    let ask = data::Ask { from, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch, warnings: warnings.clone() };
     opened.reading.cancel = Some(Arc::clone(ctx.cancel));
     Ok(PreparedData { instance, ask, page, head, key, opened, out })
@@ -525,7 +552,7 @@ fn export_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, ou
             Failure::failed("write.failed", why)
         }
     })?;
-    let mut reply = Reply::ok(json!({ "path": out, "bytes": bytes, "readings": summary.readings, "rows": summary.rows, "format": if csv { "csv" } else { "json" } }));
+    let mut reply = Reply::ok(noting(json!({ "path": out, "bytes": bytes, "readings": summary.readings, "rows": summary.rows, "format": if csv { "csv" } else { "json" } }), &summary));
     if let Some(warning) = saved.warning {
         reply = reply.warn(Warning::new("export.warning", warning));
     }
@@ -543,27 +570,34 @@ fn read_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, repl
         let mut frame = app_agent::channel::Frame::new(reply_bytes.saturating_sub(overhead));
         let result = if csv {
             let mut escaped = JsonStringEscape { out: &mut frame, prefix: Some(b"\"") };
-            prepared.stream(true, page, &mut escaped, ctx).and_then(|_| frame.write_all(b"\"").map_err(|e| Failure::internal(e.to_string())))
+            prepared.stream(true, page, &mut escaped, ctx).and_then(|summary| frame.write_all(b"\"").map(|()| summary).map_err(|e| Failure::internal(e.to_string())))
         } else {
-            prepared.stream(false, page, &mut frame, ctx).map(|_| ())
+            prepared.stream(false, page, &mut frame, ctx)
         };
         if frame.exceeded() {
             return Err(app_agent::channel::reply_too_large());
         }
-        result?;
+        let summary = result?;
         let value: Value = serde_json::from_slice(frame.bytes()).map_err(|e| Failure::internal(e.to_string()))?;
         if csv {
-            return Ok(Reply::ok(json!({ "format": "csv", "csv": value })));
+            return Ok(Reply::ok(noting(json!({ "format": "csv", "csv": value }), &summary)));
         }
         return Ok(Reply::ok(value));
     }
     if csv {
         let mut text = Vec::new();
-        prepared.stream(true, page, &mut text, ctx)?;
-        return Ok(Reply::ok(json!({ "format": "csv", "csv": String::from_utf8_lossy(&text) })));
+        let summary = prepared.stream(true, page, &mut text, ctx)?;
+        return Ok(Reply::ok(noting(json!({ "format": "csv", "csv": String::from_utf8_lossy(&text) }), &summary)));
     }
     let progress = |done: usize, of: usize| (ctx.progress)(json!({ "done": done, "of": of, "what": "hours" }));
     data::read_paged(&mut prepared.opened.reading, &prepared.instance, &prepared.ask, &prepared.head, page, &progress).map(Reply::ok)
+}
+
+fn noting(mut result: Value, summary: &data::StreamSummary) -> Value {
+    if !summary.unmatched.is_empty() {
+        result["unmatchedKeys"] = json!(summary.unmatched);
+    }
+    result
 }
 
 struct JsonStringEscape<'a, W: Write> {
@@ -645,8 +679,9 @@ fn stream_cli_data_read_scoped(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
             (res, esc.prefix.is_none())
         };
         match res {
-            Ok(_) => {
-                if let Err(error) = out.write_all(b"\"}}\n").and_then(|()| out.flush()) {
+            Ok(summary) => {
+                let unmatched = if summary.unmatched.is_empty() { String::new() } else { format!(",\"unmatchedKeys\":{}", json!(summary.unmatched)) };
+                if let Err(error) = write!(out, "\"{unmatched}}}}}\n").and_then(|()| out.flush()) {
                     Err(data::StreamError::MidStream(Failure::failed("write.failed", error.to_string())))
                 } else {
                     Ok(())
@@ -712,6 +747,9 @@ fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path>) -
     if out.as_os_str().to_string_lossy().starts_with(r"\\.\") || ["con", "nul", "prn", "aux"].contains(&out.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default().as_str()) {
         return Err(refuse("path.protected", format!("{} is a device, not a file.", out.display())));
     }
+    if cfg!(windows) && out.file_name().is_some_and(|name| name.to_string_lossy().contains(':')) {
+        return Err(refuse("path.protected", format!("{} names a hidden stream inside a file, not a file.", out.display())));
+    }
     let extension = out.extension().map(|extension| extension.to_string_lossy().to_lowercase()).unwrap_or_default();
     if crate::publish::is_recording_name(&out) {
         return Err(refuse("path.isRecording", format!("{} is a recording name; BattlePlan never writes into a recording.", out.display())));
@@ -769,6 +807,19 @@ fn export_argv(request: &Request, out: &Path) -> Result<Vec<OsString>, Failure> 
     let target = request.str("target").unwrap_or_default();
     crate::args::target(target).map_err(|why| Failure::usage("target.invalid", why))?;
     push("--target", target.to_owned());
+    let map = target == "map";
+    let framings = request.list("framing");
+    let stray = if map {
+        [("follow-pinned", request.flag("followPinned")), ("framing", framings.iter().any(|framing| !framing.contains(':')))].into_iter().find(|(_, given)| *given)
+    } else {
+        ["camera", "viewport", "crop", "follow", "country", "follow-zoom"].into_iter().map(|key| (key, request.get(&registry::camel(key)).is_some())).chain([("framing", framings.iter().any(|framing| framing.contains(':')))]).find(|(_, given)| *given)
+    };
+    if request.flag("audio") {
+        return Err(Failure::usage("options.invalid", if map { app_base::export_meta::NO_MAP_AUDIO } else { app_base::export_meta::NO_AUDIO_SOURCE }));
+    }
+    if let Some((key, _)) = stray {
+        return Err(Failure::usage("options.invalid", format!("--{key} is for {}, and --target is {target}.", if map { "pages and widgets" } else { "the map" })));
+    }
     push("--out", out.display().to_string());
     if let Some(data) = &request.data {
         push("--data", data.display().to_string());
@@ -823,6 +874,7 @@ fn export_failure(unfinished: crate::export::Unfinished) -> Failure {
         Fault::Gpu => Failure::failed("gpu.unavailable", why),
         Fault::Encoder => Failure::failed("encoder.unavailable", why),
         Fault::HourOutside => Failure::usage("hour.outside", why),
+        Fault::Target => Failure::usage("target.invalid", why).hint("`app state --fields pages,page` lists a session's pages and widgets. Pages come from --data's saved pages, or from the session given with --session."),
         Fault::Export => Failure::failed("export.failed", why),
     }
 }
@@ -895,38 +947,55 @@ fn from_wire(reply: &Value, session: &str) -> Reply {
 pub const REPLY_GRACE: Duration = Duration::from_secs(120);
 
 fn reply_within(request: &Request) -> Option<Duration> {
-    if request.command.runs != Runs::App {
-        return None;
-    }
+    let seconds = |default: f64| request.number("timeout").unwrap_or(default);
     let own = match request.command.name {
-        "app open" => request.number("timeout").unwrap_or(60.0),
-        "app wait" => request.number("timeout").unwrap_or(30.0).max(request.number("seconds").unwrap_or(0.0)),
-        _ => request.number("timeout").unwrap_or(10.0),
+        "record status" => return Some(WAIT),
+        "record start" => return Some(Duration::from_secs_f64(seconds(120.0)) + WAIT),
+        "record stop" => return Some(Duration::from_secs_f64(seconds(60.0)) + WAIT),
+        _ if request.command.runs != Runs::App => return None,
+        "app open" => seconds(60.0),
+        "app wait" => seconds(30.0).max(request.number("seconds").unwrap_or(0.0)),
+        _ => seconds(10.0),
     };
-    Some(Duration::from_secs_f64(own.clamp(0.0, 3600.0)) + WAIT + REPLY_GRACE)
+    Some(Duration::from_secs_f64(own) + WAIT + REPLY_GRACE)
 }
 
-fn ask(endpoint: &str, request: &Request, extra: Value, ctx: Option<&Ctx<'_>>) -> Result<Value, std::io::Error> {
+fn bounded(endpoint: &str, wire: Value, within: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, std::io::Error> {
+    let (sent, answer) = std::sync::mpsc::channel();
+    let (endpoint, exchange, dropped) = (endpoint.to_owned(), Arc::new(AtomicBool::new(false)), Arc::clone(cancel));
+    let stop = Arc::clone(&exchange);
+    std::thread::Builder::new().name("battleplan request".into()).spawn(move || {
+        let _ = sent.send(app_agent::channel::ask_cancellable(&endpoint, &wire, WAIT, &|_| {}, &stop));
+    })?;
+    let deadline = Instant::now() + within;
+    loop {
+        match answer.recv_timeout(Duration::from_millis(50)) {
+            Ok(reply) => return reply,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(std::io::Error::other("the request stopped unexpectedly")),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if dropped.load(Ordering::Acquire) && !exchange.swap(true, Ordering::AcqRel) {
+            if let Ok(reply) = answer.recv_timeout(Duration::from_secs(1)) {
+                return reply;
+            }
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "the caller cancelled the request"));
+        }
+        if Instant::now() >= deadline {
+            exchange.store(true, Ordering::Release);
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds", within.as_secs())));
+        }
+    }
+}
+
+fn ask(endpoint: &str, request: &Request, extra: Value, ctx: &Ctx<'_>) -> Result<Value, std::io::Error> {
     let mut wire = request.wire();
     if let (Some(wire), Some(extra)) = (wire.as_object_mut(), extra.as_object()) {
         wire.extend(extra.clone());
     }
-    if let Some(ctx) = ctx && request.command.runs == Runs::SessionOptional {
-        return app_agent::channel::ask_cancellable(endpoint, &wire, WAIT, ctx.progress, ctx.cancel);
+    match reply_within(request) {
+        Some(within) => bounded(endpoint, wire, within, ctx.cancel),
+        None => app_agent::channel::ask_cancellable(endpoint, &wire, WAIT, ctx.progress, ctx.cancel),
     }
-    let Some(within) = reply_within(request) else { return app_agent::channel::ask(endpoint, &wire, WAIT) };
-    let (sent, answer) = std::sync::mpsc::channel();
-    let endpoint = endpoint.to_owned();
-    let cancel = ctx.map(|ctx| Arc::clone(ctx.cancel)).unwrap_or_default();
-    let exchange = Arc::clone(&cancel);
-    std::thread::Builder::new().name("battleplan app command".into()).spawn(move || {
-        let reply = app_agent::channel::ask_cancellable(&endpoint, &wire, WAIT, &|_| {}, &exchange);
-        let _ = sent.send(reply);
-    })?;
-    answer.recv_timeout(within).unwrap_or_else(|_| {
-        cancel.store(true, Ordering::Release);
-        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds; the session may be stuck (`session stop` ends it)", within.as_secs())))
-    })
 }
 
 fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
@@ -952,12 +1021,12 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
         Err(failure) => return Reply::failed(failure),
     };
     let extra = json!({ "agent": sessions::agent_name() });
-    match ask(&endpoint, request, extra.clone(), Some(ctx)) {
+    match ask(&endpoint, request, extra.clone(), ctx) {
         Ok(reply) => from_wire(&reply, sessions::WINDOW),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("The window didn't answer: {error}"))),
         Err(_) if ctx.cancel.load(Ordering::Acquire) => Reply::failed(cancelled()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && request.command.name == "app open" && request.flag("launch") => match launch_window(data, &endpoint, ctx.cancel) {
-            Ok(()) => ask(&endpoint, request, extra, Some(ctx)).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
+            Ok(()) => ask(&endpoint, request, extra, ctx).map_or_else(|error| Reply::failed(Failure::unavailable("window.notOpen", format!("The window started but didn't answer: {error}"))), |reply| from_wire(&reply, sessions::WINDOW)),
             Err(failure) => Reply::failed(failure),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -995,6 +1064,7 @@ fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warni
     let agent = sessions::agent_dir()?;
     let _transition = session_transition(&agent, id)?;
     let folder = sessions::folder(&agent, id);
+    let ended = matches!(sessions::standing(&folder), Standing::Gone(Some(_)));
     let live = match sessions::standing(&folder) {
         Standing::Live(record) => Some(record),
         Standing::Starting => Some(wait_ready(&folder, Duration::from_secs(60), None)?),
@@ -1008,6 +1078,8 @@ fn remote_session(id: &str, start: bool, ctx: &Ctx<'_>, warnings: &mut Vec<Warni
             return Err(Failure::unavailable("session.stale", format!("Session {id} runs another BattlePlan build ({}).", record.build)).hint(format!("When its work finishes, run `{CLI_NAME} session stop {id}`, then start it again.")));
         }
         warnings.push(Warning::new("session.restarted", "The default session ran another BattlePlan build, so it was restarted."));
+    } else if start && id == sessions::DEFAULT && ended {
+        warnings.push(Warning::new("session.restarted", "The default session had stopped, so a fresh one was started; nothing is open in it yet."));
     } else if !start || id != sessions::DEFAULT {
         let running: Vec<String> = sessions::list(&agent).into_iter().filter(|(_, standing)| matches!(standing, Standing::Live(_))).map(|(id, _)| id).collect();
         return Err(Failure::unavailable("session.unknown", format!("No session {id} is running.")).hint(format!("Running: {}. `{CLI_NAME} session start {id}` starts it.", if running.is_empty() { "none".to_owned() } else { running.join(", ") })).details(json!({ "running": running })));
@@ -1022,15 +1094,91 @@ fn remote(request: &Request, id: &str, ctx: &Ctx<'_>) -> Reply {
         Ok(record) => record,
         Err(failure) => return Reply::failed(failure),
     };
-    match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() }), Some(ctx)) {
+    let host = Host::watch(record.pid);
+    match ask(&record.pipe, request, json!({ "agent": sessions::agent_name(), "wait": WAIT.as_secs() }), ctx) {
         Ok(reply) => {
             let mut reply = from_wire(&reply, id);
             reply.warnings.splice(0..0, warnings);
             reply
         }
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("Session {id} didn't answer: {error}")).hint(format!("`{CLI_NAME} session stop {id}` ends a stuck session."))),
-        Err(error) => Reply::failed(Failure::unavailable("session.unknown", format!("Session {id} didn't answer: {error}"))),
+        Err(_) if ctx.cancel.load(Ordering::Acquire) => Reply::failed(cancelled()),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Reply::failed(Failure::timeout(format!("Session {id} didn't answer: {error}.")).hint(format!("`{CLI_NAME} session stop {id}` ends a stuck session."))),
+        Err(error) => Reply::failed(session_ended(id, &record, request, &host, &error)),
     }
+}
+
+struct Host {
+    #[cfg(not(windows))]
+    pid: u32,
+    #[cfg(windows)]
+    handle: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Host {
+    #[cfg(windows)]
+    fn watch(pid: u32) -> Self {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+        // SAFETY: opening a process by id touches no memory; a null handle means it is already gone, and a real one is owned from here on.
+        let handle = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+            (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+        };
+        Host { handle }
+    }
+
+    #[cfg(not(windows))]
+    fn watch(pid: u32) -> Self {
+        Host { pid }
+    }
+
+    #[cfg(windows)]
+    fn ended(&self, within: Duration) -> Option<Option<u32>> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        let Some(handle) = &self.handle else { return Some(None) };
+        let mut code = 0;
+        // SAFETY: the handle is owned by `self` and open for waiting and querying; the call only writes `code`.
+        unsafe {
+            if WaitForSingleObject(handle.as_raw_handle(), u32::try_from(within.as_millis()).unwrap_or(u32::MAX)) != WAIT_OBJECT_0 {
+                return None;
+            }
+            Some((GetExitCodeProcess(handle.as_raw_handle(), &raw mut code) != 0).then_some(code))
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn ended(&self, within: Duration) -> Option<Option<u32>> {
+        let deadline = Instant::now() + within;
+        let pid = i32::try_from(self.pid).ok()?;
+        loop {
+            // SAFETY: signal 0 only asks whether the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return Some(None);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn session_ended(id: &str, record: &sessions::Record, request: &Request, host: &Host, error: &std::io::Error) -> Failure {
+    let Some(exit) = host.ended(Duration::from_secs(3)) else {
+        return Failure::unavailable("session.unknown", format!("Session {id} is running but didn't answer: {error}.")).hint(format!("`{CLI_NAME} session stop {id}` ends it."));
+    };
+    let how = match exit {
+        Some(0) => "was stopped".to_owned(),
+        Some(code) => format!("stopped unexpectedly (exit code {code:#x})"),
+        None => "stopped unexpectedly".to_owned(),
+    };
+    let log = sessions::agent_dir().ok().map(|agent| sessions::run_folder(&sessions::folder(&agent, id), record.run).join(sessions::LOG));
+    let last: Vec<String> = log.as_deref().and_then(|log| std::fs::read_to_string(log).ok()).map(|text| text.lines().rev().filter(|line| !line.trim().is_empty()).take(6).map(str::to_owned).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default();
+    Failure::failed("session.ended", format!("Session {id} {how} while it ran `{}`.", request.command.name))
+        .hint(format!("What it had open is gone. `{CLI_NAME} session stop {id}` clears it away, then open the recording again."))
+        .details(json!({ "log": log, "lastLines": last, "exitCode": exit }))
 }
 
 fn failed_to_start(folder: &Path, exit: Option<std::process::ExitStatus>) -> Failure {
@@ -1175,6 +1323,9 @@ fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
     if !sessions::valid_id(id) {
         return Err(Failure::usage("session.idInvalid", format!("{id:?} isn't a session id: use [a-z0-9-], up to 32, and not `window`.")));
     }
+    if let Some(size) = request.str("size") {
+        ops::size_of(size)?;
+    }
     let agent = sessions::agent_dir()?;
     let _transition = session_transition(&agent, id)?;
     let record = launch_session(&agent, id, request, ctx.started, &[])?;
@@ -1187,7 +1338,7 @@ fn record_json(agent: &Path, record: &sessions::Record) -> Value {
     json!({ "id": record.id, "pid": record.pid, "folder": folder, "out": out, "size": record.size, "scale": record.scale, "idleMinutes": record.idle_minutes, "gpu": record.gpu, "build": record.build, "started": record.started })
 }
 
-fn session_list(request: &Request) -> Result<Value, Failure> {
+fn session_list(request: &Request) -> Result<Reply, Failure> {
     let agent = sessions::agent_dir()?;
     let only = request.str("id");
     let listed: Vec<Value> = sessions::list(&agent)
@@ -1196,7 +1347,13 @@ fn session_list(request: &Request) -> Result<Value, Failure> {
         .map(|(id, standing)| {
             let folder = sessions::folder(&agent, &id);
             match standing {
-                Standing::Live(record) => json!({ "id": id, "pid": record.pid, "state": "running", "idleMinutes": record.idle_minutes, "build": record.build, "folder": folder, "started": record.started }),
+                Standing::Live(record) => {
+                    let mut shown = json!({ "id": id, "pid": record.pid, "state": "running", "idleMinutes": record.idle_minutes, "build": record.build, "folder": folder, "started": record.started });
+                    if let Some(busy) = bounded(&record.pipe, json!({ "control": "ping" }), Duration::from_secs(2), &Arc::default()).ok().and_then(|reply| reply["busy"].as_bool()) {
+                        shown["busy"] = json!(busy);
+                    }
+                    shown
+                }
                 Standing::Starting => json!({ "id": id, "pid": 0, "state": "starting", "idleMinutes": 0, "build": "", "folder": folder }),
                 Standing::Gone(record) => {
                     let log = sessions::run_folder(&folder, record.as_ref().map_or(0, |r| r.run)).join(sessions::LOG);
@@ -1205,8 +1362,23 @@ fn session_list(request: &Request) -> Result<Value, Failure> {
             }
         })
         .collect();
-    let open = window_open(request.data.as_deref());
-    Ok(json!({ "sessions": listed, "window": { "open": open } }))
+    let unknown = only.filter(|_| listed.is_empty()).map(|id| Warning::new("session.unknown", format!("No session {id} exists, running or crashed.")));
+    let mut window = json!({ "open": window_open(request.data.as_deref()) });
+    if window["open"] == true
+        && let Some(leased) = window_leased(request.data.as_deref())
+    {
+        window["lease"] = json!(leased);
+    }
+    let mut reply = Reply::ok(json!({ "sessions": listed, "window": window }));
+    reply.warnings.extend(unknown);
+    Ok(reply)
+}
+
+fn window_leased(data: Option<&Path>) -> Option<bool> {
+    let mut state = Request::new(registry::find("app state")?, Default::default());
+    state.args.insert("fields".into(), json!(["agent"]));
+    let reply = bounded(&window_endpoint(data).ok()?, state.wire(), Duration::from_secs(2), &Arc::default()).ok()?;
+    reply["result"]["agent"]["lease"].as_bool()
 }
 
 fn stop_if_idle(folder: &Path, record: &sessions::Record) -> bool {
@@ -1320,26 +1492,36 @@ pub fn recorder_endpoint() -> Result<String, Failure> {
     app_agent::channel::endpoint("recorder", &[]).map_err(|why| Failure::failed("recorder.pipe", why))
 }
 
-fn record(request: &Request) -> Reply {
+fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
     let endpoint = match recorder_endpoint() {
         Ok(endpoint) => endpoint,
         Err(failure) => return Reply::failed(failure),
     };
-    let asked = |request: &Request| ask(&endpoint, request, json!({}), None).map(|reply| from_wire(&reply, "recorder")).map(|mut reply| {
-        reply.session = None;
-        reply
-    });
-    match asked(request) {
+    let status = request.command.name == "record status";
+    let asked = || {
+        bounded(&endpoint, request.wire(), reply_within(request).unwrap_or(WAIT), cancel).map(|reply| {
+            let mut reply = from_wire(&reply, "recorder");
+            reply.session = None;
+            reply
+        })
+    };
+    let unanswered = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::Interrupted if status => Reply::failed(cancelled()),
+        std::io::ErrorKind::Interrupted => Reply::failed(cancelled().hint("BattlePlan Recorder may still carry it out; `record status` says.")),
+        std::io::ErrorKind::TimedOut if !status => Reply::failed(Failure::timeout(format!("BattlePlan Recorder gave {error}.")).hint("`record status` says what it is doing.")),
+        _ => Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder didn't answer: {error}."))),
+    };
+    match asked() {
         Ok(reply) => reply,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => match request.command.name {
             "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
             "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
             _ => match start_recorder() {
-                Ok(()) => asked(request).unwrap_or_else(|error| Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder started but didn't answer: {error}")))),
+                Ok(()) => asked().unwrap_or_else(unanswered),
                 Err(failure) => Reply::failed(failure),
             },
         },
-        Err(error) => Reply::failed(Failure::unavailable("recorder.unreachable", format!("BattlePlan Recorder didn't answer: {error}"))),
+        Err(error) => unanswered(error),
     }
 }
 
@@ -1368,6 +1550,10 @@ pub struct Executor {
 }
 
 impl app_agent::mcp::Executor for Executor {
+    fn stack_bytes(&self) -> usize {
+        crate::window::FRAME_STACK
+    }
+
     fn execute(&self, request: Request, progress: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply {
         let mut ctx = Ctx { progress, cancel, local: None, started: Some(&self.started) };
         execute(&request, &mut ctx)
@@ -1417,20 +1603,25 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     }
     let asked = request::parse(argv, &cwd);
     let request = match asked {
-        Ok(Asked::Help { command: None, json: false }) => {
-            print_text(&request::overview());
+        Ok(Asked::Version) => {
+            print_text(&request::version(&build_id()));
             return 0;
         }
-        Ok(Asked::Help { command: None, json: true }) => {
-            print(&Reply::ok(request::document(&build_id(), &[])).envelope("schema"), false);
+        Ok(Asked::Help { topic, json: false }) => {
+            print_text(&match topic {
+                Topic::All => request::overview(),
+                Topic::Group(word) => request::group_help(word),
+                Topic::Command(command) => request::help(command),
+            });
             return 0;
         }
-        Ok(Asked::Help { command: Some(command), json: false }) => {
-            print_text(&request::help(command));
-            return 0;
-        }
-        Ok(Asked::Help { command: Some(command), json: true }) => {
-            print(&Reply::ok(request::document(&build_id(), &[command])).envelope("schema"), false);
+        Ok(Asked::Help { topic, json: true }) => {
+            let document = match topic {
+                Topic::All => request::document(&build_id(), &[]),
+                Topic::Group(word) => request::group_document(&build_id(), word),
+                Topic::Command(command) => request::document(&build_id(), &[command]),
+            };
+            print(&Reply::ok(document).envelope("schema"), false);
             return 0;
         }
         Ok(Asked::Run(request)) if request.command.args.iter().any(|arg| arg.kind == registry::Kind::Rest) => {
@@ -1447,7 +1638,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     };
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
-        return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), cwd) {
+        return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data) {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("{CLI_NAME} mcp: {error}");
@@ -1523,21 +1714,22 @@ fn end(pid: u32) {
 
 pub fn tray_recording() -> Option<String> {
     let endpoint = recorder_endpoint().ok()?;
-    let status = registry::find("record status")?;
-    let reply = ask(&endpoint, &Request::new(status, Default::default()), json!({}), None).ok()?;
-    let state = reply["result"]["recording"]["state"].as_str()?;
-    matches!(state, "recording" | "attaching" | "saving").then(|| reply["result"]["recording"]["campaign"].as_str().unwrap_or("a campaign").to_owned())
+    let status = Request::new(registry::find("record status")?, Default::default());
+    let reply = bounded(&endpoint, status.wire(), WAIT, &Arc::default()).ok()?;
+    let result = &reply["result"];
+    matches!(result["phase"].as_str()?, "connecting" | "recording" | "saving").then(|| result["recording"]["campaign"].as_str().unwrap_or("a campaign").to_owned())
 }
 
-fn dev_child(request: &Request) -> Reply {
+fn dev_child(request: &Request, cancel: &AtomicBool) -> Reply {
     let Ok(exe) = std::env::current_exe() else { return Reply::failed(Failure::internal("this program's own path isn't known")) };
     let mut command = std::process::Command::new(exe.with_file_name(if cfg!(windows) { "battleplan-cli.exe" } else { "battleplan-cli" }));
     command.args(request.command.words()).args(request.list("args"));
     if request.flag("confirm") {
         command.arg("--confirm");
     }
-    match command.stdin(std::process::Stdio::null()).output() {
-        Ok(output) => {
+    match output_until(command.stdin(std::process::Stdio::null()), cancel) {
+        Ok(None) => Reply::failed(cancelled()),
+        Ok(Some(output)) => {
             let text = String::from_utf8_lossy(&output.stdout).into_owned();
             let mut lines: Vec<&str> = text.lines().collect();
             let last = lines.last().and_then(|line| serde_json::from_str::<Value>(line).ok()).filter(|value| value.get("schemaVersion").is_some());
@@ -1554,4 +1746,34 @@ fn dev_child(request: &Request) -> Reply {
         }
         Err(error) => Reply::failed(Failure::failed("dev.failed", error.to_string())),
     }
+}
+
+fn output_until(command: &mut std::process::Command, cancel: &AtomicBool) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::Read;
+    let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    std::thread::scope(|scope| {
+        let stdout = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            out.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let stderr = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            err.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let mut stopped = false;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if !stopped && cancel.load(Ordering::Acquire) {
+                child.kill()?;
+                stopped = true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let read = |thread: std::thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>| thread.join().unwrap_or_else(|_| Err(std::io::Error::other("the tool's output could not be read")));
+        let (stdout, stderr) = (read(stdout)?, read(stderr)?);
+        Ok((!stopped).then_some(std::process::Output { status, stdout, stderr }))
+    })
 }

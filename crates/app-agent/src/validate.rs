@@ -46,9 +46,8 @@ fn walk(value: &Value, schema: &Value, defs: &Value, at: &str) -> Result<(), Str
             }
         }
         for (key, field) in object {
-            if let Some(property) = properties.get(key) {
-                walk(field, property, defs, &format!("{at}.{key}"))?;
-            }
+            let Some(property) = properties.get(key) else { return Err(format!("{at}: {key} is in no schema")) };
+            walk(field, property, defs, &format!("{at}.{key}"))?;
         }
     }
     if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {

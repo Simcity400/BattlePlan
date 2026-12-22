@@ -65,23 +65,54 @@ pub enum Kind {
     When,
     Choice(&'static [&'static str]),
     List,
+    ListOf(&'static [&'static str]),
+    Size,
     Pairs,
     Rest,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Range {
+    Any,
+    AtLeast(f64),
+    Above(f64),
+    Between(f64, f64),
+}
+
+impl Range {
+    pub fn holds(self, value: f64) -> bool {
+        match self {
+            Range::Any => true,
+            Range::AtLeast(least) => value >= least,
+            Range::Above(floor) => value > floor,
+            Range::Between(least, most) => (least..=most).contains(&value),
+        }
+    }
+
+    pub fn words(self) -> String {
+        match self {
+            Range::Any => "a number".into(),
+            Range::AtLeast(least) => format!("{least} or more"),
+            Range::Above(floor) => format!("a number above {floor}"),
+            Range::Between(least, most) => format!("a number from {least} to {most}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arg {
     pub name: &'static str,
     pub kind: Kind,
     pub repeat: bool,
     pub required: bool,
     pub positional: bool,
+    pub range: Range,
     pub help: &'static str,
 }
 
 impl Arg {
     pub const fn flag(name: &'static str, kind: Kind, help: &'static str) -> Self {
-        Arg { name, kind, repeat: false, required: false, positional: false, help }
+        Arg { name, kind, repeat: false, required: false, positional: false, range: Range::Any, help }
     }
 
     pub const fn switch(name: &'static str, help: &'static str) -> Self {
@@ -89,7 +120,7 @@ impl Arg {
     }
 
     pub const fn spot(name: &'static str, kind: Kind, help: &'static str) -> Self {
-        Arg { name, kind, repeat: false, required: true, positional: true, help }
+        Arg { name, kind, repeat: false, required: true, positional: true, range: Range::Any, help }
     }
 
     pub const fn required(mut self) -> Self {
@@ -104,6 +135,11 @@ impl Arg {
 
     pub const fn repeated(mut self) -> Self {
         self.repeat = true;
+        self
+    }
+
+    pub const fn within(mut self, range: Range) -> Self {
+        self.range = range;
         self
     }
 
@@ -156,6 +192,7 @@ impl Group {
         }
     }
 
+    pub const NAMES: [&'static str; 8] = ["schema", "library", "data", "export", "session", "app", "record", "dev"];
     pub const SHOWN: [Group; 8] = [Group::Discovery, Group::Library, Group::Data, Group::Export, Group::Session, Group::App, Group::Record, Group::Dev];
 
     pub fn title(self) -> &'static str {
@@ -226,6 +263,37 @@ impl Command {
         self.group == Group::Dev
     }
 
+    pub fn exclusive(&self) -> &'static [&'static [&'static str]] {
+        match self.name {
+            "data read" | "data export" => &[&["hour", "from"], &["hour", "to"]],
+            "app playback" => &[&["play", "pause"], &["speed", "hours-per-second"]],
+            "app widget" => &[&["expand", "restore"], &["title", "no-title"]],
+            "app map" => &[&["move", "frame"]],
+            "app drag" => &[&["to", "by"]],
+            "app wait" => &[&["shown", "gone", "pictured", "seconds"]],
+            "app shot" => &[&["widget", "target", "region"]],
+            "session stop" => &[&["id", "all"]],
+            _ => &[],
+        }
+    }
+
+    pub fn known_errors(&self) -> Vec<(&'static str, Class, &'static str)> {
+        let mut all = self.errors.to_vec();
+        if all.iter().any(|(code, ..)| *code == "confirm.required") {
+            all.push(("confirm.declined", Class::Refused, "the user was asked and said no; don't retry"));
+        }
+        if self.runs == Runs::App {
+            all.extend_from_slice(&APP_ERRORS);
+        }
+        if self.group == Group::Record {
+            all.extend_from_slice(&RECORDER_ERRORS);
+        }
+        all.extend_from_slice(&COMMON_ERRORS);
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|(code, ..)| seen.insert(*code));
+        all
+    }
+
     pub fn effect_line(&self) -> String {
         if self.unstable() {
             return match self.effect {
@@ -254,6 +322,7 @@ pub const GLOBAL: [Arg; 6] = [
     Arg::flag("schema-version", Kind::Int, "the schema version the caller expects; another is refused by name"),
 ];
 
+const SECONDS: Range = Range::Between(0.0, 3600.0);
 const SESSION: Arg = Arg::flag("session", Kind::Text, "where to run: window, or a session id (default: the window when open, else the headless session default)");
 const SESSION_WARM: Arg = Arg::flag("session", Kind::Text, "run inside this running session, where readers and the GPU are warm");
 const CONFIRM: Arg = Arg::switch("confirm", "the user agreed to this command's effect; ask before adding it");
@@ -261,9 +330,9 @@ const OVERWRITE: Arg = Arg::switch("overwrite", "replace --out if it exists (oth
 const RECORDING: Arg = Arg::spot("recording", Kind::Path, "a .battleplan recording");
 const BRANCH: Arg = Arg::flag("branch", Kind::Int, "a history number from `recording branches` (default the main history)");
 const JOIN: Arg = Arg::flag("join", Kind::Text, "CHILD:PARENT history numbers: where a history goes on from").repeated();
-const LIMIT: Arg = Arg::flag("limit", Kind::Int, "at most this many entries in the reply (0 = all)");
+const LIMIT: Arg = Arg::flag("limit", Kind::Int, "at most this many entries in the reply (0 = all)").within(Range::AtLeast(0.0));
 const AFTER: Arg = Arg::flag("after", Kind::Text, "the next cursor of a cut reply, for the following page");
-const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)");
+const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)").within(SECONDS);
 const NO_SETTLE: Arg = Arg::switch("no-settle", "reply at once, without waiting for the change to be pictured");
 const STATE: Arg = Arg::switch("state", "add the app's compact state to the reply");
 const UI: Arg = Arg::switch("ui", "add the UI tree (as `app ui`) to the reply");
@@ -284,7 +353,7 @@ fn reading_args(paged: bool) -> Vec<Arg> {
         Arg::flag("hour", Kind::When, "read at this game hour or date (YEAR.MONTH.DAY[.HOUR])"),
         Arg::flag("from", Kind::When, "with --to, read every hour from this one"),
         Arg::flag("to", Kind::When, "with --from, the last hour read"),
-        Arg::flag("every", Kind::Int, "in a range, one reading every this many hours (24 = daily); --to is always read"),
+        Arg::flag("every", Kind::Int, "in a range, one reading every this many hours (24 = daily); --to is always read").within(Range::AtLeast(1.0)),
         Arg::flag("param", Kind::Pairs, "NAME=VALUE dataset parameter; `data describe` lists them").repeated(),
         Arg::flag("columns", Kind::List, "only these columns, comma separated (default all)"),
         Arg::flag("keys", Kind::List, "filter tables, series and histories by row key, e.g. country tags (default all)"),
@@ -300,13 +369,13 @@ fn reading_args(paged: bool) -> Vec<Arg> {
 
 fn picture_args() -> Vec<Arg> {
     vec![
-        Arg::flag("size", Kind::Text, "WxH output size, up to 3840x2160 (default 1920x1080)"),
+        Arg::flag("size", Kind::Size, "WxH output size, up to 3840x2160 (default 1920x1080)"),
         Arg::flag("date-stamp", Kind::Choice(&["on", "off"]), "the corner date stamp (default on)"),
         Arg::switch("follow-pinned", "make time-pinned widgets follow the export hour"),
         Arg::flag("preset", Kind::Choice(&["view", "16:9", "9:16", "1:1"]), "the output shape"),
         Arg::flag("interface-scale", Kind::Text, "auto, or 75, 125, 150 or 200 percent of Auto"),
         Arg::flag("camera", Kind::Text, "map only: X,Z,HEIGHT camera"),
-        Arg::flag("viewport", Kind::Text, "map only: WxH view the crop is drawn on"),
+        Arg::flag("viewport", Kind::Size, "map only: WxH view the crop is drawn on"),
         Arg::flag("crop", Kind::Text, "map only: X,Y,W,H as fractions of that view"),
         BRANCH,
         JOIN,
@@ -334,6 +403,9 @@ fn arr(items: Value) -> Value {
 }
 fn opt(schema: Value) -> Value {
     json!({ "anyOf": [schema, { "type": "null" }] })
+}
+fn one_of(choices: &[&str]) -> Value {
+    json!({ "type": "string", "enum": choices })
 }
 fn reference(name: &str) -> Value {
     json!({ "$ref": format!("#/$defs/{name}") })
@@ -368,7 +440,7 @@ fn settled(mut fields: Vec<(&'static str, Value)>) -> Value {
     fields.extend([
         ("settled", boolean()),
         ("pictured", boolean()),
-        ("waiting?", arr(obj(&[("widget", int()), ("title", s())]))),
+        ("waiting?", arr(obj(&[("widget", int()), ("title", s()), ("reason?", s())]))),
         ("state?", reference("State")),
         ("ui?", reference("Ui")),
         ("shot?", reference("Shot")),
@@ -376,9 +448,52 @@ fn settled(mut fields: Vec<(&'static str, Value)>) -> Value {
     obj(&fields)
 }
 
+fn recording_now() -> Value {
+    opt(obj(&[
+        ("state", one_of(&["recording", "saving"])), ("campaign", opt(s())), ("name", opt(s())), ("first", opt(time())), ("last", opt(time())),
+        ("spoolBytes", opt(int())), ("session", opt(s())), ("stopping", boolean()),
+    ]))
+}
+
+fn recorder_state(mut fields: Vec<(&'static str, Value)>) -> Value {
+    fields.extend([
+        ("recorder", one_of(&["running", "notRunning"])),
+        ("phase?", one_of(&["noGame", "notRecording", "connecting", "waitingForCampaign", "recording", "saving", "saved", "discarded", "unsaved"])),
+        ("recording?", recording_now()),
+        ("waiting?", arr(obj(&[
+            ("campaign", s()), ("state", one_of(&["waiting", "recovered", "saving"])), ("first", opt(time())), ("last", opt(time())), ("spoolBytes", opt(int())), ("session", s()), ("folder", s()),
+        ]))),
+        ("settings?", obj(&[("recordEveryCampaign", opt(boolean())), ("autoSave", opt(boolean())), ("saveFolder", opt(s())), ("unread?", strings())])),
+        ("problem?", obj(&[("title", s()), ("reason", opt(s())), ("details", opt(s()))])),
+        ("buildWarning?", s()),
+    ]);
+    obj(&fields)
+}
+
 pub fn defs() -> Value {
     json!({
-        "Time": obj(&[("hour", int()), ("date", opt(s()))]),
+        "Time": obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", opt(s()))]),
+        "Target": { "anyOf": [
+            reference("Node"),
+            obj(&[("at", arr(num()))]),
+            obj(&[("map", arr(num())), ("cameraMoved", boolean())]),
+        ]},
+        "Page": obj(&[("id", s()), ("title", s()), ("widgets", arr(obj(&[("n", int()), ("title", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s())])))]),
+        "Notes": obj(&[
+            ("missing?", json!({ "anyOf": [obj(&[("notRecorded", int())]), obj(&[("partial", json!({ "type": "null" })), ("reason", int())])] })),
+            ("refused?", obj(&[("notRecorded", int())])),
+            ("unplaced?", int()),
+            ("breakdown?", obj(&[("notRecorded", int())])),
+        ]),
+        "Reading": obj(&[
+            ("hour", int()), ("date", opt(s())), ("shownDate?", opt(s())), ("shows?", int()), ("quality?", one_of(&["exact", "coarse", "beyond"])),
+            ("notes?", reference("Notes")), ("rows?", arr(arr(reference("Cell")))), ("notRecorded?", int()),
+        ]),
+        "Occurrence": obj(&[
+            ("position", int()), ("born", int()), ("date", opt(s())), ("id", int()), ("amended", opt(int())), ("cells", arr(reference("Cell"))),
+            ("children", arr(obj(&[("hour", int()), ("date", opt(s())), ("cells", arr(reference("Cell")))]))),
+        ]),
+        "Gap": obj(&[("first", time()), ("last", opt(time())), ("kind", one_of(&["gap", "blind", "varies", "load"])), ("reason", int())]),
         "Cell": { "anyOf": [
             { "type": ["number", "string", "null"] },
             obj(&[("partial", json!({ "type": ["number", "string"] })), ("reason", int())]),
@@ -401,21 +516,43 @@ pub fn defs() -> Value {
         "State": obj(&[
             ("session?", s()), ("kind?", s()), ("location?", s()), ("settingsSection?", opt(s())),
             ("recording?", opt(obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())]))),
-            ("playhead?", opt(obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", any())]))),
+            ("playhead?", opt(obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", opt(s()))]))),
             ("playing?", boolean()), ("speed?", obj(&[("level", opt(int())), ("hoursPerSecond", num())])),
-            ("page?", opt(obj(&[("id", s()), ("title", s()), ("widgets", arr(obj(&[("n", int()), ("title", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s())])))]))),
+            ("page?", opt(reference("Page"))),
             ("pages?", arr(obj(&[("id", s()), ("title", s())]))),
             ("expanded?", opt(int())), ("menu?", opt(obj(&[("widget", int()), ("menu", s())]))),
             ("details?", arr(obj(&[("id", int()), ("subject", s()), ("title", s())]))),
             ("map?", opt(obj(&[("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())]))), ("failed?", s())]))),
             ("notices?", arr(obj(&[("kind", s()), ("text", s())]))),
-            ("dialog?", opt(any())), ("loading?", strings()), ("agent?", obj(&[("lease", boolean())])),
+            ("dialog?", opt(obj(&[("title", opt(s())), ("detail", opt(s()))]))), ("loading?", strings()), ("agent?", obj(&[("lease", boolean())])),
             ("path?", s()), ("unstable?", boolean()),
         ]),
-        "Envelope": obj(&[("schemaVersion", int()), ("ok", boolean()), ("command", s()), ("result?", any()), ("error?", reference("Error")), ("warnings?", arr(obj(&[("code", s()), ("message", s())]))), ("session?", s())]),
+        "Envelope": obj(&[("schemaVersion", int()), ("ok", boolean()), ("command", s()), ("unstable?", boolean()), ("result?", any()), ("error?", reference("Error")), ("warnings?", arr(obj(&[("code", s()), ("message", s())]))), ("session?", s())]),
         "Error": obj(&[("code", s()), ("class", json!({ "enum": Class::ALL.iter().map(|class| class.name()).collect::<Vec<_>>() })), ("message", s()), ("hint?", s()), ("details?", any())]),
     })
 }
+
+pub const COMMON_ERRORS: [(&str, Class, &str); 7] = [
+    ("args.missing", Class::Usage, "a needed argument is missing"),
+    ("args.unknown", Class::Usage, "the command has no such argument"),
+    ("args.invalid", Class::Usage, "an argument has a value it can't take, or two arguments conflict"),
+    ("schema.older", Class::Failed, "the caller pinned an older schema version than this program serves"),
+    ("schema.newer", Class::Failed, "the caller pinned a newer schema version than this program serves"),
+    ("request.cancelled", Class::Failed, "the caller cancelled the request"),
+    ("internal", Class::Failed, "BattlePlan itself went wrong; the message says how"),
+];
+
+const APP_ERRORS: [(&str, Class, &str); 4] = [
+    ("gpu.lost", Class::Failed, "the graphics device stopped answering"),
+    ("session.failedToStart", Class::Failed, "the headless session couldn't start; details name its log"),
+    ("write.failed", Class::Failed, "a picture or snapshot could not be written to the session's folder"),
+    ("timeout", Class::Timeout, "the app didn't answer in time"),
+];
+
+const RECORDER_ERRORS: [(&str, Class, &str); 2] = [
+    ("recorder.unreachable", Class::Unavailable, "the tray app is running but didn't answer"),
+    ("recorder.pipe", Class::Failed, "the tray app's control pipe has no name on this account"),
+];
 
 const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.notFound", Class::Usage, "no file is at that path"),
@@ -425,8 +562,13 @@ const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
 
-const SESSION_ERRORS: [(&str, Class, &str); 8] = [
-    ("request.cancelled", Class::Failed, "the caller cancelled the request"),
+const SESSION_ERRORS: [(&str, Class, &str); 13] = [
+    ("session.ended", Class::Failed, "the session stopped while it ran this command; what it had open is gone, and details name its log"),
+    ("session.pipe", Class::Failed, "the session's pipe has no name on this account"),
+    ("agent.folder", Class::Failed, "BattlePlan's agent folder can't be used"),
+    ("window.folder", Class::Failed, "the window's data folder isn't known"),
+    ("window.pipe", Class::Failed, "the window's control pipe has no name on this account"),
+    ("window.launch", Class::Failed, "the BattlePlan window couldn't be started"),
     ("session.unknown", Class::Unavailable, "no session with that id is running"),
     ("session.stale", Class::Unavailable, "the session runs another BattlePlan build; stop it"),
     ("session.busy", Class::Busy, "the session's queue didn't reach this request in time"),
@@ -456,14 +598,21 @@ const PATH_ERRORS: [(&str, Class, &str); 6] = [
     ("write.failed", Class::Failed, "the file could not be written"),
 ];
 
-const UI_ERRORS: [(&str, Class, &str); 4] = [
+const UI_ERRORS: [(&str, Class, &str); 6] = [
+    ("ui.offScreen", Class::Usage, "the point is outside the frame"),
+    ("map.notOpen", Class::Usage, "a map: target needs the map showing; `app show map`"),
+
     ("ui.notFound", Class::Usage, "nothing has that accessible name; the nearest names are in details"),
     ("ui.ambiguous", Class::Usage, "several nodes have that name; narrow with --role or --within, or use a ref"),
     ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"),
     ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds"),
 ];
 
-const DATA_ERRORS: [(&str, Class, &str); 8] = [
+const DATA_ERRORS: [(&str, Class, &str); 11] = [
+    ("data.notRecorded", Class::Failed, "the recording holds nothing for this dataset at the hour asked"),
+    ("data.notUpToDate", Class::Failed, "the recording's analytics are not up to date for this dataset"),
+    ("data.unreadable", Class::Failed, "the recorded data could not be read"),
+
     ("dataset.unknown", Class::Usage, "no dataset has that name; the nearest are in details"),
     ("param.unknown", Class::Usage, "the dataset has no such parameter"),
     ("param.choice", Class::Usage, "the parameter can't take that value"),
@@ -492,7 +641,7 @@ fn dev(name: &'static str, summary: &'static str, notes: &'static str, example: 
         effect: Effect::Read,
         confirm: Confirm::Never,
         runs: Runs::Here,
-        args: vec![Arg { name: "args", kind: Kind::Rest, repeat: true, required: false, positional: true, help: "the tool's own arguments, passed through unchanged" }],
+        args: vec![Arg { name: "args", kind: Kind::Rest, repeat: true, required: false, positional: true, range: Range::Any, help: "the tool's own arguments, passed through unchanged" }],
         actions: &[],
         result: || obj(&[("exitCode", opt(int())), ("output?", s()), ("stderr?", s())]),
         errors: &[("dev.failed", Class::Failed, "the tool failed; the message gives its words")],
@@ -525,9 +674,9 @@ fn widgets() -> Command {
             Arg::flag("widget", Kind::Text, "only this widget: PAGE/N or its exact title").repeated(),
             Arg::flag("scheme", Kind::Choice(&["dark", "light"]), "colour schemes (default dark, light); the first pictures every state").repeated(),
             Arg::flag("state", Kind::Choice(WIDGET_STATES), "states pictured (default all)").repeated(),
-            Arg::flag("size", Kind::Text, "WxH frame (default 1920x1080); pages grow taller until every widget shows"),
-            Arg::flag("scale", Kind::Number, "pixels per point (default 1)"),
-            Arg::flag("parallel", Kind::Int, "headless sessions at once (default 6)"),
+            Arg::flag("size", Kind::Size, "WxH frame (default 1920x1080); pages grow taller until every widget shows"),
+            Arg::flag("scale", Kind::Number, "pixels per point (default 1)").within(Range::Above(0.0)),
+            Arg::flag("parallel", Kind::Int, "headless sessions at once (default 6)").within(Range::AtLeast(1.0)),
             BRANCH,
             Arg::flag("game", Kind::Path, "the game install, read for art only (default found as Settings > Folders finds it)"),
             Arg::flag("user", Kind::Path, "the Paradox user folder, read for art only (default found the same way)"),
@@ -630,7 +779,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::Here,
             args: vec![Arg::spot("command", Kind::Text, "only these commands, e.g. `data read` (each as one argument or its words)").optional().repeated()],
             actions: &[],
-            result: || obj(&[("schemaVersion", int()), ("build", s()), ("commands", arr(any()))]),
+            result: || obj(&[
+                ("schemaVersion", int()), ("build", s()), ("exitCodes?", json!({ "type": "object" })), ("cellStates?", strings()), ("effects?", json!({ "type": "object" })), ("globalArgs?", json!({ "type": "object" })), ("$defs?", json!({ "type": "object" })),
+                ("commands", arr(obj(&[
+                    ("name", s()), ("summary", s()), ("effect", s()), ("confirm", s()), ("args", json!({ "type": "object" })), ("positional", strings()), ("exclusive?", arr(strings())), ("result", json!({ "type": "object" })),
+                    ("errors", arr(obj(&[("code", s()), ("class", s()), ("meaning", s())]))), ("notes?", s()), ("example", strings()), ("unstable", boolean()),
+                ]))),
+            ]),
             errors: &[("command.unknown", Class::Usage, "no command has that name")],
             notes: "The whole document is large; ask for the commands you need.",
             example: "schema data read",
@@ -662,11 +817,11 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("path", s()), ("bytes", int()), ("format", int()), ("revision", int()), ("campaign", obj(&[("id", s())])),
                 ("game", obj(&[("build", s()), ("language", s())])), ("modStack", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
                 ("dlc", strings()), ("captureMode", s()), ("sessions", arr(obj(&[("id", int()), ("build", s())]))),
-                ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()),
-                ("analytics", obj(&[("state", json!({ "enum": ["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"] })), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
+                ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()), ("contentWithheld?", opt(s())),
+                ("analytics", obj(&[("state", one_of(&["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"])), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
             ]),
             errors: errors!(RECORDING_ERRORS, SESSION_ERRORS),
-            notes: "",
+            notes: "With --fields the reply holds only the fields asked for.",
             example: "recording info spain.battleplan",
         },
         Command {
@@ -737,10 +892,10 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     ("recording", s()), ("branch", int()), ("dataset", s()), ("instance", s()), ("kind", s()), ("version", int()), ("from", time()), ("to", time()),
                     ("columns?", arr(obj(&[("key", s()), ("label", s()), ("kind", s()), ("unit", opt(s())), ("decimals", int())]))),
                     ("reasons", strings()),
-                    ("readings?", arr(any())), ("occurrences?", arr(any())), ("runs?", arr(any())), ("runDates?", arr(any())), ("gaps?", arr(any())),
-                    ("asOf?", time()), ("count?", any()), ("truncated", boolean()), ("next?", s()),
+                    ("readings?", arr(reference("Reading"))), ("occurrences?", arr(reference("Occurrence"))), ("runFields?", strings()), ("runs?", arr(arr(json!({ "type": ["integer", "boolean", "null"] })))),
+                    ("runDates?", arr(arr(opt(s())))), ("gaps?", arr(reference("Gap"))), ("asOf?", time()), ("count?", reference("Cell")), ("note?", s()), ("unmatchedKeys?", strings()), ("truncated", boolean()), ("next?", s()),
                 ]),
-                obj(&[("format", s()), ("csv", s())]),
+                obj(&[("format", s()), ("csv", s()), ("unmatchedKeys?", strings())]),
             ]}),
             errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
@@ -759,7 +914,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 args
             },
             actions: &[],
-            result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s())]),
+            result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s()), ("unmatchedKeys?", strings())]),
             errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
             example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv --confirm",
@@ -812,7 +967,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     Arg::switch("linear", "play at a constant speed"),
                     Arg::flag("cut-seconds", Kind::Number, "seconds each recording-gap card shows"),
                     Arg::flag("quality", Kind::Choice(&["standard", "high", "max"]), "video quality (default high)"),
-                    Arg::switch("audio", "include the map's sound"),
+                    Arg::switch("audio", "not available yet: exports are silent, so asking for sound is refused"),
                     Arg::flag("seam", Kind::Choice(&["end", "pingpong"]), "a loop's seam (default end)"),
                     Arg::flag("size-limit", Kind::Number, "megabytes the file must fit in"),
                     Arg::flag("follow", Kind::Text, "front, territory, unit:ID or unit:army:ID; needs --country"),
@@ -838,10 +993,10 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![
                 Arg::spot("id", Kind::Text, "the session id, [a-z0-9-] up to 32 (default `default`)").optional(),
                 Arg::switch("from-profile", "copy --data's settings, pages and notes into the session once; nothing is copied back"),
-                Arg::flag("size", Kind::Text, "WxH frame size (default 1500x950)"),
-                Arg::flag("scale", Kind::Number, "pixels per point (default 1)"),
+                Arg::flag("size", Kind::Size, "WxH frame size (default 1500x950)"),
+                Arg::flag("scale", Kind::Number, "pixels per point (default 1)").within(Range::Above(0.0)),
                 Arg::flag("scheme", Kind::Choice(&["light", "dark"]), "colour scheme"),
-                Arg::flag("idle", Kind::Int, "minutes without a request before it exits (default 15; 0 never)"),
+                Arg::flag("idle", Kind::Int, "minutes without a request before it exits (default 15; 0 never)").within(Range::AtLeast(0.0)),
                 Arg::switch("keep", "keep the session folder after it stops"),
             ],
             actions: &[],
@@ -851,6 +1006,8 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("session.idInvalid", Class::Usage, "ids are [a-z0-9-], up to 32, and not `window`"),
                 ("gpu.unavailable", Class::Failed, "no graphics adapter could be used"),
                 ("session.failedToStart", Class::Failed, "the session process stopped before it was ready; details name its log"),
+                ("agent.folder", Class::Failed, "BattlePlan's agent folder can't be used"),
+                ("timeout", Class::Timeout, "the session didn't become ready in time"),
             ],
             notes: "The first `app` command without --session starts `default` itself. A session exits after --idle minutes without a request.",
             example: "session start --from-profile",
@@ -865,8 +1022,8 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![Arg::spot("id", Kind::Text, "only this session").optional()],
             actions: &[],
             result: || obj(&[
-                ("sessions", arr(obj(&[("id", s()), ("pid", int()), ("state", s()), ("idleMinutes", int()), ("build", s()), ("folder", s()), ("log?", s())]))),
-                ("window", obj(&[("open", boolean()), ("lease?", any())])),
+                ("sessions", arr(obj(&[("id", s()), ("pid", int()), ("state", s()), ("idleMinutes", int()), ("build", s()), ("folder", s()), ("started?", s()), ("busy?", boolean()), ("log?", s())]))),
+                ("window", obj(&[("open", boolean()), ("lease?", boolean())])),
             ]),
             errors: &[],
             notes: "",
@@ -882,7 +1039,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![Arg::spot("id", Kind::Text, "the sessions to stop").optional().repeated(), Arg::switch("all", "stop every session"), Arg::switch("keep", "keep their folders")],
             actions: &[],
             result: || obj(&[("stopped", strings()), ("kept", strings()), ("cleaned", strings())]),
-            errors: &[("session.unknown", Class::Unavailable, "no session with that id")],
+            errors: &[("session.unknown", Class::Unavailable, "no session with that id"), ("session.busy", Class::Busy, "the session's folder is still in use"), ("agent.folder", Class::Failed, "the session's folder could not be cleaned up"), ("timeout", Class::Timeout, "the session didn't stop in time")],
             notes: "",
             example: "session stop --all",
         },
@@ -912,7 +1069,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("step", Kind::Int, "step this many game hours forward (negative: back)"),
                 Arg::switch("play", "start playing"),
                 Arg::switch("pause", "pause"),
-                Arg::flag("speed", Kind::Int, "a speed level from 1 to 5, as the app's speed buttons number them"),
+                Arg::flag("speed", Kind::Int, "a speed level from 1 to 5, as the app's speed buttons number them").within(Range::Between(1.0, 5.0)),
                 Arg::flag("hours-per-second", Kind::Number, "a custom speed in game hours a second"),
             ]),
             actions: &["seek", "step", "play", "pause", "speed", "hours-per-second"],
@@ -930,7 +1087,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![Arg::spot("place", Kind::Text, "map, analytics, page:PAGE or settings[:SECTION]")]),
             actions: &[],
-            result: || settled(vec![("location", s()), ("page?", any())]),
+            result: || settled(vec![("location", s()), ("page?", opt(reference("Page")))]),
             errors: errors!(SESSION_ERRORS, [("page.unknown", Class::Usage, "no page has that id or title"), ("section.unknown", Class::Usage, "Settings has no such section")]),
             notes: "",
             example: "app show page:economy",
@@ -947,7 +1104,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("option", Kind::Pairs, "NAME=VALUE: set a widget option to one of its choices").repeated(),
                 Arg::flag("title", Kind::Text, "rename the widget"),
                 Arg::switch("no-title", "go back to the widget's own title"),
-                Arg::flag("zoom", Kind::Int, "zoom level"),
+                Arg::flag("zoom", Kind::Int, "zoom level").within(Range::AtLeast(0.0)),
                 Arg::switch("expand", "expand the widget"),
                 Arg::switch("restore", "restore an expanded widget"),
                 Arg::flag("menu", Kind::Choice(&["settings", "countries", "time", "view", "measure", "close"]), "open one of the widget's menus, or close it"),
@@ -956,7 +1113,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::switch("values", "add what the widget shows, as its semantic nodes say it"),
             ]),
             actions: &["option", "title", "no-title", "zoom", "expand", "restore", "menu", "reset", "undo"],
-            result: || settled(vec![("page", s()), ("n", int()), ("title", s()), ("view", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s()), ("expanded", boolean()), ("menu", opt(s())), ("options", arr(obj(&[("name", s()), ("value", any()), ("choices", arr(any()))]))), ("values?", arr(obj(&[("role", s()), ("name", s()), ("hour", opt(int())), ("value", opt(s()))])))]),
+            result: || settled(vec![("page", s()), ("n", int()), ("title", s()), ("view", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s()), ("expanded", boolean()), ("menu", opt(s())), ("options", arr(obj(&[("name", s()), ("label?", s()), ("value", any()), ("choices", strings())]))), ("values?", arr(obj(&[("role", s()), ("name", s()), ("hour", opt(int())), ("value", opt(s()))])))]),
             errors: errors!(SESSION_ERRORS, [("widget.unknown", Class::Usage, "no widget matches"), ("widget.ambiguous", Class::Usage, "several widgets have that title"), ("widget.option", Class::Usage, "the widget has no such option or choice")]),
             notes: "To drill into a row, click it: `app click` with the row's name from `app ui`.",
             example: "app widget 3 --option metric=manpower",
@@ -1022,7 +1179,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![("target", any()), ("tooltip", opt(obj(&[("title", s()), ("rows", arr(obj(&[("label", s()), ("value", s())])))])))]),
+            result: || settled(vec![("target", reference("Target")), ("tooltip", opt(obj(&[("title", s()), ("at?", opt(time())), ("rows", arr(obj(&[("label", s()), ("value", s())])))])))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
             notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
             example: "app hover \"Manpower\" --role chart",
@@ -1036,7 +1193,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("button", Kind::Choice(&["primary", "secondary"]), "which button (default primary)"), Arg::switch("double", "double-click"), ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![("target", any())]),
+            result: || settled(vec![("target", reference("Target"))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click")]),
             notes: "",
             example: "app click \"Play\"",
@@ -1065,7 +1222,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![Arg::spot("text", Kind::Text, "the text")]),
             actions: &[],
             result: || settled(vec![]),
-            errors: errors!(SESSION_ERRORS, [("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
+            errors: errors!(SESSION_ERRORS, [("ui.notFocused", Class::Usage, "no text field has the focus"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
             notes: "Focus a field first with `app click`.",
             example: "app type \"Spain\"",
         },
@@ -1078,7 +1235,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("by", Kind::Number, "vertical amount (negative scrolls down)").required(), Arg::flag("dx", Kind::Number, "horizontal amount"), Arg::flag("unit", Kind::Choice(&["point", "line", "page"]), "the amount's unit (default line)"), ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![]),
+            result: || settled(vec![("target?", reference("Target"))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
             notes: "",
             example: "app scroll map:2800,1200 --by -3",
@@ -1092,7 +1249,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("to", Kind::Text, "where to drop: a target as for TARGET"), Arg::flag("by", Kind::Text, "DX,DY offset in logical pixels"), ROLE, WITHIN]),
             actions: &[],
-            result: || settled(vec![]),
+            result: || settled(vec![("target?", reference("Target"))]),
             errors: errors!(UI_ERRORS, SESSION_ERRORS),
             notes: "",
             example: "app drag \"Timeline\" --by 200,0",
@@ -1108,8 +1265,8 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("shown", Kind::Text, "until a node with this name shows"),
                 Arg::flag("gone", Kind::Text, "until no node has this name"),
                 Arg::switch("pictured", "until visible widgets and the map picture the playhead"),
-                Arg::flag("seconds", Kind::Number, "this many seconds; in a headless session, app time runs for them"),
-                Arg::flag("timeout", Kind::Number, "give up after this many seconds (default 30)"),
+                Arg::flag("seconds", Kind::Number, "this many seconds; in a headless session, app time runs for them").within(SECONDS),
+                Arg::flag("timeout", Kind::Number, "give up after this many seconds (default 30)").within(SECONDS),
                 SESSION,
             ],
             actions: &[],
@@ -1125,7 +1282,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::DrivesApp,
             confirm: Confirm::OnWindow,
             runs: Runs::App,
-            args: vec![Arg::spot("size", Kind::Text, "WxH"), Arg::flag("scale", Kind::Number, "pixels per point"), SESSION, CONFIRM],
+            args: vec![Arg::spot("size", Kind::Size, "WxH in whole pixels"), Arg::flag("scale", Kind::Number, "pixels per point").within(Range::Above(0.0)), SESSION, CONFIRM],
             actions: &[],
             result: || obj(&[("size", arr(int())), ("scale", num())]),
             errors: errors!(SESSION_ERRORS, [("window.resizeRefused", Class::Refused, "the user owns the window's size")]),
@@ -1143,7 +1300,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             actions: &[],
             result: || reference("State"),
             errors: errors!(SESSION_ERRORS),
-            notes: "",
+            notes: "With --fields the reply holds only the fields asked for.",
             example: "app state --fields playhead,page",
         },
         Command {
@@ -1153,7 +1310,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::Read,
             confirm: Confirm::Never,
             runs: Runs::App,
-            args: vec![Arg::flag("within", Kind::Text, "only nodes inside this one"), ROLE, Arg::flag("match", Kind::Text, "only names or values containing this"), Arg::flag("depth", Kind::Int, "only nodes this deep or shallower"), Arg::switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION],
+            args: vec![Arg::flag("within", Kind::Text, "only nodes inside this one"), ROLE, Arg::flag("match", Kind::Text, "only names or values containing this"), Arg::flag("depth", Kind::Int, "only nodes this deep or shallower").within(Range::AtLeast(0.0)), Arg::switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION],
             actions: &[],
             result: || reference("Ui"),
             errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has the --within name")]),
@@ -1172,7 +1329,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("target", Kind::Text, "only this node"),
                 Arg::flag("region", Kind::Text, "only X,Y,W,H in logical pixels"),
                 Arg::switch("popout", "the popped-out map in a headless session"),
-                Arg::flag("max-edge", Kind::Int, "scale down so the longer edge is at most this many pixels"),
+                Arg::flag("max-edge", Kind::Int, "scale down so the longer edge is at most this many pixels").within(Range::AtLeast(1.0)),
                 Arg::switch("inline", "add the PNG as base64 (for MCP, which shows it as an image)"),
                 SESSION,
             ],
@@ -1191,7 +1348,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::Here,
             args: vec![],
             actions: &[],
-            result: || obj(&[("recorder", s()), ("recording?", any()), ("waiting?", arr(any())), ("settings?", any())]),
+            result: || recorder_state(vec![]),
             errors: &[],
             notes: "\"recorder\":\"notRunning\" is a state, not an error.",
             example: "record status",
@@ -1203,9 +1360,9 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::Records,
             confirm: Confirm::Always,
             runs: Runs::Here,
-            args: vec![CONFIRM, Arg::flag("timeout", Kind::Number, "seconds to wait for recording to begin (default 120)")],
+            args: vec![CONFIRM, Arg::flag("timeout", Kind::Number, "seconds to wait for recording to begin (default 120)").within(Range::Between(1.0, 3600.0))],
             actions: &[],
-            result: || obj(&[("recorder", s()), ("recording?", any())]),
+            result: || recorder_state(vec![]),
             errors: &[
                 ("confirm.required", Class::Refused, "recording needs --confirm; ask the user first"),
                 ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
@@ -1222,9 +1379,9 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::Records,
             confirm: Confirm::Always,
             runs: Runs::Here,
-            args: vec![CONFIRM, Arg::switch("discard", "throw the unsaved recording away (also needs --confirm)"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)")],
+            args: vec![CONFIRM, Arg::switch("discard", "throw the unsaved recording away (also needs --confirm)"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)").within(Range::Between(1.0, 3600.0))],
             actions: &[],
-            result: || obj(&[("recorder", s()), ("discarded", boolean()), ("recording?", any())]),
+            result: || recorder_state(vec![("discarded", boolean())]),
             errors: &[
                 ("confirm.required", Class::Refused, "stopping needs --confirm; ask the user first"),
                 ("recorder.notRunning", Class::Unavailable, "the tray app isn't running"),
@@ -1241,7 +1398,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             effect: Effect::Read,
             confirm: Confirm::Never,
             runs: Runs::Here,
-            args: vec![Arg::flag("groups", Kind::List, "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")],
+            args: vec![Arg::flag("groups", Kind::ListOf(&Group::NAMES), "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")],
             actions: &[],
             result: any,
             errors: &[],

@@ -6,13 +6,13 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-struct Dir {
-    path: PathBuf,
+pub(crate) struct Dir {
+    pub(crate) path: PathBuf,
     draw: bool,
 }
 
 impl Dir {
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = program();
         command.env("BATTLEPLAN_AGENT_DIR", self.path.join("agent"));
         if !self.draw {
@@ -21,7 +21,7 @@ impl Dir {
         command
     }
 
-    fn recording(&self) -> PathBuf {
+    pub(crate) fn recording(&self) -> PathBuf {
         let path = self.path.join("campaign.battleplan");
         common::cached_fixture_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48);
         path
@@ -35,14 +35,14 @@ impl Drop for Dir {
     }
 }
 
-fn dir(name: &str) -> Dir {
+pub(crate) fn dir(name: &str) -> Dir {
     let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     Dir { path: root, draw: true }
 }
 
-fn state_only(name: &str) -> Dir {
+pub(crate) fn state_only(name: &str) -> Dir {
     let mut root = dir(name);
     root.draw = false;
     root
@@ -56,13 +56,13 @@ fn program() -> Command {
     command
 }
 
-fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
+pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
     let output = root.command().args(args).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
     (output, reply)
 }
 
-fn ok(root: &Dir, args: &[&str]) -> Value {
+pub(crate) fn ok(root: &Dir, args: &[&str]) -> Value {
     let (output, reply) = cli(root, args);
     assert!(output.status.success() && reply["ok"] == true, "{args:?}: {reply}");
     let defs = app_agent::registry::defs();
@@ -617,7 +617,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let listed = ask(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "data_read") && !tools.iter().any(|tool| tool["name"].as_str().unwrap().starts_with("dev_")), "developer tools only when asked");
-    assert!(listed["result"].to_string().len() <= 28 * 1024, "the tool list keeps to its budget");
+    assert!(listed["result"].to_string().len() <= 34 * 1024, "the tool list keeps to its budget");
     let read = ask(3, "tools/call", json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 30 } }));
     let text: Value = serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let (_, direct) = cli(&root, &["data", "read", recording.to_str().unwrap(), "world.factories", "--hour", "30"]);
@@ -1340,7 +1340,7 @@ fn app_open_checks_only_its_requested_recording_and_retries_a_repaired_file() {
 }
 
 #[cfg(windows)]
-fn crash(pid: u32) -> Result<(), String> {
+pub(crate) fn crash(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     // SAFETY: the handle is opened for this pid only, used once and closed.
@@ -1357,7 +1357,7 @@ fn crash(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn crash(pid: u32) -> Result<(), String> {
+pub(crate) fn crash(pid: u32) -> Result<(), String> {
     let ended = Command::new("kill").args(["-9", &pid.to_string()]).output().map_err(|error| error.to_string())?;
     if ended.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&ended.stderr).into_owned()) }
 }

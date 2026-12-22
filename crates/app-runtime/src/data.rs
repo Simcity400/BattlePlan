@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -321,6 +322,7 @@ pub struct Ask {
     pub keys: Vec<String>,
     pub sort: Option<String>,
     pub desc: bool,
+    pub found: RefCell<BTreeSet<usize>>,
 }
 
 pub struct Header {
@@ -360,7 +362,14 @@ impl Ask {
     }
 
     fn keeps_key(&self, key: &str) -> bool {
-        self.keys.is_empty() || self.keys.iter().any(|wanted| key == wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':')))
+        let held = self.keys.iter().position(|wanted| key == wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':')));
+        self.found.borrow_mut().extend(held);
+        self.keys.is_empty() || held.is_some()
+    }
+
+    fn unmatched(&self, cut: bool) -> Vec<String> {
+        let found = self.found.borrow();
+        self.keys.iter().enumerate().filter(|(at, _)| !cut && !found.contains(at)).map(|(_, key)| key.clone()).collect()
     }
 
     fn keeps_column(&self, key: &str) -> bool {
@@ -381,7 +390,7 @@ fn header(instance: &Instance, ask: &Ask, header: &Header) -> Map<String, Value>
     out
 }
 
-fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
+pub fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
     let specs = reading_specs(instance.descriptor);
     for wanted in &ask.columns {
         if !specs.iter().any(|spec| spec.key == wanted || (spec.family && wanted.starts_with(spec.key))) {
@@ -439,10 +448,11 @@ impl TablePage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamSummary {
     pub readings: usize,
     pub rows: usize,
+    pub unmatched: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -480,6 +490,10 @@ pub fn read_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &
     out.insert("truncated".into(), json!(cut));
     if cut {
         out.insert("next".into(), json!(format!("r{}", page_ask.end())));
+    }
+    let unmatched = ask.unmatched(cut);
+    if !unmatched.is_empty() {
+        out.insert("unmatchedKeys".into(), json!(unmatched));
     }
     Ok(Value::Object(out))
 }
@@ -1028,6 +1042,10 @@ pub fn stream_json(
         }
     };
 
+    summary.unmatched = ask.unmatched(cut);
+    if !summary.unmatched.is_empty() {
+        write_json_field(&mut writer, &mut comma, "unmatchedKeys", &json!(summary.unmatched), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+    }
     write_stream_tail(&mut writer, &mut comma, reasons, cut, end, envelope, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
     writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
     Ok(summary)
@@ -1089,7 +1107,7 @@ pub fn stream_csv(
     let end = page_ask.end();
     let date_text = |hour: i32| date(hour).unwrap_or_else(|| "not a date".to_owned());
 
-    match instance.descriptor.shape {
+    let cut = match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
             let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
@@ -1161,6 +1179,7 @@ pub fn stream_csv(
                     break;
                 }
             }
+            page.cut
         }
         Shape::Log => {
             let to = ask.to;
@@ -1207,6 +1226,7 @@ pub fn stream_csv(
                 (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
             };
             writeln!(writer, "count,*,*,*,{to},{},occurrences,{},{}", csv_field(&date_text(to)), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            bounds.cut
         }
         Shape::History => {
             let (runs, gaps) = history_slice(store, instance, ask).map_err(StreamError::BeforeOutput)?;
@@ -1227,8 +1247,10 @@ pub fn stream_csv(
                 let st = format!("notRecorded: {}", gap.reason.as_str());
                 writeln!(writer, "{},*,*,*,{},{},{last_str},{},*,*,{}", darkness_name(gap.kind), gap.first, csv_field(&date_text(gap.first)), csv_field(&last_date), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             }
+            stop < total
         }
-    }
+    };
+    summary.unmatched = ask.unmatched(cut);
     writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
     Ok(summary)
 }
@@ -1392,7 +1414,8 @@ pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
 }
 
 pub fn outside(hour: i32, branch: u64, span: timeline::Span) -> Failure {
-    Failure::usage("hour.outside", format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}.", dated(hour), dated(span.first()), dated(span.last()))).details(json!({ "first": time(span.first()), "last": time(span.last()) }))
+    let failure = Failure::usage("hour.outside", format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}.", dated(hour), dated(span.first()), dated(span.last()))).details(json!({ "first": time(span.first()), "last": time(span.last()) }));
+    if date(hour).is_none() { failure.hint("A bare number is a game hour; write a date as YEAR.MONTH.DAY, such as 1939.9.1.") } else { failure }
 }
 
 pub fn joins(texts: &[String]) -> Result<BTreeMap<u64, u64>, Failure> {

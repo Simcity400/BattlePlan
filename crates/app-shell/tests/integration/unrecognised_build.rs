@@ -180,6 +180,8 @@ fn opened(case: &Case) {
     let game = common::map::world_with(&recording, &case.variant);
     session.open(&game, &recording);
     let report = session.loaded(0, case.refusals);
+    let (_, unknown) = session.cli(&["app", "map", "--mode", "nosuch"]);
+    assert_eq!(unknown["error"]["code"], "map.modeUnknown", "{unknown}");
     let state = session.ok(&["app", "state", "--fields", "map"]);
     assert!(state["map"]["failed"].is_null(), "The map loaded and then failed: {:#}\nThe session's log ends:\n{}", state["map"], session.log_tail());
     unpanicked(&session);

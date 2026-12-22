@@ -171,6 +171,9 @@
         "session": {
           "type": "string"
         },
+        "unstable": {
+          "type": "boolean"
+        },
         "warnings": {
           "items": {
             "properties": {
@@ -227,6 +230,42 @@
       ],
       "type": "object"
     },
+    "Gap": {
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/Time"
+        },
+        "kind": {
+          "enum": [
+            "gap",
+            "blind",
+            "varies",
+            "load"
+          ],
+          "type": "string"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "last",
+        "kind",
+        "reason"
+      ],
+      "type": "object"
+    },
     "Node": {
       "properties": {
         "actions": {
@@ -269,6 +308,253 @@
         "name",
         "box",
         "depth"
+      ],
+      "type": "object"
+    },
+    "Notes": {
+      "properties": {
+        "breakdown": {
+          "properties": {
+            "notRecorded": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "notRecorded"
+          ],
+          "type": "object"
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "properties": {
+                "notRecorded": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "notRecorded"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "partial": {
+                  "type": "null"
+                },
+                "reason": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "partial",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "refused": {
+          "properties": {
+            "notRecorded": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "notRecorded"
+          ],
+          "type": "object"
+        },
+        "unplaced": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "Occurrence": {
+      "properties": {
+        "amended": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "born": {
+          "type": "integer"
+        },
+        "cells": {
+          "items": {
+            "$ref": "#/$defs/Cell"
+          },
+          "type": "array"
+        },
+        "children": {
+          "items": {
+            "properties": {
+              "cells": {
+                "items": {
+                  "$ref": "#/$defs/Cell"
+                },
+                "type": "array"
+              },
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hour": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hour",
+              "date",
+              "cells"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "integer"
+        },
+        "position": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "position",
+        "born",
+        "date",
+        "id",
+        "amended",
+        "cells",
+        "children"
+      ],
+      "type": "object"
+    },
+    "Page": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widgets": {
+          "items": {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "control": {
+                "type": "string"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "says": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "n",
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "widgets"
+      ],
+      "type": "object"
+    },
+    "Reading": {
+      "properties": {
+        "date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hour": {
+          "type": "integer"
+        },
+        "notRecorded": {
+          "type": "integer"
+        },
+        "notes": {
+          "$ref": "#/$defs/Notes"
+        },
+        "quality": {
+          "enum": [
+            "exact",
+            "coarse",
+            "beyond"
+          ],
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Cell"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "shownDate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shows": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hour",
+        "date"
       ],
       "type": "object"
     },
@@ -338,7 +624,35 @@
         },
         "dialog": {
           "anyOf": [
-            {},
+            {
+              "properties": {
+                "detail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "detail"
+              ],
+              "type": "object"
+            },
             {
               "type": "null"
             }
@@ -457,51 +771,7 @@
         "page": {
           "anyOf": [
             {
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "widgets": {
-                  "items": {
-                    "properties": {
-                      "body": {
-                        "type": "string"
-                      },
-                      "control": {
-                        "type": "string"
-                      },
-                      "n": {
-                        "type": "integer"
-                      },
-                      "reason": {
-                        "type": "string"
-                      },
-                      "says": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "n",
-                      "title",
-                      "body"
-                    ],
-                    "type": "object"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "id",
-                "title",
-                "widgets"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/Page"
             },
             {
               "type": "null"
@@ -546,7 +816,16 @@
                 "hour": {
                   "type": "integer"
                 },
-                "shownDate": {}
+                "shownDate": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               },
               "required": [
                 "hour",
@@ -638,6 +917,45 @@
       "required": [],
       "type": "object"
     },
+    "Target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Node"
+        },
+        {
+          "properties": {
+            "at": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cameraMoved": {
+              "type": "boolean"
+            },
+            "map": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "map",
+            "cameraMoved"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Time": {
       "properties": {
         "date": {
@@ -652,6 +970,16 @@
         },
         "hour": {
           "type": "integer"
+        },
+        "shownDate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -724,6 +1052,41 @@
           "class": "usage",
           "code": "command.unknown",
           "meaning": "no command has that name"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -732,17 +1095,119 @@
         "read"
       ],
       "name": "schema",
+      "notes": "The whole document is large; ask for the commands you need.",
       "positional": [
         "command"
       ],
       "result": {
         "properties": {
+          "$defs": {
+            "type": "object"
+          },
           "build": {
             "type": "string"
           },
-          "commands": {
-            "items": {},
+          "cellStates": {
+            "items": {
+              "type": "string"
+            },
             "type": "array"
+          },
+          "commands": {
+            "items": {
+              "properties": {
+                "args": {
+                  "type": "object"
+                },
+                "confirm": {
+                  "type": "string"
+                },
+                "effect": {
+                  "type": "string"
+                },
+                "errors": {
+                  "items": {
+                    "properties": {
+                      "class": {
+                        "type": "string"
+                      },
+                      "code": {
+                        "type": "string"
+                      },
+                      "meaning": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "class",
+                      "meaning"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "example": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "exclusive": {
+                  "items": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "notes": {
+                  "type": "string"
+                },
+                "positional": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "result": {
+                  "type": "object"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "unstable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "summary",
+                "effect",
+                "confirm",
+                "args",
+                "positional",
+                "result",
+                "errors",
+                "example",
+                "unstable"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "effects": {
+            "type": "object"
+          },
+          "exitCodes": {
+            "type": "object"
+          },
+          "globalArgs": {
+            "type": "object"
           },
           "schemaVersion": {
             "type": "integer"
@@ -772,6 +1237,7 @@
           },
           "limit": {
             "description": "at most this many entries in the reply (0 = all)",
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -790,6 +1256,41 @@
           "class": "failed",
           "code": "library.unreadable",
           "meaning": "the folder could not be listed"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -917,8 +1418,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -954,6 +1480,46 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -962,6 +1528,7 @@
         "spain.battleplan"
       ],
       "name": "recording info",
+      "notes": "With --fields the reply holds only the fields asked for.",
       "positional": [
         "recording"
       ],
@@ -986,7 +1553,8 @@
                   "thisSessionOnly",
                   "stillRecording",
                   "notUpdated"
-                ]
+                ],
+                "type": "string"
               },
               "totalGroups": {
                 "type": "integer"
@@ -1019,6 +1587,16 @@
           },
           "contentVerified": {
             "type": "boolean"
+          },
+          "contentWithheld": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "dlc": {
             "items": {
@@ -1205,8 +1783,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -1242,6 +1845,46 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -1250,6 +1893,7 @@
         "spain.battleplan"
       ],
       "name": "recording branches",
+      "notes": "A branch's number is what --branch takes everywhere; a join's child and candidate runs are what --join CHILD:PARENT takes.",
       "positional": [
         "recording"
       ],
@@ -1417,7 +2061,43 @@
       },
       "confirm": "never",
       "effect": "read",
-      "errors": [],
+      "errors": [
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
       "example": [
         "data",
         "datasets",
@@ -1425,6 +2105,7 @@
         "manpower"
       ],
       "name": "data datasets",
+      "notes": "`data describe DATASET` gives one dataset's parameters and columns.",
       "positional": [],
       "result": {
         "properties": {
@@ -1492,6 +2173,41 @@
           "class": "usage",
           "code": "dataset.unknown",
           "meaning": "no dataset has that name; the nearest are in details"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -1654,6 +2370,7 @@
           },
           "every": {
             "description": "in a range, one reading every this many hours (24 = daily); --to is always read",
+            "minimum": 1,
             "type": "integer"
           },
           "format": {
@@ -1694,6 +2411,7 @@
           },
           "limit": {
             "description": "at most this many entries in the reply (0 = all)",
+            "minimum": 0,
             "type": "integer"
           },
           "param": {
@@ -1736,6 +2454,21 @@
       "confirm": "never",
       "effect": "read",
       "errors": [
+        {
+          "class": "failed",
+          "code": "data.notRecorded",
+          "meaning": "the recording holds nothing for this dataset at the hour asked"
+        },
+        {
+          "class": "failed",
+          "code": "data.notUpToDate",
+          "meaning": "the recording's analytics are not up to date for this dataset"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded data could not be read"
+        },
         {
           "class": "usage",
           "code": "dataset.unknown",
@@ -1808,8 +2541,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -1845,6 +2603,46 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -1862,7 +2660,18 @@
         "--limit",
         "10"
       ],
+      "exclusive": [
+        [
+          "hour",
+          "from"
+        ],
+        [
+          "hour",
+          "to"
+        ]
+      ],
       "name": "data read",
+      "notes": "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
       "positional": [
         "recording",
         "dataset"
@@ -1914,7 +2723,9 @@
                 },
                 "type": "array"
               },
-              "count": {},
+              "count": {
+                "$ref": "#/$defs/Cell"
+              },
               "dataset": {
                 "type": "string"
               },
@@ -1922,7 +2733,9 @@
                 "$ref": "#/$defs/Time"
               },
               "gaps": {
-                "items": {},
+                "items": {
+                  "$ref": "#/$defs/Gap"
+                },
                 "type": "array"
               },
               "instance": {
@@ -1934,12 +2747,19 @@
               "next": {
                 "type": "string"
               },
+              "note": {
+                "type": "string"
+              },
               "occurrences": {
-                "items": {},
+                "items": {
+                  "$ref": "#/$defs/Occurrence"
+                },
                 "type": "array"
               },
               "readings": {
-                "items": {},
+                "items": {
+                  "$ref": "#/$defs/Reading"
+                },
                 "type": "array"
               },
               "reasons": {
@@ -1952,11 +2772,38 @@
                 "type": "string"
               },
               "runDates": {
-                "items": {},
+                "items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "runFields": {
+                "items": {
+                  "type": "string"
+                },
                 "type": "array"
               },
               "runs": {
-                "items": {},
+                "items": {
+                  "items": {
+                    "type": [
+                      "integer",
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "type": "array"
+                },
                 "type": "array"
               },
               "to": {
@@ -1964,6 +2811,12 @@
               },
               "truncated": {
                 "type": "boolean"
+              },
+              "unmatchedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "version": {
                 "type": "integer"
@@ -1990,6 +2843,12 @@
               },
               "format": {
                 "type": "string"
+              },
+              "unmatchedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -2032,6 +2891,7 @@
           },
           "every": {
             "description": "in a range, one reading every this many hours (24 = daily); --to is always read",
+            "minimum": 1,
             "type": "integer"
           },
           "from": {
@@ -2111,6 +2971,21 @@
       "confirm": "always",
       "effect": "writes-file",
       "errors": [
+        {
+          "class": "failed",
+          "code": "data.notRecorded",
+          "meaning": "the recording holds nothing for this dataset at the hour asked"
+        },
+        {
+          "class": "failed",
+          "code": "data.notUpToDate",
+          "meaning": "the recording's analytics are not up to date for this dataset"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded data could not be read"
+        },
         {
           "class": "usage",
           "code": "dataset.unknown",
@@ -2208,8 +3083,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -2243,8 +3143,43 @@
         },
         {
           "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -2262,7 +3197,18 @@
         "countries.csv",
         "--confirm"
       ],
+      "exclusive": [
+        [
+          "hour",
+          "from"
+        ],
+        [
+          "hour",
+          "to"
+        ]
+      ],
       "name": "data export",
+      "notes": "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
       "positional": [
         "recording",
         "dataset"
@@ -2283,6 +3229,12 @@
           },
           "rows": {
             "type": "integer"
+          },
+          "unmatchedKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2383,6 +3335,7 @@
           },
           "size": {
             "description": "WxH output size, up to 3840x2160 (default 1920x1080)",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           },
           "target": {
@@ -2391,6 +3344,7 @@
           },
           "viewport": {
             "description": "map only: WxH view the crop is drawn on",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
         },
@@ -2492,8 +3446,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -2527,8 +3506,43 @@
         },
         {
           "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -2543,6 +3557,7 @@
         "--confirm"
       ],
       "name": "render",
+      "notes": "Pages come from --data's saved pages, or from the session's pages with --session.",
       "positional": [
         "recording"
       ],
@@ -2587,7 +3602,7 @@
         "additionalProperties": false,
         "properties": {
           "audio": {
-            "description": "include the map's sound",
+            "description": "not available yet: exports are silent, so asking for sound is refused",
             "type": "boolean"
           },
           "branch": {
@@ -2712,6 +3727,7 @@
           },
           "size": {
             "description": "WxH output size, up to 3840x2160 (default 1920x1080)",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           },
           "sizeLimit": {
@@ -2735,6 +3751,7 @@
           },
           "viewport": {
             "description": "map only: WxH view the crop is drawn on",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
         },
@@ -2837,8 +3854,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -2872,8 +3914,43 @@
         },
         {
           "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -2890,6 +3967,7 @@
         "--confirm"
       ],
       "name": "export",
+      "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
       "positional": [
         "recording"
       ],
@@ -2955,6 +4033,7 @@
           },
           "idle": {
             "description": "minutes without a request before it exits (default 15; 0 never)",
+            "minimum": 0,
             "type": "integer"
           },
           "keep": {
@@ -2963,6 +4042,7 @@
           },
           "scale": {
             "description": "pixels per point (default 1)",
+            "exclusiveMinimum": 0.0,
             "type": "number"
           },
           "scheme": {
@@ -2975,6 +4055,7 @@
           },
           "size": {
             "description": "WxH frame size (default 1500x950)",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
         },
@@ -3003,6 +4084,51 @@
           "class": "failed",
           "code": "session.failedToStart",
           "meaning": "the session process stopped before it was ready; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't become ready in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -3011,6 +4137,7 @@
         "--from-profile"
       ],
       "name": "session start",
+      "notes": "The first `app` command without --session starts `default` itself. A session exits after --idle minutes without a request.",
       "positional": [
         "id"
       ],
@@ -3097,7 +4224,43 @@
       },
       "confirm": "never",
       "effect": "read",
-      "errors": [],
+      "errors": [
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
       "example": [
         "session",
         "list"
@@ -3114,6 +4277,9 @@
                 "build": {
                   "type": "string"
                 },
+                "busy": {
+                  "type": "boolean"
+                },
                 "folder": {
                   "type": "string"
                 },
@@ -3128,6 +4294,9 @@
                 },
                 "pid": {
                   "type": "integer"
+                },
+                "started": {
+                  "type": "string"
                 },
                 "state": {
                   "type": "string"
@@ -3147,7 +4316,9 @@
           },
           "window": {
             "properties": {
-              "lease": {},
+              "lease": {
+                "type": "boolean"
+              },
               "open": {
                 "type": "boolean"
               }
@@ -3197,12 +4368,68 @@
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's folder is still in use"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "the session's folder could not be cleaned up"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't stop in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "session",
         "stop",
         "--all"
+      ],
+      "exclusive": [
+        [
+          "id",
+          "all"
+        ]
       ],
       "name": "session stop",
       "positional": [
@@ -3295,6 +4522,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -3337,8 +4566,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -3389,6 +4643,66 @@
           "class": "usage",
           "code": "hour.outside",
           "meaning": "the hour is outside the history"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -3459,6 +4773,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -3527,6 +4844,8 @@
           },
           "speed": {
             "description": "a speed level from 1 to 5, as the app's speed buttons number them",
+            "maximum": 5,
+            "minimum": 1,
             "type": "integer"
           },
           "state": {
@@ -3539,6 +4858,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -3554,8 +4875,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -3606,6 +4952,66 @@
           "class": "usage",
           "code": "speed.invalid",
           "meaning": "the app has no such speed"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -3617,7 +5023,18 @@
         "--speed",
         "3"
       ],
+      "exclusive": [
+        [
+          "play",
+          "pause"
+        ],
+        [
+          "speed",
+          "hoursPerSecond"
+        ]
+      ],
       "name": "app playback",
+      "notes": "In a headless session time stands still between commands: --play starts playback and `app wait --seconds S` lets S seconds run.",
       "positional": [],
       "result": {
         "properties": {
@@ -3706,6 +5123,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -3766,6 +5186,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -3783,8 +5205,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -3830,6 +5277,66 @@
           "class": "usage",
           "code": "section.unknown",
           "meaning": "Settings has no such section"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -3846,7 +5353,16 @@
           "location": {
             "type": "string"
           },
-          "page": {},
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Page"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pictured": {
             "type": "boolean"
           },
@@ -3865,6 +5381,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -3952,6 +5471,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "title": {
@@ -3976,6 +5497,7 @@
           },
           "zoom": {
             "description": "zoom level",
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -3989,8 +5511,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -4041,6 +5588,66 @@
           "class": "usage",
           "code": "widget.option",
           "meaning": "the widget has no such option or choice"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -4050,7 +5657,18 @@
         "--option",
         "metric=manpower"
       ],
+      "exclusive": [
+        [
+          "expand",
+          "restore"
+        ],
+        [
+          "title",
+          "noTitle"
+        ]
+      ],
       "name": "app widget",
+      "notes": "To drill into a row, click it: `app click` with the row's name from `app ui`.",
       "positional": [
         "widget"
       ],
@@ -4082,8 +5700,13 @@
             "items": {
               "properties": {
                 "choices": {
-                  "items": {},
+                  "items": {
+                    "type": "string"
+                  },
                   "type": "array"
+                },
+                "label": {
+                  "type": "string"
                 },
                 "name": {
                   "type": "string"
@@ -4172,6 +5795,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -4247,6 +5873,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -4262,8 +5890,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -4324,6 +5977,61 @@
           "class": "timeout",
           "code": "timeout",
           "meaning": "the map's layers didn't show the chosen mode in time"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -4333,7 +6041,14 @@
         "terrain",
         "--report"
       ],
+      "exclusive": [
+        [
+          "move",
+          "frame"
+        ]
+      ],
       "name": "app map",
+      "notes": "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is. `report` is null until the map has read the recording; read it as the map's final picture only once `loaded` is true, and `waiting` says what the map is still waiting on, `side` what its layers' side is waiting on, layer by layer. Its `province` is the one at the camera's centre, with the owner and controller country ids its political layer was given for the hour on screen; outside the default mode that layer stands down, so they are null and `painted` says what the mode's fill gives the province instead.",
       "positional": [],
       "result": {
         "properties": {
@@ -4681,6 +6396,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -4742,6 +6460,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -4761,6 +6481,16 @@
       "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "usage",
+          "code": "ui.offScreen",
+          "meaning": "the point is outside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "a map: target needs the map showing; `app show map`"
+        },
         {
           "class": "usage",
           "code": "ui.notFound",
@@ -4783,8 +6513,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -4820,16 +6575,77 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "app",
         "hover",
-        "\"Manpower\"",
+        "Manpower",
         "--role",
         "chart"
       ],
       "name": "app hover",
+      "notes": "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
       "positional": [
         "target"
       ],
@@ -4847,11 +6663,23 @@
           "state": {
             "$ref": "#/$defs/State"
           },
-          "target": {},
+          "target": {
+            "$ref": "#/$defs/Target"
+          },
           "tooltip": {
             "anyOf": [
               {
                 "properties": {
+                  "at": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "rows": {
                     "items": {
                       "properties": {
@@ -4891,6 +6719,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -4964,6 +6795,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -4983,6 +6816,16 @@
       "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "usage",
+          "code": "ui.offScreen",
+          "meaning": "the point is outside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "a map: target needs the map showing; `app show map`"
+        },
         {
           "class": "usage",
           "code": "ui.notFound",
@@ -5005,8 +6848,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5047,12 +6915,72 @@
           "class": "usage",
           "code": "ui.notActionable",
           "meaning": "the node takes no click"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "app",
         "click",
-        "\"Play\""
+        "Play"
       ],
       "name": "app click",
       "positional": [
@@ -5072,13 +7000,18 @@
           "state": {
             "$ref": "#/$defs/State"
           },
-          "target": {},
+          "target": {
+            "$ref": "#/$defs/Target"
+          },
           "ui": {
             "$ref": "#/$defs/Ui"
           },
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -5138,6 +7071,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -5155,8 +7090,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5202,6 +7162,66 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -5233,6 +7253,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -5288,6 +7311,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -5305,8 +7330,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5344,17 +7394,83 @@
           "meaning": "the command needs --confirm; ask the user first"
         },
         {
+          "class": "usage",
+          "code": "ui.notFocused",
+          "meaning": "no text field has the focus"
+        },
+        {
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "app",
         "type",
-        "\"Spain\""
+        "Spain"
       ],
       "name": "app type",
+      "notes": "Focus a field first with `app click`.",
       "positional": [
         "text"
       ],
@@ -5378,6 +7494,9 @@
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -5445,6 +7564,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "ui": {
@@ -5476,6 +7597,16 @@
       "errors": [
         {
           "class": "usage",
+          "code": "ui.offScreen",
+          "meaning": "the point is outside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "a map: target needs the map showing; `app show map`"
+        },
+        {
+          "class": "usage",
           "code": "ui.notFound",
           "meaning": "nothing has that accessible name; the nearest names are in details"
         },
@@ -5496,8 +7627,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5533,6 +7689,66 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -5560,12 +7776,18 @@
           "state": {
             "$ref": "#/$defs/State"
           },
+          "target": {
+            "$ref": "#/$defs/Target"
+          },
           "ui": {
             "$ref": "#/$defs/Ui"
           },
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -5629,6 +7851,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "to": {
@@ -5654,6 +7878,16 @@
       "errors": [
         {
           "class": "usage",
+          "code": "ui.offScreen",
+          "meaning": "the point is outside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "a map: target needs the map showing; `app show map`"
+        },
+        {
+          "class": "usage",
           "code": "ui.notFound",
           "meaning": "nothing has that accessible name; the nearest names are in details"
         },
@@ -5674,8 +7908,33 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5711,14 +7970,80 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "app",
         "drag",
-        "\"Timeline\"",
+        "Timeline",
         "--by",
         "200,0"
+      ],
+      "exclusive": [
+        [
+          "to",
+          "by"
+        ]
       ],
       "name": "app drag",
       "positional": [
@@ -5738,12 +8063,18 @@
           "state": {
             "$ref": "#/$defs/State"
           },
+          "target": {
+            "$ref": "#/$defs/Target"
+          },
           "ui": {
             "$ref": "#/$defs/Ui"
           },
           "waiting": {
             "items": {
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "title": {
                   "type": "string"
                 },
@@ -5783,6 +8114,8 @@
           },
           "seconds": {
             "description": "this many seconds; in a headless session, app time runs for them",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           },
           "session": {
@@ -5795,6 +8128,8 @@
           },
           "timeout": {
             "description": "give up after this many seconds (default 30)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
             "type": "number"
           }
         },
@@ -5806,8 +8141,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5848,13 +8208,76 @@
           "class": "timeout",
           "code": "timeout",
           "meaning": "the condition wasn't met in time"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
         "app",
         "wait",
         "--shown",
-        "\"Economy\""
+        "Economy"
+      ],
+      "exclusive": [
+        [
+          "shown",
+          "gone",
+          "pictured",
+          "seconds"
+        ]
       ],
       "name": "app wait",
       "positional": [],
@@ -5886,6 +8309,7 @@
           },
           "scale": {
             "description": "pixels per point",
+            "exclusiveMinimum": 0.0,
             "type": "number"
           },
           "session": {
@@ -5893,7 +8317,8 @@
             "type": "string"
           },
           "size": {
-            "description": "WxH",
+            "description": "WxH in whole pixels",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
         },
@@ -5907,8 +8332,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -5949,6 +8399,66 @@
           "class": "refused",
           "code": "window.resizeRefused",
           "meaning": "the user owns the window's size"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6009,8 +8519,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -6046,6 +8581,66 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6055,6 +8650,7 @@
         "playhead,page"
       ],
       "name": "app state",
+      "notes": "With --fields the reply holds only the fields asked for.",
       "positional": [],
       "result": {
         "$ref": "#/$defs/State"
@@ -6076,10 +8672,12 @@
           },
           "depth": {
             "description": "only nodes this deep or shallower",
+            "minimum": 0,
             "type": "integer"
           },
           "limit": {
             "description": "at most this many entries in the reply (0 = all)",
+            "minimum": 0,
             "type": "integer"
           },
           "match": {
@@ -6107,8 +8705,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -6149,6 +8772,66 @@
           "class": "usage",
           "code": "ui.notFound",
           "meaning": "nothing has the --within name"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6158,6 +8841,7 @@
         "Play"
       ],
       "name": "app ui",
+      "notes": "A ref (e12) is valid until the generation changes.",
       "positional": [],
       "result": {
         "$ref": "#/$defs/Ui"
@@ -6175,6 +8859,7 @@
           },
           "maxEdge": {
             "description": "scale down so the longer edge is at most this many pixels",
+            "minimum": 1,
             "type": "integer"
           },
           "popout": {
@@ -6206,8 +8891,33 @@
       "errors": [
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
         },
         {
           "class": "unavailable",
@@ -6273,6 +8983,66 @@
           "class": "refused",
           "code": "window.popoutUnsupported",
           "meaning": "only headless sessions can capture a pop-out"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the app didn't answer in time"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6281,7 +9051,15 @@
         "--max-edge",
         "1024"
       ],
+      "exclusive": [
+        [
+          "widget",
+          "target",
+          "region"
+        ]
+      ],
       "name": "app shot",
+      "notes": "It draws the app's own frame offscreen: never a screen capture.",
       "positional": [],
       "result": {
         "$ref": "#/$defs/Shot"
@@ -6298,22 +9076,319 @@
       },
       "confirm": "never",
       "effect": "read",
-      "errors": [],
+      "errors": [
+        {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the tray app is running but didn't answer"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.pipe",
+          "meaning": "the tray app's control pipe has no name on this account"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
       "example": [
         "record",
         "status"
       ],
       "name": "record status",
+      "notes": "\"recorder\":\"notRunning\" is a state, not an error.",
       "positional": [],
       "result": {
         "properties": {
-          "recorder": {
+          "buildWarning": {
             "type": "string"
           },
-          "recording": {},
-          "settings": {},
+          "phase": {
+            "enum": [
+              "noGame",
+              "notRecording",
+              "connecting",
+              "waitingForCampaign",
+              "recording",
+              "saving",
+              "saved",
+              "discarded",
+              "unsaved"
+            ],
+            "type": "string"
+          },
+          "problem": {
+            "properties": {
+              "details": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "reason",
+              "details"
+            ],
+            "type": "object"
+          },
+          "recorder": {
+            "enum": [
+              "running",
+              "notRunning"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "anyOf": [
+              {
+                "properties": {
+                  "campaign": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "first": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "last": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "session": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "spoolBytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "recording",
+                      "saving"
+                    ],
+                    "type": "string"
+                  },
+                  "stopping": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "state",
+                  "campaign",
+                  "name",
+                  "first",
+                  "last",
+                  "spoolBytes",
+                  "session",
+                  "stopping"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "properties": {
+              "autoSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recordEveryCampaign": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saveFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unread": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "recordEveryCampaign",
+              "autoSave",
+              "saveFolder"
+            ],
+            "type": "object"
+          },
           "waiting": {
-            "items": {},
+            "items": {
+              "properties": {
+                "campaign": {
+                  "type": "string"
+                },
+                "first": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "last": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session": {
+                  "type": "string"
+                },
+                "spoolBytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "waiting",
+                    "recovered",
+                    "saving"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "campaign",
+                "state",
+                "first",
+                "last",
+                "spoolBytes",
+                "session",
+                "folder"
+              ],
+              "type": "object"
+            },
             "type": "array"
           }
         },
@@ -6335,6 +9410,8 @@
           },
           "timeout": {
             "description": "seconds to wait for recording to begin (default 120)",
+            "maximum": 3600.0,
+            "minimum": 1.0,
             "type": "number"
           }
         },
@@ -6363,6 +9440,51 @@
           "class": "timeout",
           "code": "timeout",
           "meaning": "recording didn't begin in time"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.pipe",
+          "meaning": "the tray app's control pipe has no name on this account"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6371,13 +9493,269 @@
         "--confirm"
       ],
       "name": "record start",
+      "notes": "The tray app's own settings decide what is recorded and where.",
       "positional": [],
       "result": {
         "properties": {
-          "recorder": {
+          "buildWarning": {
             "type": "string"
           },
-          "recording": {}
+          "phase": {
+            "enum": [
+              "noGame",
+              "notRecording",
+              "connecting",
+              "waitingForCampaign",
+              "recording",
+              "saving",
+              "saved",
+              "discarded",
+              "unsaved"
+            ],
+            "type": "string"
+          },
+          "problem": {
+            "properties": {
+              "details": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "reason",
+              "details"
+            ],
+            "type": "object"
+          },
+          "recorder": {
+            "enum": [
+              "running",
+              "notRunning"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "anyOf": [
+              {
+                "properties": {
+                  "campaign": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "first": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "last": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "session": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "spoolBytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "recording",
+                      "saving"
+                    ],
+                    "type": "string"
+                  },
+                  "stopping": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "state",
+                  "campaign",
+                  "name",
+                  "first",
+                  "last",
+                  "spoolBytes",
+                  "session",
+                  "stopping"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "properties": {
+              "autoSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recordEveryCampaign": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saveFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unread": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "recordEveryCampaign",
+              "autoSave",
+              "saveFolder"
+            ],
+            "type": "object"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "campaign": {
+                  "type": "string"
+                },
+                "first": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "last": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session": {
+                  "type": "string"
+                },
+                "spoolBytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "waiting",
+                    "recovered",
+                    "saving"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "campaign",
+                "state",
+                "first",
+                "last",
+                "spoolBytes",
+                "session",
+                "folder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
         },
         "required": [
           "recorder"
@@ -6401,6 +9779,8 @@
           },
           "timeout": {
             "description": "seconds to wait for the stop (default 60)",
+            "maximum": 3600.0,
+            "minimum": 1.0,
             "type": "number"
           }
         },
@@ -6429,6 +9809,56 @@
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the tray app is running but didn't answer"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.pipe",
+          "meaning": "the tray app's control pipe has no name on this account"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6440,17 +9870,272 @@
       "positional": [],
       "result": {
         "properties": {
+          "buildWarning": {
+            "type": "string"
+          },
           "discarded": {
             "type": "boolean"
           },
-          "recorder": {
+          "phase": {
+            "enum": [
+              "noGame",
+              "notRecording",
+              "connecting",
+              "waitingForCampaign",
+              "recording",
+              "saving",
+              "saved",
+              "discarded",
+              "unsaved"
+            ],
             "type": "string"
           },
-          "recording": {}
+          "problem": {
+            "properties": {
+              "details": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "reason",
+              "details"
+            ],
+            "type": "object"
+          },
+          "recorder": {
+            "enum": [
+              "running",
+              "notRunning"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "anyOf": [
+              {
+                "properties": {
+                  "campaign": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "first": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "last": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "session": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "spoolBytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "recording",
+                      "saving"
+                    ],
+                    "type": "string"
+                  },
+                  "stopping": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "state",
+                  "campaign",
+                  "name",
+                  "first",
+                  "last",
+                  "spoolBytes",
+                  "session",
+                  "stopping"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "properties": {
+              "autoSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recordEveryCampaign": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saveFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unread": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "recordEveryCampaign",
+              "autoSave",
+              "saveFolder"
+            ],
+            "type": "object"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "campaign": {
+                  "type": "string"
+                },
+                "first": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "last": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session": {
+                  "type": "string"
+                },
+                "spoolBytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "waiting",
+                    "recovered",
+                    "saving"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "campaign",
+                "state",
+                "first",
+                "last",
+                "spoolBytes",
+                "session",
+                "folder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
         },
         "required": [
-          "recorder",
-          "discarded"
+          "discarded",
+          "recorder"
         ],
         "type": "object"
       },
@@ -6498,6 +10183,46 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the recorder failed; the message gives its words"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6509,6 +10234,7 @@
         "--confirm"
       ],
       "name": "dev record",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--user-dir DIR] [--cache-dir DIR, default DIR\\cache] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nRefused while the tray app is recording, so it never fights the user's live session.",
       "positional": [
         "args"
       ],
@@ -6561,6 +10287,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6570,6 +10331,7 @@
         "C:\\captures\\run1"
       ],
       "name": "dev detach",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6622,6 +10384,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6631,6 +10428,7 @@
         "C:\\captures\\run1"
       ],
       "name": "dev refresh",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6683,6 +10481,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6693,6 +10526,7 @@
         "C:\\captures\\run1"
       ],
       "name": "dev finalize",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6745,6 +10579,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6753,6 +10622,7 @@
         "spain.battleplan"
       ],
       "name": "dev inspect",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6805,6 +10675,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6813,6 +10718,7 @@
         "spain.battleplan"
       ],
       "name": "dev commands",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6865,6 +10771,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6872,6 +10813,7 @@
         "features"
       ],
       "name": "dev features",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6924,6 +10866,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6933,6 +10910,7 @@
         "1234"
       ],
       "name": "dev clock",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -6985,6 +10963,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -6993,6 +11006,7 @@
         "spain.battleplan"
       ],
       "name": "dev derived",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7045,6 +11059,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7053,6 +11102,7 @@
         "spain.battleplan"
       ],
       "name": "dev sizes",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7105,6 +11155,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7113,6 +11198,7 @@
         "spain.battleplan"
       ],
       "name": "dev metrics",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7165,6 +11251,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7176,6 +11297,7 @@
         "1000"
       ],
       "name": "dev oracle",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7228,6 +11350,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7237,6 +11394,7 @@
         "movement.json"
       ],
       "name": "dev movement-oracle",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7289,6 +11447,41 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the tool failed; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7301,6 +11494,7 @@
         "0"
       ],
       "name": "dev ship-name-witness",
+      "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.",
       "positional": [
         "args"
       ],
@@ -7388,6 +11582,7 @@
           },
           "parallel": {
             "description": "headless sessions at once (default 6)",
+            "minimum": 1,
             "type": "integer"
           },
           "recording": {
@@ -7396,6 +11591,7 @@
           },
           "scale": {
             "description": "pixels per point (default 1)",
+            "exclusiveMinimum": 0.0,
             "type": "number"
           },
           "scheme": {
@@ -7411,6 +11607,7 @@
           },
           "size": {
             "description": "WxH frame (default 1920x1080); pages grow taller until every widget shows",
+            "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           },
           "state": {
@@ -7527,6 +11724,41 @@
           "class": "failed",
           "code": "request.cancelled",
           "meaning": "the caller cancelled the run"
+        },
+        {
+          "class": "refused",
+          "code": "confirm.declined",
+          "meaning": "the user was asked and said no; don't retry"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
         }
       ],
       "example": [
@@ -7540,6 +11772,7 @@
         "--confirm"
       ],
       "name": "dev widgets",
+      "notes": "Developer tool: no JSON stability promise; the reply is one envelope marked \"unstable\": true.\nEach widget gets <out>/<page>-<nn>-<title>/ holding <state>[-<frame>][-<view>]-<scheme>.png: default and compact (every widget at its least size) in each scheme, hover-a and hover-b (the pointer at 40%,30% and 50%,55% of the widget, with its card) in each scheme, expanded (the whole frame) and playing-a and playing-b (2.5 s into playback and 0.7 s later) in the first scheme. Each --country and --also-hour adds default, hover-a and expanded in the first scheme, named by the tag or the date. index.md says what each file shows; manifest.json lists every widget (page, placement, title, kind, view) and file (state, scheme, country, hour).\nA widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\nThe recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\nPages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090.",
       "positional": [
         "recording"
       ],

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::envelope::{Class, Failure, SCHEMA_VERSION};
-use crate::registry::{self, Arg, Command, GLOBAL, Group, Kind, camel};
+use crate::registry::{self, Arg, Command, GLOBAL, Group, Kind, Range, camel};
 use crate::sessions;
 
 #[derive(Clone, Debug)]
@@ -16,9 +16,16 @@ pub struct Request {
     pub data: Option<PathBuf>,
 }
 
+pub enum Topic {
+    All,
+    Group(&'static str),
+    Command(&'static Command),
+}
+
 pub enum Asked {
     Run(Request),
-    Help { command: Option<&'static Command>, json: bool },
+    Help { topic: Topic, json: bool },
+    Version,
 }
 
 impl Request {
@@ -77,6 +84,7 @@ impl Request {
         let name = value["command"].as_str().ok_or_else(|| Failure::usage("args.invalid", "The request names no command."))?;
         let command = registry::find(name).ok_or_else(|| unknown_command(name))?;
         let args = value["args"].as_object().cloned().unwrap_or_default();
+        check(command, &args)?;
         let mut request = Request::new(command, args);
         request.data = value["data"].as_str().map(PathBuf::from);
         request.progress = value["progress"].as_bool().unwrap_or(false);
@@ -84,9 +92,21 @@ impl Request {
     }
 }
 
+fn group_commands(word: &str) -> Vec<&'static Command> {
+    registry::shown().filter(|command| matches!(command.words().as_slice(), [first, _, ..] if *first == word)).collect()
+}
+
 fn unknown_command(name: &str) -> Failure {
+    let group: Vec<&str> = group_commands(name).iter().map(|command| command.name).collect();
+    if !group.is_empty() {
+        return Failure::usage("command.unknown", format!("`{name}` is a group of commands, not one.")).hint(format!("Its commands: {}. `battleplan-cli {name} --help` explains them.", group.join(", "))).details(json!({ "commands": group }));
+    }
     let nearest = nearest(name, registry::shown().map(|command| command.name));
-    Failure::usage("command.unknown", format!("battleplan-cli has no command `{name}`.")).hint(format!("Run `battleplan-cli --help` for the commands. Nearest: {}.", nearest.join(", "))).details(json!({ "nearest": nearest }))
+    Failure::usage("command.unknown", format!("battleplan-cli has no command `{name}`.")).hint(suggest(&nearest, "", "Run `battleplan-cli --help` for the commands.")).details(json!({ "nearest": nearest }))
+}
+
+pub fn suggest(nearest: &[String], prefix: &str, then: &str) -> String {
+    if nearest.is_empty() { then.to_owned() } else { format!("Nearest: {}. {then}", nearest.iter().map(|name| format!("{prefix}{name}")).collect::<Vec<_>>().join(", ")) }
 }
 
 pub fn distance(a: &str, b: &str) -> usize {
@@ -107,6 +127,8 @@ pub fn distance(a: &str, b: &str) -> usize {
 pub fn nearest<'a>(name: &str, among: impl Iterator<Item = &'a str>) -> Vec<String> {
     let lowered = name.to_lowercase();
     let mut all: Vec<(usize, &str)> = among.map(|candidate| (if candidate.to_lowercase().contains(&lowered) { 0 } else { distance(&lowered, &candidate.to_lowercase()) }, candidate)).collect();
+    let near = lowered.chars().count().max(4) / 2;
+    all.retain(|(distance, _)| *distance <= near);
     all.sort();
     all.dedup_by(|a, b| a.1 == b.1);
     all.into_iter().take(3).map(|(_, name)| name.to_owned()).collect()
@@ -122,6 +144,17 @@ fn match_command(words: &[String]) -> Option<(&'static Command, usize)> {
         .max_by_key(|(_, taken)| *taken)
 }
 
+fn topic(words: &[String]) -> Option<Topic> {
+    let Some(first) = words.first() else { return Some(Topic::All) };
+    if let Some((command, _)) = match_command(words) {
+        return Some(Topic::Command(command));
+    }
+    if words.len() > 1 {
+        return None;
+    }
+    group_commands(first).first().map(|command| Topic::Group(command.words()[0]))
+}
+
 fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, Failure> {
     let bad = |what: &str| Failure::usage("args.invalid", format!("--{} takes {what}, not {text:?}.", arg.name)).hint(format!("Run `battleplan-cli {} --help`.", command.name));
     Ok(match arg.kind {
@@ -130,6 +163,13 @@ fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, 
         }
         Kind::Text | Kind::When | Kind::Rest => Value::String(text.to_owned()),
         Kind::Path => Value::String(absolute(Path::new(text), cwd).display().to_string()),
+        Kind::Size => {
+            let whole = |side: &str| side.bytes().all(|byte| byte.is_ascii_digit()) && side.parse::<u32>().is_ok_and(|side| side > 0);
+            if !text.split_once('x').is_some_and(|(w, h)| whole(w) && whole(h)) {
+                return Err(bad("WxH in whole pixels, such as 1920x1080"));
+            }
+            Value::String(text.to_owned())
+        }
         Kind::Int => json!(text.parse::<i64>().map_err(|_| bad("a whole number"))?),
         Kind::Number => json!(text.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| bad("a number"))?),
         Kind::Switch => Value::Bool(text.parse().map_err(|_| bad("true or false"))?),
@@ -138,6 +178,13 @@ fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, 
                 return Err(bad(&choices.join(", ")));
             }
             Value::String(text.to_owned())
+        }
+        Kind::ListOf(choices) => {
+            let items: Vec<&str> = text.split(',').map(str::trim).filter(|item| !item.is_empty()).collect();
+            if let Some(unknown) = items.iter().find(|item| !choices.contains(item)) {
+                return Err(Failure::usage("args.invalid", format!("--{} has no choice {unknown:?}.", arg.name)).hint(format!("Its choices: {}.", choices.join(", "))));
+            }
+            json!(items)
         }
         Kind::List => Value::Array(text.split(',').map(str::trim).filter(|item| !item.is_empty()).map(|item| Value::String(item.to_owned())).collect()),
         Kind::Pairs => {
@@ -160,7 +207,7 @@ fn put(args: &mut Map<String, Value>, arg: &Arg, value: Value) -> Result<(), Fai
                 all.extend(more);
             }
         }
-        (Kind::List, true) | (_, true) => {
+        (_, true) => {
             let entry = args.entry(key).or_insert_with(|| Value::Array(Vec::new()));
             if let Value::Array(all) = entry {
                 match value {
@@ -183,19 +230,19 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
     for arg in argv {
         words.push(arg.into_string().map_err(|arg| (None, Failure::usage("args.invalid", format!("Every argument must be Unicode text, and {} is not.", arg.to_string_lossy()))))?);
     }
-    let globals_help = words.iter().any(|word| word == "--help" || word == "-h");
     let json = words.iter().any(|word| word == "--json");
-    if words.is_empty() || (globals_help && words.first().is_some_and(|word| word.starts_with('-'))) || words.first().is_some_and(|word| word == "help") {
-        let command = if words.first().is_some_and(|word| word == "help") { match_command(&words[1..]).map(|(command, _)| command) } else { None };
-        return Ok(Asked::Help { command, json });
+    if words.first().is_some_and(|word| matches!(word.as_str(), "--version" | "-V" | "version")) {
+        return Ok(Asked::Version);
+    }
+    let helped = words.first().is_some_and(|word| word == "help");
+    if words.is_empty() || helped || words.iter().any(|word| word == "--help" || word == "-h") {
+        let named: Vec<String> = words.iter().skip(usize::from(helped)).take_while(|word| !word.starts_with('-')).cloned().collect();
+        return topic(&named).map(|topic| Asked::Help { topic, json }).ok_or_else(|| (None, unknown_command(&named.iter().take(2).cloned().collect::<Vec<_>>().join(" "))));
     }
     if let Some(option) = words.first().filter(|word| word.starts_with('-')) {
-        return Err((None, Failure::usage("command.unknown", format!("battleplan-cli takes the command first, and {option} isn't one.")).hint("Run `battleplan-cli --help` for the commands; `battleplan-cli schema` names this build.")));
+        return Err((None, Failure::usage("command.unknown", format!("battleplan-cli takes the command first, and {option} isn't one.")).hint("Run `battleplan-cli --help` for the commands; `battleplan-cli --version` names this build.")));
     }
     let (command, taken) = match_command(&words).ok_or_else(|| (None, unknown_command(&words.iter().take_while(|word| !word.starts_with('-')).take(2).cloned().collect::<Vec<_>>().join(" "))))?;
-    if globals_help {
-        return Ok(Asked::Help { command: Some(command), json });
-    }
     let mut request = Request::new(command, Map::new());
     let positional: Vec<&Arg> = command.args.iter().filter(|arg| arg.positional).collect();
     let mut placed = 0;
@@ -251,7 +298,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
         let arg = command.args.iter().find(|arg| !arg.positional && arg.name == name).ok_or_else(|| {
             let flags: Vec<&str> = command.args.iter().filter(|arg| !arg.positional).map(|arg| arg.name).collect();
             let near = nearest(name, flags.iter().copied());
-            fail(Failure::usage("args.unknown", format!("`{}` has no option --{name}.", command.name)).hint(format!("Nearest: {}. Run `battleplan-cli {} --help`.", near.iter().map(|n| format!("--{n}")).collect::<Vec<_>>().join(", "), command.name)).details(json!({ "nearest": near })))
+            fail(Failure::usage("args.unknown", format!("`{}` has no option --{name}.", command.name)).hint(suggest(&near, "--", &format!("Run `battleplan-cli {} --help`.", command.name))).details(json!({ "nearest": near })))
         })?;
         let value = if arg.kind == Kind::Switch && inline.is_none() {
             Value::Bool(true)
@@ -261,7 +308,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
         };
         put(&mut request.args, arg, value).map_err(fail)?;
     }
-    check_required(command, &request.args).map_err(fail)?;
+    check(command, &request.args).map_err(fail)?;
     Ok(Asked::Run(request))
 }
 
@@ -269,14 +316,80 @@ pub fn schema_refused(asked: u32) -> Failure {
     Failure::failed(if asked < SCHEMA_VERSION { "schema.older" } else { "schema.newer" }, format!("This battleplan-cli serves schema version {SCHEMA_VERSION}, not {asked}."))
 }
 
-fn check_required(command: &Command, args: &Map<String, Value>) -> Result<(), Failure> {
+fn given(args: &Map<String, Value>, name: &str) -> bool {
+    match args.get(&camel(name)) {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn fields_of(command: &Command) -> Vec<String> {
+    let schema = (command.result)();
+    let schema = schema["$ref"].as_str().map_or_else(|| schema.clone(), |name| registry::defs()[name.trim_start_matches("#/$defs/")].clone());
+    schema["properties"].as_object().map(|fields| fields.keys().cloned().collect()).unwrap_or_default()
+}
+
+fn shown(arg: &Arg) -> String {
+    if arg.positional { arg.name.to_uppercase() } else { format!("--{}", arg.name) }
+}
+
+pub fn check(command: &Command, args: &Map<String, Value>) -> Result<(), Failure> {
     for arg in &command.args {
-        if arg.required && !args.contains_key(&arg.key()) {
-            let shown = if arg.positional { arg.name.to_uppercase() } else { format!("--{}", arg.name) };
-            return Err(Failure::usage("args.missing", format!("`{}` needs {shown}: {}.", command.name, arg.help)).hint(format!("Example: battleplan-cli {}", command.example)));
+        let value = args.get(&arg.key()).filter(|value| !value.is_null());
+        if arg.required && value.is_none() {
+            return Err(Failure::usage("args.missing", format!("`{}` needs {}: {}.", command.name, shown(arg), arg.help)).hint(format!("Example: `battleplan-cli {}`.", command.example)));
+        }
+        if let Some(number) = value.and_then(Value::as_f64)
+            && !arg.range.holds(number)
+        {
+            return Err(Failure::usage("args.invalid", format!("{} takes {}, not {number}.", shown(arg), arg.range.words())));
+        }
+    }
+    for choices in command.exclusive() {
+        let both: Vec<&str> = choices.iter().copied().filter(|name| given(args, name)).collect();
+        if both.len() > 1 {
+            let names = |all: &[&str]| all.iter().filter_map(|name| command.arg(name)).map(shown).collect::<Vec<_>>();
+            return Err(Failure::usage("args.invalid", format!("{} can't be used together.", names(&both).join(" and "))).hint(format!("Give one of {}.", names(choices).join(", "))));
+        }
+    }
+    if let Some(Value::Array(asked)) = args.get("fields") {
+        let known = fields_of(command);
+        if let Some(unknown) = asked.iter().filter_map(Value::as_str).find(|field| !known.iter().any(|known| known == field)) {
+            return Err(Failure::usage("args.invalid", format!("`{}` has no field {unknown:?}.", command.name)).hint(format!("Its fields: {}.", known.join(", "))));
         }
     }
     Ok(())
+}
+
+pub fn words_of(example: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted, mut begun) = (Vec::new(), String::new(), false, false);
+    for c in example.chars() {
+        match c {
+            '"' => (quoted, begun) = (!quoted, true),
+            ' ' if !quoted => {
+                if begun {
+                    words.push(std::mem::take(&mut word));
+                }
+                begun = false;
+            }
+            c => {
+                word.push(c);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        words.push(word);
+    }
+    words
+}
+
+pub fn example_args(command: &Command) -> Value {
+    match parse(words_of(command.example).into_iter().map(OsString::from), Path::new("")) {
+        Ok(Asked::Run(request)) => Value::Object(request.args),
+        _ => json!({}),
+    }
 }
 
 pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Path) -> Result<Request, Failure> {
@@ -286,8 +399,7 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
             continue;
         }
         match key.as_str() {
-            "pretty" => continue,
-            "data" => {
+            "data" if command.name == "session start" => {
                 request.data = value.as_str().map(|path| absolute(Path::new(path), cwd));
                 continue;
             }
@@ -295,15 +407,18 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
         }
         let arg = command.args.iter().find(|arg| &arg.key() == key).ok_or_else(|| {
             let near = nearest(key, command.args.iter().map(|arg| arg.name));
-            Failure::usage("args.unknown", format!("`{}` has no argument {key}.", command.name)).details(json!({ "nearest": near.iter().map(|n| camel(n)).collect::<Vec<_>>() }))
+            let near: Vec<String> = near.iter().map(|name| camel(name)).collect();
+            Failure::usage("args.unknown", format!("`{}` has no argument {key}.", command.name)).hint(suggest(&near, "", &format!("`battleplan-cli schema {}` lists them.", command.name))).details(json!({ "nearest": near }))
         })?;
         let wrong = || Failure::usage("args.invalid", format!("{key} has the wrong type: {}.", arg.help));
         let value = match (arg.kind, value) {
             (Kind::Switch, _) => Value::Bool(value.as_bool().ok_or_else(wrong)?),
             (Kind::Int, Value::Number(n)) if n.is_i64() => value.clone(),
+            (Kind::Int, Value::Number(n)) if n.as_f64().is_some_and(|n| n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0) => json!(n.as_f64().unwrap_or_default() as i64),
             (Kind::Number, Value::Number(n)) if n.as_f64().is_some() => value.clone(),
             (Kind::When, Value::Number(n)) if n.is_i64() => Value::String(n.to_string()),
             (Kind::List, Value::Array(items)) if items.iter().all(Value::is_string) => value.clone(),
+            (Kind::ListOf(_), Value::Array(items)) if items.iter().all(Value::is_string) => typed(command, arg, &items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","), cwd)?,
             (Kind::Pairs, Value::Object(pairs)) => Value::Object(pairs.iter().map(|(name, value)| (name.clone(), Value::String(value.as_str().map_or_else(|| value.to_string(), str::to_owned)))).collect()),
             (_, Value::Array(items)) if arg.repeat && arg.kind != Kind::List => {
                 let mut all = Vec::new();
@@ -318,23 +433,31 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
         };
         put(&mut request.args, arg, value)?;
     }
-    check_required(command, &request.args)?;
+    check(command, &request.args)?;
     Ok(request)
 }
 
 fn arg_schema(arg: &Arg) -> Value {
-    let base = match arg.kind {
-        Kind::Text | Kind::Path => json!({ "type": "string" }),
+    let mut base = match arg.kind {
+        Kind::Text | Kind::Path | Kind::Rest => json!({ "type": "string" }),
+        Kind::Size => json!({ "type": "string", "pattern": "^[0-9]+x[0-9]+$" }),
         Kind::When => json!({ "type": ["string", "integer"] }),
         Kind::Int => json!({ "type": "integer" }),
         Kind::Number => json!({ "type": "number" }),
         Kind::Switch => json!({ "type": "boolean" }),
         Kind::Choice(choices) => json!({ "type": "string", "enum": choices }),
         Kind::List => json!({ "type": "array", "items": { "type": "string" } }),
+        Kind::ListOf(choices) => json!({ "type": "array", "items": { "type": "string", "enum": choices } }),
         Kind::Pairs => json!({ "type": "object", "additionalProperties": { "type": "string" } }),
-        Kind::Rest => json!({ "type": "string" }),
     };
-    let mut schema = if arg.repeat && !matches!(arg.kind, Kind::List | Kind::Pairs) { json!({ "type": "array", "items": base }) } else { base };
+    let limit = |value: f64| if arg.kind == Kind::Int { json!(value as i64) } else { json!(value) };
+    match arg.range {
+        Range::Any => {}
+        Range::AtLeast(least) => base["minimum"] = limit(least),
+        Range::Above(floor) => base["exclusiveMinimum"] = limit(floor),
+        Range::Between(least, most) => (base["minimum"], base["maximum"]) = (limit(least), limit(most)),
+    }
+    let mut schema = if arg.repeat && !matches!(arg.kind, Kind::List | Kind::ListOf(_) | Kind::Pairs) { json!({ "type": "array", "items": base }) } else { base };
     schema["description"] = Value::String(arg.help.to_owned());
     schema
 }
@@ -349,7 +472,7 @@ pub fn args_schema(command: &Command) -> Value {
 }
 
 pub fn entry(command: &Command) -> Value {
-    json!({
+    let mut entry = json!({
         "name": command.name,
         "summary": command.summary,
         "effect": command.effect.name(),
@@ -357,10 +480,17 @@ pub fn entry(command: &Command) -> Value {
         "args": args_schema(command),
         "positional": command.args.iter().filter(|arg| arg.positional).map(Arg::key).collect::<Vec<_>>(),
         "result": (command.result)(),
-        "errors": command.errors.iter().map(|(code, class, meaning)| json!({ "code": code, "class": class.name(), "meaning": meaning })).collect::<Vec<_>>(),
-        "example": command.example.split(' ').collect::<Vec<_>>(),
+        "errors": command.known_errors().iter().map(|(code, class, meaning)| json!({ "code": code, "class": class.name(), "meaning": meaning })).collect::<Vec<_>>(),
+        "example": words_of(command.example),
         "unstable": command.unstable(),
-    })
+    });
+    if !command.exclusive().is_empty() {
+        entry["exclusive"] = command.exclusive().iter().map(|names| names.iter().map(|name| camel(name)).collect::<Vec<_>>()).collect::<Vec<_>>().into();
+    }
+    if !command.notes.is_empty() {
+        entry["notes"] = json!(command.notes);
+    }
+    entry
 }
 
 pub fn document(build: &str, only: &[&Command]) -> Value {
@@ -414,10 +544,11 @@ fn usage_line(command: &Command) -> String {
 fn value_name(arg: &Arg) -> &'static str {
     match arg.kind {
         Kind::Path => "PATH",
+        Kind::Size => "WxH",
         Kind::When => "WHEN",
         Kind::Int => "N",
         Kind::Number => "X",
-        Kind::List => "A,B",
+        Kind::List | Kind::ListOf(_) => "A,B",
         Kind::Pairs => "NAME=VALUE",
         _ => "TEXT",
     }
@@ -435,13 +566,30 @@ pub fn help(command: &Command) -> String {
         out.push('\n');
     }
     let mut exits: Vec<String> = vec!["0 done".into()];
-    let mut classes: Vec<Class> = command.errors.iter().map(|(_, class, _)| *class).collect();
-    classes.extend([Class::Usage]);
+    let mut classes: Vec<Class> = command.known_errors().iter().map(|(_, class, _)| *class).collect();
     classes.sort_by_key(|class| class.exit());
     classes.dedup();
     exits.extend(classes.iter().map(|class| format!("{} {}", class.exit(), class.name())));
     out.push_str(&format!("\nReply: one JSON envelope on stdout (`battleplan-cli schema {}` gives its schema).\nExit: {}\nExample: battleplan-cli {}\n", command.name, exits.join(" · "), command.example));
     out
+}
+
+pub fn group_help(word: &str) -> String {
+    let commands = group_commands(word);
+    let mut out = format!("battleplan-cli {word}: {}\n\n", commands.first().map_or("", |command| command.group.title()));
+    for command in &commands {
+        out.push_str(&format!("  {:<22} {}\n", command.name, command.summary));
+    }
+    out.push_str(&format!("\n`battleplan-cli {word} COMMAND --help` explains one; `battleplan-cli {word} --help --json` gives them all as JSON.\n"));
+    out
+}
+
+pub fn group_document(build: &str, word: &str) -> Value {
+    document(build, &group_commands(word))
+}
+
+pub fn version(build: &str) -> String {
+    format!("battleplan-cli {} (schema {SCHEMA_VERSION})\n", build.split('+').next().unwrap_or(build))
 }
 
 pub fn overview() -> String {
@@ -461,7 +609,7 @@ pub fn overview() -> String {
 Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
 WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n\
 Exit: 0 done · 1 failed · 2 usage · 3 refused · 4 unavailable · 5 busy · 6 timeout\n\
-`battleplan-cli COMMAND --help` explains one command; `battleplan-cli schema COMMAND` gives its full contract as JSON.\n",
+`battleplan-cli COMMAND --help` explains one command and `battleplan-cli GROUP --help` a group (data, app, session…); `battleplan-cli schema COMMAND` gives a command's full contract as JSON; `battleplan-cli --version` names this build.\n",
     );
     out
 }

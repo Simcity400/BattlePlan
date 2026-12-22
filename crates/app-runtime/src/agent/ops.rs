@@ -437,7 +437,7 @@ impl Operator<'_> {
         if request.flag("noSettle") {
             return Ok(());
         }
-        let timeout = request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0);
+        let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         self.without_drawing(|this| loop {
             let shown = this.frames.view().map.mode_shown();
@@ -454,7 +454,7 @@ impl Operator<'_> {
     }
 
     fn loaded_map_report(&mut self, request: &Request) -> Result<Value, Failure> {
-        let timeout = request.number("timeout").unwrap_or(10.0).clamp(0.0, 600.0);
+        let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         self.without_drawing(|this| loop {
             let report = this.map_report();
@@ -520,7 +520,7 @@ impl Operator<'_> {
             return Ok(Settled { settled: false, pictured: false, waiting: Vec::new() });
         }
         let default_timeout = if self.frames.view().analytics_updating() { 60.0 } else { 10.0 };
-        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout).clamp(0.0, 600.0));
+        let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout));
         let deadline = Instant::now() + timeout;
         self.without_drawing(|this| {
             this.turn(0.0, Vec::new(), Vec::new())?;
@@ -603,6 +603,10 @@ impl Operator<'_> {
         let text = request.str(key).ok_or_else(|| Failure::usage("args.missing", "A target is needed: a name, ref:eN, at:X,Y or map:X,Z."))?;
         if let Some(at) = text.strip_prefix("at:") {
             let [x, y] = pair(at, "at:")?;
+            let [width, height] = self.logical();
+            if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+                return Err(Failure::usage("ui.offScreen", format!("{text} is outside the frame, which is {width:.0} by {height:.0}.")));
+            }
             return Ok((egui::pos2(x, y), None));
         }
         if let Some(at) = text.strip_prefix("map:") {
@@ -946,23 +950,26 @@ impl Operator<'_> {
                 let camera = request.str("camera").map(|text| triple(text, "--camera")).transpose()?.map(|[x, z, height]| app_state::map::Place { x, z, height });
                 let joins = super::joins(request)?;
                 let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0).max(1.0));
-                self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
-                if !joins.is_empty() {
-                    let campaigns = self.frames.view().app.campaigns();
-                    let role = match campaigns.holding(&path) {
-                        Some(role) if campaigns.assignable(role).is_ok() => role,
-                        _ => {
-                            self.turn(0.0, vec![AppEvent::Open(path.clone())], Vec::new())?;
-                            self.opened_role(&path, deadline)?
+                let branch = {
+                    let (path, joins, branch) = (path.clone(), joins.clone(), request.int("branch"));
+                    let checking = std::thread::Builder::new()
+                        .name("battleplan open check".into())
+                        .stack_size(crate::window::FRAME_STACK)
+                        .spawn(move || super::history_to_open(&path, &joins, branch, hour))
+                        .map_err(|error| Failure::internal(error.to_string()))?;
+                    self.without_drawing(|this| {
+                        while !checking.is_finished() {
+                            this.turn(0.0, Vec::new(), Vec::new())?;
+                            this.breathe();
                         }
-                    };
-                    let reader = self.frames.view().readers.get(&role).ok_or_else(|| Failure::internal("The opened campaign has no reader."))?;
-                    data::reader::chosen(&reader.native().reader().branches().runs, &joins).map_err(|why| Failure::usage("join.invalid", why))?;
-                }
+                        checking.join().unwrap_or_else(|_| Err(Failure::internal("The recording could not be checked.")))
+                    })?
+                };
+                self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
                 let launch = app_state::app::Launch {
                     recording: path.clone(),
                     joins: joins.into_iter().map(|(child, parent)| (child.to_string(), parent.to_string())).collect(),
-                    branch: request.int("branch").and_then(|b| u64::try_from(b).ok()),
+                    branch,
                     hour,
                     camera,
                 };
@@ -1124,25 +1131,28 @@ impl Operator<'_> {
             "app map" => {
                 let moving = request.str("move").is_some() || request.str("frame").is_some();
                 let mode = request.str("mode");
+                let place = request.str("move").map(|text| triple(text, "--move")).transpose()?;
+                let province = request.str("frame").map(|text| text.strip_prefix("province:").and_then(|id| id.parse::<u32>().ok()).ok_or_else(|| Failure::usage("map.frameUnsupported", format!("{text} can't be framed: only province:ID can, for now; fronts, territory and units come with the export Follow camera.")))).transpose()?;
                 if (moving || mode.is_some()) && self.frames.view().app.location() != Location::Map {
                     return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
+                }
+                if (moving || mode.is_some()) && !self.frames.view().map.is_open() && !self.frames.view().map.loading() {
+                    return Err(Failure::usage("map.notOpen", "No recording's map is open.").hint("`app open FILE` first."));
                 }
                 if let Some(token) = mode {
                     self.choose_map_mode(request, token)?;
                     out.insert("mode".into(), json!(token));
                 }
                 let mut moved = None;
-                if let Some(text) = request.str("move") {
-                    let [x, z, height] = triple(text, "--move")?;
+                if let Some([x, z, height]) = place {
                     moved = Some(json!({ "x": x, "z": z, "height": height }));
                     self.frames.shell().map.place(app_state::map::Place { x, z, height });
                 }
-                if let Some(text) = request.str("frame") {
-                    let province = text.strip_prefix("province:").and_then(|id| id.parse::<u32>().ok()).ok_or_else(|| Failure::usage("map.frameUnsupported", format!("{text} can't be framed: only province:ID can, for now; fronts, territory and units come with the export Follow camera.")))?;
+                if let Some(province) = province {
                     if !self.frames.shell().map.focus(province) {
                         return Err(Failure::usage("map.notOpen", "The map isn't open."));
                     }
-                    out.insert("framed".into(), json!(text));
+                    out.insert("framed".into(), json!(format!("province:{province}")));
                 }
                 if moving {
                     self.turn(0.0, Vec::new(), Vec::new())?;
@@ -1181,6 +1191,11 @@ impl Operator<'_> {
             "app click" => {
                 self.hands_off()?;
                 let (at, node) = self.target(request, "target")?;
+                if let Some(name) = node.as_ref().and_then(|node| node["name"].as_str())
+                    && !self.memory.nodes.iter().any(|node| node.visible && !node.actions.is_empty() && node.rect.contains(at))
+                {
+                    return Err(Failure::usage("ui.notActionable", format!("{name:?} takes no click.")).hint("`app ui` lists each node's actions."));
+                }
                 let button = if request.str("button") == Some("secondary") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
                 let mut events = crate::script::click(at, button);
                 if request.flag("double") {
@@ -1199,6 +1214,9 @@ impl Operator<'_> {
             }
             "app type" => {
                 self.hands_off()?;
+                if !self.frames.view().app.input().typing() {
+                    return Err(Failure::usage("ui.notFocused", "No text field has the focus, so nothing was typed.").hint("`app click` a field first."));
+                }
                 self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;
             }
             "app scroll" => {
@@ -1238,7 +1256,7 @@ impl Operator<'_> {
                     return Err(Failure::refused("window.resizeRefused", "The user owns the window's size."));
                 }
                 let size = size_of(request.str("size").unwrap_or_default())?;
-                let scale = request.number("scale").map(|scale| scale as f32).filter(|scale| *scale > 0.0);
+                let scale = request.number("scale").map(|scale| scale as f32);
                 self.frames.resize(size, scale).map_err(|why| Failure::failed("gpu.lost", why))?;
                 self.turn(0.0, Vec::new(), Vec::new())?;
                 return Ok(json!({ "size": self.frames.size(), "scale": self.frames.scale() }));
@@ -1250,9 +1268,8 @@ impl Operator<'_> {
 
     fn wait(&mut self, request: &Request) -> Result<Value, Failure> {
         let started = Instant::now();
-        let timeout = request.number("timeout").unwrap_or(30.0).clamp(0.0, 3600.0);
+        let timeout = request.number("timeout").unwrap_or(30.0);
         if let Some(seconds) = request.number("seconds") {
-            let seconds = seconds.clamp(0.0, 3600.0);
             if self.frames.window() {
                 let deadline = Instant::now() + Duration::from_secs_f64(seconds);
                 while Instant::now() < deadline {
@@ -1346,11 +1363,16 @@ impl App for Operator<'_> {
         if result.as_ref().is_ok_and(|value| name == "app ui" || value.get("ui").is_some()) {
             self.memory.published = true;
         }
+        let unheld = request.str("role").filter(|role| name == "app ui" && !self.memory.nodes.iter().any(|node| node.role == *role)).map(|role| {
+            let roles: std::collections::BTreeSet<&str> = self.memory.nodes.iter().map(|node| node.role.as_str()).collect();
+            Warning::new("ui.roleUnknown", format!("Nothing here has the role {role:?}. Its roles: {}.", roles.into_iter().collect::<Vec<_>>().join(", ")))
+        });
         let mut reply = match result {
             Ok(value) => Reply::ok(value),
             Err(failure) => Reply::failed(failure),
         };
         reply.session = Some(self.frames.session());
+        reply.warnings.extend(unheld);
         if name == "app hover" && self.frames.view().app.location() == Location::Map && reply.result.as_ref().is_ok_and(|value| value["tooltip"].is_null()) {
             reply = reply.warn(Warning::new("map.tooltipNotRead", "The map's own hover card isn't readable yet; `app shot` shows it."));
         }

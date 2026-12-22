@@ -805,6 +805,7 @@ pub enum Fault {
     Gpu,
     Encoder,
     HourOutside,
+    Target,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2061,6 +2062,13 @@ fn run_export_with_profile(
     let active = || control.check().map_err(|stopped| stopped.why());
     let SessionProfile { pages, notes, header, settings, mode, grid, map, backdrop, cache, mut protection } = profile;
     protection.folders.extend(caller_folders);
+    if let Target::Page(page) | Target::Widget(page, _) = &args.target {
+        let unknown = |why: String| Unfinished { fault: Fault::Target, why };
+        let held = pages.placements_of(page).ok_or_else(|| unknown(format!("{NO_PAGE}: {}", page.0)))?;
+        if let Target::Widget(_, placement) = &args.target && !held.iter().any(|held| held.id == *placement) {
+            return Err(unknown(format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0)));
+        }
+    }
     let guarded = protection.clone();
     let form_cache = if standalone
         && args.data.is_none()

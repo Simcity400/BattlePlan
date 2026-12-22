@@ -44,6 +44,26 @@ class AdditiveTest(unittest.TestCase):
         grown_page["commands"][0]["result"]["properties"]["page"]["anyOf"][0]["properties"]["says"] = {"type": "string"}
         self.assertEqual(check.compare(nullable, grown_page), [], "a field added inside a nullable object is an addition")
         self.assertTrue(check.compare(grown_page, nullable), "and its removal is still a break")
+        choices = copy.deepcopy(BASE)
+        choices["commands"][0]["result"]["properties"]["state"] = {"enum": ["current", "stale"]}
+        named = copy.deepcopy(choices)
+        named["commands"][0]["result"]["properties"]["state"]["type"] = "string"
+        self.assertEqual(check.compare(choices, named), [], "string choices are a string, said or not")
+        untyped = copy.deepcopy(BASE)
+        untyped["commands"][0]["result"]["properties"].update(runs={"type": "array", "items": {}}, recording={})
+        typed = copy.deepcopy(untyped)
+        typed["$defs"]["Run"] = {"type": "object", "properties": {"id": {"type": "integer"}}}
+        typed["commands"][0]["result"]["properties"].update(runs={"type": "array", "items": {"$ref": "#/$defs/Run"}}, recording={"$ref": "#/$defs/Run"})
+        self.assertEqual(check.compare(untyped, typed), [], "saying what an untyped field holds is an addition")
+        self.assertTrue(check.compare(typed, untyped), "and dropping that promise is a break")
+        inline = copy.deepcopy(BASE)
+        inline["commands"][0]["result"]["properties"]["page"] = {"type": "object", "properties": {"title": {"type": "string"}}}
+        moved = copy.deepcopy(inline)
+        moved["$defs"]["Page"] = {"type": "object", "properties": {"title": {"type": "string"}, "id": {"type": "string"}}}
+        moved["commands"][0]["result"]["properties"]["page"] = {"$ref": "#/$defs/Page"}
+        self.assertEqual(check.compare(inline, moved), [], "naming a shape that keeps every field is an addition")
+        moved["$defs"]["Page"]["properties"].pop("title")
+        self.assertTrue(check.compare(inline, moved), "but a named shape that lost a field is a break")
         bumped = {"schemaVersion": 2, "commands": []}
         self.assertEqual(check.compare(BASE, bumped), [])
 

@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use app_agent::request::{self, Asked};
+use app_agent::request::{self, Asked, Topic};
 use app_agent::{Failure, Reply};
 
 fn print(reply: &Reply, command: &str) -> ExitCode {
@@ -35,11 +35,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(app_runtime::agent::cli(argv));
         }
         Ok(Asked::Run(request)) => request,
-        Ok(Asked::Help { command: Some(command), .. }) => {
+        Ok(Asked::Help { topic: Topic::Command(command), .. }) => {
             print!("{}", request::help(command));
             return ExitCode::SUCCESS;
         }
-        Ok(Asked::Help { command: None, .. }) => {
+        Ok(Asked::Help { .. } | Asked::Version) => {
             print!("{}", overview());
             return ExitCode::SUCCESS;
         }
