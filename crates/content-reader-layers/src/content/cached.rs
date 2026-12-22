@@ -192,7 +192,7 @@ impl ResolvedLayers {
         let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing)?;
         let value = decode(&bytes, at)?;
         if tracing {
-            for witness in witnesses.0 {
+            for witness in witnesses.reads {
                 self.trace_read(
                     &witness.path,
                     witness.layer.and_then(|layer| usize::try_from(layer).ok()),
@@ -204,6 +204,7 @@ impl ResolvedLayers {
     }
 
     pub fn witnessed<T>(&self, build: impl FnOnce(&Self) -> T) -> (T, Witnesses) {
+        let refusals = super::generation::refusals();
         let reads = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&reads);
         let original = self.read_trace.clone();
@@ -223,7 +224,7 @@ impl ResolvedLayers {
         let value = build(&reader);
         drop(reader);
         let reads = std::mem::take(&mut *reads.lock().unwrap_or_else(|error| error.into_inner()));
-        (value, Witnesses(reads))
+        (value, Witnesses { refused: super::generation::refusals() != refusals, reads })
     }
 }
 

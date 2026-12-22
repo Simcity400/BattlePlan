@@ -107,19 +107,24 @@ pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
 const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct Witnesses(pub(crate) Vec<Witness>);
+#[serde(transparent)]
+pub struct Witnesses {
+    pub(crate) reads: Vec<Witness>,
+    #[serde(skip)]
+    pub(crate) refused: bool,
+}
 
 impl Witnesses {
     pub fn split_by_lower_path(self) -> std::collections::HashMap<Vec<u8>, Self> {
         let mut by_path: std::collections::HashMap<Vec<u8>, Vec<Witness>> =
-            std::collections::HashMap::with_capacity(self.0.len());
-        for w in self.0 {
+            std::collections::HashMap::with_capacity(self.reads.len());
+        for w in self.reads {
             let key = w.path.to_ascii_lowercase();
             by_path.entry(key).or_default().push(w);
         }
         by_path
             .into_iter()
-            .map(|(k, v)| (k, Self(v)))
+            .map(|(path, reads)| (path, Self { reads, refused: self.refused }))
             .collect()
     }
 }
@@ -150,7 +155,7 @@ fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payl
 }
 
 pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
-    if crate::stop::requested() {
+    if witnesses.refused || crate::stop::requested() {
         return;
     }
     send_write_job(WriteJob::Witnessed {
@@ -169,7 +174,7 @@ pub fn write_witnessed_lazy(
     witnesses: Witnesses,
     encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
 ) {
-    if crate::stop::requested() {
+    if witnesses.refused || crate::stop::requested() {
         return;
     }
     send_write_job(WriteJob::WitnessedLazy {
@@ -427,8 +432,9 @@ pub fn load_or_build_bytes<T>(
     {
         return Ok(value);
     }
+    let refusals = crate::content::refusals();
     let value = build()?;
-    if let Some(path) = path {
+    if let Some(path) = path.filter(|_| crate::content::refusals() == refusals) {
         let payload = encode(&value);
         write_payload(path, version, key, payload);
     }
@@ -480,8 +486,9 @@ where
     {
         return Ok(value);
     }
+    let refusals = crate::content::refusals();
     let value = build()?;
-    if let Some(path) = path
+    if let Some(path) = path.filter(|_| crate::content::refusals() == refusals)
         && let Ok(payload) = encode_serde(&value)
     {
         write_payload(path, version, key, payload);

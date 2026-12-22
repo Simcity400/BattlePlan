@@ -288,6 +288,56 @@ fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
 }
 
 #[test]
+fn a_mod_file_still_being_written_is_never_read_as_the_file_it_was() {
+    use std::io::{Seek as _, Write as _};
+
+    const IDEAS: &str = "common/ideas/zz_ideas.txt";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-writing-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let saved = |content: &content_reader_layers::content::ResolvedContent, name: &str| {
+        content.layers.cached_content("zz", name, 1, |layers| {
+            let text = layers.read(IDEAS).map_or_else(|error| error.to_string(), |bytes| String::from_utf8_lossy(&bytes).into_owned());
+            Ok(text)
+        })
+    };
+    assert_eq!(saved(&installed.mount(), "before").unwrap(), "ideas = { zz_a = { } }");
+
+    let mut writer = std::fs::File::options().write(true).open(root.0.join("game").join(MOD_IDEAS)).unwrap();
+    for (write, text) in ["ideas = { zz_b = { } }", "ideas = { zz_c = { } }"].into_iter().enumerate() {
+        writer.rewind().unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+        let mut refused = 0;
+        let content = loop {
+            let content = installed.mount();
+            let tried = saved(&content, &format!("write {write}")).unwrap();
+            match content.layers.read(IDEAS) {
+                Ok(bytes) => {
+                    assert_eq!((&bytes[..], tried.as_str()), (text.as_bytes(), text), "write {write}: only what the file holds now is read");
+                    break content;
+                }
+                Err(error) => {
+                    assert!(error.to_string().contains("changed"), "write {write}: {error}");
+                    assert!(!content.layers.generation_is_current(), "write {write}: a mount that met a changed file is over");
+                    refused += 1;
+                    assert!(refused < 2, "write {write}: the next mount asks the file itself");
+                }
+            }
+        };
+        let changed: Vec<String> = content.changed.iter().map(ToString::to_string).collect();
+        assert!(matches!(&changed[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "write {write}: the mod is named as changed: {changed:?}");
+        content.layers.validate_generation().expect("and that mount stands");
+    }
+
+    writer.rewind().unwrap();
+    writer.write_all(b"ideas = { zz_a = { } }").unwrap();
+    drop(writer);
+    let content = installed.mount();
+    assert!(content.changed.is_empty(), "the recorded bytes are back");
+    assert_eq!(saved(&content, "write 0").unwrap(), "ideas = { zz_a = { } }", "a refused read left nothing saved for the file as it was");
+}
+
+#[test]
 fn a_file_with_an_impossible_date_leaves_its_mod_mounted() {
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-dates-{}", std::process::id())));
     let files = mod_files(&root.0);

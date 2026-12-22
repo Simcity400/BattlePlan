@@ -26,6 +26,7 @@ mod folder;
 pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
+pub(crate) use generation::refusals;
 pub use generation::Generation;
 pub use generation::{Loading, carry as carry_generation};
 pub mod io_counts;
@@ -644,6 +645,19 @@ impl PathList {
         (0..self.ends.len()).map(|i| self.entry(i))
     }
 
+    fn position(&self, path: &[u8]) -> Option<usize> {
+        let (mut from, mut to) = (0, self.ends.len());
+        while from < to {
+            let middle = from.midpoint(to);
+            match self.entry(middle).cmp(path) {
+                std::cmp::Ordering::Less => from = middle + 1,
+                std::cmp::Ordering::Equal => return Some(middle),
+                std::cmp::Ordering::Greater => to = middle,
+            }
+        }
+        None
+    }
+
     fn retain(&mut self, mut keep: impl FnMut(&[u8]) -> bool) {
         let mut bytes = Vec::new();
         let mut ends = Vec::new();
@@ -783,12 +797,19 @@ impl EffectiveList {
     }
 }
 
+#[derive(Debug)]
+struct Released {
+    paths: PathList,
+    marks: Box<[Option<u64>]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedLayer {
     content_digest: [u8; 32],
     inventory_witnesses: Arc<generation::Witnesses>,
     inventory_paths: Option<Arc<PathList>>,
-    released_paths: Option<Arc<PathList>>,
+    released: Option<Arc<Released>>,
+    refused: Arc<AtomicBool>,
     coverage: CoveragePolicy,
     pub role: LayerRole,
     facts: Option<Facts>,
@@ -846,6 +867,24 @@ struct Member {
     size: u64,
     modified: u64,
     own: Option<[u64; 4]>,
+}
+
+impl Member {
+    fn words(&self) -> Option<[u64; 5]> {
+        self.own.map(|[volume, identity, modified, changed]| [self.size, volume, identity, modified, changed])
+    }
+
+    fn mark(&self) -> Option<u64> {
+        self.words().map(mark)
+    }
+}
+
+fn mark(words: [u64; 5]) -> u64 {
+    let mut hash = blake3::Hasher::new();
+    for word in words {
+        hash.update(&word.to_le_bytes());
+    }
+    u64::from_le_bytes(hash.finalize().as_bytes()[..8].try_into().expect("eight bytes"))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2043,7 +2082,8 @@ impl ResolvedLayer {
             content_digest: [0; 32],
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
-            released_paths: Default::default(),
+            released: Default::default(),
+            refused: Default::default(),
             coverage,
             role,
             facts: None,
@@ -2217,7 +2257,7 @@ impl ResolvedLayer {
             .flatten();
         facts
             .chain(self.files.keys().map(AsRef::as_ref))
-            .chain(self.released_paths.iter().flat_map(|paths| paths.iter()))
+            .chain(self.released.iter().flat_map(|released| released.paths.iter()))
     }
 
     fn installed_file(&self, relative: &str) -> io::Result<Option<Vec<u8>>> {
@@ -2243,8 +2283,9 @@ impl ResolvedLayer {
         {
             return;
         }
-        let paths = self.files.keys().cloned().collect();
-        self.released_paths = Some(Arc::new(PathList::from_sorted_paths(paths)));
+        let marks = self.files.values().map(Member::mark).collect();
+        let paths = PathList::from_sorted_paths(self.files.keys().cloned().collect());
+        self.released = Some(Arc::new(Released { paths, marks }));
         self.files = Default::default();
     }
 
@@ -2405,8 +2446,7 @@ impl ResolvedLayer {
                         }
                         path.push_str(part);
                     }
-                    let words = member.own.map(|[volume, identity, modified, changed]| [member.size, volume, identity, modified, changed]);
-                    match words.and_then(|words| cache.listed(&path, words)) {
+                    match member.words().and_then(|words| cache.listed(&path, words)) {
                         Some(hash) => {
                             stats.files += 1;
                             stats.bytes += member.size;
@@ -2609,19 +2649,47 @@ impl ResolvedLayer {
     }
 
     fn verify(&self, relative: &[u8], digest: &[u8; 32]) -> io::Result<()> {
-        if self.verifies() && self.hashes.get(relative) != Some(digest) {
-            return Err(changed(relative));
+        match self.hashes.get(relative) {
+            Some(known) if known == digest => Ok(()),
+            None if !self.verifies() || !self.coverage.covered_path(relative) => Ok(()),
+            _ => Err(match (&self.source, folder_text(relative)) {
+                (LayerSource::Folder(root), Ok(file)) => self.refuse(relative, root.join(file)),
+                (LayerSource::Folder(path) | LayerSource::Archive(path), _) => self.refuse(relative, path.clone()),
+            }),
         }
-        Ok(())
+    }
+
+    fn verify_listed(&self, root: &Path, relative: &[u8], file: &File) -> io::Result<()> {
+        if !self.hashes.is_empty() {
+            return Ok(());
+        }
+        let listed = match &self.released {
+            Some(released) => released.paths.position(relative).and_then(|at| released.marks[at]),
+            None => self.files.get(relative).and_then(Member::mark),
+        };
+        match listed {
+            Some(listed) if listed != mark(generation::Stamp::file(file)?.words()) => {
+                Err(self.refuse(relative, root.to_owned()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn refuse(&self, relative: &[u8], doubted: PathBuf) -> io::Error {
+        generation::doubt(doubted);
+        self.refused.store(true, Ordering::Release);
+        changed(relative)
     }
 
     fn verified_archive(&self) -> io::Result<(physfs_zip::Archive, physfs_zip::Mounted)> {
         let LayerSource::Archive(path) = &self.source else {
             return Err(invalid(format!("layer {} is not an archive", self.id)));
         };
-        let unchanged =
-            generation::Stamp::existing(path).is_ok_and(|stamp| self.archive_stamp.as_ref() == Some(&stamp));
-        if !unchanged && self.verifies() {
+        let unchanged = match generation::Stamp::existing(path) {
+            Ok(stamp) => self.archive_stamp.as_ref().map_or(!self.verifies(), |held| *held == stamp),
+            Err(_) => !self.verifies(),
+        };
+        if !unchanged {
             return Err(invalid(format!(
                 "archive changed since verification: {}",
                 path.display()
@@ -2686,7 +2754,7 @@ impl ResolvedLayer {
         observed: &ReadObservation,
     ) -> ObservedResult<Option<ReadSuccess<Vec<u8>>>> {
         let context = |error: io::Error| invalid(format!("{}: {error}", display(request)));
-        if self.verifies() && self.files.contains_key(entry.name.as_slice()) {
+        if self.hashes.contains_key(&entry.name) || self.verifies() && self.files.contains_key(entry.name.as_slice()) {
             let record = record_digest_observed(archive, entry, observed)
                 .map_err(|failure| failure.context(context))?;
             let digest = match &record {
@@ -3060,18 +3128,28 @@ impl ResolvedLayers {
             .get(index)
             .filter(|layer| layer.unproven.is_some())
             .ok_or_else(|| invalid("not a layer the game did not prove"))?;
-        Self::read_in(layer, relative)
+        self.read_in(layer, relative)
     }
 
     pub fn read_copy(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
-        Self::read_in(self.layers.get(index).ok_or_else(|| invalid("no such layer"))?, relative)
+        self.read_in(self.layers.get(index).ok_or_else(|| invalid("no such layer"))?, relative)
     }
 
-    fn read_in(layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
-        match &layer.facts {
-            Some(facts) if !facts.pack.is_install_backed() => {
+    fn read_in(&self, layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
+        match (&layer.facts, &layer.source) {
+            (Some(facts), _) if !facts.pack.is_install_backed() => {
                 let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
                 facts.pack.read_payload(file).map(|(bytes, _)| bytes)
+            }
+            (_, LayerSource::Folder(root)) => {
+                let (mut file, _) = folder_file(root, folder_text(relative)?)?;
+                let mut bytes = Vec::new();
+                layer
+                    .verify_listed(root, relative, &file)
+                    .and_then(|()| file.read_to_end(&mut bytes))
+                    .and_then(|_| layer.verify(relative, &Sha256::digest(&bytes).into()))
+                    .inspect_err(|_| self.retire_if_refused())?;
+                Ok(bytes)
             }
             _ => facts::read_layer_file(layer, relative),
         }
@@ -3444,6 +3522,12 @@ impl ResolvedLayers {
             .generation
             .stale
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn retire_if_refused(&self) {
+        if self.layers.iter().any(|layer| layer.refused.load(Ordering::Acquire)) {
+            self.generation.stale.store(true, Ordering::Release);
+        }
     }
 
     pub fn validate_generation(&self) -> io::Result<()> {
@@ -4864,6 +4948,9 @@ impl ResolvedLayers {
         if explicit_uncovered {
             self.note_uncovered_attempt(&path, observed.layer);
         }
+        if result.is_err() {
+            self.retire_if_refused();
+        }
         self.finish_read(&path, observed, result)
     }
 
@@ -4910,16 +4997,13 @@ impl ResolvedLayers {
                 };
                 let named = root.join(folder_text(&file.path)?);
                 let in_layer = named == opened.real;
+                layer.verify_listed(root, &file.path, &opened.file)?;
                 if !in_layer {
                     self.generation.witnesses.record_file(&named, &opened.file)?;
                 }
                 let bytes = generation::source(&self.generation, opened, in_layer, node)?;
                 let result = observed.hashed(bytes.clone(), bytes.len() as u64, bytes.digest());
-                if self.covered_path(&file.path) {
-                    result.verified(layer.verify(&file.path, &bytes.digest()))
-                } else {
-                    Ok(result)
-                }
+                result.verified(layer.verify(&file.path, &bytes.digest()))
             }
             LayerSource::Archive(path) => {
                 let opened = file
@@ -6142,6 +6226,7 @@ impl HeldHashes {
 #[derive(Default)]
 struct HashCache<'a> {
     held: HeldHashes,
+    doubted: BTreeSet<PathBuf>,
     entries: BTreeMap<String, CachedHash>,
     dirty: bool,
     cancelled: &'a [&'a AtomicBool],
@@ -6150,7 +6235,12 @@ struct HashCache<'a> {
 impl HashCache<'_> {
     fn load(path: Option<&Path>) -> Self {
         let held = path.and_then(HeldHashes::read);
-        Self { dirty: held.as_ref().is_none_or(|held| held.dated), held: held.unwrap_or_default(), ..Self::default() }
+        Self {
+            dirty: held.as_ref().is_none_or(|held| held.dated),
+            held: held.unwrap_or_default(),
+            doubted: generation::doubted(),
+            ..Self::default()
+        }
     }
 
     fn encode(&self, published: &HeldHashes) -> Vec<u8> {
@@ -6179,6 +6269,9 @@ impl HashCache<'_> {
     }
 
     fn entry(&self, key: &str) -> Option<CachedHash> {
+        if !self.doubted.is_empty() && self.doubted.contains(Path::new(key.split('\0').nth(1).unwrap_or(key))) {
+            return None;
+        }
         self.entries.get(key).cloned().or_else(|| self.held.get(key))
     }
 

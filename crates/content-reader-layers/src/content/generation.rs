@@ -1,10 +1,13 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 thread_local! { static COLLECT: RefCell<Option<Arc<Witnesses>>> = const { RefCell::new(None) }; }
@@ -12,6 +15,22 @@ thread_local! { static CURRENT: RefCell<Option<Arc<super::graph::Graph>>> = cons
 
 pub(super) fn current() -> Option<Arc<super::graph::Graph>> {
     CURRENT.with(|current| current.borrow().clone())
+}
+
+static DOUBTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn doubt(path: PathBuf) {
+    DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).insert(path);
+    REFUSALS.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(super) fn doubted() -> BTreeSet<PathBuf> {
+    DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).clone()
+}
+
+pub(crate) fn refusals() -> u64 {
+    REFUSALS.load(Ordering::Acquire)
 }
 
 pub(super) type Snapshot = Arc<SettingsSnapshot>;
@@ -470,7 +489,7 @@ pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
 
 impl Stamp {
     #[cfg(windows)]
-    fn file(file: &File) -> io::Result<Self> {
+    pub(super) fn file(file: &File) -> io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FileBasicInfo,
@@ -507,7 +526,7 @@ impl Stamp {
     }
 
     #[cfg(not(windows))]
-    fn file(file: &File) -> io::Result<Self> {
+    pub(super) fn file(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         #[cfg(unix)]
         let identity = {

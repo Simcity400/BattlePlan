@@ -71,6 +71,14 @@ impl Listing {
     fn of(path: &Path) -> io::Result<Self> {
         let (stamp, mut entries) = read(path)?;
         entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        let doubted = generation::doubted();
+        let whole = doubted.iter().any(|doubted| path.starts_with(doubted));
+        for entry in entries.iter_mut().filter(|entry| entry.own.is_some() && (whole || doubted.contains(&entry.path))) {
+            if let Ok(stamp) = generation::Stamp::existing(&entry.path) {
+                let [size, own @ ..] = stamp.words();
+                (entry.size, entry.modified, entry.own) = (size, own[2], Some(own));
+            }
+        }
         let mut files = blake3::Hasher::new();
         for entry in entries.iter().filter(|entry| entry.is_file()) {
             let name = entry.file_name().as_encoded_bytes();
