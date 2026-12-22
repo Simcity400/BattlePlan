@@ -691,6 +691,10 @@ impl Window {
         self.hover.whole()
     }
 
+    pub fn tooltip_waits(&self) -> bool {
+        self.hover.waits()
+    }
+
     pub fn tooltip(
         &mut self,
         drawn: Option<&Drawn>,

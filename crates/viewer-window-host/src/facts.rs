@@ -21,7 +21,7 @@ use std::{
 pub struct Asked {
     pub kind: String,
     pub subject: String,
-    pub recording: String,
+    pub source_id: String,
     pub revision: String,
     pub branch: u64,
     pub hour: i32,
@@ -140,7 +140,7 @@ pub struct Recorded<'a> {
 impl Art {
     pub fn resolve(recorded: Recorded<'_>, visual_mods: &[Choice], cancel: &AtomicBool) -> Result<Self, GameWindowError> {
         let Recorded { source_id, revision, content, resolve, mods, language } = recorded;
-        let mut layers = content.layers.clone();
+        let mut layers = content.layers.with_own_store();
         let mut visual_revision = String::new();
         let mut warnings = Vec::new();
         let decode = match content_reader_settings::settings::read_keys(&resolve.user_dir) {
@@ -174,6 +174,15 @@ impl Art {
             decode,
             warnings,
         })
+    }
+
+    pub fn is_current(&self) -> bool {
+        let decode = content_reader_settings::settings::read_keys(&self.resolve.user_dir).map(|keys| keys.texture_decode()).unwrap_or_default();
+        self.decode == decode && self.layers.admit_generation().is_ok()
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.layers.layers.iter().all(|layer| layer.art_unmounted().is_none())
     }
 
     pub fn window_key(&self, window: &str) -> WindowCacheKey {
@@ -223,7 +232,7 @@ impl Hash for Reads {
 pub fn request_of(facts: &Facts, view: &View, target: serde_json::Value) -> super::GameWindowRequest {
     let asked = facts.asked();
     super::GameWindowRequest {
-        source_id: asked.recording.clone(),
+        source_id: asked.source_id.clone(),
         revision: asked.revision.clone(),
         branch_id: asked.branch.to_string(),
         hour: asked.hour,

@@ -2074,6 +2074,47 @@ impl Session {
         });
         crate::script::say(&out.to_string())
     }
+
+    pub fn surfaced(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        let (mut pace, mut passes, mut frames) = (Pace::new(), Passes::default(), 0u32);
+        let mut turn_ms = Vec::new();
+        let mut waited: BTreeMap<String, f64> = BTreeMap::new();
+        let mut clear = None;
+        let (finished, waiting) = loop {
+            let dt = pace.wait_woken(self.woken.as_ref());
+            let began = Instant::now();
+            turn(shell, dt, Vec::new(), Vec::new())?;
+            presented(shell)?;
+            let elapsed = round(start.reading.at.elapsed().as_secs_f64() * 1000.0);
+            turn_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+            passes.add(shell);
+            frames += 1;
+            let waiting = shell.unfinished_surfaces();
+            match clear.filter(|_| waiting.is_empty()) {
+                Some(first) => break (Some(if waited.is_empty() { first } else { elapsed }), waiting),
+                None => clear = waiting.is_empty().then_some(elapsed),
+            }
+            for reason in &waiting {
+                waited.insert(reason.clone(), elapsed);
+            }
+            if elapsed > seconds * 1000.0 {
+                break (None, waiting);
+            }
+        };
+        let entry = json!({
+            "firstFrameMs": turn_ms.first().map(|ms| round(*ms)),
+            "finishedMs": finished,
+            "frames": frames,
+            "frameMs": spread(&mut turn_ms),
+            "waited": waited,
+            "waiting": waiting,
+            "passes": passes.report(),
+            "page": page(shell),
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
 }
 
 pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
