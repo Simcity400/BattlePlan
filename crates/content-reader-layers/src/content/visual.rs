@@ -550,9 +550,9 @@ pub fn revision(
                     }
                 };
                 let root = root.as_path();
-                let kind = |entry: &fs::DirEntry| -> io::Result<Listed> {
+                let kind = |entry: &folder::Entry| -> io::Result<Listed> {
                     cancelled(cancel)?;
-                    let listed = entry_kind(entry)?;
+                    let listed = entry.listed()?;
                     let lower = entry
                         .path()
                         .strip_prefix(root)
@@ -581,7 +581,7 @@ pub fn revision(
                     let lower = relative.to_ascii_lowercase();
                     if overlay_sees(true, &lower) || lower == b"map/provinces.bmp" {
                         field(relative.as_slice());
-                        field(stamp(&entry.path()).as_bytes());
+                        field(stamp(entry.path()).as_bytes());
                     }
                     Ok(())
                 });

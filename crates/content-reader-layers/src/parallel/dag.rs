@@ -97,10 +97,8 @@ impl<'a> Dag<'a> {
         let ready: VecDeque<usize> = self.nodes.iter().enumerate().filter(|(_, node)| node.remaining == 0).map(|(id, _)| id).collect();
         let state = Mutex::new(State { nodes: self.nodes, ready, remaining: count, failed: false });
         let changed = Condvar::new();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |count| count.get())
-            .min(count);
-        super::map_with_limit(&vec![(); workers], workers, |_| {
+        let workers = job_priority::usable_processors().min(count);
+        let work_through = || {
             loop {
                 let (id, work) = {
                     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
@@ -138,6 +136,11 @@ impl<'a> Dag<'a> {
                 }
                 changed.notify_all();
             }
+        };
+        std::thread::scope(|scope| {
+            let helpers: Vec<_> = (1..workers).map(|_| super::spawn(scope, &work_through)).collect();
+            work_through();
+            helpers.into_iter().for_each(super::join);
         });
         let state = state.into_inner().unwrap_or_else(|error| error.into_inner());
         if state.remaining == 0 {

@@ -28,7 +28,11 @@ impl<'a> TerrainDatabase<'a> {
             .map_or(0, |position| position as i32 + 1)
     }
 
-    pub fn cost(&self, index: u8) -> i64 {
+    pub fn costs(&self) -> [i64; 256] {
+        std::array::from_fn(|index| self.cost(index as u8))
+    }
+
+    fn cost(&self, index: u8) -> i64 {
         match self
             .definitions
             .palette

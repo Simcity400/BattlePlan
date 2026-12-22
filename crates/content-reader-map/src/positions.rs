@@ -27,77 +27,57 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn lines(input: &[u8], what: &str) -> io::Result<Vec<(usize, Vec<String>)>> {
-    let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
-    let text = std::str::from_utf8(input).map_err(|_| invalid(format!("{what} is not UTF-8")))?;
-    Ok(text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-        .map(|(index, line)| {
-            (
-                index + 1,
-                line.split(';')
-                    .map(|field| field.trim().to_owned())
-                    .collect(),
-            )
-        })
-        .collect())
-}
-
-fn field<'a>(fields: &'a [String], index: usize, what: &str, line: usize) -> io::Result<&'a str> {
-    fields.get(index).map(String::as_str).ok_or_else(|| {
-        invalid(format!(
-            "{what} line {line} has only {} fields",
-            fields.len()
-        ))
-    })
-}
-
-fn integer(
-    fields: &[String],
-    index: usize,
-    what: &str,
-    line: usize,
-    name: &str,
-) -> io::Result<u32> {
-    let value = field(fields, index, what, line)?;
-    value
-        .parse()
-        .map_err(|_| invalid(format!("{what} line {line} has a bad {name}: {value:?}")))
-}
-
-fn float(fields: &[String], index: usize, what: &str, line: usize, name: &str) -> io::Result<f32> {
-    let value = field(fields, index, what, line)?;
-    let parsed: f32 = value
-        .parse()
-        .map_err(|_| invalid(format!("{what} line {line} has a bad {name}: {value:?}")))?;
-    if !parsed.is_finite() {
-        return Err(invalid(format!(
-            "{what} line {line} has a non-finite {name}: {value:?}"
-        )));
-    }
-    Ok(parsed)
-}
-
 pub fn parse_unit_stacks(input: &[u8]) -> io::Result<Vec<UnitStack>> {
-    let what = "unitstacks.txt";
-    let mut stacks = Vec::new();
-    for (line, fields) in lines(input, what)? {
-        if fields.len() != 7 {
-            return Err(invalid(format!(
-                "{what} line {line} has {} fields, not 7",
-                fields.len()
-            )));
+    const WHAT: &str = "unitstacks.txt";
+    let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+    let text = std::str::from_utf8(input).map_err(|_| invalid(format!("{WHAT} is not UTF-8")))?;
+    let mut stacks = Vec::with_capacity(input.len() / 32);
+    for (index, line) in text.lines().enumerate() {
+        if line.trim_start().is_empty() || line.trim_start().starts_with('#') {
+            continue;
         }
+        let line_number = index + 1;
+        let mut fields = [""; 7];
+        let mut count = 0;
+        for field in line.split(';') {
+            if let Some(slot) = fields.get_mut(count) {
+                *slot = field.trim();
+            }
+            count += 1;
+        }
+        if count != fields.len() {
+            return Err(invalid(format!("{WHAT} line {line_number} has {count} fields, not 7")));
+        }
+        let integer = |field: usize, name: &str| {
+            let value = fields[field];
+            value
+                .parse::<u32>()
+                .map_err(|_| invalid(format!("{WHAT} line {line_number} has a bad {name}: {value:?}")))
+        };
+        let float = |field: usize, name: &str| {
+            let value = fields[field];
+            if let Some((plain, end)) = content_reader_parser::crt::plain_f32(value.as_bytes())
+                && end == value.len()
+            {
+                return Ok(plain);
+            }
+            let parsed: f32 = value
+                .parse()
+                .map_err(|_| invalid(format!("{WHAT} line {line_number} has a bad {name}: {value:?}")))?;
+            if parsed.is_finite() {
+                Ok(parsed)
+            } else {
+                Err(invalid(format!("{WHAT} line {line_number} has a non-finite {name}: {value:?}")))
+            }
+        };
         stacks.push(UnitStack {
-            province: integer(&fields, 0, what, line, "province")?,
-            kind: integer(&fields, 1, what, line, "type")?,
-            x: float(&fields, 2, what, line, "x")?,
-            y: float(&fields, 3, what, line, "y")?,
-            z: float(&fields, 4, what, line, "z")?,
-            rotation: float(&fields, 5, what, line, "rotation")?,
-            scale: float(&fields, 6, what, line, "scale")?,
+            province: integer(0, "province")?,
+            kind: integer(1, "type")?,
+            x: float(2, "x")?,
+            y: float(3, "y")?,
+            z: float(4, "z")?,
+            rotation: float(5, "rotation")?,
+            scale: float(6, "scale")?,
         });
     }
     Ok(stacks)
@@ -161,20 +141,26 @@ fn strtol(text: &[u8]) -> i32 {
 
 pub fn parse_buildings(input: &[u8]) -> io::Result<Vec<BuildingPosition>> {
     let what = "buildings.txt";
-    let mut buildings = Vec::new();
+    let mut buildings = Vec::with_capacity(input.len() / 48);
     let mut line_start = 0;
     for (index, line) in input.split(|byte| *byte == b'\n').enumerate() {
-        let fields: Vec<&[u8]> = line.split(|byte| *byte == b';').collect();
         let from = line_start;
         line_start += line.len() + 1;
-        if fields.len() != 7 {
+        let mut starts = [0; 7];
+        let mut fields: [&[u8]; 7] = [&[]; 7];
+        let (mut count, mut start) = (0, 0);
+        for field in line.split(|byte| *byte == b';') {
+            if count < fields.len() {
+                (fields[count], starts[count]) = (field, start);
+            }
+            count += 1;
+            start += field.len() + 1;
+        }
+        if count != fields.len() {
             continue;
         }
         let number = index + 1;
-        let integer = |field: usize| {
-            let offset: usize = fields[..field].iter().map(|text| text.len() + 1).sum();
-            strtol(&input[from + offset..]) as u32
-        };
+        let integer = |field: usize| strtol(&input[from + starts[field]..]) as u32;
         let float = |field: usize, name: &str| {
             let value = strtof(fields[field]);
             if value.is_finite() {
