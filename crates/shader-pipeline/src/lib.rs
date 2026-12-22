@@ -97,7 +97,7 @@ impl Compiled {
     }
 }
 
-pub(crate) const DXC_VERSION: &str = "1.9 0d3ee6b5";
+pub const DXC_VERSION: &str = "1.9 0d3ee6b5";
 
 pub(crate) struct Compiler {
     library: dxc::Library,
