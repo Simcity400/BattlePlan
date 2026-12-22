@@ -2131,7 +2131,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
         next_rank,
         level: l.level,
-        open: (info.branch && g.families.kids.get(row).copied().unwrap_or(false)).then(|| match g.opened {
+        open: (info.branch && g.families.opens(row)).then(|| match g.opened {
             Some(opened) => opened.get(key).copied().unwrap_or(false),
             None => order::is_open(&model.rows, row, &g.state.open),
         }),
@@ -2239,12 +2239,30 @@ fn telling(model: &TableModel, column: usize) -> bool {
 #[derive(Default)]
 struct Families {
     parent: Vec<Option<usize>>,
-    kids: Vec<bool>,
+    children: Vec<Vec<usize>>,
     shown: Vec<bool>,
-    shared: Vec<bool>,
-    printed: Vec<String>,
+    printed: Vec<std::cell::OnceCell<String>>,
     columns: usize,
     name: Option<usize>,
+}
+
+fn reports(cell: &TableCell) -> bool {
+    use crate::model::{FlagList, Icons};
+    let value = |v: &widget_core::Value| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Partial { .. });
+    let text = |t: &widget_core::TextValue| matches!(t, widget_core::TextValue::NotRecorded(_) | widget_core::TextValue::Partial { .. });
+    let who = |w: &crate::model::Who| text(&w.name) || w.sub.as_ref().is_some_and(text);
+    match cell {
+        TableCell::Info(_) | TableCell::Blank | TableCell::Action(_) | TableCell::Mark(_) => false,
+        TableCell::Figure(f) => value(&f.value) || f.of.as_ref().is_some_and(value),
+        TableCell::Text(t, _) => text(t),
+        TableCell::Who(w) => who(w),
+        TableCell::Status(s) => text(&s.word),
+        TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => value(v),
+        TableCell::WinRate(w) => value(&w.won) || value(&w.lost),
+        TableCell::Pair(p) => value(&p.a) || value(&p.b),
+        TableCell::Flags(FlagList::Listed(list, partial)) => partial.is_some() || list.iter().any(who),
+        TableCell::Icons(Icons::Listed(list, partial)) => partial.is_some() || list.iter().any(|icon| icon.detail.as_ref().is_some_and(text)),
+    }
 }
 
 impl Families {
@@ -2257,43 +2275,44 @@ impl Families {
         let columns = model.columns().len();
         let visible = order::shown_rows(&model.rows, model.hour);
         let shown: Vec<bool> = (0..rows).map(|row| visible.as_ref().is_none_or(|v| v[row])).collect();
-        let mut kin = vec![false; rows];
-        for (row, p) in parent.iter().enumerate() {
+        let mut children = vec![Vec::new(); rows];
+        for (row, p) in parent.iter().enumerate().filter(|&(row, _)| shown[row]) {
             if let Some(p) = *p {
-                kin[row] = true;
-                kin[p] = true;
-            }
-        }
-        let printed: Vec<String> = (0..rows * columns)
-            .map(|at| {
-                let (row, column) = (at / columns, at % columns);
-                if !kin[row] || column == crate::model::INFO {
-                    return String::new();
-                }
-                if let TableCell::Hour(hour) = model.rows.cell(row, column)
-                    && let Some(day) = cells::day_of(hour)
-                {
-                    return day;
-                }
-                crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
-            })
-            .collect();
-        let mut kids = vec![false; rows];
-        let mut shared = vec![true; rows * columns];
-        for (row, p) in parent.iter().enumerate() {
-            let Some(p) = *p else { continue };
-            if !shown[row] {
-                continue;
-            }
-            kids[p] = true;
-            for column in 0..columns {
-                if printed[row * columns + column] != printed[p * columns + column] {
-                    shared[p * columns + column] = false;
-                }
+                children[p].push(row);
             }
         }
         let name = (crate::model::INFO + 1..columns).find(|&column| matches!(model.look(column).kind, Kind::Who | Kind::Text));
-        Self { parent, kids, shown, shared, printed, columns, name }
+        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
+        let mut related: Vec<bool> = families.parent.iter().map(Option::is_some).collect();
+        families.parent.iter().flatten().for_each(|&p| related[p] = true);
+        for row in (0..rows).filter(|&row| related[row]) {
+            for column in (0..columns).filter(|&column| reports(model.rows.cell(row, column))) {
+                families.said(model, row, column);
+            }
+        }
+        families
+    }
+
+    fn said(&self, model: &TableModel, row: usize, column: usize) -> &str {
+        self.printed[row * self.columns + column].get_or_init(|| {
+            if column == crate::model::INFO {
+                return String::new();
+            }
+            if let TableCell::Hour(hour) = model.rows.cell(row, column)
+                && let Some(day) = cells::day_of(hour)
+            {
+                return day;
+            }
+            crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
+        })
+    }
+
+    fn opens(&self, row: usize) -> bool {
+        self.children.get(row).is_some_and(|children| !children.is_empty())
+    }
+
+    fn shared(&self, model: &TableModel, parent: usize, column: usize) -> bool {
+        self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column))
     }
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
@@ -2301,14 +2320,14 @@ impl Families {
         if !telling(model, column) || self.name == Some(column) {
             return false;
         }
-        let said = |row: usize| self.printed[row * self.columns + column].as_str();
+        let said = |row: usize| self.said(model, row, column);
         let filler = |text: &str| text.is_empty() || text == crate::facts::NONE;
-        let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
+        let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.said(model, row, name));
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
         let unread = cell.unrecorded().is_some() || cell.shown_values().any(|v| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Pending(_)));
         let ditto = model.spec().log.is_some() && !said(row).is_empty() && said(row) == said(p);
         let unfit = !cell.applies() && model.look(column).kind.numeric() && said(row) == crate::facts::NONE;
-        self.shared[p * self.columns + column] || ditto || unfit || (filler(said(row)) && !unread && !filler(said(p))) || (!cell.applies() && above.applies()) || named
+        ditto || unfit || (filler(said(row)) && !unread && !filler(said(p))) || (!cell.applies() && above.applies()) || named || self.shared(model, p, column)
     }
 
     fn adding(&self, model: &TableModel) -> Vec<bool> {
@@ -2327,7 +2346,7 @@ impl Families {
     }
 
     fn drawing(&self, model: &TableModel) -> Vec<bool> {
-        let named = |row: usize| self.name.is_some_and(|name| !matches!(self.printed[row * self.columns + name].as_str(), "" | crate::facts::NONE));
+        let named = |row: usize| self.name.is_some_and(|name| !matches!(self.said(model, row, name), "" | crate::facts::NONE));
         let mut draws = vec![false; model.len()];
         for (row, p) in self.parent.iter().enumerate() {
             let Some(p) = *p else { continue };
