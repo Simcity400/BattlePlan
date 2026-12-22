@@ -51,12 +51,12 @@ impl Taken {
     }
 
     #[inline]
-    pub fn touched_receivers(&self) -> &[usize] {
+    pub(crate) fn touched_receivers(&self) -> &[usize] {
         &self.touched
     }
 
     #[inline]
-    pub fn touched_len(&self) -> usize {
+    pub(crate) fn touched_len(&self) -> usize {
         self.touched.len()
     }
 
@@ -106,7 +106,7 @@ impl HourObservations {
             .take(|visit| unit_history_changes::take_edits(visit));
     }
 
-    pub fn is_taken(&self) -> bool {
+    pub(crate) fn is_taken(&self) -> bool {
         self.taken
     }
 

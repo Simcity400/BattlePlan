@@ -217,11 +217,6 @@ pub fn caller_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(Resume::decode(&raw)?.caller))
 }
 
-pub fn forms_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
-    let Some(raw) = file.named(RESUME)? else { return Ok(None) };
-    Ok(Some(Resume::decode(&raw)?.forms))
-}
-
 pub fn copy_all_but_runs<S: Sink>(src: &RecordingFile, writer: &mut FileWriter<S>, resume_caller: Option<&[u8]>) -> io::Result<()> {
     writer.copy_facts(src)?;
     for chunk in records::read(src).map_err(io::Error::from)? {
@@ -240,7 +235,7 @@ pub fn copy_all_but_runs<S: Sink>(src: &RecordingFile, writer: &mut FileWriter<S
     Ok(())
 }
 
-pub fn encode_closed_resume(caller: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_closed_resume(caller: &[u8]) -> Vec<u8> {
     Resume { open: None, tables: Vec::new(), forms: Vec::new(), caller: caller.to_vec() }.encode()
 }
 
@@ -431,7 +426,6 @@ impl<S: Sink> HourWriter<S> {
             engine_allocation::collect_now();
         }
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_batch"), engine_allocation::labels::Kind::Seal);
             let mut target = FileBatchTarget(&mut self.file);
             self.forms.fold_batch(run, branch, from, through, run_first, &recorded_dir, &recorded_file, &mut target)?;
         }
@@ -442,7 +436,6 @@ impl<S: Sink> HourWriter<S> {
             open.forms_through = through;
         }
         if !self.finalizing {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms_shed"), engine_allocation::labels::Kind::Seal);
             self.forms.shed(false, &engine_allocation::collect_now);
             engine_allocation::collect_now();
         }
@@ -469,7 +462,6 @@ impl<S: Sink> HourWriter<S> {
         let batched = self.batched();
         let open = self.open.as_mut().expect("open run checked");
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("transposer"), engine_allocation::labels::Kind::Seal);
             open.transposer
                 .as_mut()
                 .ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?
@@ -477,19 +469,16 @@ impl<S: Sink> HourWriter<S> {
         }
         let run_writer = self.file.run(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
         {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("marks"), engine_allocation::labels::Kind::Seal);
             open.marks.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
         }
         let mut batch_due = false;
         if batched {
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("hour_inline"), engine_allocation::labels::Kind::Operator);
                 let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
                 let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
                 self.forms.hour_inline(&input, &mut FormTables::new(registry, run_writer))?;
             }
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
                 self.file.end_recorded_and_inline_hour(at.run, hour, &open.inline_tables)?;
             }
             let open = self.open.as_mut().expect("open run checked");
@@ -500,14 +489,12 @@ impl<S: Sink> HourWriter<S> {
             }
         } else if self.forms.is_noop() {
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
                 self.file.end_hour(at.run, hour)?;
             }
             let open = self.open.as_mut().expect("open run checked");
             open.at.next = hour + 1;
         } else {
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
                 self.file.settle_written_before_forms(at.run, hour)?;
             }
             if hour == at.first {
@@ -517,7 +504,6 @@ impl<S: Sink> HourWriter<S> {
             let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
             self.forms.hour(&input, &mut FormTables::new(registry, run_writer))?;
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
                 self.file.end_hour(at.run, hour)?;
             }
             let open = self.open.as_mut().expect("open run checked");
@@ -608,7 +594,6 @@ impl<S: Sink> HourWriter<S> {
     }
 
     fn write_resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<()> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("write_resume"), engine_allocation::labels::Kind::Seal);
         if let (None, Some(retiring)) = (&self.open, &self.retiring) {
             let (tables, forms) = (retiring.tables.clone(), retiring.forms.clone());
             self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };

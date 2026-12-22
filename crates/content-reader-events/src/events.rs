@@ -152,7 +152,7 @@ enum Node {
     Mtth,
 }
 
-pub fn identifier_key(id: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn identifier_key(id: &[u8]) -> Result<Vec<u8>, String> {
     let id = crate::parser::c_string(id);
     let dot = id.iter().rposition(|byte| *byte == b'.').ok_or_else(|| {
         format!(

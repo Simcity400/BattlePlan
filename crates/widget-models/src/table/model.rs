@@ -46,7 +46,7 @@ impl Kind {
         matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Pair)
     }
 
-    pub fn decorative(self) -> bool {
+    pub(crate) fn decorative(self) -> bool {
         matches!(self, Kind::Action | Kind::Mark)
     }
 }
@@ -695,8 +695,8 @@ pub enum FlagList {
     Absent(Value),
 }
 
-pub const NO_DECIDED: &str = "No battles with known results.";
-pub const RATE_TOO_LARGE: &str = "The battle counts are too large to give a rate.";
+pub(crate) const NO_DECIDED: &str = "No battles with known results.";
+pub(crate) const RATE_TOO_LARGE: &str = "The battle counts are too large to give a rate.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WinRate {

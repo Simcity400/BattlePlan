@@ -138,13 +138,6 @@ impl WalkObservations {
         *self.last_observation() = Some((hour, observed));
     }
 
-    fn total(&self) -> u64 {
-        self.by_check
-            .iter()
-            .map(|count| count.load(std::sync::atomic::Ordering::Relaxed))
-            .fold(0, u64::saturating_add)
-    }
-
     fn last(&self) -> Option<ObservationStatus> {
         let (hour, observed) = (*self.last_observation())?;
         Some(ObservationStatus {
@@ -158,19 +151,6 @@ impl WalkObservations {
         })
     }
 
-    fn checks(&self) -> impl serde::Serialize + '_ {
-        crate::status::map(
-            supply_node::ProvinceCheck::ALL
-                .iter()
-                .zip(&self.by_check)
-                .map(|(check, count)| {
-                    (
-                        check.name(),
-                        count.load(std::sync::atomic::Ordering::Relaxed),
-                    )
-                }),
-        )
-    }
 }
 
 static NULL_PROVINCES: WalkObservations = WalkObservations::new();
@@ -212,17 +192,6 @@ fn observe_walk(hour: i32, report: &supply_node::Report) {
     if let Some(observed) = report.refusal {
         PROVINCE_REFUSALS.record(1, hour, observed);
     }
-}
-
-pub fn node_walk_data() -> impl serde::Serialize {
-    crate::status::status!({
-        "null_provinces": NULL_PROVINCES.total(),
-        "last_null_province": NULL_PROVINCES.last(),
-        "province_refusals": PROVINCE_REFUSALS.total(),
-        "province_refusals_by_check": PROVINCE_REFUSALS.checks(),
-        "last_province_refusal": PROVINCE_REFUSALS.last(),
-        "scope": "cumulative supply node walk province checks: ids whose province lookup returns null (zero, outside the census, an empty slot) are recorded as stored; an unreadable slot, a mismatched CProvince or an unreadable census refuses the hour's SupplyNodes read; index is the node index, or the province of a vertex row",
-    })
 }
 
 #[derive(Default)]
@@ -585,19 +554,6 @@ impl Captured {
     }
     pub fn restore_trains(&mut self, trains: Trains) {
         self.trains = trains;
-    }
-    pub fn observe_vehicles(&self, work: &mut VehicleWork) {
-        if self.terminal_failure.is_some() {
-            return;
-        }
-        let len = match self.trains.countries.outcome {
-            Outcome::Rows { len } | Outcome::Truncated { len, .. } => len,
-            Outcome::Unavailable { .. } => return,
-        };
-        work.rows = work.rows.saturating_add(len as u64);
-        for (total, count) in work.failures.iter_mut().zip(self.trains.vehicle_failures) {
-            *total = total.saturating_add(u64::from(count));
-        }
     }
     pub fn outcomes(&self) -> [Outcome; N] {
         if let Some(reason) = self.terminal_failure {

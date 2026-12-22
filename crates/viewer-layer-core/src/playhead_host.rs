@@ -2362,7 +2362,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
-    pub fn waiting_state(&self, head: Hour) -> String {
+    pub(crate) fn waiting_state(&self, head: Hour) -> String {
         let waiting: Vec<String> = self
             .names
             .iter()
@@ -3107,7 +3107,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.branch
     }
 
-    pub fn set_branch(&mut self, branch: replay_data::BranchId) {
+    pub(crate) fn set_branch(&mut self, branch: replay_data::BranchId) {
         self.branch = Some(branch);
     }
 
@@ -3173,7 +3173,7 @@ pub struct OnScreen {
     pub late_frames: u32,
 }
 
-pub const LATE_FRAMES_KEPT: u32 = 3;
+pub(crate) const LATE_FRAMES_KEPT: u32 = 3;
 
 impl OnScreen {
     pub fn loading(&self) -> bool {

@@ -811,30 +811,6 @@ fn native_carrier_packets_and_memo_follow_current_fuel_word_changes() {
     assert_eq!(fog.registrations_snapshot().rows, snapshot.rows);
 }
 
-pub fn coherent_carrier_refresh(
-    job: &mut super::super::AirBasesJob,
-    bytes: &[u8],
-    hour: i32,
-    force_full: bool,
-) {
-    use super::super::air_bases_test_kit as kit;
-    let report = super::super::copy_air_bases_fixture(
-        &CoherentCarrierMemory::new(bytes),
-        super::super::AirBasesCopyContext {
-            base: kit::BASE,
-            game_state: kit::GAME_STATE,
-            hour,
-            force_full,
-        },
-        job,
-    );
-    assert!(report.raw_ok);
-    assert_eq!(job.log.fault, [false; 3]);
-    assert!(job.carrier.seed.is_ok());
-    assert!(!job.carrier.log.borrow().overflowed);
-    assert_eq!(job.carrier.log.borrow().fault, [false; 2]);
-}
-
 pub fn coherent_assert_complete_carrier_packets(
     air: &super::super::Captured,
     fog: &crate::extended::fog::Captured,

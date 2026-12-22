@@ -12,7 +12,7 @@ pub(crate) fn constant_weight(member: &RandomMember) -> i32 {
 }
 
 impl Evaluator<'_, '_> {
-    pub fn localisation_weight(
+    pub(crate) fn localisation_weight(
         &self,
         member: &RandomMember,
         scopes: Scopes,
@@ -39,7 +39,7 @@ impl Evaluator<'_, '_> {
         Ok(fixed_round(product.wrapping_mul(base) / ONE) as i32)
     }
 
-    pub fn localisation_seed(
+    pub(crate) fn localisation_seed(
         &self,
         list: &RandomList,
         scopes: Scopes,

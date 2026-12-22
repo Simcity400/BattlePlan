@@ -24,7 +24,7 @@ impl EngagedForm {
         &self.history
     }
 
-    pub fn resume_following(&mut self, reader: &Reader, line: &Line) {
+    pub(crate) fn resume_following(&mut self, reader: &Reader, line: &Line) {
         self.asker.get_or_insert_with(|| {
             let asker = reader.kept_asker();
             let table = TableId::Form(self.form);
@@ -34,7 +34,7 @@ impl EngagedForm {
         });
     }
 
-    pub fn stop_following(&mut self) {
+    pub(crate) fn stop_following(&mut self) {
         self.asker = None;
     }
 

@@ -1,5 +1,6 @@
+use crate::epoch::cell_of;
 use crate::bits::{Bytes, Out};
-use crate::cell::{Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
+use crate::cell::{Cell, ColumnKind, OwnedCell, State, reason_slot};
 use crate::envelope::{SectionKind, open_section, section};
 use crate::ids::{Hour, Key};
 use crate::keys::{read_keys_split, write_keys_split};
@@ -155,21 +156,6 @@ pub struct LogRows {
     pub fields: Vec<Plane>,
     pub heap: Vec<u8>,
     pub spans: Vec<(u32, u32)>,
-}
-
-fn cell_of<'a>(kind: ColumnKind, state: u8, number: i64, heap: &'a [u8], spans: &[(u32, u32)]) -> Cell<'a> {
-    match State::from_bits(state) {
-        State::Value => match kind {
-            ColumnKind::Number => Cell::Value(Value::Number(number)),
-            ColumnKind::Bytes => {
-                let (start, length) = spans.get(number as usize).copied().unwrap_or((0, 0));
-                Cell::Value(Value::Bytes(&heap[start as usize..(start + length) as usize]))
-            }
-        },
-        State::Missing => Cell::Missing(reason_of(number)),
-        State::Unrecorded => Cell::Unrecorded,
-        State::Absent => Cell::Absent,
-    }
 }
 
 fn push_span(heap: &mut Vec<u8>, spans: &mut Vec<(u32, u32)>, value: &[u8]) -> i64 {
@@ -415,7 +401,7 @@ impl LogBlockWriter {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct AmendWriter {
+pub(crate) struct AmendWriter {
     entries: Vec<(Hour, u64, u16, OwnedCell)>,
 }
 

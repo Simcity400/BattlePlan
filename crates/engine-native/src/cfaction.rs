@@ -20,12 +20,12 @@ pub const NAME: usize = 0x18;
 pub const MEMBERS: usize = 0x58;
 pub const MEMBER_CAPACITY: usize = 0x60;
 pub const MEMBER_COUNT: usize = 0x64;
-pub const NAME_FALLBACK_HOLDER: usize = 0x568;
+pub(crate) const NAME_FALLBACK_HOLDER: usize = 0x568;
 pub const TEMPLATE: usize = NAME_FALLBACK_HOLDER;
 pub const COLOR: usize = 0x9d0;
 pub const COLOR_COMPONENTS: usize = 0x10;
 pub const COLOR_VTABLE_RVA: Rva = Rva(0x0279_6208);
-pub const COLOR_OVERRIDDEN: usize = 0x9c0;
+pub(crate) const COLOR_OVERRIDDEN: usize = 0x9c0;
 pub const ICON: usize = 0x548;
 pub const THEATER_MANAGER: usize = 0x9f8;
 
@@ -112,7 +112,7 @@ pub fn walk_advisors(
     )
 }
 
-pub fn walk_advisors_buffer(
+pub(crate) fn walk_advisors_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

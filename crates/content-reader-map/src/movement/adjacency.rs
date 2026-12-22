@@ -5,7 +5,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::fields::invalid;
 use crate::terrain::DefaultMap;
 
-pub fn read_authored(
+pub(crate) fn read_authored(
     layers: &ResolvedLayers,
     default_map: &DefaultMap,
 ) -> io::Result<Option<content_reader_layers::content::Bytes>> {
@@ -87,7 +87,7 @@ pub fn raster(width: usize, height: usize, ids: &[u32], count: usize) -> io::Res
     Ok(lists)
 }
 
-pub fn append_authored(
+pub(crate) fn append_authored(
     lists: &mut [Vec<u32>],
     kinds: &mut HashMap<(u32, u32), (u8, i32)>,
     authored: &[u8],

@@ -60,13 +60,13 @@ impl PanelsPlace {
         Some((p, w0 + f * (w1 - w0)))
     }
 
-    pub fn x_in(&self, p: &Panel, at: f32) -> f32 {
+    pub(crate) fn x_in(&self, p: &Panel, at: f32) -> f32 {
         let (w0, w1) = self.window;
         if w1 > w0 { p.plot.x0 + (at - w0) / (w1 - w0) * p.plot.width() } else { p.plot.x1 }
     }
 }
 
-pub fn layers_of(model: &TimeChartModel, paints: &Paints, totals: &[RowKey], count: usize, cx: &Ctx<'_>) -> Vec<(Layer, Vec<String>)> {
+pub(crate) fn layers_of(model: &TimeChartModel, paints: &Paints, totals: &[RowKey], count: usize, cx: &Ctx<'_>) -> Vec<(Layer, Vec<String>)> {
     let mut named: Vec<(String, Paint)> = Vec::new();
     for total in totals {
         for part in model.parts_of(total) {
@@ -84,7 +84,7 @@ pub fn layers_of(model: &TimeChartModel, paints: &Paints, totals: &[RowKey], cou
         .collect()
 }
 
-pub fn layer_of(layers: &[(Layer, Vec<String>)], name: &str) -> Option<usize> {
+pub(crate) fn layer_of(layers: &[(Layer, Vec<String>)], name: &str) -> Option<usize> {
     layers.iter().position(|(_, names)| names.iter().any(|n| n == name))
 }
 

@@ -25,7 +25,7 @@ pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     meaning: "Which navy measure to read: the number of ships or their current hull strength (HP)",
 };
 
-pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
+pub(crate) const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
     name: "ownership",
     choices: &["roster", "logical"],
     default: "roster",
@@ -67,7 +67,7 @@ fn chosen(measure: &str, ownership: &str) -> usize {
     usize::from(measure == "strength") + 2 * usize::from(ownership == "logical")
 }
 
-pub fn series_for(instance: &Instance) -> CountrySeries {
+pub(crate) fn series_for(instance: &Instance) -> CountrySeries {
     let at = chosen(instance.params.get(MEASURE_PARAM.name).unwrap_or(MEASURE_PARAM.default), instance.params.get(OWNERSHIP_PARAM.name).unwrap_or(OWNERSHIP_PARAM.default));
     CountrySeries { parts: &PARTS[at], ..SERIES }
 }
@@ -77,7 +77,7 @@ pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INP
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open(), series_for);
 
 pub const OPTIONS: &[OptionSpec] = &[OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
-pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Fixed("ships")), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
+pub(crate) const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Fixed("ships")), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
 pub const COUNT: &str = "Number Of Ships";
 
 fn race_bind(o: &Options) -> Bind {

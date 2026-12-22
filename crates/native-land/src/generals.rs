@@ -13,7 +13,7 @@ use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
 
 pub const DETAIL: &str = crate::detail::leaders::DETAIL;
 
-pub const LEADERS_OPTION: OptionSpec = OptionSpec {
+pub(crate) const LEADERS_OPTION: OptionSpec = OptionSpec {
     name: "leaders",
     label: "Leaders",
     kind: OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" },

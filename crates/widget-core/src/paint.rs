@@ -153,7 +153,7 @@ pub fn rank_gap((x0, x1): (f32, f32), height: f32, below: bool, cx: &Ctx<'_>) ->
     (Rect::new(x0, y, x1, y + cx.hairline()), cx.styles.frame.header_rule)
 }
 
-pub const DRILL_CUE: &str = "\u{203a}";
+pub(crate) const DRILL_CUE: &str = "\u{203a}";
 
 pub fn drill_cue(cx: &Ctx<'_>) -> (ShapedText, Color) {
     (cx.shape(DRILL_CUE, TypeRole::Label, None), cx.ink(cx.styles.legend.hidden_ink))
@@ -306,7 +306,7 @@ pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<cra
     Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(title, None, Vec::new(), anchor) })
 }
 
-pub fn legend_fewer() -> LegendEntry {
+pub(crate) fn legend_fewer() -> LegendEntry {
     LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: false, ..LegendEntry::new(FEWER, Color::TRANSPARENT) }
 }
 
@@ -407,7 +407,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
     kept
 }
 
-pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
     legend_rows_at(entries, width, note, LegendAt::Top, cx)
 }
 

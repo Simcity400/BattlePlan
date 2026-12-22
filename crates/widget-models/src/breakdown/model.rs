@@ -217,7 +217,7 @@ impl From<BuildError> for Refusal {
     }
 }
 
-pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
+pub(crate) fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
     let mut seen = HashSet::with_capacity(columns.len());
     for c in columns {
         if !seen.insert(&*c.key) {
@@ -252,7 +252,7 @@ fn check_cells(columns: &[Column], row: &Row) -> Result<(), BuildError> {
     columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(c, &row.key, cell))
 }
 
-pub fn check_spec(spec: &BreakdownSpec) -> Result<(), BuildError> {
+pub(crate) fn check_spec(spec: &BreakdownSpec) -> Result<(), BuildError> {
     if spec.label.trim().is_empty() { Err(BuildError::BlankLabel) } else { Ok(()) }
 }
 

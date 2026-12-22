@@ -184,7 +184,7 @@ fn linked(m: &FlowModel, cols: &Cols, entries: &[Entry]) -> Vec<Link> {
     links
 }
 
-pub fn ends_of(plan: &Plan) -> Vec<End> {
+pub(crate) fn ends_of(plan: &Plan) -> Vec<End> {
     plan.entries.iter().map(|e| e.end.clone()).collect()
 }
 
@@ -212,7 +212,7 @@ pub struct Order {
     pub ends: Vec<End>,
 }
 
-pub fn settled_order(was: Option<&Order>, natural: &[End], playing: bool) -> Order {
+pub(crate) fn settled_order(was: Option<&Order>, natural: &[End], playing: bool) -> Order {
     match was.filter(|o| playing && same_set(&o.ends, natural)) {
         Some(was) => was.clone(),
         None => Order { ends: natural.to_vec() },

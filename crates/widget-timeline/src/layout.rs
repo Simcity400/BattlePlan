@@ -683,7 +683,7 @@ pub fn series_of(model: &TimelineModel, tokens: &scene_style::Tokens) -> Dealt<u
     SeriesColours::new(tokens).deal(paints.into_iter().map(|p| (if let Paint::Series(s) = p { s } else { 0 }, p)).collect::<Vec<_>>())
 }
 
-pub fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
+pub(crate) fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
     let srgb = |c: Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
     let legend = model.spec.0.legend.iter().filter_map(|e| e.paint);
     let runs = model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint));
@@ -931,7 +931,7 @@ impl Context<'_, '_> {
     }
 }
 
-pub fn place_said(place: u32, count: u32) -> String {
+pub(crate) fn place_said(place: u32, count: u32) -> String {
     format!("{place} of {count}")
 }
 
@@ -939,7 +939,7 @@ pub fn list_key() -> Key {
     Key::of(("timeline", "list"))
 }
 
-pub fn lane_node(key: &RowKey) -> Key {
+pub(crate) fn lane_node(key: &RowKey) -> Key {
     Key::of(("timeline", "lane node", key.as_str()))
 }
 

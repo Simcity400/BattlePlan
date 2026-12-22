@@ -138,7 +138,7 @@ pub fn date_texts(value: Option<i32>) -> (String, Option<String>) {
     (label, date.map(|date| format_time(date.hour)))
 }
 
-pub fn slider_text(hour: Option<i32>, marks: &[(i32, i32, String, bool)]) -> String {
+pub(crate) fn slider_text(hour: Option<i32>, marks: &[(i32, i32, String, bool)]) -> String {
     match hour {
         None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
         Some(hour) => {
@@ -265,13 +265,13 @@ pub struct Split {
     pub pieces: Vec<(Piece, Rect, Vec<Shape>)>,
 }
 
-pub fn has_animated(ctx: &egui::Context) -> bool {
+pub(crate) fn has_animated(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr().saturating_sub(1);
     ctx.data(|data| data.get_temp::<Recorded>(recorded_id()))
         .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))
 }
 
-pub fn take_animated(ctx: &egui::Context) -> bool {
+pub(crate) fn take_animated(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr().saturating_sub(1);
     ctx.data_mut(|data| data.remove_temp::<Recorded>(recorded_id()))
         .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))

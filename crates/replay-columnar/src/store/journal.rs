@@ -1,5 +1,5 @@
 
-use super::{Edits, Given, SLOTS, Store, TableState, label, valid_slot};
+use super::{Edits, Given, SLOTS, Store, TableState, valid_slot};
 use crate::{
     invalid,
     leaf::Reader,
@@ -152,7 +152,6 @@ fn each_number(reader: &mut Reader<'_>, scratch: &mut Scratch, kind: Kind, count
     while from < count || (count == 0 && from == 0) {
         let length = step.min(count - from);
         let values = {
-            let _label = label("adapter: values");
             section::read_values(reader, scratch, kind, length)?
         };
         each_cell(values, length, |at, cell| each(from + at, cell))?;
@@ -178,7 +177,6 @@ struct ListPieces {
 
 fn each_list(reader: &mut Reader<'_>, held: &mut ListPieces, kind: Kind, count: usize, mut each: impl FnMut(usize, Cell<'_>) -> io::Result<()>) -> io::Result<()> {
     {
-        let _label = label("adapter: values");
         reader.lengths(count, &mut held.ends)?;
     }
     let (mut row, mut start) = (0_usize, 0_usize);
@@ -192,7 +190,6 @@ fn each_list(reader: &mut Reader<'_>, held: &mut ListPieces, kind: Kind, count: 
         macro_rules! piece {
             ($buffer:ident, $read:ident, $cell:ident) => {{
                 {
-                    let _label = label("adapter: values");
                     reader.$read(end - start, &mut held.$buffer)?;
                 }
                 for at in row..=last {
@@ -232,7 +229,7 @@ fn map_all(map: Option<&Vec<u32>>, slots: &[u32], out: &mut Vec<u32>, sorted: bo
     Ok(())
 }
 
-pub fn each_cell(values: Values<'_>, count: usize, mut each: impl FnMut(usize, Cell<'_>) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn each_cell(values: Values<'_>, count: usize, mut each: impl FnMut(usize, Cell<'_>) -> io::Result<()>) -> io::Result<()> {
     macro_rules! plain {
         ($values:expr, $cell:ident) => {
             for (at, &value) in $values.iter().enumerate() {
@@ -533,14 +530,12 @@ impl Journal {
             self.maps.resize(table + 1, None);
         }
         let mut reader = Reader::new(bytes);
-        let rows = label("adapter: rows");
         if truncated {
             reader.slots(&mut self.read)?;
         }
         reader.slots(&mut self.changed)?;
         reader.slots(&mut self.deleted)?;
         reader.slots(&mut self.inserted)?;
-        drop(rows);
         if self.passes_slots(store, table) {
             if self.logs.len() <= table {
                 self.logs.resize_with(table + 1, || None);
@@ -567,7 +562,6 @@ impl Journal {
         }
         self.mapped_inserted.clear();
         if map.is_some() {
-            let _label = label("adapter: rows");
             self.mapped_inserted.reserve(self.inserted.len());
         }
         if !self.inserted.is_empty() {

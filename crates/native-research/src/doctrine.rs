@@ -9,25 +9,25 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-pub const COL_FOLDER_ORDINAL: &str = "folder-ordinal";
-pub const COL_FOLDER_ID: &str = "folder-id";
-pub const COL_FOLDER_NAME: &str = "folder-name";
-pub const COL_GRAND_NAME: &str = "grand-name";
-pub const COL_TRACK_ORDINAL: &str = "track-ordinal";
-pub const COL_SUB_NAME: &str = "sub-name";
-pub const COL_UNLOCKED: &str = "unlocked";
-pub const COL_MASTERY: &str = "mastery";
-pub const COL_BANK: &str = "bank";
-pub const COL_DAILY: &str = "daily";
-pub const COL_EFFECTIVE_DAILY: &str = "effective-daily";
-pub const COL_TRACK_NAME: &str = "track-name";
+pub(crate) const COL_FOLDER_ORDINAL: &str = "folder-ordinal";
+pub(crate) const COL_FOLDER_ID: &str = "folder-id";
+pub(crate) const COL_FOLDER_NAME: &str = "folder-name";
+pub(crate) const COL_GRAND_NAME: &str = "grand-name";
+pub(crate) const COL_TRACK_ORDINAL: &str = "track-ordinal";
+pub(crate) const COL_SUB_NAME: &str = "sub-name";
+pub(crate) const COL_UNLOCKED: &str = "unlocked";
+pub(crate) const COL_MASTERY: &str = "mastery";
+pub(crate) const COL_BANK: &str = "bank";
+pub(crate) const COL_DAILY: &str = "daily";
+pub(crate) const COL_EFFECTIVE_DAILY: &str = "effective-daily";
+pub(crate) const COL_TRACK_NAME: &str = "track-name";
 pub const COL_ART: &str = "art";
-pub const COL_MAX: &str = "max";
-pub const COL_REWARD_COUNT: &str = "reward-count";
-pub const COL_NEXT_REWARD: &str = "next-reward";
-pub const COL_REWARD_ORDINAL: &str = "reward-ordinal";
-pub const COL_ORDINAL: &str = "ordinal";
-pub const COL_COMPLETED: &str = "completed";
+pub(crate) const COL_MAX: &str = "max";
+pub(crate) const COL_REWARD_COUNT: &str = "reward-count";
+pub(crate) const COL_NEXT_REWARD: &str = "next-reward";
+pub(crate) const COL_REWARD_ORDINAL: &str = "reward-ordinal";
+pub(crate) const COL_ORDINAL: &str = "ordinal";
+pub(crate) const COL_COMPLETED: &str = "completed";
 
 pub const UNPLACED_WHY: &str = "Some doctrine folders could not be placed on a country at this hour";
 pub const TOKEN_NOT_RECORDED: &str = "This doctrine's name was not recorded";
@@ -64,7 +64,7 @@ pub static DOCTRINE: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag, DoctrineFolders or DoctrineTracks is not complete; missing LexicalTokens marks doctrine names not recorded while keeping mastery figures; doctrine folders whose slot no country holds are counted as not placed",
 };
 
-pub static DOCTRINE_FOLDERS: Descriptor = Descriptor {
+pub(crate) static DOCTRINE_FOLDERS: Descriptor = Descriptor {
     name: "research.doctrine-folders",
     version: 1,
     title: "Doctrine folders",
@@ -99,7 +99,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub static DOCTRINE_FOLDERS_DATASET: Dataset = Dataset {
+pub(crate) static DOCTRINE_FOLDERS_DATASET: Dataset = Dataset {
     descriptor: &DOCTRINE_FOLDERS,
     inputs: &[],
     stored: Stored::Nothing,
@@ -120,7 +120,7 @@ pub fn table_columns() -> Vec<Column> {
         .collect()
 }
 
-pub fn doctrine_folders_columns() -> Vec<Column> {
+pub(crate) fn doctrine_folders_columns() -> Vec<Column> {
     DOCTRINE_FOLDERS
         .columns
         .iter()

@@ -10,13 +10,13 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem};
 use crate::icons::Icon;
 
-pub const RENAME: &str = "Rename";
-pub const CHANGE_FLAG: &str = "Change Flag";
-pub const SHOWN_FLAG: &str = "Use The Shown Country’s Flag";
-pub const UNLOAD: &str = "Unload";
-pub const CAMPAIGN_NAME: &str = "Campaign Name";
-pub const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
-pub const CAMPAIGN_FLAG: &str = "Campaign Flag";
+pub(crate) const RENAME: &str = "Rename";
+pub(crate) const CHANGE_FLAG: &str = "Change Flag";
+pub(crate) const SHOWN_FLAG: &str = "Use The Shown Country’s Flag";
+pub(crate) const UNLOAD: &str = "Unload";
+pub(crate) const CAMPAIGN_NAME: &str = "Campaign Name";
+pub(crate) const CAMPAIGN_ACTIONS: &str = "Campaign Actions";
+pub(crate) const CAMPAIGN_FLAG: &str = "Campaign Flag";
 pub use app_base::library_ops::{FLAGS, NAME_REFUSED, NOT_A_CAMPAIGN, NOT_A_RECORDING, RECORDER_SAVING, RECORDER_WRITING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +151,7 @@ fn rename_id() -> Id {
     Id::new("campaign rename")
 }
 
-pub fn flag_popover_id() -> Id {
+pub(crate) fn flag_popover_id() -> Id {
     Id::new("campaign flag popover")
 }
 
@@ -162,7 +162,7 @@ struct Renaming {
     selected: bool,
 }
 
-pub fn begin_rename(ctx: &egui::Context, row: &Row) {
+pub(crate) fn begin_rename(ctx: &egui::Context, row: &Row) {
     ctx.data_mut(|data| data.insert_temp(rename_id(), Renaming { row: row.clone(), draft: row.name.clone(), selected: false }));
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn renaming_path(ctx: &egui::Context) -> Option<PathBuf> {
     ctx.data(|data| data.get_temp::<Renaming>(rename_id())).map(|renaming| renaming.row.path)
 }
 
-pub fn row_input(ui: &Ui, response: &egui::Response, row: &Row, busy: bool) {
+pub(crate) fn row_input(ui: &Ui, response: &egui::Response, row: &Row, busy: bool) {
     let ctx = ui.ctx();
     let offered = actions(row, busy);
     let mut anchor = None;
@@ -192,7 +192,7 @@ pub fn row_input(ui: &Ui, response: &egui::Response, row: &Row, busy: bool) {
     }
 }
 
-pub fn rename_field(ui: &mut Ui, kit: &Kit, acts: &mut Vec<Act>) {
+pub(crate) fn rename_field(ui: &mut Ui, kit: &Kit, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     let Some(mut renaming) = ctx.data(|data| data.get_temp::<Renaming>(rename_id())) else { return };
     let c = &kit.c;

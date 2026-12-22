@@ -12,10 +12,6 @@ pub use country_slots::CountrySlots;
 use recorded::RecordedIndex;
 pub use recorded::{Recorded, RecordedCache};
 
-pub fn read_plan_diagnostics() -> impl serde::Serialize {
-    crate::raw_plan::diagnostics()
-}
-
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 pub enum Growth {
@@ -89,7 +85,7 @@ pub fn note_growth<const N: usize>(family: &'static str, log: &RawLog<N>) {
     );
 }
 
-pub const TORN_READ: &str = "raw read longer than any game span: torn or foreign header";
+pub(crate) const TORN_READ: &str = "raw read longer than any game span: torn or foreign header";
 
 pub fn publish_growth(family: &'static str, value: Growth) {
     if let Ok(mut diagnostics) = GROWTH_DIAGNOSTICS.lock() {
@@ -105,9 +101,6 @@ pub fn publish_growth(family: &'static str, value: Growth) {
     }
 }
 
-pub fn growth_diagnostics() -> impl serde::Serialize {
-    GrowthDiagnostics(GROWTH_DIAGNOSTICS.lock().ok())
-}
 struct GrowthDiagnostics(Option<std::sync::MutexGuard<'static, Vec<(&'static str, Growth)>>>);
 impl serde::Serialize for GrowthDiagnostics {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -1511,7 +1504,7 @@ impl<const N: usize> RawLog<N> {
 mod read_plan_tests;
 
 #[inline]
-pub fn lowest_table(mask: u32) -> usize {
+pub(crate) fn lowest_table(mask: u32) -> usize {
     if mask == 0 {
         0
     } else {

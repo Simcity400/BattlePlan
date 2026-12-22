@@ -2,6 +2,7 @@
 #[path = "province_graph/terrain_cost.rs"]
 mod terrain_cost;
 
+use crate::movement::geometry::native_line;
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -543,33 +544,6 @@ fn component_crossing(component: &[[i32; 2]]) -> io::Result<[i32; 2]> {
         }
     }
     Ok(sums.map(|value| ((value + if value < 0 { -50_000 } else { 50_000 }) / 100_000) as i32))
-}
-
-fn native_line(a: [i32; 2], b: [i32; 2], capacity: usize) -> Vec<[i32; 2]> {
-    let steep = b[0].wrapping_sub(a[0]).wrapping_abs() < b[1].wrapping_sub(a[1]).wrapping_abs();
-    let (mut a, mut b) = if steep {
-        ([a[1], a[0]], [b[1], b[0]])
-    } else {
-        (a, b)
-    };
-    if a[0] > b[0] {
-        std::mem::swap(&mut a, &mut b);
-    }
-    let dx = b[0].wrapping_sub(a[0]);
-    let dy = b[1].wrapping_sub(a[1]).wrapping_abs();
-    let step = if a[1] < b[1] { 1 } else { -1 };
-    let mut y = a[1];
-    let mut error = 0_i32;
-    let mut out = Vec::new();
-    for x in (a[0]..=b[0]).take(capacity) {
-        out.push(if steep { [y, x] } else { [x, y] });
-        error = error.wrapping_add(dy);
-        if error.wrapping_mul(2) >= dx {
-            y = y.wrapping_add(step);
-            error = error.wrapping_sub(dx);
-        }
-    }
-    out
 }
 
 fn crossings(

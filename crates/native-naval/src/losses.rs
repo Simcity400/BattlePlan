@@ -28,7 +28,7 @@ pub enum Period {
 }
 
 impl Period {
-    pub fn from_param(value: &str) -> Self {
+    pub(crate) fn from_param(value: &str) -> Self {
         match value {
             "month" => Self::Month,
             _ => Self::Running,
@@ -36,7 +36,7 @@ impl Period {
     }
 }
 
-pub const PERIOD_PARAM: ParamSpec = ParamSpec {
+pub(crate) const PERIOD_PARAM: ParamSpec = ParamSpec {
     name: "period",
     choices: &["running", "month"],
     default: "running",
@@ -47,10 +47,10 @@ pub fn part(attribution: u8, kind: u8) -> u32 {
     u32::from(attribution) * 3 + u32::from(kind)
 }
 
-pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("Ships And Convoys");
-pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk By").unit("Ships And Convoys");
-pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family().words(part_words);
-pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family().words(part_words);
+pub(crate) const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("Ships And Convoys");
+pub(crate) const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk By").unit("Ships And Convoys");
+pub(crate) const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family().words(part_words);
+pub(crate) const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family().words(part_words);
 
 fn part_words(key: &str) -> Option<String> {
     COLUMN_KEYS.iter().find(|(column, _)| *column == key).map(|(_, label)| (*label).to_owned())
@@ -85,13 +85,13 @@ pub static DATASET: Dataset = Dataset {
 
 pub const ABSENT: &str = "Naval losses were not recorded for this country at this hour";
 pub const MISSED_AT_LOAD: &str = "Sinkings in hours the recording missed at a load are not counted";
-pub const MONTH_BEFORE_LOAD: &str = "Losses this month before the last load are not counted";
-pub const NOT_COUNTING: &str = "Naval losses are not known at this hour because they were not read in full after counting began.";
-pub const SHIPS_NOT_COUNTING: &str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began";
-pub const CONVOYS_NOT_COUNTING: &str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began";
-pub const TOTAL_LOST: &str = "The recording could not keep this naval loss total at this hour";
-pub const MONTH_OPENING_MISSING: &str = "The month's opening count was not recorded";
-pub const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
+pub(crate) const MONTH_BEFORE_LOAD: &str = "Losses this month before the last load are not counted";
+pub(crate) const NOT_COUNTING: &str = "Naval losses are not known at this hour because they were not read in full after counting began.";
+pub(crate) const SHIPS_NOT_COUNTING: &str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began";
+pub(crate) const CONVOYS_NOT_COUNTING: &str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began";
+pub(crate) const TOTAL_LOST: &str = "The recording could not keep this naval loss total at this hour";
+pub(crate) const MONTH_OPENING_MISSING: &str = "The month's opening count was not recorded";
+pub(crate) const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
 pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country at this hour";
 
 const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk By"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
@@ -677,7 +677,7 @@ impl NavalLosses {
         Self::with_period(Period::Running)
     }
 
-    pub fn with_period(period: Period) -> Self {
+    pub(crate) fn with_period(period: Period) -> Self {
         Self {
             shown: Shown::new(columns()),
             series: SeriesOut::new(ABSENT),

@@ -14,14 +14,14 @@ use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Shown, TextValue, V
 
 use crate::model::{FlowModel, Side, col};
 
-pub const FLOWS: &str = "Flows";
+pub(crate) const FLOWS: &str = "Flows";
 pub const UNACCOUNTED: &str = "Not Accounted For";
-pub const PARTNERS: &str = "Partners";
+pub(crate) const PARTNERS: &str = "Partners";
 pub const PAIRS: &str = "Pairs";
-pub const FLOWS_EXCEED: &str = "The flows recorded for this node add up to more than its recorded total, so what is unaccounted cannot be drawn.";
-pub const FLOWS_ABOVE_PART: &str = "The flows recorded for this node add up to more than the part of its total that was recorded, so what is unaccounted is not known.";
+pub(crate) const FLOWS_EXCEED: &str = "The flows recorded for this node add up to more than its recorded total, so what is unaccounted cannot be drawn.";
+pub(crate) const FLOWS_ABOVE_PART: &str = "The flows recorded for this node add up to more than the part of its total that was recorded, so what is unaccounted is not known.";
 pub const PARTS_EXCEED: &str = "The parts recorded for this flow add up to more than its amount, so the split is not drawn.";
-pub const PARTS_ABOVE_PART: &str = "The parts recorded for this flow add up to more than the part of its amount that was recorded, so the split is not drawn.";
+pub(crate) const PARTS_ABOVE_PART: &str = "The parts recorded for this flow add up to more than the part of its amount that was recorded, so the split is not drawn.";
 pub const TOO_LARGE: &str = "These flows add up to more than can be held.";
 
 fn fixed(text: &'static str) -> Reason {
@@ -159,7 +159,7 @@ impl Index {
         self.out.of_node(node)
     }
 
-    pub fn into_of(&self, node: usize) -> &[usize] {
+    pub(crate) fn into_of(&self, node: usize) -> &[usize] {
         self.into.of_node(node)
     }
 }
@@ -216,7 +216,7 @@ fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
     }
 }
 
-pub fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> NodeFacts<'a> {
+pub(crate) fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> NodeFacts<'a> {
     let t = &m.nodes;
     let key = &t.rows()[i].key;
     let side = side_of(t, cols, i);
@@ -269,7 +269,7 @@ pub struct EdgeFacts<'a> {
 }
 
 impl EdgeFacts<'_> {
-    pub fn split_drawn(&self) -> bool {
+    pub(crate) fn split_drawn(&self) -> bool {
         self.split.is_none() && self.parts.len() > 1 && self.amount.value().measured().is_some()
     }
 
@@ -282,7 +282,7 @@ impl EdgeFacts<'_> {
     }
 }
 
-pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a> {
+pub(crate) fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a> {
     let t = &m.edges;
     let r = &t.rows()[e];
     let column = &t.columns()[cols.amount];
@@ -310,7 +310,7 @@ pub fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeFacts<'a
     EdgeFacts { key: &r.key, from: r.cells[cols.from].key().expect("a checked end"), to: r.cells[cols.to].key().expect("a checked end"), amount, parts, split }
 }
 
-pub fn others_label(m: &FlowModel, n: usize) -> String {
+pub(crate) fn others_label(m: &FlowModel, n: usize) -> String {
     let s = &m.spec.0;
     format!("{n} {}", if n == 1 { &s.other } else { &s.others })
 }
@@ -413,7 +413,7 @@ impl EdgeFacts<'_> {
     }
 }
 
-pub fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
+pub(crate) fn ends_named(m: &FlowModel, cols: &Cols, e: &EdgeFacts<'_>) -> (Formatted, Formatted) {
     let name = |k: &RowKey| m.nodes.position(k).and_then(|i| m.nodes.cell(i, cols.name).text()).map(name_of);
     let fallback = |k: &RowKey| Formatted { look: Look::Figure, drawn: k.as_str().to_owned(), unabbreviated: k.as_str().to_owned(), exact: k.as_str().to_owned(), spoken: k.as_str().to_owned() };
     (name(e.from).unwrap_or_else(|| fallback(e.from)), name(e.to).unwrap_or_else(|| fallback(e.to)))

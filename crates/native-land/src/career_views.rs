@@ -37,7 +37,7 @@ const UNNAMED_TRAIT: &str = "The trait's name was not recorded";
 pub const BEFORE: &str = "before";
 pub const NEEDED: &str = "Needed";
 pub const UNRESOLVED: &str = "unresolved";
-pub const TRAINING_LANE: &str = "training";
+pub(crate) const TRAINING_LANE: &str = "training";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION];
 const TIMELINE_OPTIONS: &[OptionSpec] = &[COUNTRY, COMMANDER_OPTION, views::chart::LEGEND, views::chart::HIDDEN];
@@ -51,9 +51,9 @@ const DOSSIER_READS: &[Read] = &[
     views::series::LABELS,
 ];
 
-pub const TRAITS_SECTION: &str = "traits";
-pub const BADGE_ALPHA_PERMILLE: u32 = 1540;
-pub const TRAINING_SECTION: &str = "training";
+pub(crate) const TRAITS_SECTION: &str = "traits";
+pub(crate) const BADGE_ALPHA_PERMILLE: u32 = 1540;
+pub(crate) const TRAINING_SECTION: &str = "training";
 
 
 const TIMELINE_READS: &[Read] = &[

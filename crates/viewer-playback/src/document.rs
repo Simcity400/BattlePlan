@@ -663,7 +663,7 @@ pub struct Still {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MadeBy {
+pub(crate) enum MadeBy {
     Today,
     Left,
     Layer(u64),
@@ -779,7 +779,7 @@ impl DumpOverlay<'_> {
         Ok(count)
     }
 
-    pub fn refuse_settlement(&mut self, retries: Vec<Retry>) {
+    pub(crate) fn refuse_settlement(&mut self, retries: Vec<Retry>) {
         self.settlement_warnings = retries.iter().map(Retry::warning).collect();
     }
 
@@ -901,7 +901,7 @@ pub trait IconHost {
     ) -> viewer_map_icons::occupation_icons::PreparedOccupationIcons;
 }
 
-pub struct LaidIcons {
+pub(crate) struct LaidIcons {
     pub(crate) resource_icons: viewer_map_icons::resource_icons::PreparedResourceIcons,
     pub(crate) occupation_icons: viewer_map_icons::occupation_icons::PreparedOccupationIcons,
     pub(crate) resource_icons_by: MadeBy,
@@ -920,16 +920,16 @@ impl Default for LaidIcons {
 }
 
 impl LaidIcons {
-    pub fn resource_icons_by(&self) -> MadeBy {
+    pub(crate) fn resource_icons_by(&self) -> MadeBy {
         self.resource_icons_by
     }
 
-    pub fn occupation_icons_by(&self) -> MadeBy {
+    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
         self.occupation_icons_by
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, view and layer product")]
-    pub fn replace_resource_icons(
+    pub(crate) fn replace_resource_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -944,7 +944,7 @@ impl LaidIcons {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, viewing country, mode and layer product")]
-    pub fn replace_occupation_icons(
+    pub(crate) fn replace_occupation_icons(
         &mut self,
         hour: &impl IconHost,
         camera: Camera,
@@ -1475,20 +1475,20 @@ impl PreparedOverlay {
         )
     }
 
-    pub fn resource_icons_by(&self) -> MadeBy {
+    pub(crate) fn resource_icons_by(&self) -> MadeBy {
         self.laid_icons.resource_icons_by()
     }
 
-    pub fn occupation_icons_by(&self) -> MadeBy {
+    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
         self.laid_icons.occupation_icons_by()
     }
 
-    pub fn replace_resource_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, icons: &viewer_map_icons::resource_icons::HourIcons, version: u64) {
+    pub(crate) fn replace_resource_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, icons: &viewer_map_icons::resource_icons::HourIcons, version: u64) {
         self.laid_icons.replace_resource_icons(hour, camera, viewport, ui_scale, self.counter_view.visibility, icons, version);
     }
 
     #[expect(clippy::too_many_arguments, reason = "the camera, the viewing country and the layer's product")]
-    pub fn replace_occupation_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, country: u32, marks: &viewer_map_icons::occupation_icons::Marks, version: u64) {
+    pub(crate) fn replace_occupation_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, country: u32, marks: &viewer_map_icons::occupation_icons::Marks, version: u64) {
         self.laid_icons.replace_occupation_icons(hour, camera, viewport, ui_scale, self.counter_view.occupation, country, marks, version);
     }
 
@@ -1636,7 +1636,7 @@ impl Content {
         self.audio.get().as_ref()
     }
 
-    pub fn deferred_audio_content(
+    pub(crate) fn deferred_audio_content(
         &self,
     ) -> Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>> {
         Some(Arc::clone(&self.audio_content))
@@ -4054,7 +4054,7 @@ impl OverlayAir {
 }
 
 impl OverlayTables {
-    pub fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
+    pub(crate) fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
         self.counters.warm_flags(assets);
     }
 
@@ -4096,7 +4096,7 @@ impl OverlayTables {
         &self.vision
     }
 
-    pub fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
+    pub(crate) fn set_labels(&mut self, labels: &Arc<map_display_data::landscape::Labels>, ours: u32) -> bool {
         if Arc::ptr_eq(&self.labels, labels) || ours != self.built_for.2 {
             return false;
         }
@@ -4104,7 +4104,7 @@ impl OverlayTables {
         true
     }
 
-    pub fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
+    pub(crate) fn set_intel(&mut self, intel: &Arc<intel_icons::IntelIcons>) -> bool {
         if matches!(&self.intel, IntelPart::Made(held) if Arc::ptr_eq(held, intel)) || intel.built_for.is_some_and(|(_, _, ours)| ours != self.built_for.2) {
             return false;
         }
@@ -4179,7 +4179,7 @@ impl<'a> Hour<'a> {
         self.air_ranges_from(self.frame, viewer, selected)
     }
 
-    pub fn air_ranges_from(
+    pub(crate) fn air_ranges_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4266,7 +4266,7 @@ impl<'a> Hour<'a> {
         self.product_hour.labels(ours)
     }
 
-    pub fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
+    pub(crate) fn rail_product(&self) -> io::Result<Arc<map_products::landscape::RailProduct>> {
         self.product_hour
             .rails(self.rail_geometry.try_load()?, self.bridges.try_load()?)
     }
@@ -4404,7 +4404,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn orders_and_convoys(
+    pub(crate) fn orders_and_convoys(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4415,7 +4415,7 @@ impl<'a> Hour<'a> {
         self.orders_and_convoys_with(perspective, show_allied, false, false)
     }
 
-    pub fn orders_and_convoys_with(
+    pub(crate) fn orders_and_convoys_with(
         &self,
         perspective: &perspective::Choice,
         show_allied: bool,
@@ -4493,7 +4493,7 @@ impl<'a> Hour<'a> {
         self.air_orders_from(self.frame, viewer, selected, selected_wings)
     }
 
-    pub fn air_orders_from(
+    pub(crate) fn air_orders_from(
         &self,
         frame: &DecodedFrame,
         viewer: u32,
@@ -4662,7 +4662,7 @@ impl<'a> Hour<'a> {
         )
     }
 
-    pub fn prepare_unit_models(
+    pub(crate) fn prepare_unit_models(
         &self,
         perspective: &perspective::Choice,
     ) -> io::Result<viewer_unit_models::unit_models::PreparedModels> {
@@ -4672,7 +4672,7 @@ impl<'a> Hour<'a> {
         })
     }
 
-    pub fn prepare_unit_models_without_land(
+    pub(crate) fn prepare_unit_models_without_land(
         &self,
         perspective: &perspective::Choice,
         naval: bool,
@@ -4985,7 +4985,7 @@ impl<'a> Hour<'a> {
         }
     }
 
-    pub fn hour_tables(
+    pub(crate) fn hour_tables(
         &self,
         perspective: &perspective::Choice,
         engaged: Option<&crate::engaged_index::EngagedIndex>,
@@ -4999,7 +4999,7 @@ impl<'a> Hour<'a> {
         raids::icons(&self.icons.raids, self.frame, ours, &paths)
     }
 
-    pub fn hour_tables_with_raids(
+    pub(crate) fn hour_tables_with_raids(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,
@@ -5011,7 +5011,7 @@ impl<'a> Hour<'a> {
         self.hour_tables_layered(perspective, raids, engaged, left_out, false, spans, radar)
     }
 
-    pub fn hour_tables_layered(
+    pub(crate) fn hour_tables_layered(
         &self,
         perspective: &perspective::Choice,
         raids: Arc<raids::RaidIcons>,

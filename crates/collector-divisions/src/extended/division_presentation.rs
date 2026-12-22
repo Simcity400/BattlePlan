@@ -29,7 +29,7 @@ mod movement_carry;
 mod naming;
 pub mod speed_terms;
 mod status_work;
-pub use naming::{NamingCarry, NamingPart};
+pub(crate) use naming::{NamingCarry, NamingPart};
 pub use status_work::StatusWork;
 
 pub const MAX_STATUS_PARTS: usize = collector_workers::acquisition::MAX_WORKERS;
@@ -78,15 +78,6 @@ pub fn home_allocated_bytes(home: &PartsHome) -> usize {
         .map_or(0, cprovince::GeometryPacket::allocated_bytes)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn deposit_status_parts_for_test(home: &PartsHome, count: usize) {
-    let mut parts = Vec::with_capacity(count);
-    for _ in 0..count {
-        parts.push(carmy::StatusPart::vacant());
-    }
-    return_pooled_parts(&Some(home.clone()), |shelf| &mut shelf.status, parts);
-}
-
 fn take_pooled_parts<T>(
     home: &Option<PartsHome>,
     slot: impl FnOnce(&mut PartsShelf) -> &mut Option<Vec<T>>,
@@ -123,28 +114,7 @@ pub fn status_parts_for(divisions: usize, workers: usize) -> usize {
 
 pub const N: usize = 7 + speed_terms::N;
 pub const PHASES: usize = 23;
-#[cfg(feature = "acquisition_profile")]
-const PHASE_NAMES: [&str; PHASES] = [
-    "status", "dig_in", "naming", "prepare_sources", "prepare_certify", "prepare_native",
-    "sources_ordered", "sources_prune", "sources_variants", "sources_publish",
-    "certify_setup", "certify_ordered", "certify_finish", "prepare_attack_plan",
-    "decode_sources", "decode_attack", "decode_stitch", "decode_scalars",
-    "decode_speed_terms", "decode_movement", "sources_owned_gate", "sources_fallback",
-    "certification_native_fallback",
-];
-#[cfg(feature = "acquisition_profile")]
-static PROFILE_PHASES: [std::sync::atomic::AtomicU64; PHASES] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; PHASES];
 
-#[cfg(feature = "acquisition_profile")]
-pub fn profile() -> impl serde::Serialize {
-    collector_status::status::map(
-        PHASE_NAMES
-            .iter()
-            .zip(&PROFILE_PHASES)
-            .map(|(name, ticks)| (*name, ticks.load(std::sync::atomic::Ordering::Relaxed))),
-    )
-}
 pub const TABLES: [TableId; N] = [
     TableId::DivisionMovement,
     TableId::DivisionStatus,
@@ -809,7 +779,7 @@ fn source_outcome(sources: &Sources<'_, DivisionSeed>) -> Outcome {
     }
 }
 
-pub use speed_terms::{SpeedTermsAuxWork, SpeedTermsEntriesWork};
+pub(crate) use speed_terms::{SpeedTermsAuxWork, SpeedTermsEntriesWork};
 
 pub struct SpeedTermsPass {
     terms: speed_terms::SpeedTerms,
@@ -2640,12 +2610,6 @@ impl Captured {
         self.phase_ticks
     }
 
-    #[cfg(feature = "acquisition_profile")]
-    pub fn record_profile(&self) {
-        for (total, ticks) in PROFILE_PHASES.iter().zip(self.phase_ticks) {
-            total.fetch_add(ticks, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
 
     pub fn enable_owned_settlement(&mut self) {
         self.owned_settlement = true;
@@ -4361,20 +4325,6 @@ pub mod tests {
                 rows(&captured)[0].camouflage,
                 Recorded::Value(recorded.map(|category| DivisionCamouflage { category }))
             );
-        }
-    }
-
-    pub fn pass_failure_capacities() -> Capacities {
-        Capacities {
-            movement: 1,
-            status: 1,
-            bans: 1,
-            geometry: cprovince::GeometryCapacities {
-                provinces: 1,
-                neighbour_entries: 0,
-            },
-            membership: carmy::StatusCapacities::new(1).membership,
-            ..Capacities::default()
         }
     }
 

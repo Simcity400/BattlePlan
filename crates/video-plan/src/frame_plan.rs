@@ -41,9 +41,6 @@ pub enum ViewWindowPolicy {
 }
 
 impl ViewWindowPolicy {
-    pub fn interpolates(self) -> bool {
-        matches!(self, Self::Moment | Self::Map)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -487,7 +484,7 @@ pub struct FramePlan {
     still_hour: Option<(i32, f64)>,
 }
 
-pub fn validate_schedule_request(
+pub(crate) fn validate_schedule_request(
     request: &ScheduleRequest,
     profile: ValidationProfile,
 ) -> Result<(), PlanError> {
@@ -703,10 +700,6 @@ impl FramePlan {
         &self.schedule
     }
 
-    pub fn axis_stretches(&self) -> &[Span] {
-        &self.axis_stretches
-    }
-
     pub fn axis_gaps(&self) -> &[Gap] {
         &self.axis_gaps
     }
@@ -729,7 +722,7 @@ impl FramePlan {
         Ok(FramePlanCursor::new(self.clone(), work, None))
     }
 
-    pub fn resolve_preview_index(&self, target: PreviewTarget) -> Result<u64, PlanError> {
+    pub(crate) fn resolve_preview_index(&self, target: PreviewTarget) -> Result<u64, PlanError> {
         if self.is_still() {
             return Err(PlanError::PreviewNotSupportedForStill);
         }

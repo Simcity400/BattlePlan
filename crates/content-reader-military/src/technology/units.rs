@@ -7,7 +7,7 @@ use content_reader_parser::{fields::invalid, parser::{self, Item}};
 use content_reader_script::{modifiers, native::{self, Field, Shape}};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Registry {
+pub struct Registry {
     pub units: BTreeSet<Vec<u8>>,
     pub categories: BTreeSet<Vec<u8>>,
     pub terrains: BTreeSet<Vec<u8>>,
@@ -15,7 +15,7 @@ pub(crate) struct Registry {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     File,
     Units,
     Unit,

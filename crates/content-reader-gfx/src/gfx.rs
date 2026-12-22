@@ -11,7 +11,7 @@ use crate::{
     gui::native::sprites::{self, SpriteFacts, SpriteKind, Sprites},
 };
 
-pub fn content_path(raw: &str) -> String {
+pub(crate) fn content_path(raw: &str) -> String {
     let mut path = String::with_capacity(raw.len());
     for part in raw.split(['/', '\\']).filter(|part| !part.is_empty()) {
         if !path.is_empty() {
@@ -1528,7 +1528,7 @@ impl SpriteSet {
     }
 }
 
-pub const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
+pub(crate) const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
 
 const MISSES: &str = "\0what a replaced file dropped";
 

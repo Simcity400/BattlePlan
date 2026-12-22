@@ -2,23 +2,18 @@ use crate::battle_link::{HourSpan, NavalBattleKey, OccurrenceId};
 use crate::land_battle::{Figure, SideCountries};
 
 pub const SHIPS_NOT_RECORDED: &str = "Engaged ships were not recorded";
-pub const CONVOYS_NOT_RECORDED: &str = "Engaged convoys were not recorded";
-pub const SHIPS_SUNK_NOT_RECORDED: &str = "Ships sunk were not recorded";
-pub const CONVOYS_SUNK_NOT_RECORDED: &str = "Convoys sunk were not recorded";
-pub const IC_NOT_RECORDED: &str = "IC lost was not recorded";
+pub(crate) const CONVOYS_NOT_RECORDED: &str = "Engaged convoys were not recorded";
+pub(crate) const SHIPS_SUNK_NOT_RECORDED: &str = "Ships sunk were not recorded";
+pub(crate) const CONVOYS_SUNK_NOT_RECORDED: &str = "Convoys sunk were not recorded";
+pub(crate) const IC_NOT_RECORDED: &str = "IC lost was not recorded";
 pub const LOSSES_SO_FAR: &str = "Observed losses so far; actual losses may be higher until the battle result is recorded.";
 pub const FLEETS_NOT_RECORDED: &str = "Fleet identities not recorded";
-pub const NO_FLEETS: &str = "No fleets";
-pub const NAMED_SHIPS_UNAVAILABLE: &str = "Named ship losses unavailable.";
-pub const NO_NAMED_SHIPS: &str = "No named ship losses recorded.";
-pub const SHIP_NAME_UNAVAILABLE: &str = "Ship name unavailable";
-pub const CLASS_UNAVAILABLE: &str = "Class unavailable";
 pub const RESULT_NOT_RECORDED: &str = "Result not recorded";
 pub const NOT_AT_THIS_HOUR: &str = "Not recorded at this hour";
-pub const COUNTRIES_GAP: &str = "The battle’s countries are not recorded at this hour.";
-pub const COUNTRIES_INCOMPLETE: &str = "The recording does not list every country on this side.";
+pub(crate) const COUNTRIES_GAP: &str = "The battle’s countries are not recorded at this hour.";
+pub(crate) const COUNTRIES_INCOMPLETE: &str = "The recording does not list every country on this side.";
 pub const LOCATION_NOT_RECORDED: &str = "Battle location was not recorded";
-pub const GAP_RESULT_REASON: &str = "The recording does not cover this hour of the battle.";
+pub(crate) const GAP_RESULT_REASON: &str = "The recording does not cover this hour of the battle.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NavalBattleStatus {

@@ -1,7 +1,7 @@
 
 pub mod adjacency;
 pub(crate) mod bitmap;
-mod geometry;
+pub(crate) mod geometry;
 pub(crate) mod records;
 pub mod terrain;
 

@@ -35,7 +35,7 @@ pub fn walk_capitulation(
     )
 }
 
-pub fn walk_capitulation_buffer(
+pub(crate) fn walk_capitulation_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

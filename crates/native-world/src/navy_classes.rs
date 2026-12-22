@@ -17,14 +17,14 @@ use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to").label("Ships").unit("Ships");
 
-pub const GROUPING_PARAM: ParamSpec = ParamSpec {
+pub(crate) const GROUPING_PARAM: ParamSpec = ParamSpec {
     name: "grouping",
     choices: &["class", "type"],
     default: "class",
     meaning: "Whether a part is one ship class or one role, the recorded content's unit categories of the class",
 };
 
-pub const GROUPING: OptionSpec = OptionSpec {
+pub(crate) const GROUPING: OptionSpec = OptionSpec {
     name: "grouping",
     label: "Group By",
     kind: OptionKind::Choice { choices: &[("class", "Ship Class"), ("type", "Role")], default: "class" },
@@ -33,7 +33,7 @@ pub const GROUPING: OptionSpec = OptionSpec {
 const MIX_PARAMS: &[(&str, Param)] = &[crate::navy::PARAMS[0], crate::navy::PARAMS[1], (GROUPING_PARAM.name, Param::Option(GROUPING.name))];
 const MIX_OPTIONS: &[OptionSpec] = &[crate::navy::OWNERSHIP, GROUPING, views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
-pub static NAVY_CLASSES: Descriptor = Descriptor {
+pub(crate) static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
     version: 1,
     title: "Navy mix by country",

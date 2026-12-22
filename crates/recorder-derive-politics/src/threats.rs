@@ -1,8 +1,9 @@
 
+use crate::game_score::number;
 use recorder_derive_framework::framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns};
 use replay_columnar::{
     leaf::Writer as Bytes,
-    store::{TableView, Value as Held},
+
 };
 use replay_data::rows::{TableId, TagHolderRow, ThreatEventRow, ThreatSourceRow};
 use std::{collections::HashMap, io};
@@ -54,13 +55,6 @@ pub struct Threats {
     listing: Vec<Source>,
     living: Vec<u128>,
     last: Option<i32>,
-}
-
-fn number(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
-    match table.value(column, slot) {
-        Held::Number(bits) => Some(bits as i64),
-        _ => None,
-    }
 }
 
 fn resolve(hour: &Hour<'_>, country: u32) -> Option<u32> {

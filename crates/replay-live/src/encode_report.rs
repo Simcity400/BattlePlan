@@ -87,7 +87,7 @@ pub fn facts_pack(path: &Path, bytes: Vec<u8>, content: &Identity, session_only:
         .ok_or_else(|| io::Error::other(format!("{} is another content's facts", path.display())))
 }
 
-pub const NO_TABLES: &str = "The journal is not encoded without the recording's executable tables, which its recording facts hold";
+pub(crate) const NO_TABLES: &str = "The journal is not encoded without the recording's executable tables, which its recording facts hold";
 
 pub fn tables(facts: Option<&[u8]>, out: &Path) -> io::Result<recording_facts::Scope> {
     let refused = |why: String| io::Error::other(format!("{NO_TABLES}: {why}"));
@@ -144,10 +144,8 @@ impl Host for Everything {
     }
 
     fn hour(&mut self, applied: &Applied<'_>) {
-        engine_allocation::labels::at_hour(i64::from(applied.hour) + 1);
         self.hours += 1;
         if self.hours == 1 {
-            engine_allocation::labels::phase("block");
         }
         self.taken.set(self.hours);
         self.last = Some(applied.hour);
@@ -167,19 +165,6 @@ impl Host for Everything {
         self.committed = true;
         self.blocks += u64::from(committed.hours > 0);
     }
-}
-
-pub fn sample_memory() -> io::Result<()> {
-    if !engine_allocation::labels::ENABLED {
-        return Ok(());
-    }
-    std::thread::Builder::new().name("memory sampler".into()).spawn(|| {
-        loop {
-            engine_allocation::labels::sample_os();
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    })?;
-    Ok(())
 }
 
 const TABLE_LINE_BYTES: usize = 64 << 10;
@@ -263,19 +248,4 @@ pub fn written(writer: &LiveWriter, out: &Path, revisions: u64, hours_written: u
         unreachable!("an object")
     };
     Ok(line)
-}
-
-pub fn report_phases() {
-    for (at, phase) in engine_allocation::labels::phases().iter().enumerate() {
-        let os = phase.os_at_peak.map(|os| json!({ "working": os.working, "commit": os.commit, "peak_working": os.peak_working }));
-        let summary = json!({ "block": at.checked_sub(1), "first_hour": at == 0, "phase_peak": phase.tracked_peak, "hour_at_peak": phase.hour_at_peak,
-            "os_peak_working": phase.os_peak_working, "os_peak_commit": phase.os_peak_commit, "os_at_peak": os });
-        let mut labels: Vec<_> = phase.labels.iter().filter(|charge| charge.at_peak.abs() > 1 << 20 || charge.peak > 1 << 20).collect();
-        labels.sort_by_key(|charge| std::cmp::Reverse(charge.at_peak));
-        let held: Vec<Value> = labels
-            .iter()
-            .map(|charge| json!({ "owner": charge.owner, "kind": charge.kind.name(), "at_peak": charge.at_peak, "peak": charge.peak, "end": charge.end }))
-            .collect();
-        eprintln!("{}", json!({ "phase": summary, "phase_peak": phase.tracked_peak, "os_at_peak": os, "labels": held }));
-    }
 }

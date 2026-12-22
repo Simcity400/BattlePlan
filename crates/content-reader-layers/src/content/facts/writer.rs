@@ -21,17 +21,6 @@ pub struct Source<'a> {
     pub loaded: replay_identity::Loaded,
 }
 
-pub fn write_manifest_only(
-    source: &Source<'_>,
-    identity: &Identity,
-    executable: Result<Vec<u8>, String>,
-    equipment_reason: &str,
-) -> io::Result<(Vec<u8>, WriteStats)> {
-    let mut pack = Vec::new();
-    let stats = write_manifest_only_to(source, identity, executable, equipment_reason, &mut pack)?;
-    Ok((pack, stats))
-}
-
 pub fn write_manifest_only_to(
     source: &Source<'_>,
     identity: &Identity,

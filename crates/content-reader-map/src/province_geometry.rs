@@ -238,7 +238,7 @@ fn sqrt_newton(input: i64) -> i64 {
     }
 }
 
-pub struct EngineMap {
+pub(crate) struct EngineMap {
     pub ids: Vec<u32>,
     pub width: usize,
     pub height: usize,
@@ -256,7 +256,7 @@ pub(crate) fn engine_map(definition_csv: &[u8], provinces_bmp: &[u8]) -> io::Res
     engine_map_checked(definition_csv, provinces_bmp, &mut || Ok(()))
 }
 
-pub fn engine_map_checked(
+pub(crate) fn engine_map_checked(
     definition_csv: &[u8],
     provinces_bmp: &[u8],
     check: &mut impl FnMut() -> io::Result<()>,
@@ -372,7 +372,7 @@ impl RasterLayout {
         (self.height - 1) * self.pitch + self.padded
     }
 
-    pub fn file_end(&self) -> io::Result<usize> {
+    pub(crate) fn file_end(&self) -> io::Result<usize> {
         self.padded
             .checked_mul(self.height)
             .and_then(|rows| rows.checked_add(self.pixels))

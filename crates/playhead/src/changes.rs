@@ -473,10 +473,6 @@ impl Changes {
         self.status_left
     }
 
-    pub fn read_rows_changed(&self) -> bool {
-        self.read_rows_changed
-    }
-
     pub fn renumber(&self) -> Option<&[u32]> {
         self.renumbered.then_some(self.renumber.as_slice())
     }

@@ -41,11 +41,11 @@ pub enum PickerAction {
 }
 
 pub const NO_MATCHING_COUNTRIES: &str = "No Matching Countries";
-pub const NO_MATCHING_CHOICES: &str = "No Matches";
+pub(crate) const NO_MATCHING_CHOICES: &str = "No Matches";
 pub const NOT_AT_THIS_DATE: &str = "Not At This Date";
-pub const COUNTRIES_UNAVAILABLE: &str = "Countries Unavailable";
+pub(crate) const COUNTRIES_UNAVAILABLE: &str = "Countries Unavailable";
 
-pub fn chosen_count(count: usize) -> String {
+pub(crate) fn chosen_count(count: usize) -> String {
     format!("{count} Chosen")
 }
 
@@ -64,7 +64,7 @@ pub struct PickerConfig<'a> {
     pub head: Option<(&'a str, &'a [&'a str])>,
 }
 
-pub struct ChosenItem<'a> {
+pub(crate) struct ChosenItem<'a> {
     pub key: &'a str,
     pub name: Option<&'a str>,
     pub detail: Option<&'a str>,
@@ -91,15 +91,15 @@ pub fn header_flag_size(ctx: &egui::Context, kit: &Kit) -> Vec2 {
     ctx.data(|data| data.get_temp::<Vec2>(Id::new(HEADER_FLAG_KEY))).unwrap_or(Vec2::new(kit.c.header_flag_width, kit.c.header_flag_height))
 }
 
-pub fn store_countries_status(ctx: &egui::Context, pending: bool, error: Option<String>) {
+pub(crate) fn store_countries_status(ctx: &egui::Context, pending: bool, error: Option<String>) {
     ctx.data_mut(|data| data.insert_temp(Id::new(COUNTRIES_STATUS_KEY), CountriesStatus { pending, error }));
 }
 
-pub fn countries_status(ctx: &egui::Context) -> (bool, Option<String>) {
+pub(crate) fn countries_status(ctx: &egui::Context) -> (bool, Option<String>) {
     ctx.data(|data| data.get_temp::<CountriesStatus>(Id::new(COUNTRIES_STATUS_KEY)).map_or((false, None), |status| (status.pending, status.error)))
 }
 
-pub fn move_index(key: egui::Key, current: Option<usize>, count: usize, page: usize) -> Option<usize> {
+pub(crate) fn move_index(key: egui::Key, current: Option<usize>, count: usize, page: usize) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -120,7 +120,7 @@ pub fn move_index(key: egui::Key, current: Option<usize>, count: usize, page: us
     }
 }
 
-pub fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32, row_height: f32) -> f32 {
+pub(crate) fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32, row_height: f32) -> f32 {
     let top = index as f32 * row_height;
     let bottom = top + row_height;
     if top < scroll_top {
@@ -401,7 +401,7 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     picked
 }
 
-pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenItem<'_>]) -> Option<String> {
+pub(crate) fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenItem<'_>]) -> Option<String> {
     if chosen.is_empty() {
         return None;
     }
@@ -434,11 +434,11 @@ pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenItem<'_>]) -> Opt
 pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const REMOVE: &str = "Remove";
 
-pub fn country_entry(country: &crate::header::Country, selected: bool) -> Option<PickerEntry<'_>> {
+pub(crate) fn country_entry(country: &crate::header::Country, selected: bool) -> Option<PickerEntry<'_>> {
     country.selectable.then(|| displayed_country(country, selected))
 }
 
-pub fn displayed_country(country: &crate::header::Country, selected: bool) -> PickerEntry<'_> {
+pub(crate) fn displayed_country(country: &crate::header::Country, selected: bool) -> PickerEntry<'_> {
     let name = country.display_name();
     let search = match name {
         Some(name) => format!("{} {}", name.to_lowercase(), country.tag.to_lowercase()),
@@ -464,11 +464,11 @@ pub fn displayed_country(country: &crate::header::Country, selected: bool) -> Pi
 
 const UNSET: &str = "__unset__";
 
-pub fn unset_entry<'a>(label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
+pub(crate) fn unset_entry<'a>(label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
     pinned_entry(UNSET, label, icon, selected)
 }
 
-pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
+pub(crate) fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
     PickerEntry {
         key,
         name: Some(label),

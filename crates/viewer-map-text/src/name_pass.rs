@@ -246,7 +246,7 @@ impl NameContent {
         })
     }
 
-    pub fn load_with_localisation(
+    pub(crate) fn load_with_localisation(
         layers: &ResolvedLayers,
         map: &MapData,
         localisation: impl FnOnce() -> io::Result<Arc<Localisation>>,

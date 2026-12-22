@@ -70,10 +70,6 @@ impl Synthetic {
         }
     }
 
-    pub fn snapshot_rows(&mut self, table: TableId, rows: &TableRows, partial: Option<u32>, read: bool, sample: Sample) -> io::Result<()> {
-        rows.capture(|rows| self.table_hour(table, TableInput::Snapshot { rows, partial, read, sample }))
-    }
-
     fn table_hour(&mut self, table: TableId, input: TableInput<'_>) -> io::Result<()> {
         let index = table.index();
         if self.written[index] {
@@ -106,40 +102,4 @@ impl Synthetic {
         Ok(())
     }
 
-    pub fn unavailable_unwritten(&mut self, tables: &[TableId], reason: &[u8]) -> io::Result<()> {
-        let status = Status::Unavailable { reason: self.strings.intern(reason)? };
-        for table in tables {
-            let index = table.index();
-            if !self.written[index] {
-                self.statuses[index] = status;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn end_encoded<T>(&mut self, visit: impl FnOnce(&[u8], &[u8]) -> T) -> io::Result<T> {
-        self.sections.sort_by_key(|(section, _)| section.table);
-        self.samples.sort_unstable_by_key(|&(table, _)| table);
-        let appends = self.strings.take_appended();
-        let manifest = Manifest {
-            branch: self.branch,
-            hour: self.hour,
-            flags: if self.samples.is_empty() { 0 } else { manifest::SAMPLES },
-            total_ns: 0,
-            pool_bytes: 0,
-            dropped_frames: 0,
-            appends: appends.iter().map(|append| &append[..]).collect(),
-            statuses: std::mem::replace(&mut self.statuses, vec![Status::NotRecorded; self.columns.len()]),
-            read: std::mem::replace(&mut self.read, vec![0; self.columns.len().div_ceil(64)]),
-            samples: std::mem::take(&mut self.samples),
-            sections: self.sections.iter().map(|(section, _)| section.clone()).collect(),
-        };
-        let bytes = manifest.write(&self.columns)?;
-        let sections = std::mem::take(&mut self.sections);
-        let joined: Vec<u8> = sections.iter().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
-        self.written.fill(false);
-        let seen = visit(&bytes, &joined);
-        self.hour += 1;
-        Ok(seen)
-    }
 }

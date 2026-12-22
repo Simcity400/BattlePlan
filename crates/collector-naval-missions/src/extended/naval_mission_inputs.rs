@@ -679,18 +679,6 @@ impl Captured {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn capture_skipping(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-        skip: LedgerSkip,
-    ) -> [u64; N] {
-        self.capture_with_own_navies(memory, base, game_state, hour, true, None, skip)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the hourly capture operands (memory, base, game state, hour, full flag) travel beside the fingerprints and ledger skip"

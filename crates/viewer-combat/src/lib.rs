@@ -4,7 +4,7 @@ use std::time::Instant;
 use viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap as NavySources;
 
 pub type NavySourcesOf = Arc<dyn Fn(&replay_frame::frame::DecodedFrame, u32, u32) -> NavySources + Send + Sync>;
-pub type BattleTitleSource = Arc<dyn Fn(replay_data::BranchId, replay_data::Hour, Selection) -> Result<Option<String>, String> + Send + Sync>;
+pub(crate) type BattleTitleSource = Arc<dyn Fn(replay_data::BranchId, replay_data::Hour, Selection) -> Result<Option<String>, String> + Send + Sync>;
 
 pub type RuleRelations = Arc<
     dyn Fn(
@@ -405,7 +405,7 @@ fn hold(
     Some((contents, note))
 }
 
-pub type HoverHit<'a> = (&'a str, Option<&'a str>, [f32; 4], Option<u32>);
+pub(crate) type HoverHit<'a> = (&'a str, Option<&'a str>, [f32; 4], Option<u32>);
 
 impl Window {
     pub fn set_modifiers(&mut self, shift: bool, control: bool) {
@@ -1374,7 +1374,7 @@ pub struct Drawn {
     pub unfitted: bool,
 }
 impl Drawn {
-    pub(crate) fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
+    pub fn zoom(&mut self, zoom: viewer_native_gui::sprites::Zoom) {
         let rect = |rect: &mut [f32; 4]| *rect = zoom.rect(*rect);
         rect(&mut self.rect);
         self.areas.iter_mut().for_each(rect);
@@ -1473,7 +1473,7 @@ pub struct ScrollTarget {
     vertical: bool,
 }
 
-pub(crate) type HoverText = Arc<str>;
+pub type HoverText = Arc<str>;
 
 #[derive(Clone, Debug, PartialEq)]
 struct TooltipHit {
@@ -1567,7 +1567,7 @@ pub struct Widget {
 }
 pub type Values = BTreeMap<String, Widget>;
 pub(crate) const INLINE_FLAG: char = RESOLVED_FLAG;
-pub fn window_layer(quads: usize) -> u64 {
+pub(crate) fn window_layer(quads: usize) -> u64 {
     gui_layer(u32::try_from(quads).unwrap_or(u32::MAX), 0)
 }
 

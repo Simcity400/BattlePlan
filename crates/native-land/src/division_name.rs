@@ -42,7 +42,7 @@ impl ArmyName {
     }
 }
 
-pub fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>, raw_naming: Option<io::Result<Option<NameOperands>>>) -> ArmyName {
+pub(crate) fn army_name_of(division: u64, raw_name: Option<io::Result<Option<Vec<u8>>>>, raw_naming: Option<io::Result<Option<NameOperands>>>) -> ArmyName {
     ArmyName::Resolved(match raw_name {
         Some(Ok(Some(bytes))) => decode_non_empty(&bytes, "Division cached name"),
         Some(Ok(None)) => Err(format!("Name of division status unavailable for division {division}: guarded read or name arena refusal")),
@@ -74,7 +74,7 @@ pub fn army_name(definitions: &Definitions, name: ArmyName) -> Result<String, St
     }
 }
 
-pub fn resolve_army_name(
+pub(crate) fn resolve_army_name(
     division: u64,
     raw_name: Option<io::Result<Option<Vec<u8>>>>,
     raw_naming: Option<io::Result<Option<NameOperands>>>,
@@ -83,7 +83,7 @@ pub fn resolve_army_name(
     army_name(definitions, army_name_of(division, raw_name, raw_naming))
 }
 
-pub fn resolve_training_name(
+pub(crate) fn resolve_training_name(
     custom: &[u8],
     programmatic: bool,
     group: Result<Option<&[u8]>, &str>,
@@ -102,7 +102,7 @@ pub fn resolve_training_name(
     }
 }
 
-pub fn text_or_partial(resolved: Result<String, String>, fallback: impl FnOnce() -> Option<String>) -> TextValue {
+pub(crate) fn text_or_partial(resolved: Result<String, String>, fallback: impl FnOnce() -> Option<String>) -> TextValue {
     match resolved {
         Ok(name) => match Text::new(name) {
             Ok(valid) => TextValue::Known(valid),
@@ -115,7 +115,7 @@ pub fn text_or_partial(resolved: Result<String, String>, fallback: impl FnOnce()
     }
 }
 
-pub fn resolve_medal_art(definitions: &Definitions, ordinal: Option<i32>, token: &str, short: &str) -> Result<Art, String> {
+pub(crate) fn resolve_medal_art(definitions: &Definitions, ordinal: Option<i32>, token: &str, short: &str) -> Result<Art, String> {
     let ordinal = ordinal.ok_or_else(|| "The award's medal definition was not recorded".to_owned())?;
     match definitions.medal(ordinal, token)? {
         Some(medal) => match medal.icon {
@@ -126,7 +126,7 @@ pub fn resolve_medal_art(definitions: &Definitions, ordinal: Option<i32>, token:
     }
 }
 
-pub fn resolve_experience(
+pub(crate) fn resolve_experience(
     experience_raw: Result<i64, String>,
     manpower: Result<i32, String>,
     definitions: &Definitions,

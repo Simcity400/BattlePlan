@@ -14,9 +14,9 @@ use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGT
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const GROUND_PART: u32 = 0;
-pub const AIR_PART: u32 = 1;
-pub const NAVY_PART: u32 = 2;
+pub(crate) const GROUND_PART: u32 = 0;
+pub(crate) const AIR_PART: u32 = 1;
+pub(crate) const NAVY_PART: u32 = 2;
 
 pub const ABSENT: &str = "This country was not held at this hour";
 const DATE_NOT_RECORDED: &str = "A manpower loss had no recorded date at this hour";
@@ -24,7 +24,7 @@ const GROUND_NOT_RECORDED: &str = "Ground manpower losses were not recorded at t
 const AIR_NOT_RECORDED: &str = "Air manpower losses were not recorded at this hour";
 const NAVY_NOT_RECORDED: &str = "Navy manpower losses were not recorded at this hour";
 
-pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const GROUND_COL: ColumnSpec = ColumnSpec::new(
     "ground",
     CellKind::Value,
     "Army manpower lost to enemy ground forces in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -32,7 +32,7 @@ pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Ground Forces")
 .unit("Casualties");
 
-pub const AIR_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const AIR_COL: ColumnSpec = ColumnSpec::new(
     "air",
     CellKind::Value,
     "Army manpower lost to enemy aircraft in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -40,7 +40,7 @@ pub const AIR_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Aircraft")
 .unit("Casualties");
 
-pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "navy",
     CellKind::Value,
     "Army manpower lost to the enemy navy in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
@@ -48,7 +48,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 .label("Enemy Navy")
 .unit("Casualties");
 
-pub static LOSSES_MONTHS: Descriptor = Descriptor {
+pub(crate) static LOSSES_MONTHS: Descriptor = Descriptor {
     name: "land.losses-months",
     version: 7,
     title: "Army manpower losses by month and source",
@@ -129,7 +129,7 @@ fn decode_manpower_key(key: u128) -> (u32, u32, u32) {
     ((key >> 64) as u32, (key >> 32) as u32, key as u32)
 }
 
-pub struct LossesMonths {
+pub(crate) struct LossesMonths {
     out: SeriesOut,
     holding: Holding,
     links: HashMap<u32, u32>,

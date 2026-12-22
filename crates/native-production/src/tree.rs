@@ -71,7 +71,7 @@ pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnS
     [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key]
 }
 
-pub const REWORKS: dataset::ColumnSpec = dataset::ColumnSpec::new(
+pub(crate) const REWORKS: dataset::ColumnSpec = dataset::ColumnSpec::new(
     "reworks",
     dataset::CellKind::Value,
     "Whether this type can receive a conversion or ship refit according to the recorded equipment and design definitions",
@@ -223,7 +223,7 @@ impl Sum {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Part {
+pub struct Part {
     pub code: u64,
     pub key: String,
     pub name: TextValue,

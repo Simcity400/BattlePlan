@@ -353,7 +353,6 @@ impl super::Viewer {
         document: &Document,
         picked: Picked,
         ours: Option<u32>,
-        frame: Option<&DecodedFrame>,
         shift: bool,
         ctx: &egui::Context,
         order: usize,
@@ -380,18 +379,18 @@ impl super::Viewer {
                 self.counter_view.fleets_selected = Arc::clone(self.fleet_selection.fleets());
                 ctx.request_repaint();
             }
-            self.select_province(document, frame, click.province, ctx);
+            self.select_province(document, click.province, ctx);
             return;
         }
         let mates: Vec<Unit> = click.mates.iter().map(|&handle| Unit::Division(handle)).collect();
         let held = HeldModel { picked: click.picked, mates, ours_unit: click.ours, shift, ours, sounds: order };
-        self.click(document, super::held_clicks::Click::Model(held), frame, ctx);
+        self.click(document, super::held_clicks::Click::Model(held), ctx);
     }
 
-    pub(super) fn answer_model(&mut self, document: &Document, held: &HeldModel, frame: Option<&DecodedFrame>, ctx: &egui::Context) -> Option<()> {
+    pub(super) fn answer_model(&mut self, document: &Document, held: &HeldModel, ctx: &egui::Context) -> Option<()> {
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
         let units = held.units(self.unit_selection.ordered_units().first().copied());
-        let theatres = self.head_rows.clicks(head, frame, |frame| Theatres::read(frame, &units))?;
+        let theatres = self.head_rows.clicks(head, |frame| Theatres::read(frame, &units))?;
         let before = Arc::clone(self.unit_selection.units());
         let (mut changed, withheld) =
             self.unit_selection.model_click(Unit::Division(held.picked), &held.mates, held.ours_unit, held.shift, &|unit| theatres.of(unit));
@@ -406,7 +405,7 @@ impl super::Viewer {
             self.counter_view.fleets_selected = Arc::clone(self.fleet_selection.fleets());
             ctx.request_repaint();
         }
-        self.selection_added(document, &before, held.ours, frame, held.sounds);
+        self.selection_added(document, &before, held.ours, held.sounds);
         Some(())
     }
 
@@ -417,7 +416,6 @@ impl super::Viewer {
         from: [f32; 2],
         to: [f32; 2],
         ours: Option<u32>,
-        frame: Option<&DecodedFrame>,
         modifiers: egui::Modifiers,
         ctx: &egui::Context,
         order: usize,
@@ -462,17 +460,17 @@ impl super::Viewer {
             ours,
             sounds: order,
         };
-        self.click(document, super::held_clicks::Click::Box(Box::new(held)), frame, ctx);
+        self.click(document, super::held_clicks::Click::Box(Box::new(held)), ctx);
     }
 
-    pub(super) fn answer_box(&mut self, document: &Document, held: &HeldBox, frame: Option<&DecodedFrame>, ctx: &egui::Context) -> Option<()> {
+    pub(super) fn answer_box(&mut self, document: &Document, held: &HeldBox, ctx: &egui::Context) -> Option<()> {
         use box_selection::{Candidate, Member};
         let units = held.units();
         let theatres = if units.is_empty() {
             Theatres::default()
         } else {
             let head = super::head_rows::head(super::live_of(&self.playhead_map));
-            self.head_rows.clicks(head, frame, |frame| Theatres::read(frame, &units))?
+            self.head_rows.clicks(head, |frame| Theatres::read(frame, &units))?
         };
         let shift = held.shift;
         let taken = {
@@ -507,7 +505,7 @@ impl super::Viewer {
                 changed
             }
             Some(Member::AirWing) => {
-                self.click(document, super::held_clicks::Click::BoxAir { members: taken.members.clone(), shift }, frame, ctx);
+                self.click(document, super::held_clicks::Click::BoxAir { members: taken.members.clone(), shift }, ctx);
                 false
             }
             _ if !shift => {
@@ -520,7 +518,7 @@ impl super::Viewer {
             self.counter_view.fleets_selected = Arc::clone(self.fleet_selection.fleets());
             ctx.request_repaint();
         }
-        self.selection_added(document, &before, held.ours, frame, held.sounds);
+        self.selection_added(document, &before, held.ours, held.sounds);
         Some(())
     }
 
@@ -529,7 +527,6 @@ impl super::Viewer {
         document: &Document,
         before: &BTreeSet<Unit>,
         ours: Option<u32>,
-        frame: Option<&DecodedFrame>,
         order: usize,
     ) {
         let added: Vec<Unit> = self
@@ -539,7 +536,7 @@ impl super::Viewer {
             .filter(|unit| !before.contains(unit))
             .copied()
             .collect();
-        self.selection_sounds(document, &added, false, ours, frame, order);
+        self.selection_sounds(document, &added, false, ours, order);
     }
 
     pub(super) fn map_cursor(&mut self, document: &Document, point: Option<[f32; 2]>, over_window: bool, shift: bool) -> MapCursor {

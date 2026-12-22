@@ -22,7 +22,7 @@ static RAILWAY_GUN_NAMED_BONUSES: AtomicUsize = AtomicUsize::new(0);
 static RAILWAY_GUN_SUPPLY_ORIGINS: AtomicUsize = AtomicUsize::new(0);
 static RAILWAY_GUN_COMBAT_REFERENCES: AtomicUsize = AtomicUsize::new(0);
 
-pub fn railway_gun_name_demand() -> engine_railways::railway_gun_counter_inputs::NameDemand {
+pub(crate) fn railway_gun_name_demand() -> engine_railways::railway_gun_counter_inputs::NameDemand {
     engine_railways::railway_gun_counter_inputs::NameDemand {
         rows: RAILWAY_GUN_ROWS.load(Ordering::Relaxed),
         paths: RAILWAY_GUN_PATHS.load(Ordering::Relaxed),
@@ -52,22 +52,6 @@ pub fn movement_arrow_data() -> impl serde::Serialize {
     crate::status::status!({
         "withdrawal_refused": WITHDRAWAL_REFUSALS.load(std::sync::atomic::Ordering::Relaxed),
         "scope": "cumulative field-local railway-gun movement-arrow scalar refusals; established counter inputs remain available",
-    })
-}
-
-pub fn eta_data() -> impl serde::Serialize {
-    let refused = ETA_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    crate::status::status!({
-        "refused": refused,
-        "refusal": "railway gun first-edge ETA acquisition failed",
-        "fresh_refusals": crate::status::map([
-            "railway gun fresh ETA callback hour or observation arena unavailable",
-            "railway gun fresh maximum-speed acquisition failed",
-            "railway gun fresh land supply-factor acquisition failed",
-            "railway gun fresh genuine orders-group acquisition failed",
-        ].into_iter().zip(FRESH_REFUSALS.iter()).map(|(reason, count)|
-            (reason, count.load(std::sync::atomic::Ordering::Relaxed))
-        ).filter(|(_, count)| *count != 0)),
     })
 }
 
@@ -101,17 +85,6 @@ fn note_transport_refusals(refused: &[(&'static str, u64)]) {
             }
         }
     }
-}
-
-pub fn transport_data() -> impl serde::Serialize {
-    let refusals = TRANSPORT_REFUSALS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    crate::status::status!({
-        "refusals": crate::status::map(refusals.into_iter()),
-        "scope": "cumulative refused railway-gun owner transport-speed queries by reason, one per owner and strategic region, and gun or route provinces whose strategic region could not be read (skipped); every other region keeps its speed",
-    })
 }
 
 pub fn name_data() -> impl serde::Serialize {

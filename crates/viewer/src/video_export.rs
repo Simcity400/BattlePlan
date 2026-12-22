@@ -73,7 +73,7 @@ impl CropRect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum SavedPose {
+pub(crate) enum SavedPose {
     Map,
     Free {
         #[serde(deserialize_with = "crate::json_float")]
@@ -93,7 +93,7 @@ pub enum SavedPose {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SavedPlacement {
+pub(crate) struct SavedPlacement {
     pub center: [f32; 2],
     pub height: f32,
     pub pose: SavedPose,
@@ -148,7 +148,7 @@ impl From<SavedPlacement> for Placement {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MapVideoRequest {
+pub(crate) struct MapVideoRequest {
     pub path: String,
     pub revision: Option<String>,
     pub branch: BranchId,
@@ -187,7 +187,7 @@ pub struct MapVideoRequest {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExportProgress {
+pub(crate) struct ExportProgress {
     pub phase: String,
     pub frame: u64,
     pub total_frames: u64,
@@ -198,7 +198,7 @@ pub struct ExportProgress {
 }
 
 #[derive(Clone, Debug)]
-pub struct PartialVideo {
+pub(crate) struct PartialVideo {
     pub staged_path: PathBuf,
     pub frames: u64,
     pub through_hour: Hour,
@@ -207,7 +207,7 @@ pub struct PartialVideo {
 }
 
 #[derive(Clone, Debug)]
-pub enum MapVideoOutcome {
+pub(crate) enum MapVideoOutcome {
     Completed {
         staged_path: PathBuf,
         frames: u64,
@@ -243,7 +243,7 @@ fn gap_card(kind: GapKind, first: Hour, last: Hour) -> (&'static str, String) {
     }
 }
 
-pub fn cropped_placement(camera: &Camera, source_viewport: [u32; 2], crop: CropRect) -> Placement {
+pub(crate) fn cropped_placement(camera: &Camera, source_viewport: [u32; 2], crop: CropRect) -> Placement {
     let crop = crop.normalized();
     if crop.is_full() || source_viewport[0] == 0 || source_viewport[1] == 0 {
         return camera.placement();
@@ -281,7 +281,7 @@ pub fn cropped_placement(camera: &Camera, source_viewport: [u32; 2], crop: CropR
     }
 }
 
-pub fn ensure_distinct_export_path(input: &Path, output: &Path) -> Result<(), String> {
+pub(crate) fn ensure_distinct_export_path(input: &Path, output: &Path) -> Result<(), String> {
     let canonical_in = std::fs::canonicalize(input)
         .map_err(|e| format!("Couldn’t inspect input recording path: {e}"))?;
     let same_target = std::fs::canonicalize(output)
@@ -324,7 +324,7 @@ fn ray_ground_hit(camera: &Camera, viewport: [u32; 2], pixel: [f32; 2]) -> Optio
     Some([hit_x, hit_z])
 }
 
-pub fn proportional_ui_scale(
+pub(crate) fn proportional_ui_scale(
     base_ui_scale: f32,
     source_height: u32,
     output_height: u32,
@@ -343,7 +343,7 @@ pub fn proportional_ui_scale(
     )
 }
 
-pub fn format_campaign_date(hour: Hour) -> String {
+pub(crate) fn format_campaign_date(hour: Hour) -> String {
     use game_values::calendar::{game_date, month_abbreviation};
     match game_date(hour) {
         Some(date) => format!("{:02} {} {} · {:02}:00", date.day, month_abbreviation(date.month), date.year, date.hour),
@@ -974,7 +974,7 @@ impl VideoSession {
     }
 }
 
-pub fn run_map_video_export(
+pub(crate) fn run_map_video_export(
     open: crate::OpenCampaign,
     config: Config,
     request: MapVideoRequest,

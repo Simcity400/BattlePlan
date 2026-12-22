@@ -379,7 +379,7 @@ impl Labels {
         }).collect()
     }
 
-    pub fn name_ranks(&self) -> Vec<(i64, u32)> {
+    pub(crate) fn name_ranks(&self) -> Vec<(i64, u32)> {
         let mut named: Vec<(String, u64)> = self.slots.iter().filter_map(|(&slot, &row)| Some((self.cells(row).0.text()?.as_str().to_lowercase(), slot))).collect();
         named.sort_unstable();
         named.into_iter().enumerate().filter_map(|(rank, (_, slot))| Some((i64::try_from(slot).ok()?, u32::try_from(rank).ok()?))).collect()

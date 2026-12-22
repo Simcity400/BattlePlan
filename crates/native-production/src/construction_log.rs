@@ -55,30 +55,30 @@ pub const LEVELS: usize = 5;
 pub const FACTORIES: usize = 6;
 pub const STATUS: usize = 7;
 pub const ENDED: usize = 8;
-pub const MOST_FACTORIES: usize = 9;
+pub(crate) const MOST_FACTORIES: usize = 9;
 pub const COST: usize = 10;
-pub const CONSTRUCTION_OUTPUT: usize = 11;
-pub const REPAIR_OUTPUT: usize = 12;
-pub const ROUTE_PROVINCES: usize = 13;
-pub const RAILWAY_LEVELS: usize = 14;
+pub(crate) const CONSTRUCTION_OUTPUT: usize = 11;
+pub(crate) const REPAIR_OUTPUT: usize = 12;
+pub(crate) const ROUTE_PROVINCES: usize = 13;
+pub(crate) const RAILWAY_LEVELS: usize = 14;
 pub const RAILWAY: usize = 15;
 pub const BUILDING_KEY: usize = 16;
 pub const WORK: usize = 17;
 pub const FIRST_SEEN: usize = 18;
-pub const NEW_WORK: &str = "new";
-pub const REPAIR_WORK: &str = "repair";
-pub const BOTH_WORK: &str = "new+repair";
+pub(crate) const NEW_WORK: &str = "new";
+pub(crate) const REPAIR_WORK: &str = "repair";
+pub(crate) const BOTH_WORK: &str = "new+repair";
 const OUTPUT_DECIMALS: u8 = 5;
 const LINE_ENTRY: &str = "production_building_line_entry";
 const LINE_PICTURE: &str = "picture";
 
-pub const BUILDING_NOW: &str = "Building";
+pub(crate) const BUILDING_NOW: &str = "Building";
 pub const REPAIRING: &str = "Repairing";
 pub const WAITING: &str = "Waiting";
 pub const OBSERVED: &str = "Observed";
 pub const BUILT: &str = "Built";
-pub const REPAIRED: &str = "Repaired";
-pub const REPAIRED_AND_BUILT: &str = "Repaired and built";
+pub(crate) const REPAIRED: &str = "Repaired";
+pub(crate) const REPAIRED_AND_BUILT: &str = "Repaired and built";
 pub const COMPLETED: &str = "Completed";
 pub const REMOVED: &str = "Removed";
 pub const LEFT: &str = "Left the queue";
@@ -216,7 +216,7 @@ const UNREAD: u8 = 2;
 const NOT_UTF8: u8 = 3;
 const UNSPELLED: u8 = 4;
 
-pub fn building_art(definitions: &Definitions, spelling: &str, building: &Building) -> Cell {
+pub(crate) fn building_art(definitions: &Definitions, spelling: &str, building: &Building) -> Cell {
     let strip = || definitions.gui_icon_sprite(LINE_ENTRY, LINE_PICTURE).ok().flatten().filter(|sprite| !sprite.is_empty());
     match (building.special_icon.as_deref(), building.icon_frame) {
         (Some(sprite), _) => Cell::Art(dataset::art::sprite(sprite, spelling)),
@@ -287,7 +287,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     Some(Named::Cells(vec![building, art, place_cell(&facts.names, &facts.definitions, place)?]))
 }
 
-pub struct ConstructionLog {
+pub(crate) struct ConstructionLog {
     out: LogOut,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

@@ -3,7 +3,7 @@ use engine_allocation as allocation;
 use engine_native_air::cair_regional_mission::{Carry, Registration, Root};
 use std::ops::Range;
 mod order;
-pub use order::OrderLabel;
+pub(crate) use order::OrderLabel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Certificate {
@@ -174,7 +174,7 @@ impl MissionStore {
         }
     }
 
-    pub fn measure_transfers(&mut self) {
+    pub(crate) fn measure_transfers(&mut self) {
         self.bytes = self.current.measure()
             + self.previous.measure()
             + self.plans.capacity() * size_of::<Plan>()
@@ -214,7 +214,7 @@ impl<'a> MissionReuse<'a> {
     /// # Safety
     /// Caller holds hourly capture admission for the active session (or isolated fixture control)
     /// so recording global `mission_changes` sizing demand does not corrupt a live session.
-    pub unsafe fn finish_with_order(
+    pub(crate) unsafe fn finish_with_order(
         self,
         complete: bool,
         memory: &impl engine_native_memory::Memory,

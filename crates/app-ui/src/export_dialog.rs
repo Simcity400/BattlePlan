@@ -30,26 +30,26 @@ pub use app_base::export_meta::{TITLE_PICTURE, TITLE_VIDEO};
 pub const VIDEO: &str = "Video";
 pub const OUTPUT: &str = "Output";
 pub const PICTURE: &str = "Picture";
-pub const LOOP: &str = "Loop";
-pub const PREVIEW: &str = "Preview";
-pub const SETTINGS_PANE: &str = "Settings";
+pub(crate) const LOOP: &str = "Loop";
+pub(crate) const PREVIEW: &str = "Preview";
+pub(crate) const SETTINGS_PANE: &str = "Settings";
 pub const PANES: &str = "Show";
-pub const RENDERING_PREVIEW: &str = "Rendering Preview";
+pub(crate) const RENDERING_PREVIEW: &str = "Rendering Preview";
 pub const START: &str = "Export…";
 pub const CLOSE: &str = "Close";
 pub const CANCEL: &str = "Cancel";
-pub const CANCEL_EXPORT: &str = "Cancel Export";
+pub(crate) const CANCEL_EXPORT: &str = "Cancel Export";
 pub const RETRY: &str = "Try Again";
 pub const DETAILS: &str = "Details";
-pub const REVEAL: &str = "Show In Folder";
-pub const SAVE_PARTIAL: &str = "Save The Finished Part";
+pub(crate) const REVEAL: &str = "Show In Folder";
+pub(crate) const SAVE_PARTIAL: &str = "Save The Finished Part";
 pub const SIZE: &str = "Size";
-pub const RESOLUTION: &str = "Resolution";
+pub(crate) const RESOLUTION: &str = "Resolution";
 pub const FRAMING: &str = "Framing";
 pub const TIME: &str = "Time";
-pub const SPEED_GROUP: &str = "Speed";
-pub const QUALITY: &str = "Quality";
-pub const FRAME_RATE: &str = "Frame Rate";
+pub(crate) const SPEED_GROUP: &str = "Speed";
+pub(crate) const QUALITY: &str = "Quality";
+pub(crate) const FRAME_RATE: &str = "Frame Rate";
 pub const OPTIONS: &str = "Options";
 pub const FROM: &str = "From";
 pub const TO: &str = "To";
@@ -57,43 +57,43 @@ pub const AT: &str = "Date";
 pub const SPEED: &str = "Game Hours Per Second";
 pub const DURATION: &str = "Video Length";
 pub const LENGTH: &str = "Length";
-pub const SKIP_GAPS: &str = "Skip Recording Gaps";
-pub const CUT_CARD: &str = "Seconds Each Cut Card Is Shown";
-pub const FULL_PAGE: &str = "Full Page";
+pub(crate) const SKIP_GAPS: &str = "Skip Recording Gaps";
+pub(crate) const CUT_CARD: &str = "Seconds Each Cut Card Is Shown";
+pub(crate) const FULL_PAGE: &str = "Full Page";
 pub const VIEWPORT: &str = "Viewport";
-pub const FULL_HISTORY: &str = "Whole History";
-pub const FROM_NOW: &str = "From The Playhead";
-pub const MATCH_VIEW: &str = "Match The View";
+pub(crate) const FULL_HISTORY: &str = "Whole History";
+pub(crate) const FROM_NOW: &str = "From The Playhead";
+pub(crate) const MATCH_VIEW: &str = "Match The View";
 pub const CUSTOM: &str = "Custom";
 pub const WIDTH: &str = "Width";
 pub const HEIGHT: &str = "Height";
-pub const DATE_STAMP: &str = "Corner Date Stamp";
+pub(crate) const DATE_STAMP: &str = "Corner Date Stamp";
 pub const HEADER: &str = "Header";
-pub const HEADER_TITLE: &str = "Title";
-pub const HEADER_COUNTRY: &str = "Country";
-pub const HEADER_PATH: &str = "Path";
-pub const HEADER_TOTAL: &str = "Total";
-pub const MAP_AUDIO: &str = "Include Map Audio";
-pub const FOLLOW_PINNED: &str = "Follow Time For This Export";
-pub const PINNED_WIDGET: &str = "This widget is pinned to a fixed hour and won’t advance unless it follows time.";
-pub const PINNED_PAGE: &str = "One or more widgets on this page are pinned to a fixed hour.";
-pub const ADJUST_CROP: &str = "Adjust Crop";
-pub const OUTPUT_FRAME: &str = "View The Output Frame";
-pub const FIT_ASPECT: &str = "Fit Aspect";
-pub const RESET_CROP: &str = "Reset Crop";
-pub const SNAP: &str = "Snap To";
-pub const EXPORTING: &str = "Exporting";
+pub(crate) const HEADER_TITLE: &str = "Title";
+pub(crate) const HEADER_COUNTRY: &str = "Country";
+pub(crate) const HEADER_PATH: &str = "Path";
+pub(crate) const HEADER_TOTAL: &str = "Total";
+pub(crate) const MAP_AUDIO: &str = "Include Map Audio";
+pub(crate) const FOLLOW_PINNED: &str = "Follow Time For This Export";
+pub(crate) const PINNED_WIDGET: &str = "This widget is pinned to a fixed hour and won’t advance unless it follows time.";
+pub(crate) const PINNED_PAGE: &str = "One or more widgets on this page are pinned to a fixed hour.";
+pub(crate) const ADJUST_CROP: &str = "Adjust Crop";
+pub(crate) const OUTPUT_FRAME: &str = "View The Output Frame";
+pub(crate) const FIT_ASPECT: &str = "Fit Aspect";
+pub(crate) const RESET_CROP: &str = "Reset Crop";
+pub(crate) const SNAP: &str = "Snap To";
+pub(crate) const EXPORTING: &str = "Exporting";
 pub const SAVING: &str = "Saving The Finished Part";
 pub const MISSING: &str = "—";
-pub const PREVIEW_UNAVAILABLE: &str = "Preview Unavailable";
+pub(crate) const PREVIEW_UNAVAILABLE: &str = "Preview Unavailable";
 pub const EXPORT_FAILED: &str = "Export Failed";
-pub const EXPORT_CANCELLED: &str = "Export Cancelled";
-pub const PINNED_TIME: &str = "Pinned Time";
-pub const SMALL_TEXT: &str = "Small Text";
-pub const SMALL_TEXT_REASON: &str = "The whole page is scaled down to fit this size.";
-pub const USE_VIEWPORT: &str = "Use Viewport";
-pub const EXPORTED_WITH_WARNINGS: &str = "Exported With Warnings";
-pub const MAP_AUDIO_UNAVAILABLE: &str = "Map Audio Unavailable";
+pub(crate) const EXPORT_CANCELLED: &str = "Export Cancelled";
+pub(crate) const PINNED_TIME: &str = "Pinned Time";
+pub(crate) const SMALL_TEXT: &str = "Small Text";
+pub(crate) const SMALL_TEXT_REASON: &str = "The whole page is scaled down to fit this size.";
+pub(crate) const USE_VIEWPORT: &str = "Use Viewport";
+pub(crate) const EXPORTED_WITH_WARNINGS: &str = "Exported With Warnings";
+pub(crate) const MAP_AUDIO_UNAVAILABLE: &str = "Map Audio Unavailable";
 pub const NO_AUDIO_SOURCE: &str = "No Audio Source";
 pub const CROP_MAP_ONLY: &str = "Crop Is Map Only";
 
@@ -108,7 +108,7 @@ pub use app_base::export_meta::{crumbs, file_name, job_of};
 pub use app_state::export::{clock, read_clock};
 pub use widget_core::format::grouped;
 
-pub fn refused_title(why: &str) -> &'static str {
+pub(crate) fn refused_title(why: &str) -> &'static str {
     match why {
         app_base::export_meta::NO_MAP_AUDIO => MAP_AUDIO_UNAVAILABLE,
         app_base::export_meta::NO_AUDIO_SOURCE => NO_AUDIO_SOURCE,
@@ -116,7 +116,7 @@ pub fn refused_title(why: &str) -> &'static str {
     }
 }
 
-pub fn page_scale(app: &App, job: &Job) -> Option<f32> {
+pub(crate) fn page_scale(app: &App, job: &Job) -> Option<f32> {
     let Target::Page(page) = &job.target else { return None };
     if job.config.framing != Framing::FullPage {
         return None;
@@ -158,7 +158,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
     (progress.phase == Phase::Rendering && progress.frames > 0).then(|| (f64::from(progress.frame) / f64::from(progress.frames)).clamp(0.0, 1.0) as f32)
 }
 
-pub fn chip_text(progress: &Progress) -> String {
+pub(crate) fn chip_text(progress: &Progress) -> String {
     match progress.phase {
         Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}", widget_core::format::percent_text(app_state::export::done_percent(progress.frame, progress.frames))),
         _ => EXPORTING.to_owned(),
@@ -785,7 +785,7 @@ fn done_toast(ctx: &egui::Context, kit: &Kit, output: &Path, acts: &mut Vec<Act>
     }
 }
 
-pub fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
+pub(crate) fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
     match target {
         Some(Target::Widget(_, id)) => spots.iter().find(|spot| spot.placement == *id).map_or(view, |spot| spot.rect.size()),
         Some(Target::Page(_) | Target::Map) | None => view,

@@ -1,8 +1,8 @@
 mod atlas;
 mod fonts;
 
-pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, SystemFace, ThemeFace, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
+pub use atlas::{AtlasEntry, GlyphAtlas};
+pub use fonts::{Catalogue, FontData, FontRole, InstalledFamily, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
@@ -117,8 +117,8 @@ pub struct GlyphBitmap {
     pub data: Vec<u8>,
 }
 
-pub const STEM_DARKENING: [f32; 2] = [0.0, 0.16];
-pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
+pub(crate) const STEM_DARKENING: [f32; 2] = [0.0, 0.16];
+pub(crate) const GLYPH_ID_LIMIT: u32 = 1 << 31;
 static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
 
 pub struct GlyphIds<'a>(std::sync::RwLockReadGuard<'a, Inner>);
@@ -130,7 +130,7 @@ impl GlyphIds<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct MissingBox {
+pub(crate) struct MissingBox {
     pub left: i16,
     pub top: i16,
     pub width: u16,
@@ -245,7 +245,7 @@ impl TextSystem {
         GlyphIds(self.read())
     }
 
-    pub fn missing_box(&self, id: GlyphId) -> Option<MissingBox> {
+    pub(crate) fn missing_box(&self, id: GlyphId) -> Option<MissingBox> {
         let inner = self.read();
         let key = inner.keys.get(&id.0).copied()?;
         let face = &inner.fonts.faces[usize::from(key.face)];

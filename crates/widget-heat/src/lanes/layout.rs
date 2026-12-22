@@ -320,7 +320,7 @@ fn legend_of(model: &LanesModel, census: &Census, series: &Dealt<Arc<str>>, cx: 
     Legend { states: legend::states(&census.seen, census.idle), ramp, unit, entries, states_last: true, open: false }
 }
 
-pub struct Said2 {
+pub(crate) struct Said2 {
     pub text: String,
     pub spoken: String,
     pub shown: Shown,
@@ -955,6 +955,6 @@ fn shown_first(model: &LanesModel, index: &Index, lanes: &[&RowKey], legend: &Le
     (entries != legend.entries).then(|| Legend { entries, ..legend.clone() })
 }
 
-pub fn dropped_order(model: &LanesModel, layout: &LanesLayout) -> Vec<RowKey> {
+pub(crate) fn dropped_order(model: &LanesModel, layout: &LanesLayout) -> Vec<RowKey> {
     layout.order.iter().map(|&i| model.lanes.rows()[i].key.clone()).collect()
 }

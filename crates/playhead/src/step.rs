@@ -80,10 +80,6 @@ impl Step {
         self.epoch
     }
 
-    pub fn restep(&self) -> u64 {
-        self.restep
-    }
-
     pub fn tables(&self) -> &[Changes] {
         &self.tables
     }

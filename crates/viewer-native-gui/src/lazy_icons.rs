@@ -16,13 +16,13 @@ use viewer_gpu::atlas_pages::{CellPages, page_limit};
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::flags::{self, FlagSet};
 
-pub const DYNAMIC_BASE: usize = 1 << 40;
+pub(crate) const DYNAMIC_BASE: usize = 1 << 40;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-pub trait PendingLoad: Send + Sync {
+pub(crate) trait PendingLoad: Send + Sync {
     fn background_only(&self) -> bool { false }
 
     fn load_pending(&self) -> bool;
@@ -43,7 +43,7 @@ struct Registry {
     next: usize,
 }
 
-pub const PIN_FRAMES: u64 = 8;
+pub(crate) const PIN_FRAMES: u64 = 8;
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -122,7 +122,7 @@ impl LazyTextures {
         self.frame.load(Ordering::Acquire)
     }
 
-    pub fn mark_drawn(&self, ids: impl IntoIterator<Item = usize>) {
+    pub(crate) fn mark_drawn(&self, ids: impl IntoIterator<Item = usize>) {
         let frame = self.frame();
         let mut registry = lock(&self.registry);
         for id in ids {

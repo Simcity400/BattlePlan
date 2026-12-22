@@ -97,14 +97,14 @@ impl Compiled {
     }
 }
 
-pub const DXC_VERSION: &str = "1.9 0d3ee6b5";
+pub(crate) const DXC_VERSION: &str = "1.9 0d3ee6b5";
 
-pub struct Compiler {
+pub(crate) struct Compiler {
     library: dxc::Library,
 }
 
 impl Compiler {
-    pub fn discover_path() -> Result<std::path::PathBuf, String> {
+    pub(crate) fn discover_path() -> Result<std::path::PathBuf, String> {
         let exe = std::env::current_exe().map_err(|_| MISSING_COMPILER.to_owned())?;
         let beside = exe.with_file_name(dxc::LIBRARY);
         if beside.is_file() {

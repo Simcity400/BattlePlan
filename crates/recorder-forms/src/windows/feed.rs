@@ -523,18 +523,6 @@ fn decode_feed_entries(bytes: &[u8]) -> Option<Vec<FeedEntry>> {
     (pos == bytes.len()).then_some(entries)
 }
 
-pub fn feed_page(
-    reader: &Reader,
-    line: &Line,
-    generation: &Generation,
-    form: &LogForm,
-    hour: i32,
-    request: (&Ask, &[&str]),
-    prev: Option<&LogCursor>,
-) -> Result<LogCursor, Refusal> {
-    feed_page_cached(reader, line, generation, form, hour, request, prev, None)
-}
-
 #[expect(clippy::too_many_arguments, reason = "cached feed paging adds optional disk cache directory to feed_page")]
 pub fn feed_page_cached(
     reader: &Reader,

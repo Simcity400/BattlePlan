@@ -19,8 +19,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
-pub const REPLAY_EXECUTABLE: &str = "battleplan.exe";
-pub const RECORDING_ARGUMENT: &str = "--recording";
+pub(crate) const REPLAY_EXECUTABLE: &str = "battleplan.exe";
+pub(crate) const RECORDING_ARGUMENT: &str = "--recording";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsView {
@@ -117,7 +117,7 @@ pub struct SettingsPatch {
     pub start_with_replay: Option<bool>,
 }
 
-pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, Fault> {
+pub(crate) fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, Fault> {
     let recorder = host.recorder();
     let receipt = recorder.admit(What::Change)?;
     let view = receipt.carry(|| {
@@ -137,7 +137,7 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
     Ok(view)
 }
 
-pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, Fault> {
+pub(crate) fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, Fault> {
     if !is_campaign_uuid(campaign.as_bytes()) {
         return Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier")));
     }
@@ -161,7 +161,7 @@ pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, ne
 
 pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
 
-pub fn choose_user_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
+pub(crate) fn choose_user_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
     let (folders, _, _) = shared_folders();
     let current = folders.user.or_else(|| recorder::controller::resolve_user_directory().ok()).unwrap_or_default();
     let Some(folder) = pick("Choose the Hearts of Iron IV Paradox user folder", &current) else {
@@ -180,7 +180,7 @@ pub fn choose_user_folder(host: &Host, pick: Pick<'_>) -> Result<Option<Settings
     Ok(Some(SettingsView { warning: applied.warning, ..recorder_settings()? }))
 }
 
-pub fn choose_recordings_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
+pub(crate) fn choose_recordings_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, Fault> {
     let (folders, default, _) = shared_folders();
     let current = folders.effective_recordings(&default);
     let Some(folder) = pick("Choose where recordings are saved", &current) else {
@@ -207,7 +207,7 @@ fn open_in_explorer(folder: &Path) -> Result<(), Fault> {
         .map_err(|error| path_fault(&error, folder))
 }
 
-pub fn open_recordings_folder() -> Result<(), Fault> {
+pub(crate) fn open_recordings_folder() -> Result<(), Fault> {
     let (folders, default, _) = shared_folders();
     let folder = folders.effective_recordings(&default);
     std::fs::create_dir_all(&folder).map_err(|error| path_fault(&error, &folder))?;
@@ -260,7 +260,7 @@ fn waiting_part(
     Ok((session, None))
 }
 
-pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool) -> Result<Option<String>, Fault> {
+pub(crate) fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool) -> Result<Option<String>, Fault> {
     let recorder = host.recorder();
     let (session, live) = waiting_part(recorder, session, campaign)?;
     let target = live.or_else(|| recorder::controller::waiting_folder(&session, campaign).ok());
@@ -285,7 +285,7 @@ fn finish_waiting(waiting: &recorder::controller::WaitingLock, discard: bool) ->
     waiting.save().map(|saved| saved.by_tag)
 }
 
-pub fn reveal_recording(path: &str) -> Result<(), Fault> {
+pub(crate) fn reveal_recording(path: &str) -> Result<(), Fault> {
     let path = recording_file(path)?;
     Command::new("explorer")
         .raw_arg(format!("/select,\"{}\"", path.display()))
@@ -312,7 +312,7 @@ fn plain_path(path: PathBuf) -> PathBuf {
     text.strip_prefix(r"\\?\").map_or(path, PathBuf::from)
 }
 
-pub fn show_session_files(host: &Host) -> Result<(), Fault> {
+pub(crate) fn show_session_files(host: &Host) -> Result<(), Fault> {
     match host.recorder().snapshot().session {
         Some(session) if Path::new(&session).is_dir() => open_in_explorer(Path::new(&session)),
         Some(session) => Err(Fault::new(Cause::Gone, session)),
@@ -320,11 +320,11 @@ pub fn show_session_files(host: &Host) -> Result<(), Fault> {
     }
 }
 
-pub fn replay_arguments(recording: Option<&Path>) -> Vec<OsString> {
+pub(crate) fn replay_arguments(recording: Option<&Path>) -> Vec<OsString> {
     recording.map_or_else(Vec::new, |recording| vec![RECORDING_ARGUMENT.into(), recording.as_os_str().to_owned()])
 }
 
-pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result<(), Fault> {
+pub(crate) fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result<(), Fault> {
     if !executable.is_file() {
         return Err(Fault::new(Cause::Missing, format!("{} is missing", executable.display())));
     }
@@ -339,7 +339,7 @@ pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result
         .map_err(|error| path_fault(&error, executable))
 }
 
-pub fn launch_replay(recording: Option<&Path>) -> Result<(), Fault> {
+pub(crate) fn launch_replay(recording: Option<&Path>) -> Result<(), Fault> {
     let executable = std::env::current_exe().map_err(|error| Fault::io(&error, error.to_string()))?.with_file_name(REPLAY_EXECUTABLE);
     launch_replay_from(&executable, recording)
 }

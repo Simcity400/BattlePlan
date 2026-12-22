@@ -11,7 +11,7 @@ use std::{cell::OnceCell, collections::BTreeMap};
 
 use viewer_gpu::ribbon_content::GROUP_SECTION_TYPE_NAME as TYPE_NAME;
 
-pub fn extra_units(plan: &ArmyOrderPlanRow) -> Result<u8, &'static str> {
+pub(crate) fn extra_units(plan: &ArmyOrderPlanRow) -> Result<u8, &'static str> {
     let inputs = match &plan.child_fronts {
         Recorded::NotRecorded => return Err("front controller-area and child inputs not recorded"),
         Recorded::Value(None) => return Err("front controller-area inputs unavailable"),

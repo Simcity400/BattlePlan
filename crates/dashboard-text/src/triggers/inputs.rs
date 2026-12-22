@@ -378,7 +378,7 @@ impl<'a> Since<'a> {
         Self::span_in(branch, from, to, rows.map(HourFrame::from), tables)
     }
 
-    pub fn span_in(
+    pub(crate) fn span_in(
         branch: BranchId,
         from: Hour,
         to: Hour,
@@ -588,7 +588,7 @@ pub fn capture<T>(frame: &DecodedFrame, evaluate: impl FnOnce() -> T) -> (T, Inp
     capture_in(HourFrame::from(frame), evaluate)
 }
 
-pub fn capture_in<T>(frame: HourFrame<'_>, evaluate: impl FnOnce() -> T) -> (T, Inputs) {
+pub(crate) fn capture_in<T>(frame: HourFrame<'_>, evaluate: impl FnOnce() -> T) -> (T, Inputs) {
     RECORDING.with(|recording| recording.borrow_mut().push(Inputs::default()));
     struct Pop;
     impl Drop for Pop {
@@ -695,7 +695,7 @@ pub fn query<V: Hash>(key: impl FnOnce() -> Key, compute: impl FnOnce() -> V) ->
     value
 }
 
-pub fn query_typed<V: Fingerprint>(
+pub(crate) fn query_typed<V: Fingerprint>(
     key: impl FnOnce() -> Key,
     compute: impl FnOnce() -> V,
 ) -> V {
@@ -1198,7 +1198,7 @@ impl Inputs {
         self.confirm_since_in(HourFrame::from(frame), since, reread)
     }
 
-    pub fn confirm_since_in(
+    pub(crate) fn confirm_since_in(
         &mut self,
         frame: HourFrame<'_>,
         since: Option<&Since<'_>>,

@@ -41,7 +41,7 @@ const ICONS: usize = 4;
 
 pub const NOT_NAMED: &str = "The recording does not name this design at this hour";
 
-pub fn no_picture(equipment: &str) -> String {
+pub(crate) fn no_picture(equipment: &str) -> String {
     format!("No picture in the installed interface matches this design's recorded icon, nor equipment {equipment}'s fallback sprite names or graphics pools at this hour")
 }
 
@@ -162,7 +162,7 @@ fn query_digest<T: std::hash::Hash>(query: &T) -> [u8; 16] {
     out
 }
 
-pub(crate) struct ResolvedDesign {
+pub struct ResolvedDesign {
     design: Design,
     shared: std::sync::OnceLock<Arc<SharedKey>>,
 }
@@ -2297,7 +2297,7 @@ fn category_of(definitions: &Definitions, equipment: &str, capital: bool) -> Res
     definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false))
 }
 
-pub fn design_of_cached(names: &Arc<Names>, definitions: &Definitions, query: &DesignQuery) -> Design {
+pub(crate) fn design_of_cached(names: &Arc<Names>, definitions: &Definitions, query: &DesignQuery) -> Design {
     let shared_cache = definitions.design_cache();
     if let Some(hit) = shared_cache.get_resolved(names, query) {
         return hit.design.clone();

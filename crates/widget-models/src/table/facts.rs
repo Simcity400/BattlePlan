@@ -23,7 +23,7 @@ pub fn incomplete(n: usize) -> String {
     if n == 1 { "The ranking is incomplete: 1 contender is not fully recorded.".to_owned() } else { format!("The ranking is incomplete: {n} contenders are not fully recorded.") }
 }
 
-pub fn contends(v: &Value) -> bool {
+pub(crate) fn contends(v: &Value) -> bool {
     matches!(v, Value::NotRecorded(_) | Value::Pending(_) | Value::Partial { bound: widget_data::Bound::AtLeast, .. })
 }
 
@@ -280,7 +280,7 @@ pub struct CellFacts<'a> {
 
 pub type Unshown<'u> = Option<&'u dyn Fn(&Art) -> Option<Arc<str>>>;
 
-pub const DIFFERENCE: &str = "Difference";
+pub(crate) const DIFFERENCE: &str = "Difference";
 
 fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
@@ -473,9 +473,9 @@ fn named_art(mut row: TipRow, art: Option<&Art>) -> TipRow {
     row
 }
 
-pub const FACT_COLUMN: &str = "column";
+pub(crate) const FACT_COLUMN: &str = "column";
 
-pub fn column_fact(column: &str) -> widget_data::tooltip::Of {
+pub(crate) fn column_fact(column: &str) -> widget_data::tooltip::Of {
     item_fact(column, Field::Value)
 }
 

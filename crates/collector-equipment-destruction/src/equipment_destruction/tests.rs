@@ -16,14 +16,6 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-pub fn fresh_demand() -> std::sync::MutexGuard<'static, ()> {
-    let serial = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    HOURLY_PEAK_EVENTS.store(0, Ordering::Relaxed);
-    EVENT_REQUIRED.store(0, Ordering::Relaxed);
-    serial
-}
 #[cfg(test)]
 static FORWARDED: Mutex<[usize; 8]> = Mutex::new([0; 8]);
 #[cfg(test)]

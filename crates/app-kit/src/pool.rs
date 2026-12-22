@@ -11,7 +11,7 @@ thread_local! {
     static FRAME_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
-pub const ON_THE_FRAME_THREAD: &str = "a file or a store was touched on the frame thread; that work belongs on the pool";
+pub(crate) const ON_THE_FRAME_THREAD: &str = "a file or a store was touched on the frame thread; that work belongs on the pool";
 
 pub struct InFrame(());
 
@@ -28,7 +28,7 @@ impl Drop for InFrame {
     }
 }
 
-pub fn is_frame_thread() -> bool {
+pub(crate) fn is_frame_thread() -> bool {
     FRAME_THREAD.get()
 }
 
@@ -45,10 +45,10 @@ pub fn touched_on_frame() -> u64 {
     ON_FRAME.load(Ordering::Relaxed)
 }
 
-pub const PANICKED: &str = "a background job failed unexpectedly";
-pub const INJECTED: &str = "the script made this job fail";
+pub(crate) const PANICKED: &str = "a background job failed unexpectedly";
+pub(crate) const INJECTED: &str = "the script made this job fail";
 
-pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
     format!("{PANICKED}: {said}")
 }

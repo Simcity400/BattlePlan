@@ -12,31 +12,31 @@ use super::{Ctl, Enter, Frame, LibLine, Look, Model, Tool};
 use crate::chrome::{Act, Shown, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit};
 
-pub const SHOW_SIDEBAR: &str = "Show Sidebar";
+pub(crate) const SHOW_SIDEBAR: &str = "Show Sidebar";
 pub const OPEN_SIDEBAR: &str = "Open Sidebar";
-pub const CLOSE_SIDEBAR: &str = "Close Sidebar";
+pub(crate) const CLOSE_SIDEBAR: &str = "Close Sidebar";
 pub const ZOOM_IN: &str = "Zoom In";
 pub const ZOOM_OUT: &str = "Zoom Out";
 pub const MINIMISE: &str = "Minimise";
 pub const MAXIMISE: &str = "Maximise";
 pub const RESTORE: &str = "Restore Down";
 pub const CLOSE_WINDOW: &str = "Close";
-pub const MAP_TOOLS: &str = "Map Tools";
+pub(crate) const MAP_TOOLS: &str = "Map Tools";
 pub const TOP_BAR: &str = "Top Bar";
-pub const SHOW_PLAYHEAD: &str = "Go To Date";
-pub const SWITCH_CAMPAIGN: &str = "Recording Details";
+pub(crate) const SHOW_PLAYHEAD: &str = "Go To Date";
+pub(crate) const SWITCH_CAMPAIGN: &str = "Recording Details";
 pub const SPEED: &str = "Playback Speed";
 pub const SPEED_LEVELS: &str = "Speed";
 pub const EXPORT_PAGE: &str = "Export Page";
-pub const EXPORT_MAP: &str = "Export Map";
+pub(crate) const EXPORT_MAP: &str = "Export Map";
 pub const SAVE_OPTIONS: &str = "Save Options";
-pub const MORE_TOOLS: &str = "More Map Tools";
-pub const SHOW_EXPORT: &str = "Show The Export";
+pub(crate) const MORE_TOOLS: &str = "More Map Tools";
+pub(crate) const SHOW_EXPORT: &str = "Show The Export";
 pub const FULL_SCREEN: &str = "Full Screen";
-pub const EXPORT_MAP_DIALOG: &str = "Export Map…";
+pub(crate) const EXPORT_MAP_DIALOG: &str = "Export Map…";
 pub const EXIT_FULL_SCREEN: &str = "Exit Full Screen";
 
-pub fn egui_rect(r: Rect) -> egui::Rect {
+pub(crate) fn egui_rect(r: Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1))
 }
 
@@ -47,7 +47,7 @@ pub fn id_of(ctl: Ctl) -> egui::Id {
     }
 }
 
-pub fn done_menu_id() -> egui::Id {
+pub(crate) fn done_menu_id() -> egui::Id {
     egui::Id::new("frame done menu")
 }
 
@@ -59,15 +59,15 @@ fn gear_anchor_id() -> egui::Id {
     egui::Id::new("frame map settings anchor")
 }
 
-pub fn recording_details_id() -> egui::Id {
+pub(crate) fn recording_details_id() -> egui::Id {
     egui::Id::new("frame recording details")
 }
 
-pub fn notices_id() -> egui::Id {
+pub(crate) fn notices_id() -> egui::Id {
     egui::Id::new("frame notices")
 }
 
-pub fn history_id() -> egui::Id {
+pub(crate) fn history_id() -> egui::Id {
     egui::Id::new("frame campaign history")
 }
 
@@ -83,7 +83,7 @@ fn over_id() -> egui::Id {
     egui::Id::new("sidebar over the page")
 }
 
-pub fn sidebar_over(ctx: &egui::Context) -> bool {
+pub(crate) fn sidebar_over(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp::<bool>(over_id())).unwrap_or(false)
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn toggle_sidebar_overlay(ctx: &egui::Context) {
     }
 }
 
-pub fn set_sidebar_over(ctx: &egui::Context, open: bool) {
+pub(crate) fn set_sidebar_over(ctx: &egui::Context, open: bool) {
     if sidebar_over(ctx) == open {
         return;
     }
@@ -117,7 +117,7 @@ fn rail_drag_id() -> egui::Id {
     egui::Id::new("sidebar rail width")
 }
 
-pub fn dragged_width(ctx: &egui::Context) -> Option<f32> {
+pub(crate) fn dragged_width(ctx: &egui::Context) -> Option<f32> {
     ctx.data(|data| data.get_temp::<f32>(rail_drag_id()))
 }
 
@@ -290,14 +290,14 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
     }
 }
 
-pub fn severity_name(severity: crate::components::Severity) -> &'static str {
+pub(crate) fn severity_name(severity: crate::components::Severity) -> &'static str {
     match severity {
         crate::components::Severity::Warning => "Warning",
         crate::components::Severity::Error => "Error",
     }
 }
 
-pub fn tool_name(tool: Tool) -> &'static str {
+pub(crate) fn tool_name(tool: Tool) -> &'static str {
     match tool {
         Tool::Settings => crate::map_gear::MAP_SETTINGS,
         Tool::PopOut => crate::map::POP_OUT,
@@ -310,7 +310,7 @@ pub fn tool_name(tool: Tool) -> &'static str {
     }
 }
 
-pub fn timeline_value(timeline: &super::Timeline) -> String {
+pub(crate) fn timeline_value(timeline: &super::Timeline) -> String {
     let marks: Vec<(i32, i32, String, bool)> = timeline.loads.iter().map(|(at, text)| (*at as i32, *at as i32, text.clone(), false)).chain(timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32, format!("{} · {}–{}", crate::missing::RECORDING_GAP, widget_core::date::format_date_time(a.ceil() as i32), widget_core::date::format_date_time(z.floor() as i32)), true))).collect();
     crate::kept::slider_text(Some(timeline.position.floor() as i32), &marks)
 }
@@ -401,7 +401,7 @@ fn page_stop(ctx: &egui::Context, model: &Model, laid: &Laid) -> Option<usize> {
     focused.or(current).or_else(|| shown.first().copied())
 }
 
-pub fn page_step(at: usize, count: usize, key: egui::Key) -> Option<usize> {
+pub(crate) fn page_step(at: usize, count: usize, key: egui::Key) -> Option<usize> {
     let last = count.checked_sub(1)?;
     match key {
         egui::Key::ArrowUp => Some(at.saturating_sub(1)),
@@ -465,7 +465,7 @@ pub struct Wiring<'w, 's> {
     pub acts: &'w mut Vec<Act>,
 }
 
-pub const AGENT_CHIP: &str = "Agent · Stop";
+pub(crate) const AGENT_CHIP: &str = "Agent · Stop";
 
 fn app(acts: &mut Vec<Act>, event: AppEvent) {
     acts.push(Act::app(event));
@@ -777,15 +777,15 @@ fn hand_on(ctx: &egui::Context, to: Ctl) {
     }
 }
 
-pub fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
+pub(crate) fn widget_stop_id(placement: app_state::layout::PlacementId) -> egui::Id {
     egui::Id::new(("frame widget stop", placement.0))
 }
 
-pub fn map_stop_id() -> egui::Id {
+pub(crate) fn map_stop_id() -> egui::Id {
     egui::Id::new("frame map stop")
 }
 
-pub const RESIZE_VIEWS: &str = "Resize Views";
+pub(crate) const RESIZE_VIEWS: &str = "Resize Views";
 
 fn stack_dividers(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, main: egui::Rect, acts: &mut Vec<Act>) {
     let state = shown.app;
@@ -929,7 +929,7 @@ pub enum Region {
     Page,
 }
 
-pub fn next_region(regions: &[Region], current: Option<Region>, back: bool) -> Option<Region> {
+pub(crate) fn next_region(regions: &[Region], current: Option<Region>, back: bool) -> Option<Region> {
     let count = regions.len();
     if count == 0 {
         return None;
@@ -1316,7 +1316,7 @@ fn step_at(ctx: &egui::Context, c: &scene_style::ChromeStyle, response: &egui::R
     ctx.pointer_hover_pos().filter(|_| response.hovered() || response.is_pointer_button_down_on()).map(|at| step_column(c, response.rect, at.x))
 }
 
-pub fn speed_keys_live(ctx: &egui::Context, laid: &Laid) -> bool {
+pub(crate) fn speed_keys_live(ctx: &egui::Context, laid: &Laid) -> bool {
     let Some(focused) = ctx.memory(|memory| memory.focused()) else { return true };
     match laid.controls().find(|(_, ctl, ..)| id_of(*ctl) == focused).map(|(_, ctl, ..)| ctl) {
         Some(Ctl::Timeline | Ctl::Date | Ctl::Steps | Ctl::ZoomIn | Ctl::ZoomOut) => true,
@@ -1805,7 +1805,7 @@ fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: 
     }
 }
 
-pub fn page_name_id() -> egui::Id {
+pub(crate) fn page_name_id() -> egui::Id {
     egui::Id::new("sidebar page name")
 }
 
@@ -1881,7 +1881,7 @@ fn scroll(ui: &mut egui::Ui, kit: &Kit, frame: &mut Frame, laid: &Laid) {
     }
 }
 
-pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle, at: usize) -> bool {
+pub(crate) fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle, at: usize) -> bool {
     let Some((region, content)) = laid.pages else { return false };
     let top = c.nav_children_pad_top + at as f32 * (c.nav_child_height + c.side_nav_gap);
     let bottom = top + c.nav_child_height;

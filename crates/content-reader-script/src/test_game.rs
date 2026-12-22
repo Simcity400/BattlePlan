@@ -13,10 +13,6 @@ pub enum TriggerShape {
 }
 
 impl TriggerShape {
-    pub fn register(self, game: Executable, name: &str, scopes: u32) -> Executable {
-        let (reader, fields) = self.readers();
-        game.trigger(name, scopes, reader, fields)
-    }
 }
 
 const INTERFACE_WORDS: &[&str] = &[

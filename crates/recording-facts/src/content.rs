@@ -145,7 +145,7 @@ impl Mounted {
     }
 }
 
-pub(crate) struct Content {
+pub struct Content {
     pack: FactSlice,
     pack_digest: OnceLock<[u8; 32]>,
     identity: Identity,

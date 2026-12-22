@@ -88,7 +88,7 @@ fn columns() -> Vec<Column> {
         .collect()
 }
 
-pub struct Elections {
+pub(crate) struct Elections {
     shown: Shown<u32>,
     politics: HashMap<u32, Reading>,
     owned: HashMap<u32, bool>,

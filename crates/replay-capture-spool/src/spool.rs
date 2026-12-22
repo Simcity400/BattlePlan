@@ -110,7 +110,7 @@ pub fn decode_record(bytes: &[u8]) -> io::Result<Record> {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct SegmentState {
+pub(crate) struct SegmentState {
     records: usize,
     session: Option<u64>,
     branch: Option<u64>,
@@ -129,7 +129,7 @@ impl SegmentState {
         self.accept_view(&record.view())
     }
 
-    pub fn accept_view(&mut self, record: &RecordRef<'_>) -> io::Result<()> {
+    pub(crate) fn accept_view(&mut self, record: &RecordRef<'_>) -> io::Result<()> {
         if self.detached {
             return Err(invalid_static("record after detach"));
         }
@@ -431,30 +431,6 @@ pub fn recover_prefix(bytes: &[u8]) -> Recovery {
     .unwrap()
 }
 
-pub fn recover_reader<T: SpoolRecord + Send>(
-    input: impl Read,
-    length: usize,
-    keep: impl Fn(Record, Placement) -> T + Sync,
-    observe: impl FnMut(&T) -> io::Result<()>,
-) -> io::Result<Recovery<T>> {
-    recover_records(
-        input,
-        length,
-        keep,
-        observe,
-        true,
-        replay_settings::packing::workers(),
-    )
-}
-
-pub fn read_frame_at(
-    input: &mut (impl Read + Seek),
-    placement: Placement,
-    length: usize,
-) -> io::Result<Frame> {
-    read_frame_payload_at(input, placement, length)?.decode()
-}
-
 pub struct FramePayload(Envelope);
 
 impl FramePayload {
@@ -464,31 +440,6 @@ impl FramePayload {
             _ => Err(invalid_static("recovered spool frame is missing")),
         }
     }
-}
-
-pub fn read_frame_payload_at(
-    input: &mut (impl Read + Seek),
-    placement: Placement,
-    length: usize,
-) -> io::Result<FramePayload> {
-    let missing = || invalid_static("recovered spool frame is missing");
-    if placement.offset >= length {
-        return Err(missing());
-    }
-    input.seek(SeekFrom::Start(placement.offset as u64))?;
-    let mut envelopes = Envelopes {
-        input,
-        length,
-        read_bytes: placement.offset,
-        format: None,
-    };
-    let envelope = envelopes.read(Vec::new())?.ok_or_else(missing)?;
-    if envelope.crc != placement.crc || envelope.payload.len() != placement.length {
-        return Err(invalid_static(
-            "spool record changed since it was recovered",
-        ));
-    }
-    Ok(FramePayload(envelope))
 }
 
 struct Envelope {
@@ -862,19 +813,6 @@ impl<R: Read> RecordReader<R> {
         }
     }
 
-    pub fn next_record(&mut self) -> io::Result<Option<Record>> {
-        let Some(envelope) = self.envelopes.read(std::mem::take(&mut self.payload))? else {
-            self.accepted.finished()?;
-            return Ok(None);
-        };
-        let record = envelope.record().and_then(|record| {
-            self.accepted
-                .accept(&record.view(), envelope.placed())
-                .map(|()| record)
-        });
-        self.payload = envelope.payload;
-        record.map(Some)
-    }
 }
 
 #[cfg(feature = "journal")]

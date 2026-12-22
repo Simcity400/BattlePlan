@@ -23,12 +23,12 @@ pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a 
 const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
 
 pub const WHOLE: u32 = ProducedValueRow::WHOLE;
-pub const MILITARY_TOTAL: u32 = u32::MAX - 3;
-pub const DOCKYARD_TOTAL: u32 = u32::MAX - 2;
+pub(crate) const MILITARY_TOTAL: u32 = u32::MAX - 3;
+pub(crate) const DOCKYARD_TOTAL: u32 = u32::MAX - 2;
 const FACTORY_TOTALS: [(u32, Factory); 2] = [(MILITARY_TOTAL, Factory::Military), (DOCKYARD_TOTAL, Factory::Dockyards)];
-pub const UNPLACED_TYPE: &str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places";
+pub(crate) const UNPLACED_TYPE: &str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places";
 
-pub const fn factory_total(factory: Factory) -> u32 {
+pub(crate) const fn factory_total(factory: Factory) -> u32 {
     match factory {
         Factory::Military => MILITARY_TOTAL,
         Factory::Dockyards => DOCKYARD_TOTAL,

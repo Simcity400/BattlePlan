@@ -56,8 +56,6 @@ pub enum Failure {
 pub struct Completion<J, R> {
     pub request: J,
     pub report: Result<R, Failure>,
-    #[cfg(feature = "acquisition_profile")]
-    pub table_reads: collector_memory::read_accounting::TableCounts,
     #[cfg(feature = "callback_profile")]
     pub profile: Profile,
 }
@@ -67,8 +65,6 @@ impl<J, R> Completion<J, R> {
         Self {
             request,
             report,
-            #[cfg(feature = "acquisition_profile")]
-            table_reads: collector_memory::read_accounting::ZERO,
             #[cfg(feature = "callback_profile")]
             profile: Profile::default(),
         }
@@ -171,21 +167,16 @@ struct Counters {
     join_sleeps: AtomicU64,
     callback_help_executed: AtomicU64,
     callback_help_ns: AtomicU64,
-    #[cfg(feature = "executor_join_help")]
     help_executed: AtomicU64,
-    #[cfg(feature = "executor_join_help")]
     help_ns: AtomicU64,
 }
 
-#[cfg(feature = "executor_join_help")]
 const JOIN_HELP_ATTEMPTS: usize = 4;
 
-#[cfg(feature = "executor_join_help")]
 struct HelpBudget {
     attempts: usize,
     ticks: Option<u64>,
 }
-#[cfg(feature = "executor_join_help")]
 impl HelpBudget {
     fn new() -> Self {
         Self {
@@ -202,7 +193,7 @@ impl HelpBudget {
     }
 }
 
-#[cfg(all(test, feature = "executor_join_help"))]
+#[cfg(test)]
 #[derive(Default)]
 struct HelpAttemptGate {
     armed: AtomicBool,
@@ -228,14 +219,12 @@ struct Slot {
     worker_only: bool,
     callback_help: bool,
     phase: Phase,
-    #[cfg(feature = "executor_join_help")]
     class: Option<usize>,
 }
 
 struct Claim {
     index: usize,
     generation: u64,
-    #[cfg(feature = "executor_join_help")]
     class: Option<usize>,
 }
 
@@ -390,7 +379,6 @@ impl ReadyQueue {
         Some(index)
     }
 
-    #[cfg(feature = "executor_join_help")]
     fn peek_first_matching(
         &self,
         slots: &[Slot],
@@ -454,7 +442,6 @@ impl State {
                 worker_only: false,
                 callback_help: false,
                 phase: Phase::Vacant,
-                #[cfg(feature = "executor_join_help")]
                 class: None,
             });
         }
@@ -498,7 +485,6 @@ impl State {
         Claim {
             index,
             generation: slot.generation,
-            #[cfg(feature = "executor_join_help")]
             class: slot.class,
         }
     }
@@ -558,9 +544,6 @@ impl State {
             // and optional profile were initialized at submission.
             unsafe {
                 std::ptr::addr_of_mut!((*completion).report).write(Err(Failure::Stopped));
-                #[cfg(feature = "acquisition_profile")]
-                std::ptr::addr_of_mut!((*completion).table_reads)
-                    .write(collector_memory::read_accounting::ZERO);
             }
             add(&shared.counters.stopped, 1);
             add(&shared.counters.completed, 1);
@@ -617,15 +600,10 @@ struct Shared<J, R, O: Observer> {
     settling: AtomicUsize,
     counters: CachePadded<Counters>,
     observer: O,
-    #[cfg(feature = "executor_join_help")]
     classify: Option<fn(&J) -> usize>,
-    #[cfg(feature = "executor_join_help")]
     means: Box<[AtomicU64]>,
-    #[cfg(feature = "executor_join_help")]
     maxima: Box<[AtomicU64]>,
-    #[cfg(feature = "executor_join_help")]
     body_begin: Box<[AtomicU64]>,
-    #[cfg(feature = "executor_join_help")]
     frequency: u64,
     join_failed: AtomicBool,
     context: BatchContext,
@@ -636,9 +614,7 @@ pub trait Observer: Send + Sync + 'static {
     fn relaying_work(&self) {}
     fn waiting_for_job(&self) {}
     fn waiting_for_join(&self, _ticket: Ticket) {}
-    #[cfg(feature = "executor_join_help")]
     fn attempting_join_help(&self) {}
-    #[cfg(feature = "executor_join_help")]
     fn join_help_contended(&self) {}
 }
 
@@ -653,9 +629,7 @@ struct FixtureObserver {
     relayed_one: AtomicU64,
     before_join_wait: OnceLock<Box<dyn Fn(Ticket) + Send + Sync>>,
     before_work_wait: OnceLock<Box<dyn Fn() + Send + Sync>>,
-    #[cfg(feature = "executor_join_help")]
     help_attempt_gate: HelpAttemptGate,
-    #[cfg(feature = "executor_join_help")]
     help_lock_contentions: AtomicU64,
 }
 
@@ -681,7 +655,6 @@ impl Observer for FixtureObserver {
         }
     }
 
-    #[cfg(feature = "executor_join_help")]
     fn attempting_join_help(&self) {
         let gate = &self.help_attempt_gate;
         if gate.armed.swap(false, Ordering::SeqCst) {
@@ -693,7 +666,6 @@ impl Observer for FixtureObserver {
         }
     }
 
-    #[cfg(feature = "executor_join_help")]
     fn join_help_contended(&self) {
         add(&self.help_lock_contentions, 1);
     }
@@ -770,15 +742,10 @@ impl<J, R, O: Observer> Shared<J, R, O> {
         // admissions are collected and every active publisher has retired.
         let borrowed_context =
             unsafe { collector_memory::terminal::borrow_context(self.context.0.get()) };
-        #[cfg(feature = "acquisition_profile")]
-        let reads = collector_memory::read_accounting::Capture::new();
-        #[cfg(not(feature = "acquisition_profile"))]
         let reads = collector_memory::read_accounting::Scope::new();
         #[cfg(feature = "callback_profile")]
         let runner_thread_id = unsafe { GetCurrentThreadId() };
-        #[cfg(any(feature = "callback_profile", feature = "executor_join_help"))]
         let runner_begin_qpc = collector_primitives::clock::qpc();
-        #[cfg(feature = "executor_join_help")]
         self.body_begin[index].store(runner_begin_qpc.max(0) as u64, Ordering::Release);
         #[cfg(feature = "callback_profile")]
         let runner_cycles_begin = crate::callback_profile_state::thread_cycles();
@@ -814,7 +781,6 @@ impl<J, R, O: Observer> Shared<J, R, O> {
         };
         #[cfg(feature = "callback_profile")]
         let runner_cycles_end = crate::callback_profile_state::thread_cycles();
-        #[cfg(any(feature = "callback_profile", feature = "executor_join_help"))]
         let runner_end_qpc = collector_primitives::clock::qpc();
         drop(borrowed_context);
         if let Err(failure) = report {
@@ -833,13 +799,6 @@ impl<J, R, O: Observer> Shared<J, R, O> {
         // Initialize report/counts and update only already-initialized stages.
         unsafe {
             std::ptr::addr_of_mut!((*completion).report).write(report);
-            #[cfg(feature = "acquisition_profile")]
-            {
-                std::ptr::addr_of_mut!((*completion).table_reads)
-                    .write(collector_memory::read_accounting::ZERO);
-                reads.finish_into(&mut (*completion).table_reads);
-            }
-            #[cfg(not(feature = "acquisition_profile"))]
             drop(reads);
             #[cfg(feature = "callback_profile")]
             {
@@ -851,7 +810,6 @@ impl<J, R, O: Observer> Shared<J, R, O> {
                     .and_then(|(begin, end)| end.checked_sub(begin));
             }
         }
-        #[cfg(feature = "executor_join_help")]
         {
             let ticks = runner_end_qpc.saturating_sub(runner_begin_qpc).max(1) as u64;
             if let Some(class) = claim.class {
@@ -879,8 +837,6 @@ impl<J, R, O: Observer> Shared<J, R, O> {
                 );
             }
         }
-        #[cfg(not(feature = "executor_join_help"))]
-        let _ = help;
         add(&self.counters.completed, 1);
         add(
             if caller {
@@ -911,7 +867,6 @@ impl<J, R, O: Observer> Shared<J, R, O> {
         }
     }
 
-    #[cfg(feature = "executor_join_help")]
     fn try_help(&self, awaited: Ticket, budget: &mut HelpBudget) -> Option<Claim> {
         if !budget.attempt() {
             return None;
@@ -1130,7 +1085,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         for _ in 0..worker_count {
             thread_ids.push(AtomicU32::new(0));
         }
-        #[cfg(feature = "executor_join_help")]
         let (classify, means, maxima, body_begin, frequency) = {
             let mut means = Vec::new();
             means
@@ -1169,8 +1123,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
                 frequency as u64,
             )
         };
-        #[cfg(not(feature = "executor_join_help"))]
-        let _ = classes;
         let spin_ticks = {
             let mut frequency = 0_i64;
             if unsafe {
@@ -1214,15 +1166,10 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             settling: AtomicUsize::new(0),
             counters: CachePadded(Counters::default()),
             observer,
-            #[cfg(feature = "executor_join_help")]
             classify,
-            #[cfg(feature = "executor_join_help")]
             means,
-            #[cfg(feature = "executor_join_help")]
             maxima,
-            #[cfg(feature = "executor_join_help")]
             body_begin,
-            #[cfg(feature = "executor_join_help")]
             frequency,
             join_failed: AtomicBool::new(false),
             context: BatchContext(UnsafeCell::new(
@@ -1244,7 +1191,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
                 + shared.thread_ids.capacity() * size_of::<AtomicU32>()
                 + threads.capacity() * size_of::<JoinHandle<()>>()
                 + size_of_val(&*shared.run);
-            #[cfg(feature = "executor_join_help")]
             let bytes = bytes
                 + size_of_val(&*shared.means)
                 + size_of_val(&*shared.maxima)
@@ -1365,7 +1311,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             .get()
             .is_some_and(|eligible| eligible(request.as_ref().expect("checked request")));
         slot.phase = Phase::Queued;
-        #[cfg(feature = "executor_join_help")]
         {
             slot.class = self
                 .shared
@@ -1631,12 +1576,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         // promoted zero array is copied directly without a stack temporary.
         unsafe {
             std::ptr::addr_of_mut!((*cell).report).write(report);
-            #[cfg(feature = "acquisition_profile")]
-            std::ptr::copy_nonoverlapping(
-                &collector_memory::read_accounting::ZERO,
-                std::ptr::addr_of_mut!((*cell).table_reads),
-                1,
-            );
             #[cfg(feature = "callback_profile")]
             std::ptr::addr_of_mut!((*cell).profile).write(Profile::default());
             std::ptr::write(out, Some(std::ptr::read(cell)));
@@ -1807,7 +1746,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
         }
         drop(state);
         let value = &self.shared.words[ticket.slot];
-        #[cfg(feature = "executor_join_help")]
         let mut help_budget = HelpBudget::new();
         loop {
             if self.collect(ticket, out, finish_lock_ticks) {
@@ -1822,7 +1760,6 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             {
                 return false;
             }
-            #[cfg(feature = "executor_join_help")]
             if let Some(claim) = self.shared.try_help(ticket, &mut help_budget) {
                 self.shared.execute(claim, true, true);
                 continue;
@@ -1883,15 +1820,9 @@ impl<J: Send + 'static, R: Copy + Send + 'static, O: Observer> Pool<J, R, O> {
             caller_executed: counters.caller_executed.load(Ordering::Relaxed),
             worker_executed: counters.worker_executed.load(Ordering::Relaxed),
             join_sleeps: counters.join_sleeps.load(Ordering::Relaxed),
-            join_help: cfg!(feature = "executor_join_help"),
-            #[cfg(feature = "executor_join_help")]
+            join_help: true,
             help_executed: counters.help_executed.load(Ordering::Relaxed),
-            #[cfg(not(feature = "executor_join_help"))]
-            help_executed: 0,
-            #[cfg(feature = "executor_join_help")]
             help_ns: counters.help_ns.load(Ordering::Relaxed),
-            #[cfg(not(feature = "executor_join_help"))]
-            help_ns: 0,
             callback_help: self.shared.callback_help.get().is_some(),
             callback_help_executed: counters.callback_help_executed.load(Ordering::Relaxed),
             callback_help_ns: counters.callback_help_ns.load(Ordering::Relaxed),
@@ -2457,8 +2388,6 @@ mod tests {
                 trace.take(done.request),
                 collector_memory::read_accounting::ZERO
             );
-            #[cfg(feature = "acquisition_profile")]
-            assert_eq!(done.table_reads, collector_memory::read_accounting::ZERO);
         });
         release.open();
         assert_eq!(pool.finish(running).unwrap().report, Ok(1));
@@ -2836,11 +2765,6 @@ mod tests {
             trace.take(canceled.request.payload.as_ptr() as usize),
             collector_memory::read_accounting::ZERO
         );
-        #[cfg(feature = "acquisition_profile")]
-        assert_eq!(
-            canceled.table_reads,
-            collector_memory::read_accounting::ZERO
-        );
         assert_eq!(canceled.request.payload, [7]);
         assert_eq!(failed.report, Err(Failure::Panicked));
         let mut expected = collector_memory::read_accounting::ZERO;
@@ -2854,8 +2778,6 @@ mod tests {
             trace.take(failed.request.payload.as_ptr() as usize),
             expected
         );
-        #[cfg(feature = "acquisition_profile")]
-        assert_eq!(failed.table_reads, expected);
         assert_eq!(failed.request.payload, [42]);
         let mut rejected = Some(failed.request);
         assert_eq!(
@@ -2892,11 +2814,6 @@ mod tests {
         let completion = pool.finish(ticket).unwrap();
         assert_eq!(completion.report, Err(Failure::Stopped));
         assert_eq!(trace.take(()), collector_memory::read_accounting::ZERO);
-        #[cfg(feature = "acquisition_profile")]
-        assert_eq!(
-            completion.table_reads,
-            collector_memory::read_accounting::ZERO
-        );
         assert!(Arc::get_mut(&mut owner).is_none());
         drop(completion);
         assert!(Arc::get_mut(&mut owner).is_some());
@@ -3166,195 +3083,6 @@ mod worker_join_tests {
             );
             assert_eq!(pool.calibration().uncollected, 0);
             assert_eq!(pool.calibration().panicked, u64::from(panic_child));
-        }
-    }
-}
-
-/// # Safety
-/// Spawns acquisition workers registered with `collector_timing::capture_gate::reader()`. Caller
-/// must hold exclusive fixture control while the temporary pool runs.
-#[cfg(any(test, feature = "test-support"))]
-pub unsafe fn verify_allocated_bytes<J: Send + 'static, R: Copy + Send + 'static>(
-    workers: usize,
-    capacity: usize,
-    classes: Classes<J>,
-    run: impl Fn(&mut J) -> R + Send + Sync + 'static,
-) {
-    let runner_bytes = size_of_val(&run);
-    assert!(runner_bytes > 0, "fixture must cover the boxed runner");
-    // SAFETY: Caller holds exclusive fixture control; pool is shut down before returning.
-    let pool = unsafe {
-        Pool::start_classified_boosted(workers, capacity, false, Some(classes), Unobserved, run)
-    }
-    .unwrap();
-    assert_eq!(pool.shared.cells.len(), capacity);
-    assert_eq!(pool.shared.words.len(), capacity);
-    assert_eq!(size_of::<Cell<J, R>>(), size_of::<Completion<J, R>>());
-    let state = pool.shared.lock();
-    let threads = pool.threads.lock().unwrap();
-    let shared_alignment = std::mem::align_of::<Shared<J, R, Unobserved>>();
-    let shared_offset = (2 * size_of::<AtomicUsize>()).next_multiple_of(shared_alignment);
-    let arc_alignment = shared_alignment.max(std::mem::align_of::<AtomicUsize>());
-    let allocations = [
-        (shared_offset + size_of::<Shared<J, R, Unobserved>>()).next_multiple_of(arc_alignment),
-        pool.shared.cells.len() * size_of::<Cell<J, R>>(),
-        pool.shared.words.len() * size_of::<AtomicU64>(),
-        state.slots.capacity() * size_of::<Slot>(),
-        state.ready.capacity() * size_of::<usize>(),
-        pool.shared.thread_ids.capacity() * size_of::<AtomicU32>(),
-        threads.capacity() * size_of::<JoinHandle<()>>(),
-        runner_bytes,
-    ];
-    assert_eq!(size_of_val(&*pool.shared.run), runner_bytes);
-    let expected: usize = allocations.into_iter().sum();
-    #[cfg(feature = "executor_join_help")]
-    let expected = {
-        assert_eq!(pool.shared.means.len(), classes.0);
-        assert_eq!(pool.shared.maxima.len(), classes.0);
-        assert_eq!(pool.shared.body_begin.len(), capacity);
-        expected
-            + pool.shared.means.len() * size_of::<AtomicU64>()
-            + pool.shared.maxima.len() * size_of::<AtomicU64>()
-            + pool.shared.body_begin.len() * size_of::<AtomicU64>()
-    };
-    assert_eq!(
-        pool.allocated_bytes(),
-        expected,
-        "executor bytes omitted a live allocation"
-    );
-    drop(threads);
-    drop(state);
-    // SAFETY: This is the pool's owner. No submitted work is still borrowing its storage at
-    // shutdown.
-    unsafe { pool.shutdown() }.unwrap();
-}
-
-/// # Safety
-/// Spawns acquisition workers registered with `collector_timing::capture_gate::reader()`. Caller
-/// must hold exclusive fixture control while the benchmark pools run.
-#[cfg(feature = "test-support")]
-pub unsafe fn dispatch_and_release_bench<J, R, const JOB: usize>() {
-    use std::time::{Duration, Instant};
-    struct Request<const JOB: usize> {
-        micros: u64,
-        _bytes: [u8; JOB],
-    }
-    fn spin(micros: u64) {
-        let end = Instant::now() + Duration::from_micros(micros);
-        while Instant::now() < end {
-            std::hint::spin_loop();
-        }
-    }
-    fn qpc_ns(begin: Instant) -> u64 {
-        begin.elapsed().as_nanos() as u64
-    }
-    fn summarize(label: &str, samples: &mut [u64]) {
-        samples.sort_unstable();
-        let mean = samples.iter().map(|&ns| u128::from(ns)).sum::<u128>() / samples.len() as u128;
-        println!(
-            "{label}: mean {mean} ns, p50 {} ns, p95 {} ns, p99 {} ns, max {} ns ({} samples)",
-            samples[samples.len() / 2],
-            samples[(samples.len() - 1) * 95 / 100],
-            samples[(samples.len() - 1) * 99 / 100],
-            samples[samples.len() - 1],
-            samples.len(),
-        );
-    }
-    println!(
-        "Job {} bytes; slot {} bytes; completion {} bytes",
-        JOB,
-        size_of::<Cell<J, R>>() + size_of::<Slot>() + size_of::<AtomicU64>(),
-        size_of::<Completion<J, R>>()
-    );
-    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    for load in [0, cpus.saturating_sub(MAX_WORKERS)] {
-        let stop = Arc::new(AtomicBool::new(false));
-        let spinners: Vec<_> = (0..load)
-            .map(|_| {
-                let stop = Arc::clone(&stop);
-                std::thread::spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::hint::spin_loop();
-                    }
-                })
-            })
-            .collect();
-        for (wake_boost, wake_all) in [(true, true), (false, true), (true, false), (false, false)] {
-            // SAFETY: Caller holds exclusive fixture control; pool is shut down each iteration.
-            let pool = unsafe {
-                Pool::start_boosted(
-                    MAX_WORKERS,
-                    111,
-                    wake_boost,
-                    |request: &mut Request<JOB>| {
-                        spin(request.micros);
-                    },
-                )
-            }
-            .unwrap();
-            let wake = |jobs: usize| {
-                if wake_all {
-                    pool.shared.work_ready.notify_all();
-                } else {
-                    pool.wake_workers(jobs);
-                }
-            };
-            const ROUNDS: usize = 200;
-            let mut held = Vec::with_capacity(52 * ROUNDS);
-            let mut waking = Vec::with_capacity(20 * ROUNDS);
-            let mut releases: [Vec<u64>; 3] = std::array::from_fn(|_| Vec::with_capacity(ROUNDS));
-            for _ in 0..ROUNDS {
-                let mut tickets = Vec::new();
-                let mut submit = |micros: u64, wake: bool, samples: &mut Vec<u64>| {
-                    let mut request = Some(Request {
-                        micros,
-                        _bytes: [0; JOB],
-                    });
-                    let begin = Instant::now();
-                    let ticket =
-                        unsafe { pool.submit_with_priority(&mut request, 0, false, wake) }.unwrap();
-                    samples.push(qpc_ns(begin));
-                    tickets.push(ticket);
-                };
-                for _ in 0..45 {
-                    submit(300, false, &mut held);
-                }
-                let begin = Instant::now();
-                wake(45);
-                releases[0].push(qpc_ns(begin));
-                for _ in 0..6 {
-                    submit(200, false, &mut held);
-                }
-                let begin = Instant::now();
-                wake(6);
-                releases[1].push(qpc_ns(begin));
-                for _ in 0..20 {
-                    submit(100, true, &mut waking);
-                }
-                submit(100, false, &mut held);
-                let begin = Instant::now();
-                wake(1);
-                releases[2].push(qpc_ns(begin));
-                for ticket in tickets {
-                    assert!(pool.finish(ticket).unwrap().report.is_ok());
-                }
-            }
-            println!("load {load} spinners, boost {wake_boost}, wake all {wake_all}");
-            summarize("held submit per job", &mut held);
-            summarize("waking submit per job", &mut waking);
-            for (label, samples) in ["release 45 jobs", "release 6 jobs", "release 1 job"]
-                .into_iter()
-                .zip(&mut releases)
-            {
-                summarize(label, samples);
-            }
-            // SAFETY: This is the pool's owner. No submitted work is still borrowing its storage
-            // at shutdown.
-            unsafe { pool.shutdown() }.unwrap();
-        }
-        stop.store(true, Ordering::Relaxed);
-        for spinner in spinners {
-            spinner.join().unwrap();
         }
     }
 }

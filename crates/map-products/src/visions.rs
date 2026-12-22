@@ -6,7 +6,7 @@ use std::{
 use viewer_foundation::{perspective::{self, Choice, Vision}, visibility::FogContent};
 
 #[derive(Default)]
-pub struct Visions {
+pub(crate) struct Visions {
     fold: Mutex<Option<viewer_foundation::perspective::incremental::Fold>>,
 }
 impl Visions {

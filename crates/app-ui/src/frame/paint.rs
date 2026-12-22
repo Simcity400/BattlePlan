@@ -791,7 +791,7 @@ impl Geometry {
         Geometry { left, right, playhead, knob, on, scale }
     }
 
-    pub fn knob_rect(&self, c: &ChromeStyle, tl: Rect) -> Rect {
+    pub(crate) fn knob_rect(&self, c: &ChromeStyle, tl: Rect) -> Rect {
         let kx = tl.x0 + self.knob;
         Rect::new(kx - half(c.line_knob_width), tl.y0 + c.line_knob_top, kx + half(c.line_knob_width), tl.y0 + c.line_knob_top + c.line_knob_height)
     }

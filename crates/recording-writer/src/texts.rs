@@ -171,7 +171,7 @@ impl Texts {
         }
     }
 
-    pub fn seed_known(&mut self, run: &mut RunWriter) -> io::Result<()> {
+    pub(crate) fn seed_known(&mut self, run: &mut RunWriter) -> io::Result<()> {
         let table = run.state(self.table).ok_or_else(|| invalid("the recorder's text ids are held as a log"))?;
         self.rebuild_known(table);
         Ok(())
@@ -231,14 +231,14 @@ impl Texts {
         (key, (first != Some(id)).then_some(id))
     }
 
-    pub fn record_cell(&self, store: &Store, key: Key, value: Value<'_>, out: &mut Vec<(Key, Option<u32>)>) {
+    pub(crate) fn record_cell(&self, store: &Store, key: Key, value: Value<'_>, out: &mut Vec<(Key, Option<u32>)>) {
         let (_, id) = self.cell(store, key, value);
         if id.is_some() || (!self.known.is_empty() && self.known.contains(key)) {
             out.push((key, id));
         }
     }
 
-    pub fn record_dead(&self, key: Key, out: &mut Vec<(Key, Option<u32>)>) {
+    pub(crate) fn record_dead(&self, key: Key, out: &mut Vec<(Key, Option<u32>)>) {
         if !self.known.is_empty() && self.known.contains(key) {
             out.push((key, None));
         }

@@ -191,7 +191,7 @@ fn sort_cmp(a: SortKey<'_>, b: SortKey<'_>, direction: Direction) -> Ordering {
     }
 }
 
-pub fn same_sort(a: SortKey<'_>, b: SortKey<'_>) -> bool {
+pub(crate) fn same_sort(a: SortKey<'_>, b: SortKey<'_>) -> bool {
     match (a, b) {
         (SortKey::Value(x), SortKey::Value(y)) => match (x.measured(), y.measured()) {
             (Some(p), Some(q)) => exact(p, q) == Ordering::Equal,
@@ -234,7 +234,7 @@ fn fixed(scale: u8, units: i128) -> widget_data::Fixed {
     widget_data::Fixed::new(units, scale).unwrap_or(widget_data::Fixed::ZERO)
 }
 
-pub struct Sorter<'a> {
+pub(crate) struct Sorter<'a> {
     pub store: &'a Store,
     pub sort: Option<(usize, Direction)>,
     pub order: Order,
@@ -301,7 +301,7 @@ impl<'a> Sorter<'a> {
     }
 }
 
-pub fn tie_order(store: &Store) -> Arc<[u32]> {
+pub(crate) fn tie_order(store: &Store) -> Arc<[u32]> {
     let mut rows: Vec<usize> = (0..store.len()).collect();
     rows.sort_by(|&a, &b| compare_tie(name_of(store, a), store.key(a), name_of(store, b), store.key(b)));
     let mut at = vec![0u32; rows.len()];

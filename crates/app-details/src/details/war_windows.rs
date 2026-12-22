@@ -14,23 +14,23 @@ use crate::missing::BLANK_VALUE;
 
 pub const FACTION: &str = dataset::factions::DETAIL;
 
-pub const LOGO: &str = "faction: the faction's logo is read by no dataset";
+pub(crate) const LOGO: &str = "faction: the faction's logo is read by no dataset";
 pub const ARMIES: &str = "army losses: each army's and army group's losses are held in the recorded combat log and read by no dataset";
 pub const EQUIPMENT: &str = "army losses: equipment lost by design and type is held in the recorded combat log and read by no dataset";
 
 pub const STATUS: &str = "Status";
 pub const ACTIVE: &str = "Active";
-pub const DISSOLVED: &str = "Dissolved";
-pub const FOUNDED: &str = "Founded";
+pub(crate) const DISSOLVED: &str = "Dissolved";
+pub(crate) const FOUNDED: &str = "Founded";
 pub const LEADER: &str = "Leader";
 pub const MEMBERS: &str = "Members";
 pub const NAMES: &str = "Names";
 pub const GOALS: &str = "Goals";
 pub const COMPLETED: &str = "Completed Goals";
-pub const MANIFEST_LABEL: &str = "Manifest";
+pub(crate) const MANIFEST_LABEL: &str = "Manifest";
 pub const RESOURCES: &str = "Pooled Resources";
-pub const NONE_POOLED: &str = "None";
-pub const LOGO_LABEL: &str = "Logo";
+pub(crate) const NONE_POOLED: &str = "None";
+pub(crate) const LOGO_LABEL: &str = "Logo";
 pub const WAR: &str = "War";
 pub const SIDE: &str = "Side";
 pub const ONGOING: &str = "Ongoing";

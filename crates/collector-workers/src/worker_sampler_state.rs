@@ -98,7 +98,7 @@ impl Drop for JobGuard {
     }
 }
 
-pub struct SampledJob(Arc<AtomicU16>);
+pub(crate) struct SampledJob(Arc<AtomicU16>);
 
 impl SampledJob {
     pub fn id(&self) -> u16 {

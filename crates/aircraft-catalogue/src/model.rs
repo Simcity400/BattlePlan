@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const EMPTY_PAGE_REFUSAL: &str = "An aircraft catalogue page needs at least one entry";
-pub const FALLBACK_LABEL: &str = "Model";
+pub(crate) const EMPTY_PAGE_REFUSAL: &str = "An aircraft catalogue page needs at least one entry";
+pub(crate) const FALLBACK_LABEL: &str = "Model";
 pub const UNKNOWN_ORIGIN_TEXT: &str = "Source unknown";
 pub const UNKNOWN_ORIGIN_TOOLTIP: &str = "No game or mod file registers this model";
-pub const CATALOGUE_INCOMPLETE_NOTE: &str = "Some game files couldn’t be read, so this list may be incomplete.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArtSource {
@@ -34,7 +33,7 @@ pub enum Origin {
 }
 
 impl Origin {
-    pub fn same_tab(&self, other: &Self) -> bool {
+    pub(crate) fn same_tab(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Game { .. }, Self::Game { .. }) => true,
             (Self::Mod { id, .. }, Self::Mod { id: other, .. }) => id == other,
@@ -55,13 +54,6 @@ impl Origin {
         match self {
             Self::Game { .. } => OriginFilter::Game,
             Self::Mod { id, .. } => OriginFilter::Mod(id.clone()),
-        }
-    }
-
-    pub fn tab_label(&self) -> &str {
-        match self {
-            Self::Game { .. } => "Vanilla",
-            Self::Mod { name, .. } => name.as_str(),
         }
     }
 
@@ -142,9 +134,6 @@ impl RefusalKind {
         }
     }
 
-    pub fn is_unreadable(self) -> bool {
-        matches!(self, Self::Declaration)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,15 +147,6 @@ pub struct RefusalCount {
     pub kind: RefusalKind,
     pub label: &'static str,
     pub count: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefusalSummary {
-    pub total: u32,
-    pub missing_model: u32,
-    pub unreadable: u32,
-    pub tooltip: String,
-    pub detail: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -209,13 +189,13 @@ impl AircraftEntry {
         self.refusal.is_none()
     }
 
-    pub fn is_from(&self, origin: &Origin) -> bool {
+    pub(crate) fn is_from(&self, origin: &Origin) -> bool {
         self.origin
             .as_ref()
             .is_some_and(|known| known.same_tab(origin))
     }
 
-    pub fn matches_origin(&self, filter: &OriginFilter) -> bool {
+    pub(crate) fn matches_origin(&self, filter: &OriginFilter) -> bool {
         match (&self.origin, filter) {
             (None, OriginFilter::Unknown) => true,
             (Some(known), filter) => known.matches(filter),
@@ -343,10 +323,6 @@ impl CatalogueIndex {
         self.entries.is_empty()
     }
 
-    pub fn flyable_count(&self) -> u32 {
-        count(self.entries.iter().filter(|item| item.entry.is_flyable()).count())
-    }
-
     pub fn origins(&self) -> &[Origin] {
         &self.origins
     }
@@ -431,7 +407,7 @@ impl CatalogueIndex {
     }
 }
 
-pub fn readable_name(name: &str) -> String {
+pub(crate) fn readable_name(name: &str) -> String {
     let mut base = name;
     while let Some(len) = ["_entity", "-entity", "_mesh", "-mesh"]
         .iter()
@@ -462,7 +438,7 @@ pub fn model_label(name: &str) -> String {
     }
 }
 
-pub fn primary_label(name: &str, titles: &[String]) -> String {
+pub(crate) fn primary_label(name: &str, titles: &[String]) -> String {
     titles
         .first()
         .cloned()
@@ -497,7 +473,7 @@ pub fn country_tag(references: &[Reference]) -> Option<String> {
     None
 }
 
-pub fn search_text(entry: &AircraftEntry) -> String {
+pub(crate) fn search_text(entry: &AircraftEntry) -> String {
     let mut text = entry.name.clone();
     text.push('\n');
     text.push_str(&readable_name(&entry.name));
@@ -525,7 +501,7 @@ pub fn search_text(entry: &AircraftEntry) -> String {
     text.to_lowercase()
 }
 
-pub fn pick_origin<'a>(origins: impl IntoIterator<Item = &'a Origin>) -> Option<Origin> {
+pub(crate) fn pick_origin<'a>(origins: impl IntoIterator<Item = &'a Origin>) -> Option<Origin> {
     let found: Vec<&Origin> = origins.into_iter().collect();
     let find = |wanted: fn(&Origin) -> bool| found.iter().copied().find(|origin| wanted(origin));
     find(|origin| matches!(origin, Origin::Mod { .. }))
@@ -534,7 +510,7 @@ pub fn pick_origin<'a>(origins: impl IntoIterator<Item = &'a Origin>) -> Option<
         .cloned()
 }
 
-pub fn listed_origins(layer_origins: &[Origin]) -> Vec<Origin> {
+pub(crate) fn listed_origins(layer_origins: &[Origin]) -> Vec<Origin> {
     let game = layer_origins
         .iter()
         .any(|origin| matches!(origin, Origin::Game { .. }))
@@ -548,40 +524,7 @@ pub fn listed_origins(layer_origins: &[Origin]) -> Vec<Origin> {
     game.into_iter().chain(mods).collect()
 }
 
-pub fn refusal_summary(refusals: &[RefusalCount]) -> Option<RefusalSummary> {
-    let counted: Vec<&RefusalCount> = refusals.iter().filter(|item| item.count > 0).collect();
-    let total: u32 = counted.iter().map(|item| item.count).sum();
-    if total == 0 {
-        return None;
-    }
-    let unreadable: u32 = counted
-        .iter()
-        .filter(|item| item.kind.is_unreadable())
-        .map(|item| item.count)
-        .sum();
-    let missing_model = total.saturating_sub(unreadable);
-    let mut tooltip_lines = Vec::new();
-    if missing_model > 0 {
-        tooltip_lines.push(format!("{missing_model} with a missing 3D model"));
-    }
-    if unreadable > 0 {
-        tooltip_lines.push(format!("{unreadable} that BattlePlan can’t read"));
-    }
-    let detail = counted
-        .iter()
-        .map(|item| format!("{}: {}", item.count, item.label))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some(RefusalSummary {
-        total,
-        missing_model,
-        unreadable,
-        tooltip: tooltip_lines.join("\n"),
-        detail,
-    })
-}
-
-pub fn normalize_language(language: &str) -> String {
+pub(crate) fn normalize_language(language: &str) -> String {
     let trimmed = language.trim();
     let stripped = trimmed.strip_prefix("l_").unwrap_or(trimmed);
     if stripped.is_empty() {

@@ -1212,7 +1212,7 @@ pub(super) const ORDINARY_TABLES: &[&[TableId]] = &[
     &battle_sounds::TABLES,
 ];
 
-pub(crate) struct OrdinaryPacks {
+pub struct OrdinaryPacks {
     pub country_appearance: country_appearance::Captured,
     pub country_counters: country_counters::Captured,
     pub ticks: [u64; TABLE_COUNT],
@@ -1298,7 +1298,7 @@ impl OrdinaryPacks {
 
 pub(crate) const ORDINARY_PARTS: usize = 5;
 
-pub(crate) enum OrdinaryPart {
+pub enum OrdinaryPart {
     Combat(Box<OrdinaryCombatPacks>),
     Naval(Box<OrdinaryNavalPacks>),
     Map(Box<OrdinaryMapPacks>),
@@ -1306,13 +1306,13 @@ pub(crate) enum OrdinaryPart {
     Navies(Box<OrdinaryNavyPacks>),
 }
 
-pub(crate) struct OrdinaryCombatPacks {
+pub struct OrdinaryCombatPacks {
     pub combat_details: combat_details::Captured,
     ticks: [u64; TABLE_COUNT],
     failure: Option<&'static str>,
 }
 
-pub(crate) struct OrdinaryNavalPacks {
+pub struct OrdinaryNavalPacks {
     pub naval_details: naval_details::Captured,
     pub(crate) naval_result_details: naval_result_details::Captured,
     pub naval_combat_sources: naval_combat_sources::Captured,
@@ -1320,7 +1320,7 @@ pub(crate) struct OrdinaryNavalPacks {
     failure: Option<&'static str>,
 }
 
-pub(crate) struct OrdinaryMapPacks {
+pub struct OrdinaryMapPacks {
     pub(crate) naval_bases: naval_bases::Captured,
     pub(crate) map_facilities: map_facilities::Captured,
     pub railway_guns: railway_guns::Captured,
@@ -1336,13 +1336,13 @@ pub(crate) struct OrdinaryMapPacks {
 impl OrdinaryMapPacks {
 }
 
-pub(crate) struct OrdinaryTaskForcePacks {
+pub struct OrdinaryTaskForcePacks {
     pub naval_counters: naval_counters::Captured,
     ticks: [u64; TABLE_COUNT],
     failure: Option<&'static str>,
 }
 
-pub(crate) struct OrdinaryNavyPacks {
+pub struct OrdinaryNavyPacks {
     pub naval_mission_inputs: naval_mission_inputs::Captured,
     navies: Option<country_counters::Navies>,
     launch: super::country_naval_movement_inputs::Launch,
@@ -1351,7 +1351,7 @@ pub(crate) struct OrdinaryNavyPacks {
     failure: Option<&'static str>,
 }
 
-pub(crate) struct NaviesBegin {
+pub struct NaviesBegin {
     navies: country_counters::Navies,
     launch: super::country_naval_movement_inputs::Launch,
 }
@@ -1754,7 +1754,7 @@ pub(crate) struct NavalMissionLoan {
 }
 
 #[derive(Default)]
-pub(crate) struct SlowStores {
+pub struct SlowStores {
     pub(crate) doctrine_bytes: Option<u64>,
     pub doctrines: Option<
         engine_allocation::SharedBox<std::sync::Mutex<collector_slow_tables::doctrines::Store>>,
@@ -1764,7 +1764,7 @@ pub(crate) struct SlowStores {
     pub(crate) local_subunits: Option<Box<model_inputs::LocalStore>>,
 }
 
-pub(crate) struct RaidStateStores {
+pub struct RaidStateStores {
     pub states: Box<collector_certificates::slicing::SliceFingerprints>,
     pub buildings: Box<collector_certificates::slicing::SliceFingerprints>,
     pub routes: Box<collector_certificates::slicing::SliceFingerprints>,
@@ -1781,7 +1781,7 @@ impl RaidStateStores {
     }
 }
 
-pub(crate) struct SlowPacks {
+pub struct SlowPacks {
     pub peace_bids: peace_bids::Captured,
     pub map_names: map_names::Captured,
     pub visibility: visibility::Captured,
@@ -1798,7 +1798,7 @@ pub(crate) struct SlowPacks {
     pub ticks: [u64; TABLE_COUNT],
 }
 
-pub(crate) struct StabilityPacks {
+pub struct StabilityPacks {
     pub country_stability: country_stability::Captured,
     pub ticks: [u64; TABLE_COUNT],
 }
@@ -1850,7 +1850,7 @@ impl StabilityPacks {
     }
 }
 
-pub(crate) struct WarOverviewPacks {
+pub struct WarOverviewPacks {
     pub war_overview: war_overview::Captured,
     pub ticks: [u64; TABLE_COUNT],
 }
@@ -1897,7 +1897,7 @@ impl WarOverviewPacks {
     }
 }
 
-pub(crate) struct ProductionDailyPacks {
+pub struct ProductionDailyPacks {
     pub industrial_organisations: industrial_organisations::Captured,
     industrial_organisations_completed: Option<bool>,
     pub(crate) production_modifiers: production_modifiers::Captured,
@@ -1966,13 +1966,13 @@ impl ProductionDailyPacks {
     }
 }
 
-pub(crate) struct RaidStatePacks {
+pub struct RaidStatePacks {
     pub(crate) raid_state_inputs: raid_state_inputs::Captured,
     pub(crate) resource_map: resource_map::Captured,
     pub ticks: [u64; TABLE_COUNT],
 }
 
-pub(crate) struct RaidTargetPacks {
+pub struct RaidTargetPacks {
     pub(crate) raid_target_statuses: raid_target_statuses::Captured,
     pub ticks: [u64; TABLE_COUNT],
 }
@@ -2088,7 +2088,7 @@ impl RaidStatePacks {
     }
 }
 
-pub(crate) struct RaidLaunchPacks {
+pub struct RaidLaunchPacks {
     pub(crate) raid_launch_inputs: raid_launch_inputs::Captured,
     pub ticks: [u64; TABLE_COUNT],
 }
@@ -2308,7 +2308,7 @@ impl SlowPacks {
     }
 }
 
-pub(crate) struct SlowLaneA {
+pub struct SlowLaneA {
     pub logistics: logistics::Captured,
     pub country_factories: country_factories::Captured,
     pub state_building_inputs: state_building_inputs::Captured,
@@ -2345,7 +2345,7 @@ impl SlowLaneA {
     }
 }
 
-pub(crate) struct SlowLaneB {
+pub struct SlowLaneB {
     pub peace_bids: peace_bids::Captured,
     pub map_names: map_names::Captured,
     pub faction_theatres: faction_theatres::Captured,
@@ -2392,7 +2392,7 @@ impl SlowLaneB {
     }
 }
 
-pub(crate) struct SlowLaneC {
+pub struct SlowLaneC {
     pub modifier_definitions: modifier_definitions::Captured,
     pub country_tactic_unlocks: country_tactic_unlocks::Captured,
     pub model_inputs: model_inputs::Captured,
@@ -2635,7 +2635,7 @@ impl ScoresRailsParts {
     }
 }
 
-pub(crate) struct LatePacks {
+pub struct LatePacks {
     pub leader_portraits: leader_portraits::Captured,
     pub leader_paths: leader_paths::Captured,
     pub air: air::Captured,
@@ -2768,7 +2768,7 @@ impl LatePacks {
     }
 }
 
-pub(crate) struct GatedPacks {
+pub struct GatedPacks {
     pub fog: fog::Captured,
     pub projects: projects::Captured,
     pub construction: construction::Captured,
@@ -2786,7 +2786,7 @@ pub(crate) struct CharacterInputRoles {
     pub store: Option<Box<collector_characters::extended::character_inputs::RoleStore>>,
 }
 
-pub(crate) struct CharacterInputsRequest {
+pub struct CharacterInputsRequest {
     base: usize,
     game_state: usize,
     hour: i32,
@@ -2873,7 +2873,7 @@ impl GatedPacks {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct FinalInputsReport {
+pub struct FinalInputsReport {
     pub snapshots: [u64; 2],
     pub production: [u64; production::N],
     pub economy: [u64; economy::N],
@@ -2890,7 +2890,7 @@ pub(crate) struct FinalInputsReport {
     pub(crate) intel_delegated: [u64; super::intel::N],
 }
 
-pub(crate) struct FinalInputsRequest {
+pub struct FinalInputsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     base: usize,
     state: usize,

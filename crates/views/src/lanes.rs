@@ -501,7 +501,7 @@ pub fn in_place(model: &mut Valid<LanesModel>, mut fresh: Valid<LanesModel>, man
     Ok(())
 }
 
-pub const SCORE_DECIMALS: u8 = 5;
+pub(crate) const SCORE_DECIMALS: u8 = 5;
 const ONE_SIDE: &str = "The recording holds only one side's score at this hour.";
 const SCORE_BOUND: &str = "The recording holds only a lower bound for this score.";
 

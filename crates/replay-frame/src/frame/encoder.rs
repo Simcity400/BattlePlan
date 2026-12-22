@@ -8,8 +8,6 @@ use crate::{
     rows::{ChangedRows, Field, RowCodec, RowsPairVisit, RowsVisit, TableId, TableRows, TableSchema},
 };
 
-static COLD_BASELINE_ZSTD: engine_allocation::zstd::Holder =
-    engine_allocation::zstd::Holder::new("cold encoder baseline");
 const COLD_BASELINE_MIN_BYTES: usize = 256 * 1024;
 use engine_allocation as allocation;
 use std::{
@@ -478,7 +476,7 @@ impl FrameEncoder {
         let hour = *hour;
         let mut raw = Vec::new();
         rows.encode_rows(&mut raw).map_err(row_encoding)?;
-        let mut compressor = engine_allocation::zstd::Compressor::new(&COLD_BASELINE_ZSTD, -3)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(-3)?;
         let mut compressed = Vec::new();
         compressor
             .compress_stream(&raw, &mut compressed)
@@ -515,7 +513,7 @@ impl FrameEncoder {
         let raw_len = engine_allocation::zstd::content_size(bytes)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| invalid("cold encoder baseline has no content size"))?;
-        let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_BASELINE_ZSTD)?;
+        let mut decompressor = engine_allocation::zstd::Decompressor::new()?;
         let mut raw = allocation::vec(raw_len)?;
         decompressor
             .decompress_append(bytes, &mut raw)
@@ -829,7 +827,7 @@ impl FrameEncoder {
         self.prepare_contained(source, force_keyframe, segments, |_, error| Err(error))
     }
 
-    pub fn prepare_contained(
+    pub(crate) fn prepare_contained(
         &mut self,
         source: FrameInput,
         force_keyframe: bool,
@@ -1341,11 +1339,11 @@ impl FrameEncoder {
         self.commit_retiring(prepared).map(drop)
     }
 
-    pub fn commit_retiring(&mut self, prepared: PreparedFrame) -> io::Result<Retired> {
+    pub(crate) fn commit_retiring(&mut self, prepared: PreparedFrame) -> io::Result<Retired> {
         self.commit_retiring_keeping(prepared, |_| true)
     }
 
-    pub fn commit_retiring_keeping(
+    pub(crate) fn commit_retiring_keeping(
         &mut self,
         prepared: PreparedFrame,
         keep_baseline: impl Fn(TableId) -> bool,

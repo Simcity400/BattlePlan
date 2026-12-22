@@ -64,10 +64,6 @@ impl std::fmt::Display for NotSaved {
 
 impl std::error::Error for NotSaved {}
 
-pub fn is_not_saved(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|inner| inner.is::<NotSaved>())
-}
-
 pub fn is_development_build(error: &io::Error) -> bool {
     error
         .get_ref()
@@ -435,7 +431,7 @@ impl Recorded {
         self.index.iter().find(|span| span.holds(branch, hour))
     }
 
-    pub fn gap_reason(&self, branch: BranchId, hour: Hour) -> String {
+    pub(crate) fn gap_reason(&self, branch: BranchId, hour: Hour) -> String {
         let stopped = self.stops.iter().filter(|stop| stop.branch == branch && stop.last_hour.is_none_or(|last| last < hour));
         let gaps = self.gaps.iter().filter(|gap| gap.branch == branch && gap.first_hour <= hour && hour <= gap.last_hour).map(|gap| gap.reason.as_str());
         let reasons: Vec<&str> = gaps.chain(stopped.map(|stop| stop.reason.as_str())).filter(|text| !text.is_empty()).collect();

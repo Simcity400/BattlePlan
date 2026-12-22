@@ -22,13 +22,13 @@ use crate::template::{self, ICON_FIELDS, NAME_FIELDS, NO_TEMPLATE};
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that last owned the division (its expeditionary owner when lent)").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that last owned the division").label("Flag");
 pub const TEMPLATE: ColumnSpec = ColumnSpec::new("template", CellKind::Text, "The division's template name").label("Template");
-pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while the division is active on the map, 0 once removed or no longer observed").label("Active");
+pub(crate) const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while the division is active on the map, 0 once removed or no longer observed").label("Active");
 pub const REMOVED: ColumnSpec = ColumnSpec::new("removed", CellKind::Text, "Why the division left service when removed, or not applicable while active").label("Status");
-pub const LAST_SEEN: ColumnSpec = ColumnSpec::new("last-seen", CellKind::Value, "The last game hour a removed division was observed on the map; not applicable while active").label("Last Seen");
+pub(crate) const LAST_SEEN: ColumnSpec = ColumnSpec::new("last-seen", CellKind::Value, "The last game hour a removed division was observed on the map; not applicable while active").label("Last Seen");
 pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "The division's recorded medal total").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS").label("Level");
-pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
+pub(crate) const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties").unit("Casualties");
 pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Kills").unit("Casualties");
 pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
@@ -36,7 +36,7 @@ pub const RECORD: ColumnSpec = ColumnSpec::new("record", CellKind::Value, "How m
 
 pub const COLUMNS: [ColumnSpec; 16] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS, RECORD];
 
-pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
+pub(crate) static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
     version: 3,
     title: "Division choices",
@@ -88,7 +88,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub static DIVISION_CHOICES: Choices = Choices {
+pub(crate) static DIVISION_CHOICES: Choices = Choices {
     dataset: &DIVISION_CHOICES_DESC,
     key: "",
     label: NAME.key,
@@ -102,7 +102,7 @@ pub static DIVISION_CHOICES: Choices = Choices {
 
 pub const NO_DIVISIONS: &str = "This country has no divisions at this hour";
 
-pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
+pub(crate) fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -121,7 +121,7 @@ pub fn most_decorated_of(country: &str, state: &State, _: &Beside<'_>) -> Result
     Ok(Followed::Row(most.map(|(_, row)| t.rows()[row].key.as_str().to_owned()).into_iter().collect()))
 }
 
-pub const DIVISION_OPTION: OptionSpec = OptionSpec {
+pub(crate) const DIVISION_OPTION: OptionSpec = OptionSpec {
     name: "division",
     label: "Division",
     kind: OptionKind::Row(&DIVISION_CHOICES),
@@ -369,7 +369,7 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<EncodedRemembered, CodecError> {
     Ok(EncodedRemembered::encode(&row))
 }
 
-pub struct DivisionChoices {
+pub(crate) struct DivisionChoices {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u64>,

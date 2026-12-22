@@ -13,9 +13,7 @@ doctest = false
 journal = ["replay-frame/capture"]
 recording = ["journal"]
 test-support = ["recording", "replay-frame/test-support"]
-keep-journal = []
-memory-labels = ["engine-allocation/memory-labels"]
-multiplied = ["recording", "replay-columnar/sparse-inserts"]
+multiplied = ["recording"]
 
 [dependencies]
 crc32fast = "1"

@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{collections::BTreeSet, io};
 
-pub const ACE_HOOKS: [&str; 7] = [
+pub(crate) const ACE_HOOKS: [&str; 7] = [
     "on_ace_promoted",
     "on_ace_killed",
     "on_ace_killed_by_ace",

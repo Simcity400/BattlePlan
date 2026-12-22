@@ -412,7 +412,7 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         Self::with_next_segment_index(backend, 0)
     }
 
-    pub fn with_next_segment_index(backend: B, next_segment: u32) -> Self {
+    pub(crate) fn with_next_segment_index(backend: B, next_segment: u32) -> Self {
         Self {
             backend,
             sink: None,
@@ -432,10 +432,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         }
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn next_segment_index(&self) -> u32 {
-        self.next_segment
-    }
     pub fn is_open(&self) -> bool {
         self.sink.is_some()
     }
@@ -532,18 +528,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
         self.sink.as_ref()?.background_sync_work()
     }
 
-    pub fn background_sync_totals(&self) -> BackgroundSyncWork {
-        let current = self.background_sync_work().unwrap_or_default();
-        BackgroundSyncWork {
-            requested: self.closed_sync.requested.saturating_add(current.requested),
-            completed: self.closed_sync.completed.saturating_add(current.completed),
-            total_ns: self.closed_sync.total_ns.saturating_add(current.total_ns),
-            max_ns: self.closed_sync.max_ns.max(current.max_ns),
-            threads: self.closed_sync.threads.saturating_add(current.threads),
-            pending: current.pending,
-        }
-    }
-
     fn retire_sink(&mut self) {
         if let Some(sink) = self.sink.take() {
             let work = sink.background_sync_work().unwrap_or_default();
@@ -563,20 +547,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
             keyframe.hour,
             keyframe.keyframe,
             || encode_frame_record(keyframe.encoded()?),
-        )
-    }
-
-    pub fn start_encoded_segment(
-        &mut self,
-        context: &[Record],
-        keyframe: EncodedFrame,
-    ) -> io::Result<()> {
-        self.start_segment_with(
-            context,
-            keyframe.branch(),
-            keyframe.hour(),
-            keyframe.keyframe(),
-            || encode_frame_record(keyframe),
         )
     }
 
@@ -651,18 +621,6 @@ impl<B: SegmentBackend> SegmentedSpool<B> {
             bytes,
             matches!(record, Record::Control(ControlRecord::Detach { .. })),
         )
-    }
-
-    pub fn append_encoded_frame(&mut self, frame: EncodedFrame) -> io::Result<()> {
-        if self.sink.is_none() {
-            return Err(invalid_static(
-                "no writable segment; restart with context and a keyframe",
-            ));
-        }
-        let (branch, hour, keyframe) = (frame.branch(), frame.hour(), frame.keyframe());
-        let bytes = encode_frame_record(frame)?;
-        self.state.accept_frame(branch, hour, keyframe)?;
-        self.append_bytes(bytes, false)
     }
 
     fn append_bytes(&mut self, bytes: Vec<u8>, force_sync: bool) -> io::Result<()> {

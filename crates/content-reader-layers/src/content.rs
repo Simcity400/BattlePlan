@@ -243,9 +243,9 @@ impl ResolvedContent {
 
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
-pub const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
-pub const NATIVE_EXECUTABLE: &str = "hoi4";
-pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
+pub(crate) const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
+pub(crate) const NATIVE_EXECUTABLE: &str = "hoi4";
+pub(crate) const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameExecutable {
@@ -498,7 +498,7 @@ impl UncoveredReads {
         ))
     }
 
-    pub fn overlay_warning(&self) -> Option<String> {
+    pub(crate) fn overlay_warning(&self) -> Option<String> {
         let diagnostics = self
             .overlays
             .lock()
@@ -1214,7 +1214,7 @@ pub enum MountLayer {
 }
 
 pub const UNPROVEN_LAYER: &str = "the game did not prove it loaded this layer as the recording expected";
-pub const UNPROVEN_AFTER_PACKING: &str = "a later session of this recording loaded it differently, after its game facts were packed as proven";
+pub(crate) const UNPROVEN_AFTER_PACKING: &str = "a later session of this recording loaded it differently, after its game facts were packed as proven";
 
 impl GatheredContent {
     pub fn order_note(&self) -> Option<String> {
@@ -1453,7 +1453,7 @@ pub fn covered_path(path: &[u8]) -> bool {
     CoveragePolicy::default().covered_path(path)
 }
 
-pub fn layer_hash(files: &BTreeMap<LayerPath, [u8; 32]>) -> io::Result<[u8; 32]> {
+pub(crate) fn layer_hash(files: &BTreeMap<LayerPath, [u8; 32]>) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     for (path, digest) in files {
         let length = u32::try_from(path.len()).map_err(|_| invalid("layer path too long"))?;
@@ -4257,7 +4257,7 @@ impl ResolvedLayers {
         hash.finalize().into()
     }
 
-    pub fn unmounted_art_above(&self, answered_layer: Option<usize>, relative: &[u8]) -> Option<usize> {
+    pub(crate) fn unmounted_art_above(&self, answered_layer: Option<usize>, relative: &[u8]) -> Option<usize> {
         let lower = relative.to_ascii_lowercase();
         let start = answered_layer.map_or(0, |index| index + 1);
         for (offset, layer) in self.layers[start..].iter().enumerate().rev() {
@@ -6676,7 +6676,7 @@ pub fn resolve(identity: &Identity, options: &ResolveOptions) -> io::Result<Reso
     resolve_cancellable(identity, options, &[])
 }
 
-pub fn resolve_cancellable(
+pub(crate) fn resolve_cancellable(
     identity: &Identity,
     options: &ResolveOptions,
     cancelled: &[&AtomicBool],

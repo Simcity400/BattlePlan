@@ -9,7 +9,7 @@ use engine_railways::{
 };
 use std::sync::Arc;
 
-pub struct CleanRails {
+pub(crate) struct CleanRails {
     pub(crate) witness: Witness,
     pub(crate) cooldowns: Vec<info::Row>,
     pub(crate) edges: Vec<rail_neighbor::Row>,
@@ -322,7 +322,7 @@ impl<'a> RailReuse<'a> {
         Self { store }
     }
 
-    pub fn clean_hit(&mut self, header: RailHeader) -> Option<Arc<CleanRails>> {
+    pub(crate) fn clean_hit(&mut self, header: RailHeader) -> Option<Arc<CleanRails>> {
         let store = &mut *self.store;
         if !store.observing || !store.marked.is_empty() || store.header != Some(header) {
             store.clean = None;
@@ -345,7 +345,7 @@ impl<'a> RailReuse<'a> {
         self.finish_with_clean(complete, |_| None);
     }
 
-    pub fn finish_with_clean(
+    pub(crate) fn finish_with_clean(
         self,
         complete: bool,
         build: impl FnOnce(Witness) -> Option<CleanRails>,

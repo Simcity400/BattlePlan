@@ -26,9 +26,6 @@ impl HourRows {
         self.frame
     }
 
-    pub fn kept_unchanged(&self, table: replay_frame::rows::TableId) -> bool {
-        self.unchanged[table.index()]
-    }
 }
 
 impl Tables for HourRows {

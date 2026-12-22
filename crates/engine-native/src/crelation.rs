@@ -56,7 +56,7 @@ pub const CLASSES: [(Rva, FixedToken); 19] = [
     (clicence_production_access_relation::VTABLE_RVA, FixedToken::LicenceProductionAccessRelation),
 ];
 
-pub const CLASS_VTABLES: [Rva; CLASSES.len()] = {
+pub(crate) const CLASS_VTABLES: [Rva; CLASSES.len()] = {
     let mut out = [CLASSES[0].0; CLASSES.len()];
     let mut index = 0;
     while index < CLASSES.len() {
@@ -66,7 +66,7 @@ pub const CLASS_VTABLES: [Rva; CLASSES.len()] = {
     out
 };
 
-pub fn class_type(vtable_rva: Rva) -> Option<FixedToken> {
+pub(crate) fn class_type(vtable_rva: Rva) -> Option<FixedToken> {
     let mut index = 0;
     while index < CLASSES.len() {
         if CLASSES[index].0 == vtable_rva {

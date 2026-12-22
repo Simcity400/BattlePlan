@@ -61,7 +61,7 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     tips
 }
 
-pub fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = chosen::tag(options)?;
     let t = &state.table;
     let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"]).map_err(views::not_recorded)?;

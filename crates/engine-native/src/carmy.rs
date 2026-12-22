@@ -15,12 +15,12 @@ use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029d_6d98);
 pub const SECONDARY_VTABLE_RVA: Rva = Rva(0x029d_6f78);
 pub const SECONDARY_BASE: usize = 0x10;
-pub const COUNTER_SUPPLY_STATUS: usize = 0x40;
-pub const INVALID_ORDERS: usize = 0x24e;
+pub(crate) const COUNTER_SUPPLY_STATUS: usize = 0x40;
+pub(crate) const INVALID_ORDERS: usize = 0x24e;
 pub const STRENGTH_FACTOR: usize = 0x468;
 pub const ORDERS_GROUP: usize = 0xc0;
 #[cfg(test)]
-pub const PRIMARY_ORDER: usize = 0xd8;
+pub(crate) const PRIMARY_ORDER: usize = 0xd8;
 pub const MOVEMENT_TARGET: usize = 0x1e8;
 pub const MOVEMENT_SOURCE: usize = 0x1f8;
 pub const MOVEMENT_NUMERATOR: usize = 0x240;
@@ -28,24 +28,24 @@ pub const RETREAT: usize = 0x24c;
 pub const STRATEGIC_REDEPLOYMENT: usize = 0x2af;
 pub const EXILED: usize = 0x2ae;
 pub const NAVAL_TRANSFER_MEMBERSHIP: usize = 0x2f8;
-pub const NONCORE_SUPPLY_BYPASS: usize = 0x2e;
+pub(crate) const NONCORE_SUPPLY_BYPASS: usize = 0x2e;
 pub const AIR_SUPPLY: usize = 0x58;
-pub const OUT_OF_SUPPLY_DAYS: usize = 0x498;
-pub const DEPLOYMENT_TYPE: usize = 0x32c;
+pub(crate) const OUT_OF_SUPPLY_DAYS: usize = 0x498;
+pub(crate) const DEPLOYMENT_TYPE: usize = 0x32c;
 pub const EQUIPMENT_POOL: usize = 0x348;
 pub const EQUIPMENT_DATA: usize = 0x368;
 pub const STANDARD_TEMPLATE: usize = 0x3b8;
-pub const PREVIOUS_TEMPLATE: usize = 0x3c0;
-pub const FAKE_INTEL_TEMPLATE: usize = 0x3c8;
+pub(crate) const PREVIOUS_TEMPLATE: usize = 0x3c0;
+pub(crate) const FAKE_INTEL_TEMPLATE: usize = 0x3c8;
 pub const MANPOWER_VALUES: usize = 0x3d8;
 pub const MANPOWER_DATA: usize = MANPOWER_VALUES + engine_native_parts::carmy_manpower_values::DATA;
 pub const STRENGTH: usize = 0x420;
 pub const ORGANISATION: usize = 0x428;
 pub const EXPERIENCE: usize = 0x430;
 pub const PENDING_STRENGTH_DAMAGE: usize = 0x448;
-pub const ENTRENCHMENT: usize = 0x458;
-pub const ENTRENCHMENT_CAP: usize = 0x460;
-pub const COUNTER_ATTRITION: usize = 0x438;
+pub(crate) const ENTRENCHMENT: usize = 0x458;
+pub(crate) const ENTRENCHMENT_CAP: usize = 0x460;
+pub(crate) const COUNTER_ATTRITION: usize = 0x438;
 pub const COUNTER_ATTRITION_THRESHOLD_RVA: Rva = Rva(0x033e_0008);
 pub const EXERCISE_MAXIMUM_LEVEL_RVA: Rva = Rva(0x033e_3ff4);
 pub const EXERCISE_MINIMUM_STRENGTH_RVA: Rva = Rva(0x033e_40b0);
@@ -55,7 +55,7 @@ pub const RETAINED_VISUAL_VARIANT: usize = 0x4b0;
 pub const ACCLIMATIZATION: usize = 0x4b8;
 pub const MAXIMUM_SUPPLY_GRACE: usize = 0x600;
 pub const REMAINING_SUPPLY_GRACE: usize = 0x610;
-pub const FUEL_CANDIDATE: usize = 0x620;
+pub(crate) const FUEL_CANDIDATE: usize = 0x620;
 pub const SEPARATE_COUNTER: usize = 0x630;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00cc_a1b0);
@@ -348,7 +348,7 @@ pub struct DivisionSeed {
 }
 
 impl DivisionSeed {
-    pub const PRIMARY_VTABLE: u64 = 1 << 0;
+    pub(crate) const PRIMARY_VTABLE: u64 = 1 << 0;
     pub const SECONDARY_VTABLE: u64 = 1 << 1;
     pub const HANDLE: u64 = 1 << 2;
     pub const ROSTER_OWNER: u64 = 1 << 3;
@@ -361,8 +361,8 @@ impl DivisionSeed {
     pub const ORDERS_GROUP: u64 = 1 << 10;
     pub const CLASS: u64 = 1 << 11;
     pub const STAT_BLOCK: u64 = 1 << 12;
-    pub const ORDINARY_ROUTE: u64 = 1 << 13;
-    pub const ALTERNATE_ROUTE: u64 = 1 << 14;
+    pub(crate) const ORDINARY_ROUTE: u64 = 1 << 13;
+    pub(crate) const ALTERNATE_ROUTE: u64 = 1 << 14;
     pub const COMBAT: u64 = 1 << 15;
     pub const MOVEMENT_NUMERATOR: u64 = 1 << 16;
     pub const MOVEMENT_TARGET: u64 = 1 << 17;
@@ -370,30 +370,30 @@ impl DivisionSeed {
     pub const NAVAL_TRANSFER_MEMBERSHIP: u64 = 1 << 19;
     pub const RETREAT: u64 = 1 << 20;
     pub const STRATEGIC_REDEPLOYMENT: u64 = 1 << 21;
-    pub const COUNTER_ATTRITION: u64 = 1 << 22;
-    pub const ENTRENCHMENT: u64 = 1 << 23;
-    pub const ENTRENCHMENT_CAP: u64 = 1 << 24;
-    pub const COUNTER_SUPPLY_STATUS: u64 = 1 << 25;
-    pub const INVALID_ORDERS: u64 = 1 << 26;
+    pub(crate) const COUNTER_ATTRITION: u64 = 1 << 22;
+    pub(crate) const ENTRENCHMENT: u64 = 1 << 23;
+    pub(crate) const ENTRENCHMENT_CAP: u64 = 1 << 24;
+    pub(crate) const COUNTER_SUPPLY_STATUS: u64 = 1 << 25;
+    pub(crate) const INVALID_ORDERS: u64 = 1 << 26;
     pub const STRENGTH_FACTOR: u64 = 1 << 27;
     pub const MODEL_NUMBER: u64 = 1 << 28;
     pub const ACCLIMATIZATION: u64 = 1 << 29;
     pub const MAP_ENTITY: u64 = 1 << 30;
     pub const EXILED: u64 = 1 << 31;
     pub const NAME_MEMBER: u64 = 1 << 32;
-    pub const SUPPLY_GRACE_MAXIMUM: u64 = 1 << 33;
-    pub const SUPPLY_GRACE_REMAINING: u64 = 1 << 34;
+    pub(crate) const SUPPLY_GRACE_MAXIMUM: u64 = 1 << 33;
+    pub(crate) const SUPPLY_GRACE_REMAINING: u64 = 1 << 34;
     pub const MANPOWER_VALUES: u64 = 1 << 35;
-    pub const MOVEMENT_PRIORITY: u64 = 1 << 36;
+    pub(crate) const MOVEMENT_PRIORITY: u64 = 1 << 36;
     pub const WITHDRAWAL: u64 = 1 << 37;
-    pub const ALTERNATE_TEMPLATE: u64 = 1 << 38;
+    pub(crate) const ALTERNATE_TEMPLATE: u64 = 1 << 38;
     pub const SEPARATE_COUNTER: u64 = 1 << 39;
-    pub const NONCORE_SUPPLY_BYPASS: u64 = 1 << 40;
-    pub const OUT_OF_SUPPLY_DAYS: u64 = 1 << 41;
+    pub(crate) const NONCORE_SUPPLY_BYPASS: u64 = 1 << 40;
+    pub(crate) const OUT_OF_SUPPLY_DAYS: u64 = 1 << 41;
     pub const FUEL: u64 = 1 << 42;
     pub const AIR_SUPPLY: u64 = 1 << 43;
     pub const THEATRE: u64 = 1 << 44;
-    pub const QUEUED_ACTIONS: u64 = 1 << 45;
+    pub(crate) const QUEUED_ACTIONS: u64 = 1 << 45;
     pub const EXPERIENCE: u64 = 1 << 46;
 }
 
@@ -1086,9 +1086,10 @@ pub use strategic_action::{StrategicAction, StrategicActionFailure, StrategicRed
 mod movement;
 pub mod organisation_movement;
 pub use movement::{
-    MovementPacket, capture_movement_inputs, capture_movement_inputs_with_combat_references,
+    MovementPacket,
     capture_movement_inputs_with_extra, project_movement,
 };
+pub use movement::{capture_movement_inputs, capture_movement_inputs_with_combat_references};
 
 #[cfg(test)]
 use movement::movement_route_prefixes;
@@ -1187,9 +1188,8 @@ use crate::corders_group_member::{MembershipCapacity, MembershipPacket, Membersh
 mod model_inputs;
 mod status_membership;
 mod status_parts;
-pub use model_inputs::{ModelInputsReport, ModelInputsRow};
-#[cfg(feature = "order_membership_oracle")]
-pub use status_membership::oracle as membership_oracle;
+pub use model_inputs::ModelInputsRow;
+pub(crate) use model_inputs::ModelInputsReport;
 pub use status_parts::StatusPart;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -2396,7 +2396,7 @@ impl StatusPacket {
                 < inputs.maximum_level)
     }
 
-    pub fn exercising_at(&self, index: usize) -> Result<u8, &'static str> {
+    pub(crate) fn exercising_at(&self, index: usize) -> Result<u8, &'static str> {
         let unit = self
             .units
             .get(index)
@@ -2992,7 +2992,7 @@ fn status_strength_fraction(strength: i64, maximum_hp: i64) -> i64 {
     }
 }
 
-pub fn project_status(packet: &StatusPacket, output: &mut [StatusRow]) -> Outcome {
+pub(crate) fn project_status(packet: &StatusPacket, output: &mut [StatusRow]) -> Outcome {
     let result = (|| -> Result<Outcome, &'static str> {
         if let Outcome::Unavailable { reason } = packet.outcome {
             return Err(reason);
@@ -3313,29 +3313,9 @@ impl DigInMemo {
     }
 }
 
-pub fn counter_dig_in_factor_memoized(
-    memory: &impl Memory,
-    base: usize,
-    seed: &DivisionSeed,
-    memo: &mut DigInMemo,
-) -> Result<i64, &'static str> {
-    counter_dig_in_selection_memoized(memory, base, seed, memo).map(|(factor, _)| factor)
-}
-
-pub const COMMANDER_BLOCK_NONE: u8 = 0;
+pub(crate) const COMMANDER_BLOCK_NONE: u8 = 0;
 pub const COMMANDER_BLOCK_ORDINARY: u8 = 1;
-pub const COMMANDER_BLOCK_SEPARATE_HQ: u8 = 2;
-
-pub fn counter_dig_in_selection_memoized(
-    memory: &impl Memory,
-    base: usize,
-    seed: &DivisionSeed,
-    memo: &mut DigInMemo,
-) -> Result<(i64, u8), &'static str> {
-    counter_dig_in_selection_with(memory, base, seed, memo, |root| {
-        commander_entrenchment(memory, base, root)
-    })
-}
+pub(crate) const COMMANDER_BLOCK_SEPARATE_HQ: u8 = 2;
 
 pub fn counter_dig_in_selection_with(
     memory: &impl Memory,
@@ -3428,7 +3408,7 @@ fn exercising(
 }
 
 #[cfg(test)]
-pub fn walk_status(
+pub(crate) fn walk_status(
     memory: &impl Memory,
     base: usize,
     state: usize,
@@ -3493,7 +3473,7 @@ fn status_test_capture(
 }
 
 #[cfg(test)]
-pub fn walk_status_with_membership(
+pub(crate) fn walk_status_with_membership(
     memory: &impl Memory,
     base: usize,
     state: usize,

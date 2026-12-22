@@ -5130,7 +5130,6 @@ impl<S: Sink> FileWriter<S> {
         if *pending_raw >= FLUSH_BATCH_RAW {
             let batch = std::mem::take(pending);
             *pending_raw = 0;
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
             self.place(at, batch)?;
             *placed_any = true;
         }
@@ -5157,7 +5156,6 @@ impl<S: Sink> FileWriter<S> {
             }
             let was_dirty = table.dirty;
             let table_index = table.index;
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
             let prep = table.prepare_end_hour(hour, first);
             (was_dirty, table_index, prep)
         };
@@ -5174,7 +5172,6 @@ impl<S: Sink> FileWriter<S> {
                     };
                     for col in dirty_cols {
                         let piece = {
-                            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                             let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                             table.col_dirty[col] = false;
                             table.columns[col].apply(hour, keys, tight);
@@ -5191,7 +5188,6 @@ impl<S: Sink> FileWriter<S> {
                 }
             } else {
                 let (col_count, live) = {
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                     for &col in &table.dirty_cols {
                         table.columns[col].apply(hour, keys, tight);
@@ -5201,7 +5197,6 @@ impl<S: Sink> FileWriter<S> {
                 let mut next_settle = Hour::MAX;
                 for col in 0..col_count {
                     let piece = {
-                        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                         let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                         let was_col_dirty = std::mem::take(&mut table.col_dirty[col]);
                         let column = &mut table.columns[col];
@@ -5237,7 +5232,6 @@ impl<S: Sink> FileWriter<S> {
         if hour == first {
             let before = pending.len();
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_first_trim"), engine_allocation::labels::Kind::Seal);
                 let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                 table.trim_after_first_hour(pending);
             }
@@ -5248,7 +5242,6 @@ impl<S: Sink> FileWriter<S> {
             let min_run_bytes = if tight { 2 << 20 } else { 4 << 20 };
             for col in 0..col_count {
                 let piece = {
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                     table.columns[col].flush_run_only(hour, min_run_bytes)
                 };
@@ -5258,7 +5251,6 @@ impl<S: Sink> FileWriter<S> {
             }
             let before = pending.len();
             {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
                 let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                 table.flush_full_key_chunks(pending);
             }
@@ -5286,7 +5278,6 @@ impl<S: Sink> FileWriter<S> {
                             break;
                         }
                         let piece = {
-                            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
                             if let TableWriter::State(table) = &mut self.runs[at].tables[tidx] {
                                 table.columns[cidx].commit(hour)
                             } else {
@@ -5329,7 +5320,6 @@ impl<S: Sink> FileWriter<S> {
                         continue;
                     }
                     let was_dirty = table.dirty;
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_log"), engine_allocation::labels::Kind::Seal);
                     table.end_hour(hour, &mut pending);
                     table.ended_hour = Some(hour);
                     if was_dirty && (table.block.rows() >= 256 || table.amend.len() >= 256) {
@@ -5343,19 +5333,16 @@ impl<S: Sink> FileWriter<S> {
             if pending_raw >= FLUSH_BATCH_RAW {
                 let batch = std::mem::take(&mut pending);
                 pending_raw = 0;
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
                 self.place(at, batch)?;
                 placed_any = true;
             }
         }
         if !pending.is_empty() {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_place"), engine_allocation::labels::Kind::Seal);
             self.place(at, pending)?;
             placed_any = true;
         }
         let check_step = if self.tight_memory { 16 } else { 64 };
         if hour > first && (hour == first + 1 || (hour - first) % check_step == 0) {
-            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
             let (open_b, open_t, dense_b, dense_t) = if self.tight_memory {
                 (24 << 20, 12 << 20, 48 << 20, 32 << 20)
             } else {
@@ -5380,7 +5367,6 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn flush_recorded_for_read(&mut self, run: RunId, from: Hour, through: Hour) -> io::Result<Option<(RunDir, crate::file::RecordingFile)>> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("flush_rec"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let Some(disk) = self.reader.as_ref().map(|d| Arc::clone(&d.0)) else {
             return Ok(None);
@@ -5485,59 +5471,6 @@ impl<S: Sink> FileWriter<S> {
         Ok(Some((snap, file)))
     }
 
-    pub fn end_form_tables_hour(&mut self, run: RunId, hour: Hour, indices: &[u32]) -> io::Result<()> {
-        const FLUSH_BATCH_RAW: usize = 2 << 20;
-        let at = self.at(run)?;
-        let first = self.runs[at].dir.start.first;
-        let mut pending = Vec::new();
-        let mut pending_raw = 0usize;
-        for &idx in indices {
-            let tidx = idx as usize;
-            if tidx >= self.runs[at].tables.len() {
-                continue;
-            }
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
-                    if table.ended_hour == Some(hour) && !table.dirty {
-                        continue;
-                    }
-                    let was_dirty = table.dirty;
-                    table.end_hour(hour, first, false, &mut pending);
-                    table.ended_hour = Some(hour);
-                    if hour == first {
-                        table.trim_after_first_hour(&mut pending);
-                    } else if was_dirty {
-                        table.flush_large_runs_only(hour, 256 << 10, &mut pending);
-                    }
-                }
-                TableWriter::Log(table) => {
-                    if table.ended_hour == Some(hour) && !table.dirty {
-                        continue;
-                    }
-                    let was_dirty = table.dirty;
-                    table.end_hour(hour, &mut pending);
-                    table.ended_hour = Some(hour);
-                    if was_dirty && (table.block.rows() >= 256 || table.amend.len() >= 256) {
-                        table.flush(&mut pending);
-                    }
-                }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
-            }
-            if pending_raw >= FLUSH_BATCH_RAW {
-                let batch = std::mem::take(&mut pending);
-                pending_raw = 0;
-                self.place(at, batch)?;
-            }
-        }
-        if !pending.is_empty() {
-            self.place(at, pending)?;
-        }
-        Ok(())
-    }
-
     pub fn begin_lanes(&mut self, run: RunId) -> io::Result<Arc<std::sync::Mutex<LexiconWriter>>> {
         let at = self.at(run)?;
         let lex = std::mem::replace(&mut self.runs[at].lexicon, LexiconWriter::new());
@@ -5571,7 +5504,6 @@ impl<S: Sink> FileWriter<S> {
         through: Hour,
         mut lane: TableLane,
     ) -> io::Result<()> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_checkin"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let mut returned_indices: Vec<u32> = Vec::with_capacity(lane.tables.len());
@@ -5624,51 +5556,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    pub fn finish_form_tables_batch(&mut self, run: RunId, through: Hour, indices: &[u32]) -> io::Result<()> {
-        const FLUSH_BATCH_RAW: usize = 2 << 20;
-        let at = self.at(run)?;
-        let mut pending = Vec::new();
-        let mut pending_raw = 0usize;
-        for &idx in indices {
-            let tidx = idx as usize;
-            if tidx >= self.runs[at].tables.len() {
-                continue;
-            }
-            let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
-                TableWriter::State(table) => {
-                    table.commit_all(through, &mut pending);
-                    table.flush(&mut pending);
-                }
-                TableWriter::Log(table) => {
-                    table.flush(&mut pending);
-                }
-            }
-            for item in &pending[before..] {
-                pending_raw += pending_raw_len(item);
-            }
-            if pending_raw >= FLUSH_BATCH_RAW {
-                let batch = std::mem::take(&mut pending);
-                pending_raw = 0;
-                self.place(at, batch)?;
-            }
-        }
-        if !pending.is_empty() {
-            self.place(at, pending)?;
-        }
-        self.sink.flush_sink()?;
-        let run_w = &mut self.runs[at];
-        for &idx in indices {
-            let tidx = idx as usize;
-            if let Some(TableWriter::State(st)) = run_w.tables.get_mut(tidx) {
-                st.spill_for_batch(&run_w.dir.tables[tidx], through, false);
-            }
-        }
-        Ok(())
-    }
-
     pub fn mark_ended(&mut self, run: RunId, through: Hour) -> io::Result<()> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_mark_ended"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let first = self.runs[at].dir.start.first;
@@ -5716,7 +5604,6 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn trim_deferred_recorded(&mut self, run: RunId, through: Hour, inline_tables: &[u32]) -> io::Result<()> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_trim"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let table_count = self.runs[at].tables.len();
@@ -6234,7 +6121,6 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn commit(&mut self) -> io::Result<Revision> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("commit_writer"), engine_allocation::labels::Kind::Seal);
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false, &[])?);
@@ -6266,7 +6152,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(Extent { offset, stored: stored.len() as u32, raw: size, codec, check: check(&stored) })
     }
 
-    pub fn copy_extent_raw(&mut self, src: &crate::file::RecordingFile, extent: &Extent) -> io::Result<Extent> {
+    pub(crate) fn copy_extent_raw(&mut self, src: &crate::file::RecordingFile, extent: &Extent) -> io::Result<Extent> {
         let mut buf = Vec::new();
         self.copy_extent_buf(src, extent, &mut buf)
     }
@@ -6289,116 +6175,6 @@ impl<S: Sink> FileWriter<S> {
             None => self.named.push((name.to_owned(), copied)),
         }
         Ok(())
-    }
-
-    fn copy_table_dir_buf(
-        &mut self,
-        src: &crate::file::RecordingFile,
-        table: &TableDir,
-        remapped_table: TableId,
-        buf: &mut Vec<u8>,
-        pending_pages: &mut Vec<(usize, usize, usize, Vec<u8>)>,
-        table_idx: usize,
-    ) -> io::Result<TableDir> {
-        let mut spec = table.spec.clone();
-        spec.table = remapped_table;
-        let mut out = TableDir {
-            spec,
-            keys: table.keys,
-            key_blocks: Vec::with_capacity(table.key_blocks.len()),
-            standings: table.standings.clone(),
-            columns: Vec::with_capacity(table.columns.len()),
-            log_blocks: Vec::with_capacity(table.log_blocks.len()),
-            amendments: Vec::with_capacity(table.amendments.len()),
-        };
-        let mut copied_extents: HashMap<Extent, Extent> = HashMap::new();
-        for block in &table.key_blocks {
-            let extent = match copied_extents.get(&block.extent) {
-                Some(&copied) => copied,
-                None => {
-                    let copied = self.copy_extent_buf(src, &block.extent, buf)?;
-                    copied_extents.insert(block.extent, copied);
-                    copied
-                }
-            };
-            out.key_blocks.push(KeyBlockEntry { first: block.first, count: block.count, extent, slot: block.slot });
-        }
-        for (col_idx, col) in table.columns.iter().enumerate() {
-            let years = vec![None; col.years.len()];
-            for (year_idx, year) in col.years.iter().enumerate() {
-                if let Some(extent) = year {
-                    let mut page = src.year_page(extent).map_err(io::Error::from)?;
-                    for entry in &mut page.epochs {
-                        for part in &mut entry.parts {
-                            part.extent = match copied_extents.get(&part.extent) {
-                                Some(&copied) => copied,
-                                None => {
-                                    let copied = self.copy_extent_buf(src, &part.extent, buf)?;
-                                    copied_extents.insert(part.extent, copied);
-                                    copied
-                                }
-                            };
-                        }
-                    }
-                    pending_pages.push((table_idx, col_idx, year_idx, page.encode()));
-                }
-            }
-            let mut recent = Vec::with_capacity(col.recent.len());
-            for entry in &col.recent {
-                let mut copied = entry.clone();
-                for part in &mut copied.parts {
-                    part.extent = match copied_extents.get(&part.extent) {
-                        Some(&existing) => existing,
-                        None => {
-                            let new_ext = self.copy_extent_buf(src, &part.extent, buf)?;
-                            copied_extents.insert(part.extent, new_ext);
-                            new_ext
-                        }
-                    };
-                }
-                recent.push(copied);
-            }
-            out.columns.push(crate::directory::ColumnDir { years, recent });
-        }
-        for block in &table.log_blocks {
-            let extent = match copied_extents.get(&block.extent) {
-                Some(&copied) => copied,
-                None => {
-                    let copied = self.copy_extent_buf(src, &block.extent, buf)?;
-                    copied_extents.insert(block.extent, copied);
-                    copied
-                }
-            };
-            out.log_blocks.push(LogBlockEntry {
-                first_row: block.first_row,
-                rows: block.rows,
-                first: block.first,
-                last: block.last,
-                extent,
-                slot: block.slot,
-            });
-        }
-        for amend in &table.amendments {
-            out.amendments.push(AmendEntry {
-                first: amend.first,
-                last: amend.last,
-                low: amend.low,
-                high: amend.high,
-                count: amend.count,
-                extent: self.copy_extent_buf(src, &amend.extent, buf)?,
-            });
-        }
-        Ok(out)
-    }
-
-    pub fn copy_table_dir(&mut self, src: &crate::file::RecordingFile, table: &TableDir, remapped_table: TableId) -> io::Result<TableDir> {
-        let mut buf = Vec::new();
-        let mut pages = Vec::new();
-        let mut out = self.copy_table_dir_buf(src, table, remapped_table, &mut buf, &mut pages, 0)?;
-        for (_, col_idx, year_idx, raw) in pages {
-            out.columns[col_idx].years[year_idx] = Some(put(&mut self.sink, self.codec, raw)?);
-        }
-        Ok(out)
     }
 
     pub fn write_rebuilt_run(
@@ -6849,17 +6625,12 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn finish_run_dropping(&mut self, run: RunId, drop_tables: &[u32]) -> io::Result<Revision> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_finish"), engine_allocation::labels::Kind::Seal);
         self.close_run_dropping(run, drop_tables)?;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
             open.push(self.settle_run(at, false, &[])?);
         }
         self.publish(open)
-    }
-
-    pub fn close_run(&mut self, run: RunId) -> io::Result<()> {
-        self.close_run_dropping(run, &[])
     }
 
     pub fn close_run_dropping(&mut self, run: RunId, drop_tables: &[u32]) -> io::Result<()> {
@@ -6974,7 +6745,6 @@ fn compress_pool() -> &'static CompressPool {
             if std::thread::Builder::new()
                 .name(format!("recording compress {index}"))
                 .spawn(move || {
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compress_pool"), engine_allocation::labels::Kind::Seal);
                     let pool = worker_pool;
                     let mut last = 0u64;
                     let mut idle_released = true;

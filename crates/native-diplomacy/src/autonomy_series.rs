@@ -9,7 +9,7 @@ use game_model::autonomy::{is_active_subject, progress_milli};
 use replay_data::rows::TableId;
 
 pub const ABSENT: &str = "The country is not a subject at this hour";
-pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
+pub(crate) const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
 pub const UNREADABLE: &str = "When a subject relation began or ended was not recorded at this hour";
 
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "Progress through the subject's current autonomy tier in percent points, as the game's autonomy bar reads it from Autonomy's score and bounds: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100").label("Within Level").unit("%").decimals(3);
@@ -73,7 +73,7 @@ fn mirror<T: PartialEq>(held: &mut BTreeMap<u64, T>, rows: &In<'_>, relist: bool
     changed
 }
 
-pub struct AutonomySeries {
+pub(crate) struct AutonomySeries {
     out: SeriesOut,
     relation_columns: [usize; 3],
     score_columns: [usize; 3],

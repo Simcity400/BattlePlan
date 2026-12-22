@@ -15,7 +15,7 @@ pub mod synthetic;
 mod synthetic_image;
 pub mod variables;
 
-pub use pe::PeImage;
+pub(crate) use pe::PeImage;
 pub use registries::TriggerReader;
 
 use crate::availability::{Verified, Withheld};
@@ -365,19 +365,6 @@ pub fn recorded_facts() -> Result<Vec<u8>, String> {
         .ok_or_else(|| "the game's executable tables were not loaded".to_owned())
 }
 
-pub fn recorded_facts_from(path: &Path, recorded: [u8; 32]) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let identity = ExecutableIdentity::of(&bytes);
-    if identity.sha256 != recorded {
-        return Err(format!(
-            "{} is no longer the recorded executable",
-            path.display()
-        ));
-    }
-    let game_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    Ok(recorded::encode(&decode(identity, bytes, game_dir)))
-}
-
 pub fn installed(game_dir: &Path) -> io::Result<Tables> {
     type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
     static READ: Mutex<Vec<(Stamp, Tables)>> = Mutex::new(Vec::new());
@@ -452,12 +439,12 @@ pub fn cursors() -> io::Result<&'static cursors::CursorTable> {
     get().cursors.as_ref().map_err(io::Error::from)
 }
 
-pub fn leak_string(value: impl Into<String>) -> &'static str {
+pub(crate) fn leak_string(value: impl Into<String>) -> &'static str {
     Box::leak(value.into().into_boxed_str())
 }
 
 #[derive(Debug)]
-pub struct TableDigestMismatch {
+pub(crate) struct TableDigestMismatch {
     pub table: String,
     pub bytes: usize,
     pub expected_sha256: [u8; 32],
@@ -479,7 +466,7 @@ impl fmt::Display for TableDigestMismatch {
 
 impl std::error::Error for TableDigestMismatch {}
 
-pub fn verify_digest(name: &str, canonical_bytes: &[u8], expected_hex: &str) -> io::Result<()> {
+pub(crate) fn verify_digest(name: &str, canonical_bytes: &[u8], expected_hex: &str) -> io::Result<()> {
     let expected_sha256 = parse_digest(expected_hex).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

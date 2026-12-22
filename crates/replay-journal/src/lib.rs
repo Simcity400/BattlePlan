@@ -1,19 +1,7 @@
-pub const FEATURES: &[&str] = if engine_allocation::labels::ENABLED {
-    &[
-        #[cfg(feature = "keep-journal")]
-        "keep-journal",
-        "memory-labels",
-        #[cfg(feature = "multiplied")]
-        "multiplied",
-    ]
-} else {
-    &[
-        #[cfg(feature = "keep-journal")]
-        "keep-journal",
-        #[cfg(feature = "multiplied")]
-        "multiplied",
-    ]
-};
+pub const FEATURES: &[&str] = &[
+    #[cfg(feature = "multiplied")]
+    "multiplied",
+];
 
 pub mod capture;
 pub mod column_kind;

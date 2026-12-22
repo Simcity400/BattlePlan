@@ -1312,7 +1312,7 @@ impl PoliticalGpu {
         })
     }
 
-    pub fn update_mode(
+    pub(crate) fn update_mode(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1353,7 +1353,7 @@ impl PoliticalGpu {
         self.seeded_fast = false;
     }
 
-    pub fn update_regions(
+    pub(crate) fn update_regions(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2001,25 +2001,6 @@ impl PoliticalGpu {
         }
     }
 
-    pub fn encode(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        textures: [&wgpu::Texture; 2],
-        origin_y: u32,
-    ) -> bool {
-        if !self.dispatch(encoder, FieldOutput::Buffer) {
-            return false;
-        }
-        let rectangles = copy_rects(
-            &self.marked,
-            self.params.columns,
-            self.params.width / 2,
-            self.params.height / 2,
-        );
-        self.copy(encoder, textures, origin_y, &rectangles);
-        true
-    }
-
     fn dispatch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2089,88 +2070,6 @@ impl PoliticalGpu {
         self.recorded = false;
     }
 
-    fn copy(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        textures: [&wgpu::Texture; 2],
-        origin_y: u32,
-        rectangles: &[[u32; 4]],
-    ) {
-        for (channel, texture) in textures.into_iter().enumerate() {
-            for &[x, y, width, height] in rectangles {
-                encoder.copy_buffer_to_texture(
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &self.scratch.output,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: channel as u64
-                                * u64::from(self.params.stride)
-                                * u64::from(self.params.height / 2)
-                                * 4
-                                + u64::from(y * self.params.stride + x) * 4,
-                            bytes_per_row: Some(self.params.stride * 4),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x,
-                            y: origin_y + y,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
-        }
-    }
-}
-
-fn copy_rects(cells: &[u32], columns: u32, width: u32, height: u32) -> Vec<[u32; 4]> {
-    let mut rectangles: Vec<[u32; 4]> = Vec::new();
-    let mut open: HashMap<(u32, u32), usize> = HashMap::new();
-    let mut previous = None;
-    let mut rest = cells;
-    while let Some(&first) = rest.first() {
-        let row = first / columns;
-        let count = rest.partition_point(|cell| cell / columns == row);
-        let y = row * 8;
-        let h = (height - y).min(8);
-        let adjacent = previous.is_some_and(|previous| previous + 1 == row);
-        let mut next = HashMap::new();
-        let mut run = &rest[..count];
-        while let Some(&start) = run.first() {
-            let length = run
-                .iter()
-                .enumerate()
-                .take_while(|&(i, &cell)| cell == start + i as u32)
-                .count();
-            let x = start % columns * 8;
-            let w = ((run[length - 1] % columns + 1) * 8).min(width) - x;
-            let index = match open.get(&(x, w)).filter(|_| adjacent) {
-                Some(&index) => {
-                    rectangles[index][3] += h;
-                    index
-                }
-                None => {
-                    rectangles.push([x, y, w, h]);
-                    rectangles.len() - 1
-                }
-            };
-            next.insert((x, w), index);
-            run = &run[length..];
-        }
-        open = next;
-        previous = Some(row);
-        rest = &rest[count..];
-    }
-    rectangles
 }
 
 fn maximum_thickness(kind: gradient::LayerKind, field: &FieldDefines) -> f32 {

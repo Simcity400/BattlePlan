@@ -110,8 +110,8 @@ const SWITCH: &[(&str, &str)] = &[(ON, "On"), (OFF, "Off")];
 pub const SELECTED: &str = "selected";
 pub const NONE: &str = "none";
 pub const ALL: &str = "all";
-pub const BARS_AND_TABLES: &str = "bars-and-tables";
-pub const BARS_ONLY: &str = "bars-only";
+pub(crate) const BARS_AND_TABLES: &str = "bars-and-tables";
+pub(crate) const BARS_ONLY: &str = "bars-only";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Candidate {
@@ -213,7 +213,7 @@ impl Key {
         self.info().values
     }
 
-    pub fn code_default(self) -> &'static str {
+    pub(crate) fn code_default(self) -> &'static str {
         self.info().default
     }
 
@@ -345,7 +345,7 @@ impl WidgetDefaults {
     }
 }
 
-pub fn table_overrides(key: Key, table: &TableChoices) -> bool {
+pub(crate) fn table_overrides(key: Key, table: &TableChoices) -> bool {
     match key {
         Key::RowHeight => table.height.is_some(),
         Key::Bars => table.bars.is_some(),

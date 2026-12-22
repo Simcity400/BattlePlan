@@ -80,7 +80,7 @@ fn float(fields: &[String], index: usize, what: &str, line: usize, name: &str) -
     Ok(parsed)
 }
 
-pub fn parse_unit_stacks(input: &[u8]) -> io::Result<Vec<UnitStack>> {
+pub(crate) fn parse_unit_stacks(input: &[u8]) -> io::Result<Vec<UnitStack>> {
     let what = "unitstacks.txt";
     let mut stacks = Vec::new();
     for (line, fields) in lines(input, what)? {
@@ -159,7 +159,7 @@ fn strtol(text: &[u8]) -> i32 {
     content_reader_parser::fixed5::decimal_i32(&text[..space + sign + digits])
 }
 
-pub fn parse_buildings(input: &[u8]) -> io::Result<Vec<BuildingPosition>> {
+pub(crate) fn parse_buildings(input: &[u8]) -> io::Result<Vec<BuildingPosition>> {
     let what = "buildings.txt";
     let mut buildings = Vec::new();
     let mut line_start = 0;

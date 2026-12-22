@@ -20,20 +20,6 @@ use windows_sys::Win32::{
 #[cfg(windows)]
 const RENAME_REPLACE_POSIX: u32 = 0x1 | 0x2;
 
-pub fn temporary_beside(path: &Path, purpose: &str) -> std::path::PathBuf {
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    let digest = blake3::hash(name.as_bytes());
-    let hex: String = digest.as_bytes()[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    path.with_file_name(format!("{hex}.{purpose}.tmp"))
-}
-
 pub fn unsaved_folder(folder: &Path) -> std::path::PathBuf {
     folder.join(".unsaved")
 }
@@ -246,12 +232,12 @@ pub fn rename_new(source: &Path, target: &Path) -> io::Result<Option<io::Error>>
 }
 
 #[cfg(target_os = "linux")]
-pub fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
+pub(crate) fn rename_replacing(source: &Path, target: &Path) -> io::Result<Option<io::Error>> {
     rename_in_folders(source, target, 0)
 }
 
 #[cfg(target_os = "linux")]
-pub fn replace_in_folder(path: &Path, stage: &std::ffi::OsStr, write: impl FnOnce(&std::fs::File) -> io::Result<()>) -> io::Result<Option<io::Error>> {
+pub(crate) fn replace_in_folder(path: &Path, stage: &std::ffi::OsStr, write: impl FnOnce(&std::fs::File) -> io::Result<()>) -> io::Result<Option<io::Error>> {
     use std::{ffi::CString, fs::File, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
     let text = |name: &std::ffi::OsStr| CString::new(name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"));
     let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;

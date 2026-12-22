@@ -33,12 +33,12 @@ pub const COL_START: usize = 3;
 pub const COL_END: usize = 4;
 pub const COL_END_SEEN: usize = 5;
 pub const COL_PROVINCE: usize = 6;
-pub const COL_PORT_STRIKE: usize = 7;
+pub(crate) const COL_PORT_STRIKE: usize = 7;
 pub const COL_PLACE: usize = 8;
 pub const COL_STATUS: usize = 9;
 pub const COL_ATTACKERS: usize = 10;
 pub const COL_DEFENDERS: usize = 11;
-pub const COL_SHIP_READ: usize = 12;
+pub(crate) const COL_SHIP_READ: usize = 12;
 
 const CHILD_COURSE: &str = "course";
 const CHILD_WHO: &str = "who";
@@ -1798,7 +1798,7 @@ pub fn read_detail(source: &mut dyn Source, key: NavalBattleKey, as_of_hour: i32
     read_detail_with(&mut |hour, ask| log_read::page(source, hour, ask), key, as_of_hour)
 }
 
-pub fn summary_from_sinking(occ: &Occurrence) -> SinkingSummary {
+pub(crate) fn summary_from_sinking(occ: &Occurrence) -> SinkingSummary {
     let sink_hour = sinkings_log::sink_hour(occ).unwrap_or(occ.born);
     let (ship, ship_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_SHIP).unwrap_or(&Cell::Empty));
     let (class_name, class_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_CLASS).unwrap_or(&Cell::Empty));

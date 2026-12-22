@@ -40,8 +40,8 @@ use viewer_native_gui::{
 };
 use dashboard_text::table_access::{Refusals, TokenKeys, refuse};
 
-pub const UNKNOWN_GLYPH: &str = "GFX_raid_type_icon_unknown";
-pub const OTHER_GLYPH: &str = "GFX_raid_type_icon_other_raid";
+pub(crate) const UNKNOWN_GLYPH: &str = "GFX_raid_type_icon_unknown";
+pub(crate) const OTHER_GLYPH: &str = "GFX_raid_type_icon_other_raid";
 use viewer_native_gui::native_windows::RAID_WINDOW as WINDOW;
 const FRAME_SPRITE: &[u8] = b"GFX_on_map_raids_icons_frame_strip";
 
@@ -1275,7 +1275,7 @@ fn membership<'a>(
     Ok(entries)
 }
 
-pub fn category_admits(assets: &RaidAssets, world: &World<'_>, ours: u32, kind: &RaidType) -> Eval {
+pub(crate) fn category_admits(assets: &RaidAssets, world: &World<'_>, ours: u32, kind: &RaidType) -> Eval {
     let Some(name) = kind.category.as_deref() else {
         return Eval::unknown(format!("raid type {} has no category", kind.name));
     };

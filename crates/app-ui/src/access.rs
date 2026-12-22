@@ -57,7 +57,7 @@ pub fn join(ui: &mut egui::Ui, editing: bool) {
     }
 }
 
-pub fn edit_node(ui: &egui::Ui, label: &str, value: Option<&str>, stepped: bool) {
+pub(crate) fn edit_node(ui: &egui::Ui, label: &str, value: Option<&str>, stepped: bool) {
     let bounds = ui.max_rect();
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(Role::Button);

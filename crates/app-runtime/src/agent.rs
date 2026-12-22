@@ -21,7 +21,7 @@ use crate::data;
 
 pub const STARTUP: Duration = Duration::from_secs(120);
 pub const WAIT: Duration = Duration::from_secs(30);
-pub const CLI_NAME: &str = "battleplan-cli";
+pub(crate) const CLI_NAME: &str = "battleplan-cli";
 
 type StartedSessions = Mutex<BTreeMap<String, sessions::Record>>;
 
@@ -32,12 +32,12 @@ pub struct Ctx<'a> {
     pub started: Option<&'a StartedSessions>,
 }
 
-pub fn build_id() -> String {
+pub(crate) fn build_id() -> String {
     let stamp = std::env::current_exe().ok().and_then(|exe| std::fs::metadata(exe).ok()).and_then(|meta| meta.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs());
     format!("{}+{stamp}", app_update::current_version())
 }
 
-pub fn user_folders(data: Option<&Path>) -> platform::Folders {
+pub(crate) fn user_folders(data: Option<&Path>) -> platform::Folders {
     match data {
         Some(data) => platform::Folders::under(data, data),
         None => platform::Folders::from_env(),
@@ -930,7 +930,7 @@ fn window_endpoint(data: Option<&Path>) -> Result<String, Failure> {
     crate::instance::control_name(&config).map_err(|why| Failure::failed("window.pipe", why))
 }
 
-pub fn window_open(data: Option<&Path>) -> bool {
+pub(crate) fn window_open(data: Option<&Path>) -> bool {
     window_endpoint(data).ok().is_some_and(|name| app_agent::channel::connect(&name, Duration::ZERO).is_ok())
 }
 
@@ -940,7 +940,7 @@ fn from_wire(reply: &Value, session: &str) -> Reply {
     reply
 }
 
-pub const REPLY_GRACE: Duration = Duration::from_secs(120);
+pub(crate) const REPLY_GRACE: Duration = Duration::from_secs(120);
 
 fn reply_within(request: &Request) -> Option<Duration> {
     let seconds = |default: f64| request.number("timeout").unwrap_or(default);
@@ -1483,7 +1483,7 @@ fn stop_sessions(agent: &Path, request: &Request, startup: Duration) -> Result<V
     Ok(json!({ "stopped": stopped, "kept": kept, "cleaned": cleaned }))
 }
 
-pub fn recorder_endpoint() -> Result<String, Failure> {
+pub(crate) fn recorder_endpoint() -> Result<String, Failure> {
     app_agent::channel::endpoint("recorder", &[]).map_err(|why| Failure::failed("recorder.pipe", why))
 }
 

@@ -46,7 +46,7 @@ pub fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::S
     Ok(settings)
 }
 
-pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
+pub(crate) fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path)
 }
@@ -290,7 +290,7 @@ impl Reader {
 
 pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
 
-pub const INSTANCE_LOCK: &str = "instance.lock";
+pub(crate) const INSTANCE_LOCK: &str = "instance.lock";
 
 static INSTANCE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
@@ -332,7 +332,7 @@ pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording
     open_watched(path, joins, || Ok(()))
 }
 
-pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+pub(crate) fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
     open_watched_with(path, joins, &recorder_forms::recorded::OpenControl::default(), between)
 }
 

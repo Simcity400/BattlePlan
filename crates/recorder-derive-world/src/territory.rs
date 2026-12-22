@@ -73,7 +73,7 @@ pub struct Territory {
     unmapped: Option<String>,
 }
 
-fn cell(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
+pub(crate) fn cell(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
     match (table.kinds().get(column)?, table.value(column, slot)) {
         (Kind::U32 | Kind::I32, Held::Number(bits)) => Some(bits as i64),
         _ => None,

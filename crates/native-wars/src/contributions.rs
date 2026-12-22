@@ -23,14 +23,14 @@ pub const WAR: ColumnSpec = ColumnSpec::new(
 )
 .label("War");
 pub const SIDE: ColumnSpec = ColumnSpec::new("side", CellKind::Value, "0 for the viewpoint's side of the war, 1 for the opposing side").label("Side");
-pub const ATTACKS: ColumnSpec = ColumnSpec::new("attacks", CellKind::Value, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends").label("Attacking Side");
+pub(crate) const ATTACKS: ColumnSpec = ColumnSpec::new("attacks", CellKind::Value, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends").label("Attacking Side");
 pub const PARTICIPANTS: ColumnSpec = ColumnSpec::new("participants", CellKind::Value, "How many countries take part in the war, both sides together").label("Participants");
 pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "1 while the war is ongoing at this hour, 0 once it has ended and its last figures are carried").label("Active");
 pub const AS_OF: ColumnSpec = ColumnSpec::new("as-of", CellKind::Value, "The game hour these figures were last recorded; equals the playhead hour while the war is active, and stays at its last active hour once ended").label("As Of");
 pub const OUTSIDE: ColumnSpec = ColumnSpec::new("outside", CellKind::Value, "How many countries on the war's roster are outside the recorded contribution group").label("Outside Group");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The member country's canonical holder slot at the hour these figures were recorded").label("Slot");
 
-pub const MEASURE_COLUMNS: [ColumnSpec; 12] = [
+pub(crate) const MEASURE_COLUMNS: [ColumnSpec; 12] = [
     ColumnSpec::new("participation", CellKind::Value, "The country's share of its side's war participation, as the game scores it").label("War Participation").decimals(5),
     ColumnSpec::new("equipment-damage", CellKind::Value, "War score for equipment destroyed, against the enemies the country fights in this war").label("Equipment Destroyed").decimals(5),
     ColumnSpec::new("occupation", CellKind::Value, "War score for territory occupied").label("Territory Occupied").decimals(5),
@@ -50,8 +50,8 @@ pub const EQUIPMENT_DAMAGE: usize = 1;
 pub const OCCUPATION: usize = 2;
 pub const AIR_DAMAGE: usize = 3;
 pub const STRATEGIC_BOMBING: usize = 4;
-pub const SHIP_DAMAGE: usize = 5;
-pub const CONVOY_DAMAGE: usize = 6;
+pub(crate) const SHIP_DAMAGE: usize = 5;
+pub(crate) const CONVOY_DAMAGE: usize = 6;
 pub const CASUALTIES: usize = 7;
 pub const UNKNOWN_CASUALTIES: usize = 8;
 pub const LEND_LEASE_SENT: usize = 9;
@@ -60,7 +60,7 @@ pub const SCORE: usize = 11;
 
 const ACTIVE_COL: usize = 8;
 
-pub static CONTRIBUTIONS: Descriptor = Descriptor {
+pub(crate) static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
     version: 2,
     title: "War contributions",
@@ -139,11 +139,11 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(WarContributions::new(facts), facts, &INPUTS),
 };
 
-pub const NO_GROUP: &str = "No group the game lists matches this war's sides, so its contributions are not recorded";
-pub const AMBIGUOUS_LEDGER: &str = "Which side each contribution went to is not clear in the recording";
-pub const MISSING_LEDGER: &str = "Which side each contribution went to was not recorded";
-pub const AMBIGUOUS_HISTORY: &str = "Which side each delivery went to is not clear in the recording";
-pub const NO_ORIENTATION: &str = "Which side attacks in this war is not recorded";
+pub(crate) const NO_GROUP: &str = "No group the game lists matches this war's sides, so its contributions are not recorded";
+pub(crate) const AMBIGUOUS_LEDGER: &str = "Which side each contribution went to is not clear in the recording";
+pub(crate) const MISSING_LEDGER: &str = "Which side each contribution went to was not recorded";
+pub(crate) const AMBIGUOUS_HISTORY: &str = "Which side each delivery went to is not clear in the recording";
+pub(crate) const NO_ORIENTATION: &str = "Which side attacks in this war is not recorded";
 
 pub fn factors(facts: &Facts) -> Result<Factors, String> {
     let [industry_given, fuel_given, industry_received, fuel_received] = LEND_LEASE_FACTORS;
@@ -170,7 +170,7 @@ struct Inputs {
     histories: HashMap<(u32, u32), DeliveryHistory>,
 }
 
-pub struct WarContributions {
+pub(crate) struct WarContributions {
     shown: Shown<(u64, u32)>,
     reader: Reader,
     follow: Follow,

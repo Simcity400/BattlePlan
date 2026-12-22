@@ -10,7 +10,7 @@ pub const MAP_SETTINGS: &str = "Map Settings";
 pub const FOG_OF_WAR: &str = "Fog Of War";
 pub const ALL_MAP_SETTINGS: &str = "All Map Settings…";
 
-pub const SWITCHES: &[(Switch, &str)] = &[
+pub(crate) const SWITCHES: &[(Switch, &str)] = &[
     (Switch::DayNight, "Day/Night Cycle"),
     (Switch::Weather, "Weather Effects"),
     (Switch::CountryNames, "Country Names"),

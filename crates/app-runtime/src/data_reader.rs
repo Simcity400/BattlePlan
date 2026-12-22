@@ -22,7 +22,7 @@ use app_agent::{Failure, Warning};
 
 use super::Reads;
 
-pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
+pub(crate) const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -185,12 +185,12 @@ pub struct Opened {
     pub stale_groups: std::collections::BTreeSet<String>,
 }
 
-pub fn damage_warning(recorded: &Recorded) -> Option<Warning> {
+pub(crate) fn damage_warning(recorded: &Recorded) -> Option<Warning> {
     (!recorded.warnings.is_empty()).then(|| Warning::new("recording.damaged", recorded.warnings.join(" ")))
 }
 
 impl Opened {
-    pub fn needs_refresh(&self, instance: &Instance) -> bool {
+    pub(crate) fn needs_refresh(&self, instance: &Instance) -> bool {
         if self.stale_groups.is_empty() {
             return false;
         }
@@ -270,7 +270,7 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
     Ok((number, line, span.ok_or("the branch holds no recorded hour")?))
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
+pub(crate) fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use recorder_forms::recorded::{Refreshed, Views, open_immediate};
     use replay::campaign::recorded::Threads;
     let Viewed { recorded: immediate, views } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;

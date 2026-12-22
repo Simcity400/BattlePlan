@@ -165,14 +165,14 @@ mod os {
     };
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
-    pub struct ProcessHandle {
+    pub(crate) struct ProcessHandle {
         pid: u32,
         handle: OwnedHandle,
     }
 
     impl ProcessHandle {
 
-        pub fn from_pid(pid: u32) -> io::Result<Self> {
+        pub(crate) fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: OpenProcess takes no pointers; a null return is checked before wrapping.
             let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
             if raw.is_null() {
@@ -339,14 +339,14 @@ mod os {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::process::Child;
 
-    pub struct ProcessHandle {
+    pub(crate) struct ProcessHandle {
         pid: u32,
         pidfd: OwnedFd,
     }
 
     impl ProcessHandle {
 
-        pub fn from_pid(pid: u32) -> io::Result<Self> {
+        pub(crate) fn from_pid(pid: u32) -> io::Result<Self> {
             // SAFETY: pidfd_open takes a pid and zero flags; negative return is checked before wrapping.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
             if fd < 0 {
@@ -437,4 +437,5 @@ mod os {
 
 }
 
-pub use os::{ProcessHandle, anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub use os::{anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
+pub(crate) use os::ProcessHandle;

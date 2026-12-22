@@ -69,7 +69,7 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
     }
 }
 
-pub fn bracket_room(c: &Cx<'_, '_>) -> f32 {
+pub(crate) fn bracket_room(c: &Cx<'_, '_>) -> f32 {
     let st = &c.cx.styles.breakdown;
     if c.level.parts.iter().any(|p| p.open && !p.own.is_empty()) { st.bracket_height + st.bracket_gap } else { 0.0 }
 }

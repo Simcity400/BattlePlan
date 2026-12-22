@@ -15,7 +15,7 @@ use super::ops::{Frames, Memory, Operator};
 use crate::shell::Shell;
 
 pub const LEASE: Duration = Duration::from_secs(60);
-pub const USER_QUIET: Duration = Duration::from_secs(2);
+pub(crate) const USER_QUIET: Duration = Duration::from_secs(2);
 
 pub type Step<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>, Vec<egui::Event>) -> Result<(), String> + 'a;
 pub type Shoot<'a> = dyn FnMut(&mut Shell) -> Result<app_capture::Shot, String> + 'a;
@@ -47,7 +47,7 @@ impl Agents {
         self.cancel_job();
     }
 
-    pub fn cancel_job(&self) {
+    pub(crate) fn cancel_job(&self) {
         if let Some(job) = &self.job {
             job.call.cancel.store(true, Ordering::Release);
         }
@@ -92,7 +92,7 @@ impl Drop for Agents {
     }
 }
 
-pub fn user_input(event: &egui::Event) -> bool {
+pub(crate) fn user_input(event: &egui::Event) -> bool {
     matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::Key { .. } | egui::Event::Text(_))
 }
 

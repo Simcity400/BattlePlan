@@ -166,7 +166,7 @@ mod spill;
 pub mod sprites;
 mod windows;
 
-pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_frame, window_icon_sprite};
+pub use windows::{window_button_sprite_in_layers, window_button_tooltip, window_icon_frame, window_icon_sprite};
 
 use content_reader_script::native::Token;
 pub use reader::{
@@ -1035,7 +1035,7 @@ pub struct Scrollbar {
     pub listed: i32,
 }
 
-pub const SCROLLBAR_LISTED: [u32; 12] = [
+pub(crate) const SCROLLBAR_LISTED: [u32; 12] = [
     0x8B, 0x8A, 0x89, 0x88, 0x4C, 0x8D, 0x2F, 0x86, 0x96, 0x95, 0x97, 0x98,
 ];
 
@@ -1818,7 +1818,7 @@ pub fn read(bytes: &[u8]) -> Gui {
     gui
 }
 
-pub const LOAD_SCREEN: &str = "interface/load_screen.gui";
+pub(crate) const LOAD_SCREEN: &str = "interface/load_screen.gui";
 
 pub fn read_layers(layers: &ResolvedLayers) -> io::Result<Guis> {
     read_layers_with(layers, None)
@@ -2087,10 +2087,6 @@ pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<G
         guis.viewport = Some(tested.comparisons);
     }
     Ok(guis)
-}
-
-pub fn read_layers_at(layers: &ResolvedLayers, viewport: [i32; 2]) -> io::Result<std::sync::Arc<Guis>> {
-    read_shared_layers(layers, Some(viewport))
 }
 
 pub fn read_shared_layers(layers: &ResolvedLayers, viewport: Option<[i32; 2]>) -> io::Result<std::sync::Arc<Guis>> {

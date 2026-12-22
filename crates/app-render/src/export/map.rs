@@ -17,8 +17,8 @@ use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
 pub const MAP: PlacementKey = PlacementKey(0);
-pub const CLOSING_SECONDS: f64 = 1.0;
-pub const FINE_PIXELS: u64 = 2560 * 1440;
+pub(crate) const CLOSING_SECONDS: f64 = 1.0;
+pub(crate) const FINE_PIXELS: u64 = 2560 * 1440;
 
 pub fn graphics(size: [u32; 2], chosen: dashboard_core::protocol::MapGraphics) -> dashboard_core::protocol::MapGraphics {
     if u64::from(size[0]) * u64::from(size[1]) > FINE_PIXELS {
@@ -29,7 +29,7 @@ pub fn graphics(size: [u32; 2], chosen: dashboard_core::protocol::MapGraphics) -
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CameraPath {
+pub(crate) struct CameraPath {
     framings: Vec<video_export::camera::Framing>,
     closing: Option<f64>,
 }
@@ -59,8 +59,8 @@ impl CameraPath {
     }
 }
 
-pub const FOLLOW_MARGIN: f32 = 0.12;
-pub const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
+pub(crate) const FOLLOW_MARGIN: f32 = 0.12;
+pub(crate) const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
 
 pub(super) struct FollowCamera {
     spec: app_state::export::CameraSpec,
@@ -144,8 +144,8 @@ fn position(frame: &PlannedFrame) -> Option<f64> {
         _ => None,
     }
 }
-pub const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
-pub const QUIET_TURNS: u32 = 1200;
+pub(crate) const MAP_STALLED: &str = "The map stopped making progress before its picture was ready";
+pub(crate) const QUIET_TURNS: u32 = 1200;
 
 #[derive(Default)]
 struct Woken {

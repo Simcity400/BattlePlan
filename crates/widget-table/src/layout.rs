@@ -36,7 +36,7 @@ pub enum TableTarget {
 }
 
 impl TableTarget {
-    pub fn of_line(id: &LineId) -> TableTarget {
+    pub(crate) fn of_line(id: &LineId) -> TableTarget {
         match id {
             LineId::Row(k) => TableTarget::Row(k.clone()),
             LineId::Group { pane, group } => TableTarget::Group { pane: *pane, group: group.clone() },
@@ -51,7 +51,7 @@ impl TableTarget {
         }
     }
 
-    pub fn is_action(&self) -> bool {
+    pub(crate) fn is_action(&self) -> bool {
         matches!(self, TableTarget::Collect(_))
     }
 
@@ -78,10 +78,10 @@ impl HeadTool {
     }
 }
 
-pub const SET_AS_BASELINE: &str = "Set As Baseline";
+pub(crate) const SET_AS_BASELINE: &str = "Set As Baseline";
 pub const REMOVE: &str = "Remove";
 pub const COMPARE: &str = "Compare";
-pub const COMPARING: &str = "Comparing";
+pub(crate) const COMPARING: &str = "Comparing";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct More {
@@ -93,12 +93,12 @@ pub struct More {
 }
 
 impl More {
-    pub fn text_label(&self) -> String {
+    pub(crate) fn text_label(&self) -> String {
         columns_label(self.count)
     }
 }
 
-pub fn columns_label(count: usize) -> String {
+pub(crate) fn columns_label(count: usize) -> String {
     format!("+{count} {}", widget_core::format::plural(count, "Column", "Columns"))
 }
 
@@ -120,7 +120,7 @@ fn chip_room(count: usize, terse: bool, cx: &Ctx<'_>) -> f32 {
     chip_width(cx.text.width(&chip_label(count, terse), &cx.ty(st.head_font)), cx) + st.row_margin_x
 }
 
-pub fn more_room(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, f32) {
+pub(crate) fn more_room(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, f32) {
     let most = choices.visible(model).len();
     (chip_room(most, false, cx), chip_room(most, true, cx))
 }
@@ -253,7 +253,7 @@ impl Mark {
         matches!(self, Mark::Text { .. })
     }
 
-    pub fn is_shown(&self) -> bool {
+    pub(crate) fn is_shown(&self) -> bool {
         matches!(self, Mark::Shown { .. })
     }
 }
@@ -401,7 +401,7 @@ impl Geometry {
         (top, self.base.min(extent - top).max(0.0))
     }
 
-    pub fn first_below(&self, y: f32) -> usize {
+    pub(crate) fn first_below(&self, y: f32) -> usize {
         let (mut lo, mut hi) = (0usize, self.count);
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
@@ -1462,7 +1462,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     }
 }
 
-pub fn titles_top(l: &TableLayout) -> f32 {
+pub(crate) fn titles_top(l: &TableLayout) -> f32 {
     let st_h = l.head.map_or(0.0, |h| h.height());
     l.rows_top - st_h
 }
@@ -1618,7 +1618,7 @@ pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     model.rows.info(row).detail.as_ref().is_some_and(|d| cx.offers(&d.detail))
 }
 
-pub fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
+pub(crate) fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     opens(model, row, cx) || model.row_drill(row).is_some()
 }
 
@@ -1805,7 +1805,7 @@ pub const CELL: u16 = u16::MAX - 1;
 pub const GAP: u16 = CELL - 1;
 pub const RANK: u16 = GAP - 1;
 
-pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
+pub(crate) fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;
     next.column(&model.columns()[column].key).filter(|&n| next.look(n).kind == kind)
 }

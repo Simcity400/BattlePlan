@@ -1,14 +1,16 @@
 use std::sync::Arc;
 mod divisions;
 use divisions::fail_divisions_capture;
-pub use divisions::{DivisionsCopyContext, DivisionsJob, decode_divisions_payload};
+pub(crate) use divisions::{DivisionsCopyContext, DivisionsJob};
+pub(crate) use divisions::decode_divisions_payload;
 pub(crate) use divisions::{
     DivisionsCopyReport, copy_divisions_core_without_details, copy_divisions_inputs_refresh,
 };
 #[cfg(test)]
 pub(crate) use divisions::copy_divisions_core_refresh;
 #[cfg(any(test, feature = "test-support"))]
-pub use divisions::{copy_divisions_refresh, divisions_test_kit};
+pub use divisions::divisions_test_kit;
+pub(crate) use divisions::copy_divisions_refresh;
 
 use crate::acquisition_factions;
 use crate::acquisition_jobs as acquisition;
@@ -386,8 +388,6 @@ pub struct Captured {
     pub links_result: Outcome,
     pub table_ns: [u64; TABLE_COUNT],
     pub phases: HourPhases,
-    #[cfg(feature = "acquisition_profile")]
-    pub table_reads: [engine_native_memory::memory::ReadCounts; TABLE_COUNT],
     pub total_ns: u64,
     pub force_full: bool,
     pub qpc: i64,
@@ -404,10 +404,6 @@ impl Captured {
         };
         self.table_ns = [0; TABLE_COUNT];
         self.force_full = false;
-        #[cfg(feature = "acquisition_profile")]
-        {
-            self.table_reads = collector_memory::read_accounting::ZERO;
-        }
         self.countries_result = unavailable;
         self.provinces_result = unavailable;
         self.provinces.conflict_walk = cprovince::ConflictWalk::default();
@@ -469,7 +465,7 @@ impl Captured {
     /// Allocate only in the session's attach, sizing or capture sequence, or in an isolated
     /// fixture. Keep live observer stores active and exclude conflicting sizing or teardown while
     /// creating packs.
-    pub unsafe fn with_capacities_mode(
+    pub(crate) unsafe fn with_capacities_mode(
         capacities: &[usize; 12],
         map_capacities: &MapCapacities,
         extended_capacities: &extended::Capacities,
@@ -546,8 +542,6 @@ impl Captured {
             links_result: unavailable,
             table_ns: [0; TABLE_COUNT],
             phases: HourPhases::default(),
-            #[cfg(feature = "acquisition_profile")]
-            table_reads: collector_memory::read_accounting::ZERO,
             total_ns: 0,
             force_full: false,
             qpc: 0,
@@ -774,7 +768,7 @@ impl Captured {
 }
 
 #[cfg(feature = "callback_profile")]
-pub struct ProfilePhases {
+pub(crate) struct ProfilePhases {
     pub frame_grow_ns: AtomicU64,
     pub setup_ns: AtomicU64,
     pub parallel_ns: AtomicU64,
@@ -980,7 +974,7 @@ pub struct Shared {
 }
 
 #[derive(Default)]
-pub struct CountryCacheSwap {
+pub(crate) struct CountryCacheSwap {
     pub next: Option<engine_allocation::SharedBox<Cache>>,
     pub retired: Option<engine_allocation::SharedBox<Cache>>,
 }
@@ -1247,7 +1241,7 @@ impl Shared {
     /// # Safety
     /// Only the attaching runtime or an isolated collector fixture may prime the live observers.
     /// Exclude other observer boundaries, capture and detach from construction.
-    pub unsafe fn without_frames(
+    pub(crate) unsafe fn without_frames(
         base: usize,
         trampoline: usize,
         frequency: u64,
@@ -1262,7 +1256,7 @@ impl Shared {
     /// # Safety
     /// The fixture must have exclusive use of the global observer bindings. Keep Shared alive
     /// through callback quiescence once its doctrine store is bound.
-    pub unsafe fn with_fixture_sizing(
+    pub(crate) unsafe fn with_fixture_sizing(
         base: usize,
         trampoline: usize,
         frequency: u64,
@@ -1307,109 +1301,48 @@ impl Shared {
             + country_intel.allocated_bytes()
             + raid_air_score_bytes
             + fixed_layout_buffer.capacity();
-        fn store<T>(enabled: bool, new: impl FnOnce() -> T) -> std::io::Result<Option<Box<T>>> {
-            enabled.then(|| engine_allocation::boxed(new())).transpose()
+        fn store<T>(new: impl FnOnce() -> T) -> std::io::Result<Option<Box<T>>> {
+            engine_allocation::boxed(new()).map(Some)
         }
-        let character_role_store = store(
-            cfg!(feature = "character_changes"),
-            collector_characters::extended::character_inputs::RoleStore::new,
-        )?;
-        let script_flag_store = store(
-            cfg!(feature = "flag_changes"),
-            collector_intel::intel::FlagStore::new,
-        )?;
-        let script_variable_store = store(
-            cfg!(feature = "variable_changes"),
-            collector_intel::intel::VariableStore::new,
-        )?;
-        let faction_goal_store = store(
-            cfg!(feature = "faction_changes"),
-            collector_factions::faction_goals::Store::default,
-        )?;
-        let faction_companion_store = store(
-            cfg!(feature = "faction_changes"),
-            collector_factions::faction_companions::Store::default,
-        )?;
-        let building_store = store(
-            cfg!(feature = "building_changes"),
-            collector_construction::construction::BuildingStore::new,
-        )?;
-        let leader_store = store(
-            cfg!(feature = "party_leader_changes"),
-            collector_governance::governance::LeaderStore::new,
-        )?;
-        let party_store = store(
-            cfg!(feature = "party_changes"),
-            collector_governance::governance::PartyStore::new,
-        )?;
-        let wing_store = store(
-            cfg!(feature = "wing_changes"),
-            collector_air::extended::air::WingStore::new,
-        )?;
-        let air_base_store = store(
-            cfg!(feature = "air_base_carry_changes"),
-            collector_air::extended::air::RegistrationStore::new,
-        )?;
-        let mission_store = store(
-            cfg!(feature = "mission_changes"),
-            collector_air::extended::air::MissionStore::new,
-        )?;
-        let rail_store = store(
-            cfg!(feature = "rail_changes"),
-            collector_naval_history::extended::naval_history::RailStore::new,
-        )?;
-        let state_store = store(cfg!(feature = "territory_changes"), || {
+        let character_role_store = store(collector_characters::extended::character_inputs::RoleStore::new)?;
+        let script_flag_store = store(collector_intel::intel::FlagStore::new)?;
+        let script_variable_store = store(collector_intel::intel::VariableStore::new)?;
+        let faction_goal_store = store(collector_factions::faction_goals::Store::default)?;
+        let faction_companion_store = store(collector_factions::faction_companions::Store::default)?;
+        let building_store = store(collector_construction::construction::BuildingStore::new)?;
+        let leader_store = store(collector_governance::governance::LeaderStore::new)?;
+        let party_store = store(collector_governance::governance::PartyStore::new)?;
+        let wing_store = store(collector_air::extended::air::WingStore::new)?;
+        let air_base_store = store(collector_air::extended::air::RegistrationStore::new)?;
+        let mission_store = store(collector_air::extended::air::MissionStore::new)?;
+        let rail_store = store(collector_naval_history::extended::naval_history::RailStore::new)?;
+        let state_store = store(|| {
             acquisition_states::StateStore::new(&collector_observers::territory_changes::Observer)
         })?;
         let occupation_store =
             engine_allocation::boxed(acquisition_states::OccupationStore::new()?)?;
-        let war_store = store(
-            cfg!(feature = "war_changes"),
-            acquisition_wars::WarStore::default,
-        )?;
-        let advisor_store = store(
-            cfg!(feature = "advisor_pool_changes"),
-            collector_advisors::hired_advisors::AdvisorStore::new,
-        )?;
-        let local_subunit_store = store(
-            cfg!(feature = "local_subunit_changes"),
-            collector_model_inputs::model_inputs::LocalStore::default,
-        )?;
+        let war_store = store(acquisition_wars::WarStore::default)?;
+        let advisor_store = store(collector_advisors::hired_advisors::AdvisorStore::new)?;
+        let local_subunit_store = store(collector_model_inputs::model_inputs::LocalStore::default)?;
         let doctrine_store = engine_allocation::shared(Mutex::new(
             collector_slow_tables::doctrines::Store::default(),
         ))?;
-        let counter_store = store(
-            cfg!(feature = "counter_changes"),
-            collector_country_counters::country_counters::CounterStore::observed,
-        )?;
-        let appearance_store = store(
-            cfg!(feature = "appearance_changes"),
-            collector_country_counters::country_appearance::AppearanceStore::default,
-        )?;
+        let counter_store = store(collector_country_counters::country_counters::CounterStore::observed)?;
+        let appearance_store = store(collector_country_counters::country_appearance::AppearanceStore::default)?;
         let frame_priority =
             engine_allocation::shared(collector_workers::frame_priority::Pipeline::new())?;
-        let army_stat_store = cfg!(feature = "army_stat_changes")
-            .then(|| {
-                collector_divisions::extended::division_presentation::held_store::Slot::new(
+        let army_stat_store = Some(collector_divisions::extended::division_presentation::held_store::Slot::new(
                     engine_allocation::boxed(
                         collector_divisions::attack_stats::ArmyStatStore::new(),
                     )?,
-                )
-            })
-            .transpose()?;
-        let province_unit_store = store(collector_divisions::province_unit_changes::CARRY, || {
+                )?);
+        let province_unit_store = store(|| {
             collector_divisions::extended::province_unit_order::ProvinceUnitStore::new(
                 &collector_divisions::province_unit_changes::Observer,
             )
         })?;
-        let area_store = store(
-            cfg!(feature = "area_changes"),
-            engine_native::cprovince::controller_areas::Store::new,
-        )?;
-        let province_store = store(
-            cfg!(feature = "province_changes"),
-            engine_native::cprovince::carry::RowStore::new,
-        )?;
+        let area_store = store(engine_native::cprovince::controller_areas::Store::new)?;
+        let province_store = store(engine_native::cprovince::carry::RowStore::new)?;
         let weather_carry =
             engine_allocation::boxed(collector_weather::weather::carry::WeatherCarry::default())?;
         let mut slice_fingerprints = std::array::from_fn(|_| UnsafeCell::new(None));
@@ -1740,7 +1673,7 @@ impl Shared {
     /// # Safety
     /// Only the session frame builder or isolated fixture may prepare a spare. Ensure the observer
     /// stores remain live throughout its preparation.
-    pub unsafe fn build_frame_ahead(&self) -> std::io::Result<()> {
+    pub(crate) unsafe fn build_frame_ahead(&self) -> std::io::Result<()> {
         if self.frames.spool_stalled() {
             return Ok(());
         }
@@ -1753,30 +1686,6 @@ impl Shared {
         let published = self.frames.push(index);
         debug_assert!(published.is_ok());
         Ok(())
-    }
-
-    /// # Safety
-    /// Only the designated builder may register itself once on this session's Shared. Keep it and
-    /// its observer stores alive until the builder is stopped and joined.
-    pub unsafe fn build_ahead_until(
-        &self,
-        stop: &AtomicBool,
-        follow: impl FnMut(),
-    ) -> std::io::Result<()> {
-        // SAFETY: The caller owns the builder and the observer storage outlives it.
-        unsafe { self.build_ahead_until_observing(stop, follow, |_| {}) }
-    }
-
-    /// # Safety
-    /// The ownership and lifetime requirements of build_ahead_until apply.
-    pub unsafe fn build_ahead_until_observing(
-        &self,
-        stop: &AtomicBool,
-        follow: impl FnMut(),
-        observe: impl FnMut(BuildAhead),
-    ) -> std::io::Result<()> {
-        // SAFETY: The caller owns the builder and the observer storage outlives it.
-        unsafe { self.build_ahead_until_with_grace(stop, std::time::Duration::ZERO, follow, observe) }
     }
 
     /// # Safety
@@ -2373,7 +2282,7 @@ impl Shared {
         self.frames.set_slot_bytes(index, bytes);
     }
 
-    pub fn pool_owned(&self) -> u64 {
+    pub(crate) fn pool_owned(&self) -> u64 {
         self.pool_bytes
             .load(Ordering::Relaxed)
             .wrapping_add(self.frames.slot_bytes())
@@ -2393,7 +2302,7 @@ impl Shared {
     /// # Safety
     /// The caller must exclusively own the installed slot at index, with no outstanding decode,
     /// spool, sizing or helper borrow, and give up that claim on return to the pool.
-    pub unsafe fn prepare_frame_for_reuse(&self, index: usize) {
+    pub(crate) unsafe fn prepare_frame_for_reuse(&self, index: usize) {
         // SAFETY: Caller satisfies the same exclusive-ownership contract for this slot.
         unsafe { self.prepare_frame_for_reuse_steady(index, true) };
     }
@@ -2940,28 +2849,6 @@ unsafe fn guarded_acquisition(
     false
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[doc = "# Safety"]
-#[doc = "The caller must hold exclusive access to the shared capture state for this callback."]
-pub unsafe fn synthetic_callback(
-    shared: &Shared,
-    entry: Option<Clock<&[u8]>>,
-    acquire: impl FnOnce(),
-    original: impl FnOnce(),
-) -> bool {
-    original();
-    let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Callback);
-    collector_memory::terminal::set_context(collector_memory::terminal::Context {
-        campaign_id: entry.and_then(|clock| clock.campaign_id.try_into().ok()),
-        branch: None,
-        load_signal: entry.map(|clock| clock.play_session_started_at),
-        failed_hour: entry.map(|clock| clock.hour),
-    });
-    let complete = unsafe { guarded_acquisition(shared, entry, acquire) };
-    collector_memory::terminal::attempted_hour(None);
-    complete
-}
-
 /// Reads one hour, every scheduled table when `full`. The caller guarantees that no observed
 /// command batch writes the simulation until it returns: the game thread is held, or every
 /// command-batch writer waits at the capture gate. False when hourly captures are not admitted, so nothing was read; an admitted
@@ -3052,13 +2939,8 @@ unsafe fn capture_body(shared: &Shared, hook_entry: i64, placement: Placement, f
     unsafe { shared.history_frames.capture() };
     let _frame_priority = shared.frame_priority.callback();
     let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Callback);
-    #[cfg(feature = "acquisition_profile")]
-    let _reads = collector_memory::read_accounting::Capture::new();
-    #[cfg(not(feature = "acquisition_profile"))]
     let _reads = collector_memory::read_accounting::Scope::new();
     let memory = unsafe { LiveMemory::new() };
-    #[cfg(feature = "acquisition_profile")]
-    let memory = engine_native_memory::memory::CountedMemory::new(memory);
     let world_generation = collector_primitives::world_lifetime::generation();
     let clock_start = qpc();
     let clock_capture = unsafe { shared.prepared_clock_capture(&memory) };
@@ -3323,8 +3205,6 @@ impl Drop for CallbackPriority {
 /// bytes it reads against them.
 unsafe fn acquire(shared: &Shared, dispatch: Dispatch<'_>) {
     let memory = unsafe { LiveMemory::new() };
-    #[cfg(feature = "acquisition_profile")]
-    let memory = engine_native_memory::memory::CountedMemory::new(memory);
     unsafe { acquire_with_memory(shared, dispatch, memory) };
 }
 
@@ -4119,8 +3999,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                 let projects = queue!(acquisition::Job::GatedProjects(projects));
                 (queue!(acquisition::Job::Gated(request)), projects, rest)
             });
-            #[cfg(feature = "phase_cpu")]
-            let raid_dispatch = qpc();
             let (launch_store, state_stores) = unsafe {
                 (
                     take_slice_store(shared, collector_certificates::slicing::RAID_LAUNCH),
@@ -4155,12 +4033,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     queue!(acquisition::Job::RaidStateInputs(inputs)),
                 )
             });
-            #[cfg(feature = "phase_cpu")]
-            collector_workers::hour_stages::record_part(
-                collector_workers::hour_stages::Part::RaidStateDispatch,
-                raid_dispatch,
-                qpc(),
-            );
             let templates_pending = queue!(acquisition::Job::Templates(
                 frame.extended.take_templates_request(
                     &country_snapshot,
@@ -6299,18 +6171,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             }
             let (mut raid_state_request, _, raid_state_failure) =
                 completed!(raid_state_pending, RaidState);
-            #[cfg(feature = "phase_cpu")]
-            let raid_join = qpc();
             let (raid_state_inputs_request, _, raid_state_inputs_failure) =
                 completed!(raid_state_inputs_pending, RaidStateInputs);
-            #[cfg(feature = "phase_cpu")]
-            let raid_return = qpc();
-            #[cfg(feature = "phase_cpu")]
-            collector_workers::hour_stages::record_part(
-                collector_workers::hour_stages::Part::RaidStateWait,
-                raid_join,
-                raid_return,
-            );
             raid_state_request.restore_inputs(
                 raid_state_inputs_request,
                 raid_state_inputs_failure.is_none(),
@@ -6318,12 +6180,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let state_stores = frame
                 .extended
                 .restore_raid_state_request(raid_state_request, raid_state_failure.is_none());
-            #[cfg(feature = "phase_cpu")]
-            collector_workers::hour_stages::record_part(
-                collector_workers::hour_stages::Part::RaidStateHandoff,
-                raid_return,
-                qpc(),
-            );
             if let Some(pending) = raid_targets_pending {
                 let (raid_targets_request, _, raid_targets_failure) =
                     completed!(pending, RaidTargets);
@@ -7102,8 +6958,6 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             shared.sample_roster(&memory, frame.clock.as_ref().map(Clock::borrowed));
         }
         frame.table_ns[0] = shared.ns(clock_ticks);
-        #[cfg(feature = "acquisition_profile")]
-        collector_memory::read_accounting::snapshot_into(&mut frame.table_reads);
         if frame.world_generation != collector_primitives::world_lifetime::generation() {
             // SAFETY: The spool settled this frame's event-feed handoff before returning the slot.
             unsafe { frame.extended.discard_event_feed() };

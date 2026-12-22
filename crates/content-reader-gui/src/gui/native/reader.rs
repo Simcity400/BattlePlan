@@ -3,7 +3,7 @@ use super::{Cause, Coordinate, Margin, Position, Refusal, Size};
 use content_reader_parser::{crt::{self, Scanned}, parser::read_bool};
 use content_reader_script::native::{self, Kind as TokenKind, Token};
 
-pub(crate) struct Label {
+pub struct Label {
     pub parent: Option<usize>,
     pub text: String,
 }
@@ -50,7 +50,7 @@ pub(crate) fn display(token: &Token) -> String {
     }
 }
 
-pub(crate) struct Reader<'s> {
+pub struct Reader<'s> {
     native: native::Reader<'s>,
     pub poison: Option<Refusal>,
     pub labels: Vec<Label>,

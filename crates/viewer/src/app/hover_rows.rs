@@ -33,7 +33,7 @@ impl Prepare for viewer_runtime::deferred::Deferred<Arc<province_tooltips::Conte
     }
 }
 
-pub(crate) type Head<'a> = &'a Views;
+pub type Head<'a> = &'a Views;
 
 const CAPTURE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -68,7 +68,7 @@ impl Family {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum What {
+pub enum What {
     Land(CounterHover),
     TaskForce(task_force::Hover),
     Port(task_force_port::Hover),
@@ -84,7 +84,7 @@ pub(crate) enum What {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Key {
+pub struct Key {
     pub what: What,
     pub sources: [usize; 4],
     pub style: (bool, bool),
@@ -151,7 +151,7 @@ impl Loading {
 }
 
 pub(crate) type Retry = Arc<dyn Fn() + Send + Sync>;
-pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type Build = Box<dyn FnMut(&Arc<DecodedFrame>, &Retry) -> Arc<Tooltip> + Send>;
 
 pub(crate) struct Job {
@@ -704,7 +704,7 @@ impl super::Viewer {
 }
 
 #[derive(Clone)]
-pub(crate) struct Inputs {
+pub struct Inputs {
     pub content: Arc<Content>,
     pub raids: Arc<RaidAssets>,
     pub vision: Arc<Vision>,

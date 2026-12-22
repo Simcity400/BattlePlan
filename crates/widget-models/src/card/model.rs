@@ -12,18 +12,18 @@ pub mod col {
     pub const TITLE: &str = "title";
     pub const COUNT: &str = "count";
     pub const SUB: &str = "sub";
-    pub const SUB_ART: &str = "sub.art";
+    pub(crate) const SUB_ART: &str = "sub.art";
     pub const FLAG: &str = "flag";
     pub const ART: &str = "art";
     pub const DATE: &str = "date";
     pub const PLACE: &str = "place";
-    pub const METER: &str = "meter";
-    pub const FIGURE: &str = "figure";
-    pub const FIGURE_LABEL: &str = "figure.label";
-    pub const FIGURE_LED: &str = "figure.led";
+    pub(crate) const METER: &str = "meter";
+    pub(crate) const FIGURE: &str = "figure";
+    pub(crate) const FIGURE_LABEL: &str = "figure.label";
+    pub(crate) const FIGURE_LED: &str = "figure.led";
     pub const STATE: &str = "state";
-    pub const STATE_MARK: &str = "state.mark";
-    pub const GUTTER: &str = "gutter";
+    pub(crate) const STATE_MARK: &str = "state.mark";
+    pub(crate) const GUTTER: &str = "gutter";
     pub const NONE: &str = "none";
     pub const DETAIL: &str = "detail";
     pub const LOOK: &str = "look";
@@ -39,19 +39,19 @@ pub mod col {
     }
 }
 
-pub const FLAG_KEY: &str = "flag";
-pub const THEN: &str = ".then";
+pub(crate) const FLAG_KEY: &str = "flag";
+pub(crate) const THEN: &str = ".then";
 
 pub mod profile {
     pub const ART: &str = "profile.art";
     pub const NAME: &str = "profile.name";
     pub const SUB: &str = "profile.sub";
-    pub const SUB_ART: &str = "profile.sub.art";
+    pub(crate) const SUB_ART: &str = "profile.sub.art";
     pub const STATE: &str = "profile.state";
-    pub const STATE_MARK: &str = "profile.state.mark";
+    pub(crate) const STATE_MARK: &str = "profile.state.mark";
     pub const LINE: &str = "profile.line";
-    pub const METER: &str = "profile.meter";
-    pub const METER_KEY: &str = "profile";
+    pub(crate) const METER: &str = "profile.meter";
+    pub(crate) const METER_KEY: &str = "profile";
     pub const ALL: &[&str] = &[ART, NAME, SUB, SUB_ART, STATE, STATE_MARK, LINE, METER];
 }
 
@@ -60,7 +60,7 @@ pub mod tip {
     pub const LABEL: &str = "label";
     pub const VALUE: &str = "value";
     pub const TONE: &str = "tone";
-    pub const HERO: &str = "hero:";
+    pub(crate) const HERO: &str = "hero:";
     pub const TONES: &[widget_data::Tone] = &[widget_data::Tone::Default, widget_data::Tone::Positive, widget_data::Tone::Negative, widget_data::Tone::Muted, widget_data::Tone::Accent, widget_data::Tone::Warning];
 
     pub fn hero(key: &str) -> String {
@@ -205,7 +205,7 @@ impl Default for CardSpec {
     }
 }
 
-pub const CHANGE_LABEL: &str = "in 30 days";
+pub(crate) const CHANGE_LABEL: &str = "in 30 days";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardModel {
@@ -430,7 +430,7 @@ fn label_of(key: &str) -> &'static str {
     }
 }
 
-pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
+pub(crate) fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
     let mut seen = HashSet::with_capacity(columns.len());
     for c in columns {
         if !seen.insert(&*c.key) {
@@ -462,7 +462,7 @@ const PAIRS: &[(&str, &str)] = &[(col::STATE, col::STATE_MARK), (col::FIGURE, co
 
 const DECLARED: &[&str] = &[col::DATE, col::FLAG, col::ART, col::PLACE, col::STATE, col::GUTTER];
 
-pub fn check_row(spec: &CardSpec, hour: i32, columns: &[Column], row: &Row) -> Result<(), BuildError> {
+pub(crate) fn check_row(spec: &CardSpec, hour: i32, columns: &[Column], row: &Row) -> Result<(), BuildError> {
     let key = || row.key.clone();
     let at = |name: &str| columns.iter().position(|c| &*c.key == name).and_then(|i| row.cells.get(i));
     for (c, cell) in columns.iter().zip(&row.cells) {
@@ -532,7 +532,7 @@ fn hero_check(spec: &CardSpec) -> Result<(), BuildError> {
     Ok(())
 }
 
-pub fn check_scalar(spec: &CardSpec, key: &str, cell: &Cell) -> Result<(), BuildError> {
+pub(crate) fn check_scalar(spec: &CardSpec, key: &str, cell: &Cell) -> Result<(), BuildError> {
     if key == FLAG_KEY {
         return if matches!(cell, Cell::Art(_) | Cell::Empty) { Ok(()) } else { Err(BuildError::FlagArt) };
     }
@@ -565,7 +565,7 @@ pub fn check_scalar(spec: &CardSpec, key: &str, cell: &Cell) -> Result<(), Build
     }
 }
 
-pub fn check_head(spec: &CardSpec, head: &Scalars) -> Result<(), BuildError> {
+pub(crate) fn check_head(spec: &CardSpec, head: &Scalars) -> Result<(), BuildError> {
     hero_check(spec)?;
     for (k, c) in head.entries() {
         check_scalar(spec, k, c)?;
@@ -581,7 +581,7 @@ fn meter_heading(meters: &MeterModel, i: usize) -> bool {
     meters.rows.column(crate::meter::col::SECTION).is_some_and(|c| !matches!(meters.rows.cell(i, c), Cell::Empty))
 }
 
-pub fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
+pub(crate) fn check_links(rows: &Table, head: &Scalars, meters: &MeterModel) -> Result<(), BuildError> {
     let mut placed: HashSet<&RowKey> = HashSet::new();
     if let Cell::Key(k) = head.get(profile::METER) {
         if meters.rows.position(k).is_none() {
@@ -624,7 +624,7 @@ pub fn check(m: &CardModel) -> Result<(), Refusal> {
     Ok(())
 }
 
-pub const CANNOT: &str = "the change cannot be applied to this card";
+pub(crate) const CANNOT: &str = "the change cannot be applied to this card";
 
 fn touches(t: &Table, d: &TableDelta, keys: &[&str]) -> bool {
     let at: Vec<u32> = keys.iter().filter_map(|k| t.column(k)).filter_map(|i| u32::try_from(i).ok()).collect();
@@ -916,7 +916,7 @@ impl HeroMut<'_> {
         self.change_as(then, signed)
     }
 
-    pub fn change_as(self, then: Value, format: Format) -> Self {
+    pub(crate) fn change_as(self, then: Value, format: Format) -> Self {
         self.hero.0.change = Some(format);
         self.hero.2 = Some(then);
         self

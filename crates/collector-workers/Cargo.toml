@@ -10,11 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-acquisition_profile = ["collector-memory/acquisition_profile"]
-default = []
 callback_profile = []
-executor_join_help = []
-phase_cpu = []
 test-support = ["collector-memory/test-support", "dep:collector-test-support"]
 worker_sampler = []
 
@@ -47,7 +43,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-extended-support = { workspace = true, features = ["test-support"] }
-collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
+collector-workers = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -57,7 +53,7 @@ test-unify = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-extended-support = { workspace = true, features = ["test-support"] }
-collector-workers = { workspace = true, features = ["default", "executor_join_help", "test-support"] }
+collector-workers = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

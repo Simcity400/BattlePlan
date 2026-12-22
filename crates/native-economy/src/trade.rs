@@ -14,13 +14,13 @@ use widget_data::{Fixed, Format, NumberFormat, Value};
 
 use crate::resource_defs::{ResourceDefs, unresolved_resource};
 
-pub const COL_DELIVERED: &str = "delivered";
+pub(crate) const COL_DELIVERED: &str = "delivered";
 pub const PART: &str = "part:";
-pub const COL_IC: &str = "ic";
-pub const IC_PART: &str = "ic:";
+pub(crate) const COL_IC: &str = "ic";
+pub(crate) const IC_PART: &str = "ic:";
 pub const NOT_RECORDED: &str = "A deal's daily delivery was not recorded at this hour";
-pub const FACTORIES_UNRECORDED: &str = "A deal's civilian factories were not recorded at this hour";
-pub const TRADE_UNREAD: &str = "Trade for this pair was not read at this hour";
+pub(crate) const FACTORIES_UNRECORDED: &str = "A deal's civilian factories were not recorded at this hour";
+pub(crate) const TRADE_UNREAD: &str = "Trade for this pair was not read at this hour";
 
 const OUT_OF_RANGE: &str = "The recorded trade amount is out of range";
 const OUTPUT_OUT_OF_RANGE: &str = "The importer's civilian factory output is out of range";
@@ -46,7 +46,7 @@ pub static TRADE: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag or TradeFlows is not complete; a deal whose daily delivery was not recorded marks its resource and pair total not recorded; a deal whose factories were not recorded, or whose importer's civilian factory output cannot be read from the recording's defines and CountryProductionModifiers, marks its resource's and pair's paid IC not recorded naming why; deals naming an unlinked country are withheld and counted in the population refusal; a resource without a recorded definition, spelling or localised name stays listed by its token or id",
 };
 
-pub static TRADE_TOTALS: Descriptor = Descriptor {
+pub(crate) static TRADE_TOTALS: Descriptor = Descriptor {
     name: "economy.trade-totals",
     version: 3,
     title: "Trade paid in IC over time",
@@ -67,7 +67,7 @@ pub static TRADE_TOTALS: Descriptor = Descriptor {
     missing: "The sums run from the branch's first hour, across loads; an hour economy.trade refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a missing payment rate affects its resource and the pair total; a pair that stops trading keeps its total",
 };
 
-pub static TOTALS_DATASET: Dataset = Dataset {
+pub(crate) static TOTALS_DATASET: Dataset = Dataset {
     descriptor: &TRADE_TOTALS,
     inputs: &INPUTS,
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),

@@ -586,8 +586,8 @@ impl Fold for Totals {
     }
 }
 
-pub const RANGE_START: &str = "The total at the range's start is not known, so the range's total is not known";
-pub const NO_END: &str = "The period's last hour is not known, so its total is not known";
+pub(crate) const RANGE_START: &str = "The total at the range's start is not known, so the range's total is not known";
+pub(crate) const NO_END: &str = "The period's last hour is not known, so its total is not known";
 
 pub fn ic_at(state: &State, row: usize, key: &str, hour: i32) -> Value {
     let table = &state.table;
@@ -612,7 +612,7 @@ pub fn ic_at(state: &State, row: usize, key: &str, hour: i32) -> Value {
     }
 }
 
-pub fn ic_between(end: &Value, start: Option<&Value>) -> Value {
+pub(crate) fn ic_between(end: &Value, start: Option<&Value>) -> Value {
     let Some(start) = start else { return end.clone() };
     match (end.measured(), start.measured()) {
         (Some(e), Some(s)) => {
@@ -634,7 +634,7 @@ pub fn ic_between(end: &Value, start: Option<&Value>) -> Value {
     }
 }
 
-pub fn side_state<'a>(side: Option<&'a crate::Side>, what: &str) -> Result<&'a State, widget_data::missing::Missing> {
+pub(crate) fn side_state<'a>(side: Option<&'a crate::Side>, what: &str) -> Result<&'a State, widget_data::missing::Missing> {
     match side {
         Some(crate::Side::Read(state)) => match &state.missing {
             Some(why) => Err(why.clone()),

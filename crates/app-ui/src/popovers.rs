@@ -20,21 +20,21 @@ use crate::icons::Icon;
 use crate::menu::build::{Height, Segments, Steps};
 use crate::menu::{Menu, build};
 
-pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
+pub(crate) const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 pub const CAMPAIGN: &str = "Campaign";
 pub const THIS_CAMPAIGN: &str = "This Campaign";
-pub const CURRENT_CAMPAIGN: &str = "Current Campaign";
-pub const OPEN_CAMPAIGNS: &str = "Open";
-pub const OPEN_ANOTHER: &str = "Open Another Recording";
-pub const FIND_RECORDING: &str = "Find A Recording";
+pub(crate) const CURRENT_CAMPAIGN: &str = "Current Campaign";
+pub(crate) const OPEN_CAMPAIGNS: &str = "Open";
+pub(crate) const OPEN_ANOTHER: &str = "Open Another Recording";
+pub(crate) const FIND_RECORDING: &str = "Find A Recording";
 pub const NO_MATCHING_RECORDINGS: &str = "No matching recordings.";
-pub const ALL_OPEN: &str = "All Recordings Open";
-pub const READING_FOLDER: &str = "Reading your recordings folder…";
-pub const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
+pub(crate) const ALL_OPEN: &str = "All Recordings Open";
+pub(crate) const READING_FOLDER: &str = "Reading your recordings folder…";
+pub(crate) const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
 pub const NOT_LOADED: &str = "(not loaded)";
-pub const RENAME_PAGE: &str = "Rename Page";
+pub(crate) const RENAME_PAGE: &str = "Rename Page";
 
-pub fn campaign_label(app: &App, reads: Reads) -> String {
+pub(crate) fn campaign_label(app: &App, reads: Reads) -> String {
     match reads {
         Reads::Shown => THIS_CAMPAIGN.to_owned(),
         Reads::Role(role) => match app.campaigns().slot(role).map(Slot::state) {
@@ -124,7 +124,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     }
 }
 
-pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
+pub(crate) const KEEP_ONE_PAGE: &str = "Keep at least one page";
 
 fn page_menu(index: usize, count: usize, delete_title: &str, can_reset: bool) -> Vec<(PageAction, MenuItem<'_>)> {
     let only_page = count <= 1;
@@ -142,8 +142,8 @@ fn page_menu(index: usize, count: usize, delete_title: &str, can_reset: bool) ->
     entries
 }
 
-pub const CANT_PIN_NOW: &str = "Can’t Pin Now";
-pub const GROUPS_UNAVAILABLE: &str = "Groups Unavailable";
+pub(crate) const CANT_PIN_NOW: &str = "Can’t Pin Now";
+pub(crate) const GROUPS_UNAVAILABLE: &str = "Groups Unavailable";
 
 pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, title: &str, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let kit = kit.compact();
@@ -238,9 +238,9 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     (field, typed)
 }
 
-pub const SPEED_UNIT: &str = "h/s";
+pub(crate) const SPEED_UNIT: &str = "h/s";
 pub const CUSTOM: &str = "Custom";
-pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
+pub(crate) const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
 
 fn custom_text(current: Speed) -> String {
     if current.is_preset() { String::new() } else { current.hours_figure() }
@@ -253,7 +253,7 @@ fn custom_speed(text: &str, current: Speed) -> Option<Speed> {
     text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
 }
 
-pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, offer: &crate::add_widgets::Offer<'_>, acts: &mut Vec<Act>) {
+pub(crate) fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, offer: &crate::add_widgets::Offer<'_>, acts: &mut Vec<Act>) {
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), offer, acts),
@@ -262,7 +262,7 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
     }
 }
 
-pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+pub(crate) fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     match app.pages().task() {
         PageTask::Idle => {}
         PageTask::Renaming { .. } if ctx.read_response(crate::frame::input::page_name_id()).is_some() => {}
@@ -276,7 +276,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
     }
 }
 
-pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, acts: &mut Vec<Act>) {
+pub(crate) fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, acts: &mut Vec<Act>) {
     match app.frames() {
         Frames::Resting { .. } => {}
         Frames::Open { placement, popover, .. } => {
@@ -459,7 +459,7 @@ fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu,
     }
 }
 
-pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
+pub(crate) fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
     if let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos())
         && pointed_tooltip(ctx, kit, app, spots, chooser, pointer)
     {
@@ -471,7 +471,7 @@ pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot]
     }
 }
 
-pub fn about_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], pointer: Option<egui::Pos2>) {
+pub(crate) fn about_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], pointer: Option<egui::Pos2>) {
     let Some(pointer) = pointer else { return };
     let Some((spot, title)) = spots.iter().find_map(|spot| title_rect(spot).filter(|rect| rect.contains(pointer)).map(|rect| (spot, rect))) else { return };
     if let Some(about) = app.pages().placement(spot.placement).and_then(|placement| app_base::about::widget(&placement.view.kind)) {
@@ -744,7 +744,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, group: Option<
     }
 }
 
-pub const MOVE_VIEW: &str = "Move";
+pub(crate) const MOVE_VIEW: &str = "Move";
 
 struct ViewRow<'a> {
     view: &'a ViewRef,
@@ -860,9 +860,9 @@ fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
     chart
 }
 
-pub const USE_DEFAULT: &str = "Use Default";
+pub(crate) const USE_DEFAULT: &str = "Use Default";
 
-pub fn use_default(label: &str) -> String {
+pub(crate) fn use_default(label: &str) -> String {
     format!("{USE_DEFAULT} ({label})")
 }
 
@@ -878,7 +878,7 @@ impl Inherit {
     }
 }
 
-pub fn value_label_of_switch(on: bool) -> &'static str {
+pub(crate) fn value_label_of_switch(on: bool) -> &'static str {
     app_state::widget_defaults::Key::Highlight.value_label(if on { "on" } else { "off" })
 }
 
@@ -1167,7 +1167,7 @@ fn greyed(view: &ViewRef, option: &str, choice: Option<&str>, lookup: &dyn Fn(&s
     catalogue::registry().greyed.iter().find_map(|rule| rule(&view.kind, option, choice, lookup))
 }
 
-pub fn zoom_text(value: f64) -> String {
+pub(crate) fn zoom_text(value: f64) -> String {
     format!("{}{PERCENT}", value.round())
 }
 
@@ -1256,7 +1256,7 @@ fn held_why<'a>(held: &'a [widget_core::HeldOption], option: &str) -> Option<&'a
     held.iter().find(|held| &*held.option == option).map(|held| &*held.why)
 }
 
-pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
+pub(crate) fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>, held: Option<&str>, inherit: Option<&Inherit>) -> Option<OptionValue> {
     match &option.kind {
         OptionKind::Choice { choices, default } => {
             let labelled = crate::catalogue::labelled(view, &option.name);
@@ -1518,7 +1518,7 @@ fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Opti
     (response.changed() && next != current).then_some(OptionValue::Count(next))
 }
 
-pub const NUMBER_UNSET: &str = "Empty Fits The Data";
+pub(crate) const NUMBER_UNSET: &str = "Empty Fits The Data";
 
 fn number_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
     let current = match value {
@@ -1554,13 +1554,13 @@ enum MultiMode {
     Groups,
 }
 
-pub const TOP_COUNTRIES: &str = "Top";
-pub const CHOOSE_COUNTRIES: &str = "Choose";
-pub const ADD_COUNTRY: &str = "Add Country…";
+pub(crate) const TOP_COUNTRIES: &str = "Top";
+pub(crate) const CHOOSE_COUNTRIES: &str = "Choose";
+pub(crate) const ADD_COUNTRY: &str = "Add Country…";
 pub const GROUPS: &str = "Groups";
-pub const ALL_COUNTRIES: &str = "All";
+pub(crate) const ALL_COUNTRIES: &str = "All";
 pub const EVERY_COUNTRY: &str = "All Countries Shown";
-pub const CHOOSE_BY: &str = "Choose Countries By";
+pub(crate) const CHOOSE_BY: &str = "Choose Countries By";
 pub const MEMBERS: &str = "Members";
 const MULTI_MODES: &[(MultiMode, &str)] = &[(MultiMode::Top, TOP_COUNTRIES), (MultiMode::Choose, CHOOSE_COUNTRIES), (MultiMode::Groups, GROUPS)];
 
@@ -1639,7 +1639,7 @@ pub(crate) fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, lo
     }
 }
 
-pub const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
+pub(crate) const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
 
 fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let resolved = catalogue.resolved(placement);
@@ -1748,8 +1748,8 @@ fn always_show(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, place
     ctx.data_mut(|data| data.insert_temp(expanded_key, expanded));
 }
 
-pub const SELECTED_COUNTRY: &str = "Selected Country";
-pub const NO_COUNTRY_SELECTED: &str = "No Country Selected";
+pub(crate) const SELECTED_COUNTRY: &str = "Selected Country";
+pub(crate) const NO_COUNTRY_SELECTED: &str = "No Country Selected";
 const NONE_KEY: &str = "__none__";
 const EVERY_KEY: &str = "__every__";
 const USE_DEFAULT_KEY: &str = "__default__";
@@ -2062,10 +2062,10 @@ pub const NOT_AT_THIS_HOUR: &str = "Not at this hour";
 pub const LIVE: &str = "Live";
 pub const FIXED: &str = "Fixed";
 pub const WHOLE_CAMPAIGN: &str = "Whole Campaign";
-pub const PIN_TO_A_DATE: &str = "Pin To A Date…";
+pub(crate) const PIN_TO_A_DATE: &str = "Pin To A Date…";
 pub const UP_TO_A_DATE: &str = "Up To A Date…";
 pub const DATE_RANGE: &str = "Date Range…";
-pub const PIN_TO_NOW: &str = "Pin To Now";
+pub(crate) const PIN_TO_NOW: &str = "Pin To Now";
 
 const TIME_MODES: &[(TimeKind, &str, &str)] = &[
     (TimeKind::Follow, LIVE, "Follow the Playback Clock"),

@@ -11,7 +11,7 @@ pub struct Build {
 }
 
 pub const PINNED_BUILD: Build = BUILD_1_19_5;
-pub const CURRENT_BUILD: Build = BUILD_1_20_2_1;
+pub(crate) const CURRENT_BUILD: Build = BUILD_1_20_2_1;
 pub const POSTERN_1_20_2: [Build; 2] = [BUILD_1_20_2, BUILD_1_20_2_1];
 
 pub const BUILD_1_19_4_2: Build = Build {

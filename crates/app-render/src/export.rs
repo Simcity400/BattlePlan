@@ -39,18 +39,20 @@ mod limit;
 mod map;
 mod stamp;
 
-pub use previews::{Preview, PreviewDone, PreviewTask, PreviewWorker, Previews};
-pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
+pub use previews::{Preview, PreviewTask, PreviewWorker, Previews};
+pub(crate) use previews::PreviewDone;
+pub use map::MAP;
+pub(crate) use map::{MAP_STALLED, QUIET_TURNS};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
-pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
+pub(crate) const STUCK: &str = "The export page kept waiting with nothing left to ask";
 pub const NO_PAGE: &str = "The page to export is not among the pages";
 pub const NO_PLACEMENT: &str = "The widget to export is not on its page";
 pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
 
-pub const IDLE_TURNS: u32 = 8;
+pub(crate) const IDLE_TURNS: u32 = 8;
 const POLL: Duration = Duration::from_millis(50);
 const TRACK: TrackId = TrackId(1);
 
@@ -91,7 +93,7 @@ pub enum Media {
 
 pub use video_export::loops::Encoding as LoopEncoding;
 
-pub fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
+pub(crate) fn loop_encoding(config: &app_state::export::ExportConfig, plan: Option<video_export::size_plan::LoopPlan>) -> LoopEncoding {
     let quality = export_quality(config.quality);
     match config.output {
         app_state::export::Output::Loop(app_state::export::LoopFormat::Webp) => LoopEncoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: plan.and_then(|plan| plan.frame_bytes).map(|bytes| bytes as usize) },
@@ -103,7 +105,7 @@ fn export_quality(quality: app_state::export::Quality) -> video_export::Quality 
     app_base::export_plan::quality(quality)
 }
 
-pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
+pub(crate) fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleRequest {
     let ways = if config.seam == app_state::export::Seam::PingPong { 2.0 } else { 1.0 };
     ScheduleRequest { from_hour: config.from, to_hour: config.to, fps: config.loop_fps, hours_per_second: config.hours_per_second * ways, skip_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds }
 }
@@ -228,7 +230,7 @@ pub struct Composed {
     pub stamp_left: bool,
 }
 
-pub fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec<Placement>, String> {
+pub(crate) fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec<Placement>, String> {
     let layout = &job.framed.layout;
     let mut placements: Vec<Placement> = Vec::new();
     for (page, id) in layout.slots.iter().take(layout.template.slots()).flatten() {
@@ -242,7 +244,7 @@ pub fn slot_placements(job: &Job, pages: &app_state::pages::Pages) -> Result<Vec
     Ok(placements)
 }
 
-pub fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> f32 {
+pub(crate) fn stamp_scale(config: &app_state::export::ExportConfig, size: [u32; 2]) -> f32 {
     app_state::export::auto_scale(size) * config.interface.factor()
 }
 
@@ -258,7 +260,7 @@ fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
     widget_core::states::date_stamp_band(&tokens, &tokens.styles())
 }
 
-pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
+pub(crate) fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
     app_state::export::page_widgets(placements, wanted, shape).into_iter().cloned().collect()
 }
 
@@ -1543,11 +1545,11 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     }
 }
 
-pub fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
+pub(crate) fn gif_over(limit_mb: f64, size: [u32; 2]) -> String {
     format!("This loop is over {} as a GIF at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
 }
 
-pub fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
+pub(crate) fn webp_over(limit_mb: f64, size: [u32; 2]) -> String {
     format!("This loop is over {} as a WebP at {} × {}", app_state::export::megabytes_label(limit_mb), size[0], size[1])
 }
 

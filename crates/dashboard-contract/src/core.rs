@@ -389,7 +389,7 @@ impl Source {
         }
     }
 
-    pub fn verdict_for(&self, hour: i32, generation: u64) -> Option<&Verdict> {
+    pub(crate) fn verdict_for(&self, hour: i32, generation: u64) -> Option<&Verdict> {
         self.verdict.as_ref().filter(|f| f.hour == hour && f.generation == generation).map(|f| &f.verdict)
     }
 

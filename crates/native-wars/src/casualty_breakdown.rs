@@ -22,7 +22,7 @@ use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total
 use crate::war_history::{self, Labeller, Watch};
 use crate::war_view::{self, WarId, key_of};
 
-pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
+pub(crate) const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
     VALUE,
     CellKind::Value,
     "Personnel casualties taken by the owning country, broken down by war and attacking enemy",
@@ -32,7 +32,7 @@ pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
 
 pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAKEN_VALUE, COMPOSITION, LAST_HOUR];
 
-pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
+pub(crate) static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
     version: 4,
     title: "Casualties breakdown",
@@ -83,21 +83,21 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const WAR_UNREAD: &str = "~unread";
-pub const WAR_NOT_READ: &str = "~war:not-read";
+pub(crate) const WAR_NOT_READ: &str = "~war:not-read";
 const WAR_BUCKET: &str = "~war:";
-pub const OWN_PREFIX: &str = "own:";
-pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
+pub(crate) const OWN_PREFIX: &str = "own:";
+pub(crate) const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
 const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
 const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
 const STATUS_NAME: &str = "Casualties Status";
-pub const LIST_IN_PART: &str = "The game's war casualty list was only partly recorded";
-pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
-pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
+pub(crate) const LIST_IN_PART: &str = "The game's war casualty list was only partly recorded";
+pub(crate) const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
+pub(crate) const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 pub const TOO_LARGE: &str = "These casualties pass the largest figure the breakdown holds";
 const UNNAMED_ENEMY: &str = "Country not named at this hour";
-pub const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
-pub const UNNAMED_WAR: &str = "Unnamed War";
+pub(crate) const UNNAMED_OPPONENT: &str = "Unnamed Opponent";
+pub(crate) const UNNAMED_WAR: &str = "Unnamed War";
 
 fn unnamed_opponent() -> TextValue {
     opponent(TextValue::NotRecorded(reason(UNNAMED_ENEMY)))
@@ -420,7 +420,7 @@ fn parts_key(owner: &str, part: Option<&str>, parent: Option<&str>) -> RowKey {
     }
 }
 
-pub struct CasualtyBreakdownFold {
+pub(crate) struct CasualtyBreakdownFold {
     shown: Shown<RowId>,
     identities: Arc<Identities>,
     book: IdentityBook,
@@ -1221,14 +1221,14 @@ pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By"
 const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }, views::series::HOLDERS];
 
 pub const TITLE: &str = "War Casualty Breakdown";
-pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
+pub(crate) const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
 
 pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
     (kind == BASE.kind && option == SPLIT_BY.name && choice == Some("war") && chosen(MEASURE.name).as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY)
 }
 pub const CASUALTIES: &str = "Casualties";
-pub const TAKEN_FROM: &str = "Taken From";
-pub const DEALT_TO: &str = "Dealt To";
+pub(crate) const TAKEN_FROM: &str = "Taken From";
+pub(crate) const DEALT_TO: &str = "Dealt To";
 
 fn cell_text<'t>(t: &'t Table, row: usize, col: usize) -> Option<&'t str> {
     t.cell(row, col).text().and_then(TextValue::text).map(|s| s.as_str())
@@ -1415,7 +1415,7 @@ fn enemies_name(children: &[(String, TextValue, Value)], unnamed: &str) -> TextV
 
 pub(crate) const NO_CASUALTIES: &str = "No War Casualties";
 
-pub fn war_year(key: &str) -> Option<String> {
+pub(crate) fn war_year(key: &str) -> Option<String> {
     let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
     let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
     widget_data::date::date_parts(hour).map(|d| d.year)

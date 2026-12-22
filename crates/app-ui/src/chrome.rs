@@ -13,25 +13,25 @@ use crate::missing::RECORDING_GAP;
 use widget_core::date::{format_date_time, game_date};
 
 pub const SEARCH: &str = "Find A Campaign";
-pub const SEARCH_SHORT: &str = "Find";
+pub(crate) const SEARCH_SHORT: &str = "Find";
 
-pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
+pub(crate) fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
-pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
+pub(crate) const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
-pub const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
+pub(crate) const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
 pub use app_base::chrome_host::{DISMISS, OPEN_RECORDING, RECORDING_GAPS, RecordingMeta, Shown, TRY_AGAIN, history_labels};
 pub const COVERED_BY_DIALOG: &str = "an open dialog";
-pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
+pub(crate) const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES: &str = "Notices";
-pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
+pub(crate) const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
 pub const OPEN_REPLAY: &str = "Open a replay…";
 #[cfg(windows)]
 pub const RECORD_CAMPAIGN: &str = "Record my campaign";
-pub const CHOOSE_FOLDER: &str = "Choose Folder";
+pub(crate) const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
 pub const REPLAY: &str = "Play From Start";
 pub const PAUSE: &str = "Pause";
@@ -44,40 +44,40 @@ pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No Recordings";
 pub use crate::popovers::NO_MATCHING_RECORDINGS;
 pub const READ_AGAIN: &str = "Read The Folder Again";
-pub const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
+pub(crate) const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const BRANCHES: &str = "Branches";
-pub const GOES_ON_FROM: &str = "Goes on from";
-pub const AS_RECORDED: &str = "As the recording decides";
+pub(crate) const GOES_ON_FROM: &str = "Goes on from";
+pub(crate) const AS_RECORDED: &str = "As the recording decides";
 pub const NOT_OPENED: &str = "Recording Couldn’t Open";
 const NEWER_REPLAY: &str = "Newer Replay Format";
-pub const RECORDING_NOT_FOUND: &str = "Recording Not Found";
-pub const NOT_FOUND_REASON: &str = "The file was moved, renamed or deleted.";
-pub const REMOVE_FROM_LIST: &str = "Remove From List";
+pub(crate) const RECORDING_NOT_FOUND: &str = "Recording Not Found";
+pub(crate) const NOT_FOUND_REASON: &str = "The file was moved, renamed or deleted.";
+pub(crate) const REMOVE_FROM_LIST: &str = "Remove From List";
 pub const EMPTY_PAGE: &str = "No Widgets";
 pub const GAME_FOLDER_UNSET: &str = "Game Folder Not Set";
-pub const USER_FOLDER_UNSET: &str = "Paradox User Folder Not Set";
-pub const GAME_FOLDER_NOTICE: &str = "Country flags and map art aren’t drawn.";
-pub const USER_FOLDER_NOTICE: &str = "Mod flags and art aren’t drawn.";
+pub(crate) const USER_FOLDER_UNSET: &str = "Paradox User Folder Not Set";
+pub(crate) const GAME_FOLDER_NOTICE: &str = "Country flags and map art aren’t drawn.";
+pub(crate) const USER_FOLDER_NOTICE: &str = "Mod flags and art aren’t drawn.";
 pub const SETTINGS_NOT_SAVED: &str = "Settings Not Saved";
 pub const PAGES_NOT_SAVED: &str = "Pages Not Saved";
-pub const NOTES_NOT_SAVED: &str = "Notes Not Saved";
-pub const SAVING_SETTINGS_AGAIN: &str = "Saving Settings Again";
-pub const SAVING_PAGES_AGAIN: &str = "Saving Pages Again";
-pub const SAVING_NOTES_AGAIN: &str = "Saving Notes Again";
-pub const PAGE_NOT_SAVED: &str = "Not Saved";
+pub(crate) const NOTES_NOT_SAVED: &str = "Notes Not Saved";
+pub(crate) const SAVING_SETTINGS_AGAIN: &str = "Saving Settings Again";
+pub(crate) const SAVING_PAGES_AGAIN: &str = "Saving Pages Again";
+pub(crate) const SAVING_NOTES_AGAIN: &str = "Saving Notes Again";
+pub(crate) const PAGE_NOT_SAVED: &str = "Not Saved";
 pub const POPOUT_STOPPED: &str = "Pop-Out Map Stopped";
-pub const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
-pub const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
-pub const FINISHED_WITH_WARNING: &str = "Finished With A Warning";
+pub(crate) const POPOUT_NOT_MOVED: &str = "Pop-Out Map Not Moved";
+pub(crate) const MAP_NOT_FOLLOWING: &str = "Map Not Following Playback";
+pub(crate) const FINISHED_WITH_WARNING: &str = "Finished With A Warning";
 pub const RECORDING_DETAILS: &str = "Recording Details";
-pub const GAME_VERSION_UNVERIFIED: &str = "Game Version Unverified";
-pub const RECORDING_DAMAGE: &str = "Recording Damage";
-pub const PARTIAL_RECORDING: &str = "Partial Recording";
-pub const MAP_AND_BATTLES_ONLY: &str = "Map and Battles Only";
+pub(crate) const GAME_VERSION_UNVERIFIED: &str = "Game Version Unverified";
+pub(crate) const RECORDING_DAMAGE: &str = "Recording Damage";
+pub(crate) const PARTIAL_RECORDING: &str = "Partial Recording";
+pub(crate) const MAP_AND_BATTLES_ONLY: &str = "Map and Battles Only";
 pub const MODS: &str = "Mods";
 pub const ART: &str = "Art";
 pub const RECORDED_WITH: &str = "Recorded With";
-pub const OLDER_RECORDING: &str = "Older recording";
+pub(crate) const OLDER_RECORDING: &str = "Older recording";
 pub use app_base::map::{OPEN_FOLDER_SETTINGS, SET_UP_MAP};
 pub const CLEAR_SEARCH: &str = "Clear Search";
 
@@ -110,7 +110,7 @@ fn status_lines(lines: &mut Vec<crate::frame::LibLine>, shown: &kit_ui::Status<'
 
 
 
-pub fn choice_row(first: i32, last: i32) -> String {
+pub(crate) fn choice_row(first: i32, last: i32) -> String {
     use widget_core::date::format_date_time;
     format!("Play of {} – {}", format_date_time(first), format_date_time(last))
 }
@@ -139,7 +139,7 @@ pub use app_base::ui_types::PopOutShown;
 
 pub use app_base::ui_types::HeaderShown;
 
-pub fn header_country_popover_id(role: Role) -> egui::Id {
+pub(crate) fn header_country_popover_id(role: Role) -> egui::Id {
     egui::Id::new(("header country popover", role.0))
 }
 
@@ -151,7 +151,7 @@ pub fn sidebar_widths(factor: f32) -> (f32, f32) {
     (f32::from(*widths.start()) * grown, f32::from(*widths.end()) * grown)
 }
 
-pub fn sidebar_growth(factor: f32) -> f32 {
+pub(crate) fn sidebar_growth(factor: f32) -> f32 {
     factor.max(1.0)
 }
 
@@ -1255,7 +1255,7 @@ fn frame_plane(plane: crate::frame::paint::Plane) -> app_base::chrome_host::Fram
     }
 }
 
-pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
+pub(crate) fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, PickerAction};
 
@@ -1319,18 +1319,18 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
 }
 
 pub const SETTINGS: &str = "Settings";
-pub const OPEN_RECORDER: &str = "Open BattlePlan Recorder";
+pub(crate) const OPEN_RECORDER: &str = "Open BattlePlan Recorder";
 pub const CAMPAIGN_MAP: &str = "Campaign Map";
 pub const ANALYTICS: &str = "Analytics";
 pub const COUNTRIES: &str = "Countries";
 pub const LIBRARY: &str = "Archive";
 pub const HIDE_SIDEBAR: &str = "Hide Sidebar";
-pub const KEEP_SIDEBAR: &str = "Keep the sidebar shown";
+pub(crate) const KEEP_SIDEBAR: &str = "Keep the sidebar shown";
 pub const RESIZE_SIDEBAR: &str = "Resize Sidebar";
-pub const PAGE_ACTIONS: &str = "Page Actions";
-pub const MODS_COUNT: &str = "Mods";
-pub const ONE_MOD: &str = "Mod";
-pub const NO_MODS: &str = "No Mods";
+pub(crate) const PAGE_ACTIONS: &str = "Page Actions";
+pub(crate) const MODS_COUNT: &str = "Mods";
+pub(crate) const ONE_MOD: &str = "Mod";
+pub(crate) const NO_MODS: &str = "No Mods";
 
 fn from_right(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
     egui::Align2::RIGHT_CENTER.anchor_size(egui::pos2(x, middle), size)
@@ -1557,7 +1557,7 @@ fn entry_labels(entries: &[&app_state::library::Entry], root: Option<&std::path:
         .collect()
 }
 
-pub fn mods_label(count: usize) -> String {
+pub(crate) fn mods_label(count: usize) -> String {
     match count {
         0 => NO_MODS.to_owned(),
         1 => format!("1 {ONE_MOD}"),
@@ -2182,7 +2182,7 @@ pub const NOT_AT_THIS_DATE: &str = "Not at this date";
 pub const MUTE: &str = "Mute Map Audio";
 pub const UNMUTE: &str = "Unmute Map Audio";
 
-pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
+pub(crate) fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
     let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
     for notice in notices {
         let (title, line) = match notice {
@@ -2205,12 +2205,12 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnheldRow {
+pub(crate) struct UnheldRow {
     pub names: Vec<String>,
     pub reason: String,
 }
 
-pub fn unheld_row(group: &unheld::Group, limit: usize) -> UnheldRow {
+pub(crate) fn unheld_row(group: &unheld::Group, limit: usize) -> UnheldRow {
     let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
         Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
         None => data.clone(),
@@ -2243,14 +2243,14 @@ pub fn details_label(count: usize) -> String {
     if count == 0 { RECORDING_DETAILS.to_owned() } else { format!("{RECORDING_DETAILS} · {count}") }
 }
 
-pub struct DetailsHead<'a> {
+pub(crate) struct DetailsHead<'a> {
     pub flag: Option<widget_core::art::Art>,
     pub name: &'a str,
     pub span: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WithRow {
+pub(crate) struct WithRow {
     pub label: &'static str,
     pub value: String,
     pub hover: Option<String>,
@@ -2260,7 +2260,7 @@ pub struct WithRow {
 
 const RECORDED_WITH_UNKNOWN: &str = "Not recorded";
 
-pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<WithRow> {
+pub(crate) fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<WithRow> {
     let row = |label, value: String, hover: Option<String>| WithRow { label, value, hover, names: None, one_line: false };
     let not_recorded = || RECORDED_WITH_UNKNOWN.to_owned();
     let mut rows = vec![
@@ -2283,7 +2283,7 @@ pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<W
 pub const GAME: &str = "Game";
 pub const FORMAT: &str = "Format";
 pub const RECORDER: &str = "BattlePlan Recorder";
-pub const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
+pub(crate) const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
 
 pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &DetailsHead<'_>, notices: &[Notice], reader: Option<&RecordingMeta>) {
@@ -2581,7 +2581,7 @@ fn speed_steps(app: &App, filled: f32) -> crate::frame::Steps {
     crate::frame::Steps { level: scale.level_of(chosen), filled, hovers: std::array::from_fn(|at| scale.hover(u8::try_from(at + 1).unwrap_or(u8::MAX))), missing: scale.missing().map(str::to_owned), spoken: scale.spoken(chosen) }
 }
 
-pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, acts: &mut Vec<Act>) {
+pub(crate) fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, acts: &mut Vec<Act>) {
     let (title, action) = crate::popout::plate(at);
     let pressed = kit_ui::empty_state(
         ui,
@@ -2622,7 +2622,7 @@ fn failure_plate(ui: &mut egui::Ui, kit: &Kit, id: egui::Id, shown: &kit_ui::Sta
     }
 }
 
-pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
+pub(crate) fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
     use app_base::ui_types::Folder;
     let folders = app.folders();
     let recovery = crate::map::recovery(folders.game.is_some() && folders.user.is_some(), why);
@@ -2773,7 +2773,7 @@ fn sync_page_scroll(
     }
 }
 
-pub const POPOUT_BAR: &str = "Pop-Out Map Bar";
+pub(crate) const POPOUT_BAR: &str = "Pop-Out Map Bar";
 
 fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: egui::Rect, acts: &mut Vec<Act>) -> egui::Rect {
     use crate::menu::{Look, build};

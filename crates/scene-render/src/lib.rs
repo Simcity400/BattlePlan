@@ -5,11 +5,12 @@ mod gpu;
 mod lens;
 mod plates;
 
-pub use apply::{Buffer, PatchError};
+pub use apply::Buffer;
+pub(crate) use apply::PatchError;
 pub use art::ArtError;
-pub use backdrop::{BackdropImage, BackdropSpec, Light, MainGround, PassStats};
-pub use lens::{Bend, Lens, LensFill, Sheen, Specular};
-pub use plates::{Plate};
+pub use backdrop::{BackdropImage, BackdropSpec, Light, MainGround};
+pub use lens::{Lens, LensFill, Sheen, Specular};
+pub use plates::Plate;
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
@@ -34,7 +35,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
+    pub(crate) const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
 
     fn band(self) -> usize {
         match self {
@@ -66,7 +67,7 @@ pub struct WidgetId {
 static NEXT_RENDERER: AtomicU32 = AtomicU32::new(0);
 const SIZES: [u64; 4] = [64, 4, SLOT_BYTES, 16];
 
-pub const MAX_WIDGETS: usize = 1 << 16;
+pub(crate) const MAX_WIDGETS: usize = 1 << 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RenderError {
@@ -919,7 +920,7 @@ impl Renderer {
         self.backdrop_gen += 1;
     }
 
-    pub fn set_lens(&mut self, id: LensId, lens: &Lens) {
+    pub(crate) fn set_lens(&mut self, id: LensId, lens: &Lens) {
         let gpu = lens.gpu();
         let slot = &mut self.lens_data[usize::from(id.0)];
         if self.lenses_known[usize::from(id.0)] && bytemuck::bytes_of(slot) == bytemuck::bytes_of(&gpu) {

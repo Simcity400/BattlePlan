@@ -272,7 +272,7 @@ pub fn modifier_state(id: Option<usize>) -> Dirty<'static> {
 static HOOKS_ENABLED: AtomicBool = AtomicBool::new(false);
 static MODIFIER_FORWARDER: AtomicBool = AtomicBool::new(false);
 
-pub fn modifier_forwarder(enabled: bool) {
+pub(crate) fn modifier_forwarder(enabled: bool) {
     MODIFIER_FORWARDER.store(enabled, Ordering::SeqCst);
     observe_modifiers();
 }
@@ -296,11 +296,11 @@ pub fn presize() {
     }
 }
 
-pub fn state_slots() -> usize {
+pub(crate) fn state_slots() -> usize {
     SLOTS[Table::States as usize].load(Ordering::Relaxed)
 }
 
-pub fn walked_provinces(slots: usize) {
+pub(crate) fn walked_provinces(slots: usize) {
     SLOTS[Table::Provinces as usize].store(slots, Ordering::Relaxed);
 }
 
@@ -347,8 +347,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "territory_changes")
-            && MUTATIONS.iter().enumerate().all(|(index, (site, _))| {
+        if MUTATIONS.iter().enumerate().all(|(index, (site, _))| {
                 (index == 12 && !SCRIPTED_CONTROLLERS.load(Ordering::Relaxed))
                     || (index == 13 && !SCRIPTED_VP.load(Ordering::Relaxed))
                     || crate::verified(base, site.rva).is_ok()

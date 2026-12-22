@@ -32,21 +32,6 @@ impl FrameAdvance {
         }
         Ok(())
     }
-    pub fn begin(
-        previous: Option<DecodedFrame>,
-        frame: &(impl super::FrameSource + ?Sized),
-        selected: &[bool; TABLE_COUNT],
-    ) -> io::Result<Self> {
-        Self::validate(previous.as_ref(), frame)?;
-        let continues = previous
-            .as_ref()
-            .is_some_and(|current| !frame.keyframe() && current.branch == frame.branch());
-        let (previous_hour, tables) = match previous {
-            Some(frame) => (frame.hour, frame.tables.map(Some)),
-            None => (frame.hour(), std::array::from_fn(|_| None)),
-        };
-        Self::from_tables(previous_hour, tables, continues, frame, selected)
-    }
 
     fn begin_shared(
         previous: Option<Arc<DecodedFrame>>,
@@ -59,8 +44,8 @@ impl FrameAdvance {
             .is_some_and(|current| !frame.keyframe() && current.branch == frame.branch());
         let (previous_hour, tables) = match previous {
             Some(previous) => {
-                let (point, tables) = super::split_shared_tables(previous);
-                (point.hour, tables.map(Some))
+                let (hour, tables) = super::split_shared_tables(previous);
+                (hour, tables.map(Some))
             }
             None => (frame.hour(), std::array::from_fn(|_| None)),
         };
@@ -103,7 +88,7 @@ impl FrameAdvance {
             .flatten()
     }
 
-    pub fn take_previous(&mut self, table: TableId) -> Option<(Hour, SharedView)> {
+    pub(crate) fn take_previous(&mut self, table: TableId) -> Option<(Hour, SharedView)> {
         self.tables[table.index()]
             .take()
             .filter(|view| matches!(**view, TableView::Complete(_)))
@@ -113,12 +98,6 @@ impl FrameAdvance {
     pub fn install(&mut self, table: TableId, view: SharedView) {
         self.tables[table.index()] = Some(view);
         self.pending[table.index()] = false;
-    }
-
-    pub fn reached(&self, table: TableId) -> Option<&SharedView> {
-        (!self.pending[table.index()])
-            .then(|| self.tables[table.index()].as_ref())
-            .flatten()
     }
 
     pub fn finish(self) -> io::Result<DecodedFrame> {
@@ -160,15 +139,6 @@ impl FrameDecoder {
         }
     }
 
-    pub fn with_change_facts(mut self) -> Self {
-        self.change_facts = true;
-        self
-    }
-
-    pub fn shared_current(&self) -> Option<&Arc<DecodedFrame>> {
-        self.current.as_ref()
-    }
-
     pub fn apply(
         &mut self,
         frame: &(impl super::FrameSource + ?Sized),
@@ -181,14 +151,6 @@ impl FrameDecoder {
         frame: &(impl super::FrameSource + ?Sized),
     ) -> io::Result<&DecodedFrame> {
         self.advance_inner(frame, None)
-    }
-
-    pub fn advance_cancellable(
-        &mut self,
-        frame: &(impl super::FrameSource + ?Sized),
-        cancelled: &dyn Fn() -> bool,
-    ) -> io::Result<&DecodedFrame> {
-        self.advance_inner(frame, Some(cancelled))
     }
 
     fn advance_inner(
@@ -312,7 +274,7 @@ pub(super) fn reclaim_changes(
     }
 }
 
-pub fn keyframe_update(update: &TableUpdate) -> bool {
+pub(crate) fn keyframe_update(update: &TableUpdate) -> bool {
     matches!(
         update,
         TableUpdate::Snapshot(_)
@@ -373,18 +335,7 @@ impl Spare {
     }
 }
 
-pub fn advance_public_table(
-    table: TableId,
-    update: &TableUpdate,
-    previous: Option<(Hour, SharedView)>,
-    hour: Hour,
-    read: bool,
-) -> io::Result<SharedView> {
-    let _cpu = crate::cpu::reader("reader_public_apply", table);
-    advance_table(table, update, previous, hour, read)
-}
-
-pub fn advance_public_table_reusing(
+pub(crate) fn advance_public_table_reusing(
     table: TableId,
     update: &TableUpdate,
     shared: Option<&Arc<TableUpdate>>,
@@ -407,16 +358,6 @@ pub fn advance_public_table_reusing(
 struct Reuse<'a> {
     shared: Option<&'a Arc<TableUpdate>>,
     spare: &'a mut Option<Spare>,
-}
-
-pub fn advance_table(
-    table: TableId,
-    update: &TableUpdate,
-    previous: Option<(Hour, SharedView)>,
-    hour: Hour,
-    read: bool,
-) -> io::Result<SharedView> {
-    advance_table_with(table, update, previous, None, hour, read)
 }
 
 fn advance_table_with(
@@ -443,7 +384,7 @@ fn advance_table_with(
     }
 }
 
-pub const NOT_SELECTED: &str = "Table not selected for reconstruction";
+pub(crate) const NOT_SELECTED: &str = "Table not selected for reconstruction";
 
 pub fn not_selected() -> SharedView {
     #[cfg(feature = "test-support")]
@@ -460,16 +401,6 @@ pub fn not_selected() -> SharedView {
 #[cfg(feature = "test-support")]
 thread_local! {
     static UNSELECTED_SHARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(feature = "test-support")]
-pub fn count_unselected<T>(read: impl FnOnce() -> T) -> (T, usize) {
-    let before = UNSELECTED_SHARES.with(std::cell::Cell::get);
-    let result = read();
-    (
-        result,
-        UNSELECTED_SHARES.with(std::cell::Cell::get) - before,
-    )
 }
 
 fn apply_table(

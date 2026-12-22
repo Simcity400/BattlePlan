@@ -9,14 +9,14 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const STABILITY_PART: u32 = 0;
-pub const WAR_SUPPORT_PART: u32 = 1;
+pub(crate) const STABILITY_PART: u32 = 0;
+pub(crate) const WAR_SUPPORT_PART: u32 = 1;
 
-pub const GAME_DECIMALS: u8 = 0;
+pub(crate) const GAME_DECIMALS: u8 = 0;
 
 pub const ABSENT: &str = "Stability was not recorded for this country at this hour";
 
-pub const STABILITY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const STABILITY_COL: ColumnSpec = ColumnSpec::new(
     "stability",
     CellKind::Value,
     "The country's stability in percent; the recording holds hundred-thousandths of a fraction (thousandths of a percent)",
@@ -25,7 +25,7 @@ pub const STABILITY_COL: ColumnSpec = ColumnSpec::new(
 .unit("%")
 .decimals(3);
 
-pub const WAR_SUPPORT_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const WAR_SUPPORT_COL: ColumnSpec = ColumnSpec::new(
     "war-support",
     CellKind::Value,
     "The country's war support in percent; the recording holds hundred-thousandths of a fraction (thousandths of a percent)",

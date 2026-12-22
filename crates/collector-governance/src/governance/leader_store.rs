@@ -125,7 +125,7 @@ impl LeaderStore {
     }
 }
 
-pub struct LeaderReuse<'a> {
+pub(crate) struct LeaderReuse<'a> {
     store: &'a mut LeaderStore,
     changes: &'a dyn Changes,
 }

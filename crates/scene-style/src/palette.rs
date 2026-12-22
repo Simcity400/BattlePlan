@@ -73,7 +73,7 @@ impl Palette {
         &self.slots
     }
 
-    pub fn slot_mut(&mut self, index: usize) -> Option<&mut Colour> {
+    pub(crate) fn slot_mut(&mut self, index: usize) -> Option<&mut Colour> {
         self.slots.get_mut(index)
     }
 
@@ -93,9 +93,6 @@ impl Palette {
         series_apart(self.slots[i].srgb, colour)
     }
 
-    pub fn touching_safe(&self) -> usize {
-        crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

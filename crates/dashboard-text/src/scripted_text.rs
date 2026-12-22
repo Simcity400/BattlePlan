@@ -90,16 +90,17 @@ pub fn spelled<'r>(
 pub const TABLES: &[replay_data::rows::TableId] = crate::triggers::RECORDED_TABLES;
 
 mod balance;
-pub use balance::{BalanceDrift, ChangeRate, balance_drift};
+pub(crate) use balance::{BalanceDrift, ChangeRate};
 mod dependence;
 mod entries;
 mod numeric;
 pub mod operands;
 pub use entries::{
-    Environment, StateContent, StateNameUsage, StateNames, live_state_warnings,
-    province_primary_name, read_state_content, state_display_name,
-    victory_point_name,
+    Environment, StateNames,
+    state_display_name,
 };
+pub(crate) use entries::{StateContent, StateNameUsage};
+pub(crate) use entries::{live_state_warnings, read_state_content};
 mod properties;
 pub mod random;
 pub mod recorded_names;
@@ -617,7 +618,7 @@ impl ScriptedContent {
             .map_err(String::as_str)
     }
 
-    pub fn loaded_names(
+    pub(crate) fn loaded_names(
         &self,
     ) -> Option<&content_reader_scripted_localisation::scripted_localisation::LazyNames> {
         self.names.get().and_then(|res| res.as_ref().ok())
@@ -818,7 +819,7 @@ impl<'a> ScriptedText<'a> {
         )
     }
 
-    pub fn with_scopes_in(
+    pub(crate) fn with_scopes_in(
         frame: HourFrame<'a>,
         localisation: &'a Localisation,
         content: &'a ScriptedContent,
@@ -864,7 +865,7 @@ impl<'a> ScriptedText<'a> {
         })
     }
 
-    pub fn for_root(&self, root: u32) -> Self {
+    pub(crate) fn for_root(&self, root: u32) -> Self {
         Self {
             localisation: self.localisation,
             content: self.content,
@@ -879,12 +880,6 @@ impl<'a> ScriptedText<'a> {
             world: std::sync::Arc::clone(&self.world),
             accepted_projects: self.accepted_projects,
         }
-    }
-
-    pub fn with_accepted_projects(mut self, accepted: crate::triggers::ProjectReads<'a>) -> Self {
-        self.accepted_projects = Some(accepted);
-        self.world = std::sync::Arc::default();
-        self
     }
 
 
@@ -904,7 +899,7 @@ impl<'a> ScriptedText<'a> {
     }
 
 
-    pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
+    pub(crate) fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -951,7 +946,7 @@ impl<'a> ScriptedText<'a> {
         self.expand_in_at(text, scopes, 0)
     }
 
-    pub fn expand_in_at(
+    pub(crate) fn expand_in_at(
         &self,
         text: &str,
         scopes: &EventScopes,
@@ -1190,14 +1185,12 @@ impl<'a> ScriptedText<'a> {
         let reads = crate::triggers::inputs::handoff();
         let variable_values = crate::triggers::world::variable_values();
         let discovery = replay_frame::frame::Discovery::current();
-        let memory = engine_allocation::labels::current();
         let ((((result, session), noted), carried), requested) = std::thread::scope(|thread_scope| {
             let cpu = replay_frame::cpu::Context::capture();
             std::thread::Builder::new()
                 .name("scripted-localisation".into())
                 .stack_size(MAX_SCRIPTED_NESTING * 64 * 1024)
                 .spawn_scoped_carried(thread_scope, move || {
-                    let _memory = engine_allocation::labels::resume(memory);
                     let _cpu = cpu.enter("scripted localisation");
                     caller.enter();
                     discovery.run(|| reads.run(move || {
@@ -2244,14 +2237,14 @@ impl<'a> ScriptedText<'a> {
     }
 }
 
-pub fn probe_unselected_tables(
+pub(crate) fn probe_unselected_tables(
     frame: &DecodedFrame,
     run: impl FnOnce(),
 ) -> Vec<replay_data::rows::TableId> {
     probe_unselected_tables_with_inputs(frame, run).0
 }
 
-pub fn probe_unselected_tables_with_inputs(
+pub(crate) fn probe_unselected_tables_with_inputs(
     frame: &DecodedFrame,
     run: impl FnOnce(),
 ) -> (Vec<replay_data::rows::TableId>, crate::triggers::inputs::Inputs) {

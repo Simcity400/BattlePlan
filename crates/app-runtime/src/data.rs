@@ -19,15 +19,15 @@ use views::{Base, Beside, LogAsk, Scope, Side};
 use widget_core::model::{Cell, Paint};
 use widget_core::{Bound, Fixed, TextValue, Value as Number};
 
-pub const UNKNOWN_DATASET: &str = "No dataset is named";
-pub const NOT_A_PARAMETER: &str = "is not a parameter of";
-pub const NOT_A_CHOICE: &str = "cannot be";
+pub(crate) const UNKNOWN_DATASET: &str = "No dataset is named";
+pub(crate) const NOT_A_PARAMETER: &str = "is not a parameter of";
+pub(crate) const NOT_A_CHOICE: &str = "cannot be";
 pub const OUTSIDE: &str = "is outside the history read";
 pub const UNREADABLE: &str = "cannot be read";
 pub const PAGE: u32 = 256;
-pub const SERIES_ROW: &str = "A series row holds one measure; its other measure columns are null.";
+pub(crate) const SERIES_ROW: &str = "A series row holds one measure; its other measure columns are null.";
 
-pub const HELD_BACK: &str = "The game never shows these to a player, so they are left out unless hidden content is asked for";
+pub(crate) const HELD_BACK: &str = "The game never shows these to a player, so they are left out unless hidden content is asked for";
 const NO_NAME: &str = "This dataset holds no name column, so its rows are named by their key only.";
 
 pub fn when(text: &str) -> Result<i32, Failure> {
@@ -57,7 +57,7 @@ pub fn time(hour: i32) -> Value {
     json!({ "hour": hour, "date": date(hour) })
 }
 
-pub fn shown_date(hour: i32) -> Value {
+pub(crate) fn shown_date(hour: i32) -> Value {
     widget_core::date::date_parts(hour).map_or(Value::Null, |_| Value::String(widget_core::date::format_date_time(hour)))
 }
 
@@ -231,11 +231,11 @@ fn named_by_holders(descriptor: &Descriptor, state: &State) -> bool {
     slotted && unnamed && !table.rows().is_empty()
 }
 
-pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Failure> {
+pub(crate) fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Failure> {
     log_page_shallow(store, instance, hour, offset, limit, generation, false)
 }
 
-pub fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64, shallow: bool) -> Result<Page, Failure> {
+pub(crate) fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64, shallow: bool) -> Result<Page, Failure> {
     let offset = u32::try_from(offset).map_err(|_| Failure::failed("data.unreadable", format!("{instance} holds more occurrences after the hours asked than the store's log read can skip ({offset})")))?;
     let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow, feed_kinds: None, sift: Default::default() }) };
     match store.ask(instance, &request(hour, generation, Some(scope))) {
@@ -332,12 +332,12 @@ pub struct Header {
     pub warnings: Vec<Warning>,
 }
 
-pub fn refresh_warning(replaced_in_place: bool) -> Option<Warning> {
+pub(crate) fn refresh_warning(replaced_in_place: bool) -> Option<Warning> {
     replaced_in_place.then(|| Warning::new("recording.refreshed", "BattlePlan updated the recording’s saved analytics."))
 }
 
 impl Header {
-    pub fn stream_prefix(&self, command: &str) -> String {
+    pub(crate) fn stream_prefix(&self, command: &str) -> String {
         let mut prefix = format!("{{\"schemaVersion\":{SCHEMA_VERSION},\"ok\":true,\"command\":{}", json!(command));
         if command.starts_with("dev ") {
             prefix.push_str(",\"unstable\":true");
@@ -391,7 +391,7 @@ fn header(instance: &Instance, ask: &Ask, header: &Header) -> Map<String, Value>
     out
 }
 
-pub fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
+pub(crate) fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
     let specs = reading_specs(instance.descriptor);
     for wanted in &ask.columns {
         if !specs.iter().any(|spec| spec.key == wanted || (spec.family && wanted.starts_with(spec.key))) {
@@ -463,7 +463,7 @@ pub enum StreamError {
 }
 
 impl StreamError {
-    pub fn into_failure(self) -> Failure {
+    pub(crate) fn into_failure(self) -> Failure {
         match self {
             StreamError::BeforeOutput(failure) | StreamError::MidStream(failure) => failure,
         }
@@ -1459,7 +1459,7 @@ impl Unopened {
         Self::refused(error.get_ref().and_then(|inner| inner.downcast_ref::<recording_format::Refused>()))
     }
 
-    pub fn of_file(path: &std::path::Path) -> Self {
+    pub(crate) fn of_file(path: &std::path::Path) -> Self {
         use std::io::Read;
         let mut header = Vec::with_capacity(recording_format::header::HEADER_BYTES);
         let read = std::fs::File::open(path).and_then(|file| file.take(recording_format::header::HEADER_BYTES as u64).read_to_end(&mut header));
@@ -1484,7 +1484,7 @@ pub fn open_failure(path: &std::path::Path, error: &str, unopened: Unopened) -> 
     Failure::failed(code, format!("The recording {} {UNREADABLE}: {error}", path.display()))
 }
 
-pub fn recording_path(path: PathBuf) -> Result<PathBuf, Failure> {
+pub(crate) fn recording_path(path: PathBuf) -> Result<PathBuf, Failure> {
     if !path.is_file() {
         return Err(Failure::usage("recording.notFound", format!("No recording is at {}.", path.display())));
     }

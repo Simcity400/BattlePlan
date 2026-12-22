@@ -56,7 +56,7 @@ pub struct FactSpec {
     pub format: Format,
 }
 
-pub const FACT_KEY: char = '\u{1f}';
+pub(crate) const FACT_KEY: char = '\u{1f}';
 
 pub fn fact_key(line: &str, k: usize) -> RowKey {
     RowKey::new(format!("{line}{FACT_KEY}{k}"))
@@ -581,7 +581,7 @@ impl TimeChartModel {
         Some((from, until, Darkness::of(&r.cells[kind])?, why))
     }
 
-    pub fn partly_at(&self, hour: i32) -> Option<(i32, i32)> {
+    pub(crate) fn partly_at(&self, hour: i32) -> Option<(i32, i32)> {
         let spans = &self.spec.0.partly;
         let at = spans.partition_point(|&(a, _)| a <= hour);
         spans.get(at.checked_sub(1)?).copied().filter(|&(_, z)| hour <= z)
@@ -1165,7 +1165,7 @@ fn stepped_bands_in(gaps: &Log, base: i32, d: &LogDelta, track: bool) -> Result<
 }
 
 #[expect(clippy::too_many_arguments, reason = "validating a time chart model inspects every table and log alongside the pending readings")]
-pub fn invariants(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+pub(crate) fn invariants(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
     if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
@@ -1795,7 +1795,7 @@ impl ChartStep<'_> {
         self.marker_with(key, hour, title, None, None)
     }
 
-    pub fn marker_with(&mut self, key: &str, hour: i32, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
+    pub(crate) fn marker_with(&mut self, key: &str, hour: i32, title: &str, detail: Option<&str>, art: Option<Art>) -> &mut Self {
         let (Ok(t), Ok(d)) = (Text::new(title).map(TextValue::Known), detail.map_or(Ok(None), |x| Text::new(x).map(|v| Some(TextValue::Known(v))))) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;

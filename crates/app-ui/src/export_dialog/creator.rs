@@ -27,34 +27,34 @@ pub const TERRITORY: &str = "Territory";
 pub const UNIT: &str = "Unit";
 pub const COUNTRY: &str = "Country";
 pub const CHOOSE_COUNTRY: &str = "Choose A Country";
-pub const CHOOSE_UNIT: &str = "Choose A Unit";
-pub const NO_COUNTRY_TO_FOLLOW: &str = "No Country To Follow";
-pub const NO_UNIT_TO_FOLLOW: &str = "No Unit To Follow";
+pub(crate) const CHOOSE_UNIT: &str = "Choose A Unit";
+pub(crate) const NO_COUNTRY_TO_FOLLOW: &str = "No Country To Follow";
+pub(crate) const NO_UNIT_TO_FOLLOW: &str = "No Unit To Follow";
 pub const FIND_COUNTRY: &str = "Find A Country";
-pub const FIND_UNIT: &str = "Find A Unit";
-pub const FRAME_THIS_DATE: &str = "Frame This Date";
-pub const SCRIPTED_TIP: &str = "Frame the map at dates you choose; the camera moves between them";
+pub(crate) const FIND_UNIT: &str = "Find A Unit";
+pub(crate) const FRAME_THIS_DATE: &str = "Frame This Date";
+pub(crate) const SCRIPTED_TIP: &str = "Frame the map at dates you choose; the camera moves between them";
 pub const LAYOUT: &str = "Layout";
 pub const WIDGET: &str = "Widget";
-pub const CORNER: &str = "Corner";
-pub const WIDGETS: &str = "Widgets";
-pub const LOOP: &str = "Loop";
+pub(crate) const CORNER: &str = "Corner";
+pub(crate) const WIDGETS: &str = "Widgets";
+pub(crate) const LOOP: &str = "Loop";
 pub const FORMAT: &str = "Format";
-pub const SEAM: &str = "Seam";
-pub const START_EQUALS_END: &str = "Start Equals End";
-pub const PING_PONG: &str = "Ping-Pong";
-pub const START_EQUALS_END_TIP: &str = "The camera returns to its first framing; the date jumps back";
-pub const PING_PONG_TIP: &str = "Plays forward, then back to the start";
-pub const ADVANCED: &str = "Advanced";
+pub(crate) const SEAM: &str = "Seam";
+pub(crate) const START_EQUALS_END: &str = "Start Equals End";
+pub(crate) const PING_PONG: &str = "Ping-Pong";
+pub(crate) const START_EQUALS_END_TIP: &str = "The camera returns to its first framing; the date jumps back";
+pub(crate) const PING_PONG_TIP: &str = "Plays forward, then back to the start";
+pub(crate) const ADVANCED: &str = "Advanced";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
 pub const SIZE_LIMIT: &str = "Size Limit";
-pub const NO_LIMIT: &str = "None";
-pub const ESTIMATE: &str = "Estimate";
-pub const SHORTEN: &str = "Shorten";
-pub const PLAY_FASTER: &str = "Play Faster";
+pub(crate) const NO_LIMIT: &str = "None";
+pub(crate) const ESTIMATE: &str = "Estimate";
+pub(crate) const SHORTEN: &str = "Shorten";
+pub(crate) const PLAY_FASTER: &str = "Play Faster";
 pub const AUTO: &str = "Auto";
-pub const RESET_FRAMING: &str = "Reset Framing";
-pub const CHOOSE_WIDGET: &str = "Choose A Widget";
+pub(crate) const RESET_FRAMING: &str = "Reset Framing";
+pub(crate) const CHOOSE_WIDGET: &str = "Choose A Widget";
 pub use app_state::export::SIZE_LIMITS as LIMITS;
 pub const ARMIES: &str = "Armies";
 pub const DIVISIONS: &str = "Divisions";
@@ -105,7 +105,7 @@ pub(super) fn open_selector(ctx: &egui::Context, needed: &Needed) {
     kit_ui::popover_open(ctx, id, Some(id.with("trigger")));
 }
 
-pub fn chip_open(ctx: &egui::Context) -> bool {
+pub(crate) fn chip_open(ctx: &egui::Context) -> bool {
     CHIPS.iter().any(|name| kit_ui::popover_is_open(ctx, Id::new(name)))
 }
 

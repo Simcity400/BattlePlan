@@ -14,7 +14,7 @@ use crate::carry;
 use crate::drive::{Driver, Folding};
 use crate::rewind;
 
-pub type CarryRecords = Arc<Vec<(u128, Vec<u8>)>>;
+pub(crate) type CarryRecords = Arc<Vec<(u128, Vec<u8>)>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
@@ -482,7 +482,7 @@ fn parent_run_dir(file: &RecordingFile, run: RunId) -> Option<RunDir> {
     file.run_dir(run).ok()
 }
 
-pub fn carry_for(
+pub(crate) fn carry_for(
     reader: &Reader,
     ctx: &RunCarryContext<'_>,
     facts: &Facts,

@@ -1003,7 +1003,7 @@ fn recovered_utf8_names(raw_names: BTreeSet<Vec<u8>>) -> BTreeSet<String> {
 }
 
 
-pub fn balanced_blocks(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn balanced_blocks(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let (mut depth, mut quoted, mut comment, mut escaped) = (0usize, false, false, false);
     for &b in bytes {

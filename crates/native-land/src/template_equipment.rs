@@ -25,7 +25,7 @@ pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Div
 
 pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWER, STRENGTH, FILL, SHORT, UNKNOWN];
 
-pub static TEMPLATE_EQUIPMENT: Descriptor = Descriptor {
+pub(crate) static TEMPLATE_EQUIPMENT: Descriptor = Descriptor {
     name: "land.template-equipment",
     version: 2,
     title: "Division equipment by template",
@@ -73,7 +73,7 @@ fn owned(key: u128) -> Option<(u32, u64)> {
     (((key >> 64) & 0xff) as u8 == DivisionEquipmentCountRow::OWNER).then_some(((key >> 72) as u32, key as u64))
 }
 
-pub struct TemplateEquipment {
+pub(crate) struct TemplateEquipment {
     names: Arc<Names>,
     shown: Shown<u128>,
     by_slot: HashMap<u32, BTreeSet<u128>>,

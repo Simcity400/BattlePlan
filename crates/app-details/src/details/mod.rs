@@ -37,13 +37,13 @@ pub fn clock_for(endpoint: &str, source: app_state::details::Clock) -> app_state
     }
 }
 
-pub const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];
+pub(crate) const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().chain(&projects::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 7] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], game::ENDPOINTS[3], reader::FACTION, drill::NAVY, projects::PROJECT];
+pub(crate) const NATIVE_ONLY: [&str; 7] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], game::ENDPOINTS[3], reader::FACTION, drill::NAVY, projects::PROJECT];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {
     if native { &[] } else { &game::ENDPOINTS }

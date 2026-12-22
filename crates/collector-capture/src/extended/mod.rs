@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-use collector_output::output_continuity;
 
 use collector_divisions::{division_census::UnitInputs, orders::Orders};
 use collector_extended_support::outcomes::{MISSING, NOT_RECORDED, elapsed, records_any};
@@ -726,7 +724,7 @@ impl Captured {
             /// Only the session's attach, frame-building, sizing or admitted capture sequence may
             /// prepare this frame. Keep observer storage live and exclude conflicting observer
             /// preparation and teardown.
-            pub unsafe fn frame_parked(capacity: &Capacities) -> Self {
+            pub(crate) unsafe fn frame_parked(capacity: &Capacities) -> Self {
                 let mut zero = *capacity;
                 zero.division_presentation = Default::default();
                 zero.production = Default::default();
@@ -868,7 +866,7 @@ impl Captured {
             pub fn is_parked(&self) -> bool {
                 self.parked
             }
-            pub fn take_parked_packs(&mut self) -> Option<Box<ParkedPacks>> {
+            pub(crate) fn take_parked_packs(&mut self) -> Option<Box<ParkedPacks>> {
                 if self.parked {
                     return None;
                 }
@@ -949,7 +947,7 @@ impl Captured {
                 // `MaybeUninit<ParkedPacks>` has the exact same layout as `ParkedPacks`.
                 Some(unsafe { Box::from_raw(Box::into_raw(slot).cast::<ParkedPacks>()) })
             }
-            pub fn discard_parked_packs(&mut self) -> bool {
+            pub(crate) fn discard_parked_packs(&mut self) -> bool {
                 if self.parked {
                     return false;
                 }
@@ -1002,7 +1000,7 @@ impl Captured {
                 self.parked = true;
                 true
             }
-            pub fn install_parked_packs(&mut self, mut parked: Box<ParkedPacks>) {
+            pub(crate) fn install_parked_packs(&mut self, mut parked: Box<ParkedPacks>) {
                 std::mem::swap(&mut self.division_presentation, &mut parked.division_presentation);
                 std::mem::swap(&mut self.production, &mut parked.production);
                 std::mem::swap(&mut self.production_modifiers, &mut parked.production_modifiers);
@@ -1060,7 +1058,7 @@ impl Captured {
                 std::mem::swap(&mut self.raid_launch_inputs, &mut parked.raid_launch_inputs);
                 self.parked = false;
             }
-            pub fn hydrate_parked_packs(&mut self, capacity: &Capacities) {
+            pub(crate) fn hydrate_parked_packs(&mut self, capacity: &Capacities) {
                 self.division_presentation =
                     division_presentation::Captured::with_capacities(&capacity.division_presentation);
                 self.production =
@@ -1154,7 +1152,7 @@ impl Captured {
                 0 $(+ self.$pack.allocated_bytes())+ + self.fuel_awards.allocated_bytes() + self.divisions.allocated_bytes() + self.registry.allocated_bytes() + self.spare_bytes()
             }
             #[cfg(test)]
-            pub fn allocated_by_pack(&self) -> std::io::Result<Vec<(&'static str, usize)>> {
+            pub(crate) fn allocated_by_pack(&self) -> std::io::Result<Vec<(&'static str, usize)>> {
                 engine_allocation::copy_vec(&[
                     $((stringify!($pack), self.$pack.allocated_bytes()),)+
                     ("fuel_awards", self.fuel_awards.allocated_bytes()),
@@ -2058,8 +2056,6 @@ impl Captured {
 
     pub(crate) fn decode_division_presentation_inputs(&mut self) -> [u64; 2] {
         let ticks = self.division_presentation.decode_inputs();
-        #[cfg(feature = "acquisition_profile")]
-        self.division_presentation.record_profile();
         ticks
     }
 
@@ -3896,7 +3892,7 @@ impl Captured {
     }
 }
 
-pub(crate) struct Sources<'a, M: Memory> {
+pub struct Sources<'a, M: Memory> {
     captured: &'a mut Captured,
     memory: &'a M,
     base: usize,
@@ -4087,90 +4083,6 @@ pub unsafe fn capture_live_shape(captured: &mut Captured) {
     );
     c.try_grow_hint(&capacity).unwrap();
     c.capture(&memory, IMAGE, STATE);
-}
-
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// Run only in an isolated fixture that owns the collector's process-wide observer and allocation
-/// state.
-pub unsafe fn output_allocation_failure_exercise(arm: impl FnOnce(), disarm: impl FnOnce()) {
-    use replay_data::{rows::BuildingConstructionRow, rows::ProductionLineRow, rows::TableRows};
-    use replay_frame::frame::TableView;
-    let capacity = output_continuity::Capacities { entries: 4 };
-    let mut construction = construction_ic::Captured::with_capacities(&capacity);
-    let mut production = line_output::Captured::with_capacities(&capacity);
-    let mut construction_totals = construction_ic::Totals::default();
-    let mut production_totals = line_output::Totals::default();
-    let mut tables = std::array::from_fn::<_, TABLE_COUNT, _>(|_| {
-        TableInput::Sampled(TableView::Unavailable {
-            reason: String::new(),
-        })
-    });
-    tables[TableId::BuildingConstruction.index()] =
-        TableInput::Sampled(TableView::Complete(TableRows::BuildingConstruction(vec![
-            BuildingConstructionRow {
-                id: 17,
-                ..Default::default()
-            },
-        ])));
-    tables[TableId::RailwayConstruction.index()] = TableInput::Sampled(TableView::Complete(
-        TableRows::RailwayConstruction(Vec::new()),
-    ));
-    tables[TableId::ProductionLines.index()] =
-        TableInput::Sampled(TableView::Complete(TableRows::ProductionLines(vec![
-            ProductionLineRow {
-                handle: 29,
-                country: 5001,
-                ..Default::default()
-            },
-        ])));
-    arm();
-    let scope = collector_memory::terminal::enter(collector_memory::terminal::Phase::Spool);
-    for hour in 0..3 {
-        let copied = usize::from(hour != 0);
-        let drained = collector_observers::output_log::Drained {
-            epoch: 1,
-            first: (hour - 1).max(0) as u64,
-            cursor: hour as u64,
-            copied,
-            pending: copied,
-        };
-        let construction_entry = collector_output::construction_ic::Entry {
-            line: 17,
-            amount: 40,
-            ..Default::default()
-        };
-        let production_entry = collector_output::line_output::Entry {
-            line: 29,
-            country: 5001,
-            variant: hour as u64,
-            units: 1,
-            exact: true,
-            ..Default::default()
-        };
-        construction.set_drained_for_test(
-            Ok(drained),
-            &std::slice::from_ref(&construction_entry)[..copied],
-        );
-        production.set_drained_for_test(
-            Ok(drained),
-            &std::slice::from_ref(&production_entry)[..copied],
-        );
-        construction_totals.assemble(1, hour, &construction, &mut tables);
-        if collector_memory::terminal::failed() {
-            break;
-        }
-        production_totals.assemble(1, hour, &production, &mut tables);
-        if collector_memory::terminal::failed() {
-            break;
-        }
-        construction_totals
-            .written(construction_totals.receipt(&tables[TableId::ConstructionLineOutput.index()]));
-        production_totals
-            .written(production_totals.receipt(&tables[TableId::ProductionLineOutput.index()]));
-    }
-    drop(scope);
-    disarm();
 }
 
 #[cfg(test)]

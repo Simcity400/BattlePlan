@@ -18,7 +18,7 @@ mod intel_cells;
 pub use intel_cells::{IntelCells, IntelCellsCache};
 
 pub use map_display_data::SNOW_MUD_BLOCK;
-pub const FOW_BLOCK: u32 = 6;
+pub(crate) const FOW_BLOCK: u32 = 6;
 pub fn fow_size(map: MapSize) -> [u32; 2] {
     [map.width / FOW_BLOCK, map.height / FOW_BLOCK]
 }
@@ -30,7 +30,7 @@ pub fn gradient_size(map: MapSize) -> [u32; 2] {
     ]
 }
 
-pub fn gradient_layer_height(map: MapSize) -> f32 {
+pub(crate) fn gradient_layer_height(map: MapSize) -> f32 {
     (map.height / gradient_math::DIVISOR) as f32
 }
 
@@ -188,7 +188,7 @@ pub fn load_file<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_
     }
 }
 
-pub fn load_file_transient<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(name: &str, read: Read<'_, B>, decode: Decode) -> io::Result<dds::Texture> {
+pub(crate) fn load_file_transient<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_reader_image::Bytes>>(name: &str, read: Read<'_, B>, decode: Decode) -> io::Result<dds::Texture> {
     match resources::texture_transient(name.as_bytes(), read, decode)? {
         Ok(texture) => Ok(texture.image),
         Err(NoTexture::Missing(tried)) => Err(io::Error::new(
@@ -231,7 +231,7 @@ pub fn sampled_heights(
         .then_some((size, texels))
 }
 
-pub fn check_upload(label: &str, texture: &dds::Texture, space: ColorSpace) -> io::Result<()> {
+pub(crate) fn check_upload(label: &str, texture: &dds::Texture, space: ColorSpace) -> io::Result<()> {
     let cube = texture.faces == 6;
     if texture.faces != 1 && !cube {
         return Err(invalid(format!(

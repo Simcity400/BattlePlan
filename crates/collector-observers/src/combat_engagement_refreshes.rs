@@ -46,7 +46,7 @@ pub fn active() -> usize {
         .saturating_add(LEDGER.active.load(Ordering::SeqCst))
 }
 
-fn foreign_test() -> bool {
+pub(crate) fn foreign_test() -> bool {
     #[cfg(test)]
     if !tests::owns_observation() {
         return true;

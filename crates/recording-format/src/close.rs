@@ -36,9 +36,9 @@ pub struct CloseRule {
 impl CloseRule {
     pub const START: CloseRule = CloseRule { r: 8, floor: 24, ceiling: HOURS_A_YEAR };
 
-    pub const LEAST_LIVE: u64 = crate::epoch::CHUNK as u64;
+    pub(crate) const LEAST_LIVE: u64 = crate::epoch::CHUNK as u64;
 
-    pub const NUMBER_BYTES: u64 = 8;
+    pub(crate) const NUMBER_BYTES: u64 = 8;
 
     pub fn cost_of(cell: crate::cell::Cell<'_>) -> u64 {
         match cell {
@@ -55,7 +55,7 @@ impl CloseRule {
         u64::from(self.r).saturating_mul(live.max(1))
     }
 
-    pub fn next_close_hour(&self, first: Hour, changes: u64, live: u64) -> Hour {
+    pub(crate) fn next_close_hour(&self, first: Hour, changes: u64, live: u64) -> Hour {
         let floor = self.floor.max(1);
         let floor_hour = first.saturating_add(floor - 1).max(first.saturating_add(1));
         if changes >= self.threshold(live) {

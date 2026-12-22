@@ -230,7 +230,7 @@ impl Effect {
         }
         result
     }
-    pub fn compiled_now(&self, index: usize) -> Option<Result<Arc<Compiled>, String>> {
+    pub(crate) fn compiled_now(&self, index: usize) -> Option<Result<Arc<Compiled>, String>> {
         self.compiled.get(index)?.peek().cloned()
     }
 

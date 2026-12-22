@@ -32,7 +32,7 @@ fn wires(ctx: &egui::Context, theme: &Theme) -> Wires {
     made
 }
 
-pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
+pub(crate) fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
     let c = m.kit.c;
     let theme = app_state::look::chosen(settings);
     let Wires { light, dark } = wires(&m.ctx(), &theme);
@@ -80,15 +80,15 @@ pub const EDIT: &str = "Edit Theme";
 pub const COPY_JSON: &str = "Copy Theme As JSON";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
-pub const IMPORT_TITLE: &str = "Import A Theme";
-pub const PASTE_HERE: &str = "Paste Theme JSON";
-pub const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
-pub const PASTE_READY: &str = "Press Ctrl+V to paste.";
-pub const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
-pub const CHOOSE_FILE: &str = "Choose A File…";
-pub const THEME_NOT_READ: &str = "Theme Not Read";
-pub const PASTED: &str = "Pasted Theme";
-pub const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
+pub(crate) const IMPORT_TITLE: &str = "Import A Theme";
+pub(crate) const PASTE_HERE: &str = "Paste Theme JSON";
+pub(crate) const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
+pub(crate) const PASTE_READY: &str = "Press Ctrl+V to paste.";
+pub(crate) const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
+pub(crate) const CHOOSE_FILE: &str = "Choose A File…";
+pub(crate) const THEME_NOT_READ: &str = "Theme Not Read";
+pub(crate) const PASTED: &str = "Pasted Theme";
+pub(crate) const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardAct {
@@ -111,7 +111,7 @@ impl CardAct {
     }
 }
 
-pub fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
+pub(crate) fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
     let theme = app_base::theme_file::read_text(text.trim().as_bytes(), PASTED)?;
     if let Some(saved) = settings.themes.iter().find(|saved| saved.id == theme.id) {
         return Err(format!("{} “{}”; edit that one instead.", app_base::theme_file::ALREADY_SAVED, saved.name));

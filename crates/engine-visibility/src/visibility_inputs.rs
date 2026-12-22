@@ -12,7 +12,7 @@ use engine_native::modifier_accumulator;
 use engine_sites::Rva;
 
 pub const UNIT_MODIFIER: u32 = crate::modifier_keys::INTEL_FROM_COMBAT_FACTOR;
-pub const NETWORK_MODIFIER: u32 = crate::modifier_keys::LOCAL_INTEL_TO_ENEMIES;
+pub(crate) const NETWORK_MODIFIER: u32 = crate::modifier_keys::LOCAL_INTEL_TO_ENEMIES;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CountryRow {
@@ -153,7 +153,7 @@ pub fn states(
     states_buffer(memory, base, game_state, Buffer::Growing(output))
 }
 
-pub fn states_buffer(
+pub(crate) fn states_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

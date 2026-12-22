@@ -5,7 +5,7 @@ usage: python tools/check-unit-tests.py [--root DIR]
 The product is checked end to end: the tests in crates/app-shell/tests drive the real app and
 command line. Unit tests live only in the collector and engine crates, whose game-memory readers
 no end-to-end test can reach without the game, and in the recording format crates
-(recording-format, recording-writer, replay-data, replay-rows*, replay-journal), whose codecs, compaction and
+(recording-format, recording-writer, replay-data, replay-journal), whose codecs, compaction and
 recovery have more byte-level cases than a recorded campaign meets (crates/test-unify is the
 generated crate that gives the collector and engine test builds one feature set). Anywhere else
 this fails, by file and line, on:
@@ -26,7 +26,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify", "replay-rows")
+KEEPS_UNIT_TESTS = ("collector", "engine", "test-unify")
 ALSO_KEEP_UNIT_TESTS = ("recording-format", "recording-writer", "replay-data", "replay-journal")
 END_TO_END = "app-shell"
 ATTRIBUTE = re.compile(r"#!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]")

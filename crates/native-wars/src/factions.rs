@@ -399,7 +399,7 @@ impl Fold for FactionNames {
     }
 }
 
-pub fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
+pub(crate) fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
     let mut raw: BTreeMap<u64, Vec<(i32, u32, TextValue)>> = BTreeMap::new();
     if names.missing.is_some() {
         return BTreeMap::new();

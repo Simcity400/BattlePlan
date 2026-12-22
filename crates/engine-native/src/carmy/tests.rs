@@ -2046,7 +2046,6 @@ fn status_membership_carries_without_native_reads_and_reacquires_own_writes() {
         assert_eq!(unit.has_order, Some(Ok(true)));
         assert_eq!(unit.membership, usize::MAX);
     }
-    #[cfg(not(feature = "order_membership_oracle"))]
     assert!(observed.reads.borrow().is_empty());
     array(
         &mut source.bytes,

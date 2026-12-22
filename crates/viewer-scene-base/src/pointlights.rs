@@ -77,8 +77,8 @@ use std::io;
 use viewer_gpu::camera::Camera;
 use viewer_gpu::textures::{Bound, data_texture};
 
-pub const INDEX_SIZE: u32 = 64;
-pub const DATA_WIDTH: u32 = 128;
+pub(crate) const INDEX_SIZE: u32 = 64;
+pub(crate) const DATA_WIDTH: u32 = 128;
 const CELL: f32 = 8.0;
 const MAX_LIGHTS: usize = 64;
 

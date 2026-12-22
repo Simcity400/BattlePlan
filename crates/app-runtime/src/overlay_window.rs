@@ -5,11 +5,11 @@ use winit::window::Window as Winit;
 
 pub const NATIVE: bool = cfg!(windows);
 
-pub const CAPTURE_REFUSED: &str = "Windows refused WDA_EXCLUDEFROMCAPTURE for the full-screen controls";
+pub(crate) const CAPTURE_REFUSED: &str = "Windows refused WDA_EXCLUDEFROMCAPTURE for the full-screen controls";
 
 static REFUSAL_LOGGED: AtomicBool = AtomicBool::new(false);
 
-pub fn log_refusal(why: &str) -> bool {
+pub(crate) fn log_refusal(why: &str) -> bool {
     if REFUSAL_LOGGED.swap(true, Ordering::Relaxed) {
         return false;
     }
@@ -38,7 +38,7 @@ mod native {
     use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
 
-    pub fn exclude_from_capture(hwnd: isize) -> Result<(), String> {
+    pub(crate) fn exclude_from_capture(hwnd: isize) -> Result<(), String> {
         let hwnd = hwnd as HWND;
         // SAFETY: SetWindowDisplayAffinity only reads the handle; an invalid one makes it fail, which is reported.
         if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
@@ -63,7 +63,7 @@ mod native {
         }
     }
 
-    pub struct Dib {
+    pub(crate) struct Dib {
         dc: HDC,
         bitmap: HBITMAP,
         old: HGDIOBJ,
@@ -160,7 +160,8 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{affinity, exclude_from_capture};
+pub use native::affinity;
+pub(crate) use native::exclude_from_capture;
 
 #[cfg(windows)]
 fn hwnd_of(window: &Winit) -> Option<isize> {
@@ -171,7 +172,7 @@ fn hwnd_of(window: &Winit) -> Option<isize> {
     }
 }
 
-pub struct OverlayWindow {
+pub(crate) struct OverlayWindow {
     pub window: Arc<Winit>,
     pub excluded: Result<(), String>,
     at: [i32; 2],

@@ -15,10 +15,10 @@ pub const LOG: OptionSpec = OptionSpec { name: "log", label: "Log Scale", kind: 
 
 pub const START: &str = "start";
 pub const YEAR: &str = "year";
-pub const QUARTER: &str = "quarter";
+pub(crate) const QUARTER: &str = "quarter";
 pub const MONTH: &str = "month";
 pub const WINDOWS: &[(&str, &str)] = &[(START, "From Campaign Start"), (YEAR, "Last Year"), (QUARTER, "Last 3 Months"), (MONTH, "Last Month")];
-pub const WINDOW_DAYS: &[(&str, u32)] = &[(MONTH, 31), (QUARTER, 92), (YEAR, 365)];
+pub(crate) const WINDOW_DAYS: &[(&str, u32)] = &[(MONTH, 31), (QUARTER, 92), (YEAR, 365)];
 pub const WINDOW: OptionSpec = OptionSpec { name: "window", label: "Live Window", kind: OptionKind::Choice { choices: WINDOWS, default: START } };
 
 pub const AUTO: &str = "auto";
@@ -30,16 +30,16 @@ pub const LINES_CHART: [OptionSpec; 6] = [WINDOW, END_LABELS, LOG, AXIS, AXIS_FR
 
 pub const COUNT: &str = "count";
 pub const SHARE: &str = "share";
-pub const SHOW_AS_CHOICES: &[(&str, &str)] = &[(COUNT, "Count"), (SHARE, "Share")];
+pub(crate) const SHOW_AS_CHOICES: &[(&str, &str)] = &[(COUNT, "Count"), (SHARE, "Share")];
 
 pub const fn show_as(default: &'static str) -> OptionSpec {
     OptionSpec { name: "showAs", label: "Show As", kind: OptionKind::Choice { choices: SHOW_AS_CHOICES, default } }
 }
 
-pub const SHOW_AS: &str = show_as(COUNT).name;
-pub const BAR_LABELS: OptionSpec = OptionSpec { name: "barLabels", label: "Labels On Bars", kind: OptionKind::Toggle { default: true } };
+pub(crate) const SHOW_AS: &str = show_as(COUNT).name;
+pub(crate) const BAR_LABELS: OptionSpec = OptionSpec { name: "barLabels", label: "Labels On Bars", kind: OptionKind::Toggle { default: true } };
 pub const MIX_CHART: [OptionSpec; 2] = [show_as(COUNT), BAR_LABELS];
-pub const COUNT_AXIS: OptionSpec = OptionSpec { kind: AXIS.kind.shown_when(When::equal(SHOW_AS, COUNT)), ..AXIS };
+pub(crate) const COUNT_AXIS: OptionSpec = OptionSpec { kind: AXIS.kind.shown_when(When::equal(SHOW_AS, COUNT)), ..AXIS };
 pub const AREA_CHART: [OptionSpec; 2] = [WINDOW, END_LABELS];
 pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {
     [WINDOW, show_as(default), END_LABELS, COUNT_AXIS, AXIS_FROM, AXIS_TO]
@@ -51,11 +51,11 @@ pub const MEMBERS: &str = "members";
 pub const COLOUR: &str = "colour";
 pub const ICONS_ON_BARS: &str = "iconsOnBars";
 pub const BY_CATEGORY: &str = "byCategory";
-pub const BY_YEAR: &str = "year";
-pub const BY_MONTH: &str = "month";
+pub(crate) const BY_YEAR: &str = "year";
+pub(crate) const BY_MONTH: &str = "month";
 pub const COLUMNS: OptionSpec = OptionSpec { name: "columns", label: "Columns", kind: OptionKind::Choice { choices: &[(BY_YEAR, "By Year"), (BY_MONTH, "By Month")], default: BY_YEAR } };
-pub const FOLD: &str = "fold";
-pub const TRUE_TIME: &str = "true";
+pub(crate) const FOLD: &str = "fold";
+pub(crate) const TRUE_TIME: &str = "true";
 pub const MONTH_AXIS: OptionSpec = OptionSpec { name: "time", label: "Time Axis", kind: OptionKind::Choice { choices: &[(FOLD, "Fold Unrecorded Months"), (TRUE_TIME, "True Time")], default: FOLD } };
 
 pub fn months(options: &Options) -> Option<Months> {

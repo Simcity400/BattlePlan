@@ -88,9 +88,9 @@ fn invalid(what: &'static str) -> io::Error {
     }
 }
 
-pub const SEGMENT_NAME_BYTES: usize = "columnar.4294967295.4294967295.h4j".len();
+pub(crate) const SEGMENT_NAME_BYTES: usize = "columnar.4294967295.4294967295.h4j".len();
 
-pub fn segment_name(capture: u32, segment: u32, out: &mut [u8; SEGMENT_NAME_BYTES]) -> &str {
+pub(crate) fn segment_name(capture: u32, segment: u32, out: &mut [u8; SEGMENT_NAME_BYTES]) -> &str {
     let mut cursor = io::Cursor::new(&mut out[..]);
     write!(cursor, "columnar.{capture}.{segment}.h4j").expect("the longest name fits");
     let length = cursor.position() as usize;
@@ -170,7 +170,6 @@ impl<'a> Sections<'a> {
                 Ok(&bytes[start..start + length])
             }
             Held::File { file, at, buffer, .. } => {
-                let _label = journal_label();
                 buffer.clear();
                 engine_allocation::reserve(buffer, length)?;
                 file.seek(SeekFrom::Start(*at))?;
@@ -214,11 +213,6 @@ impl PartialEq for Sections<'_> {
 }
 
 impl Eq for Sections<'_> {}
-
-fn journal_label() -> engine_allocation::labels::Scope {
-    use engine_allocation::labels;
-    labels::enter(labels::owner("journal"), labels::Kind::Operator)
-}
 
 fn varint(out: &mut [u8; 10], mut value: u64) -> &[u8] {
     let mut at = 0;
@@ -413,13 +407,6 @@ pub trait Source {
 }
 
 fn retire(segment: &Path) -> io::Result<()> {
-    if cfg!(feature = "keep-journal")
-        && let (Some(directory), Some(name)) = (segment.parent(), segment.file_name())
-    {
-        let kept = directory.join("kept-journal");
-        fs::create_dir_all(&kept)?;
-        return fs::rename(segment, kept.join(name));
-    }
     match fs::remove_file(segment) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         removed => removed,
@@ -451,7 +438,7 @@ pub struct Journal {
     checked: bool,
     current: Option<Current>,
     finished: bool,
-    keeps: bool,
+    read_only: bool,
 }
 
 impl Journal {
@@ -469,13 +456,13 @@ impl Journal {
             checked: false,
             current: None,
             finished: false,
-            keeps: false,
+            read_only: false,
         }
     }
 
     pub fn open_read_only(directory: &Path, capture: u32) -> Self {
         Self {
-            keeps: true,
+            read_only: true,
             ..Self::open(directory, capture)
         }
     }
@@ -505,7 +492,7 @@ impl Journal {
     }
 
     fn let_go(&self, segment: &Path) -> io::Result<()> {
-        if self.keeps { Ok(()) } else { retire(segment) }
+        if self.read_only { Ok(()) } else { retire(segment) }
     }
 
     fn rewind(&mut self) {
@@ -531,7 +518,6 @@ impl Journal {
         let Some(file) = self.file.as_mut() else {
             return Ok(false);
         };
-        let _label = journal_label();
         file.seek(SeekFrom::Start(self.base + self.buffer.len() as u64))?;
         let more = (need - self.buffer.len()).max(READ_AHEAD);
         Read::by_ref(file).take(more as u64).read_to_end(&mut self.buffer)?;
@@ -582,7 +568,6 @@ impl Journal {
         if file.metadata()?.len() < start + 9 + length as u64 {
             return Ok(());
         }
-        let _label = journal_label();
         let mut crc = crc32fast::Hasher::new();
         let mut chunk = Vec::new();
         engine_allocation::reserve(&mut chunk, READ_AHEAD)?;
@@ -703,7 +688,7 @@ impl Source for Journal {
     }
 
     fn producing(&mut self) -> io::Result<bool> {
-        if self.finished || self.keeps {
+        if self.finished || self.read_only {
             return Ok(false);
         }
         self.file = None;

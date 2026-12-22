@@ -17,14 +17,14 @@ pub const LEVEL: &str = "level";
 pub const REACHED: &str = "reached";
 pub const STARTED: &str = "started";
 
-pub const SEEN_LATE: &str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this";
-pub const WORKED_LATE: &str = "Already under way when the recording first read it, after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this";
+pub(crate) const SEEN_LATE: &str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this";
+pub(crate) const WORKED_LATE: &str = "Already under way when the recording first read it, after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this";
 pub const NOT_REACHED: &str = "The agency is working toward this level and has not reached it";
-pub const NOT_WORKED: &str = "The agency holds this level; the hour work began is kept only while a level is worked toward";
+pub(crate) const NOT_WORKED: &str = "The agency holds this level; the hour work began is kept only while a level is worked toward";
 const UNPLACED_WHY: &str = "Some agency upgrades could not be placed on a country at this hour";
 const KEY_MISSING: &str = "This upgrade's name was not recorded";
 
-pub static AGENCY_UPGRADES: Descriptor = Descriptor {
+pub(crate) static AGENCY_UPGRADES: Descriptor = Descriptor {
     name: "intelligence.agency-upgrades",
     version: 4,
     title: "Agency upgrade levels",

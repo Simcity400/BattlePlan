@@ -166,7 +166,7 @@ impl KeyNameProducts {
             equipment_database: Some(equipment_database),
         })
     }
-    pub fn read_trigger_names(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<KeyNames> {
+    pub(crate) fn read_trigger_names(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<KeyNames> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("trigger_key_names/v2");
         hasher.update_fixed(&layers.recorded_cache_digest());

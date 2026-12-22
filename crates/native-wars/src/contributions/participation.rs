@@ -50,7 +50,7 @@ pub fn breakdown(
     result
 }
 
-pub fn share_denominator(scores: impl IntoIterator<Item = i64>) -> i64 {
+pub(crate) fn share_denominator(scores: impl IntoIterator<Item = i64>) -> i64 {
     scores
         .into_iter()
         .fold(0_i64, |sum, score| sum.wrapping_add(fixed5_to_q15(score)))

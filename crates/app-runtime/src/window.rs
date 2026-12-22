@@ -53,18 +53,18 @@ impl winit::raw_window_handle::HasDisplayHandle for Drawable {
         Ok(unsafe { winit::raw_window_handle::DisplayHandle::borrow_raw(self.display) })
     }
 }
-pub const LONGEST_WAIT: f64 = 1.0;
-pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
-pub const CLICK_LOST: &str = "A native click did not come back to the window";
-pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
+pub(crate) const LONGEST_WAIT: f64 = 1.0;
+pub(crate) const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
+pub(crate) const CLICK_LOST: &str = "A native click did not come back to the window";
+pub(crate) const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
 const POPOUT_SHOT_HEADLESS: &str = "A pop-out shot is taken in a headless run, where the pop-out draws offscreen";
-pub const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
-pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
+pub(crate) const POPOUT_HEADLESS: &str = "A “popout-lost” step is for the headless driver; a window’s pop-out is lost by the system";
+pub(crate) const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
 
 pub type Build = Box<dyn FnOnce(Gpu, crate::gpu_startup::PreparedGpu, [u32; 2], f32) -> Result<Shell, String> + Send>;
 
-pub struct DeferredWake {
+pub(crate) struct DeferredWake {
     sender: Mutex<Option<Sender<Message>>>,
     pending: std::sync::atomic::AtomicBool,
 }
@@ -289,7 +289,7 @@ struct Popped {
     lost: SurfaceState,
 }
 
-pub fn next_monitor(count: usize, at: Option<usize>) -> Option<usize> {
+pub(crate) fn next_monitor(count: usize, at: Option<usize>) -> Option<usize> {
     (count > 1).then(|| at.map_or(0, |at| (at + 1) % count))
 }
 
@@ -1303,9 +1303,9 @@ fn native_click(window: &Winit, at: egui::Pos2) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub const OS_CLICK_WAYLAND: &str = "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)";
+pub(crate) const OS_CLICK_WAYLAND: &str = "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)";
 #[cfg(target_os = "linux")]
-pub const OS_CLICK_NO_XTEST: &str = "os-click needs the X server's XTEST extension, which this display does not offer";
+pub(crate) const OS_CLICK_NO_XTEST: &str = "os-click needs the X server's XTEST extension, which this display does not offer";
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn native_click(_: &Winit, _: egui::Pos2) -> Result<(), String> {

@@ -123,7 +123,7 @@ pub struct Database {
 }
 
 impl Database {
-    pub fn strip_scripts(&mut self) {
+    pub(crate) fn strip_scripts(&mut self) {
         self.categories.clear();
         self.power_balance_categories.clear();
         self.notes = Vec::new();

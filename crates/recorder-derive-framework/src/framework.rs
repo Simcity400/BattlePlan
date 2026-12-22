@@ -1,5 +1,4 @@
 
-use engine_allocation::labels::{self, Owner, Scope};
 use engine_executable::fixed_tokens::FixedToken;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
@@ -23,13 +22,13 @@ use std::{
 
 pub mod definitions;
 
-pub use definitions::{Definition, Definitions, Facts, ProvinceRegions, Uses};
+pub use definitions::{Definition, Definitions, Facts, Uses};
 
 fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-pub const DERIVED_STRINGS: u32 = 1 << 31;
+pub(crate) const DERIVED_STRINGS: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Watch {
@@ -497,7 +496,6 @@ pub struct Rows<'a> {
     names: Names,
     opaques: Vec<Option<Vec<u8>>>,
     lists: Vec<Option<Vec<u32>>>,
-    held: Owner,
     statuses: Vec<(usize, Status)>,
     fault: Option<io::Error>,
     refused: Option<String>,
@@ -526,7 +524,7 @@ fn check(table: TableId, kinds: &[Kind], cells: &[Value], opaques: &[Option<Vec<
 }
 
 impl<'a> Rows<'a> {
-    fn new(store: &'a Store, lent: Vec<Lent>, logs: Vec<Appends>, names: Names, held: Owner) -> Self {
+    fn new(store: &'a Store, lent: Vec<Lent>, logs: Vec<Appends>, names: Names) -> Self {
         Self {
             store,
             lent,
@@ -534,7 +532,6 @@ impl<'a> Rows<'a> {
             names,
             opaques: Vec::new(),
             lists: Vec::new(),
-            held,
             statuses: Vec::new(),
             fault: None,
             refused: None,
@@ -587,7 +584,6 @@ impl<'a> Rows<'a> {
         }
         let (opaques, lists) = (&self.opaques, &self.lists);
         let set = {
-            let _label = labels::enter(self.held, labels::Kind::Operator);
             lent.set(key, cells.iter().map(|cell| cell.cell(opaques, lists)))
         };
         match set {
@@ -606,7 +602,6 @@ impl<'a> Rows<'a> {
 
     pub fn delete(&mut self, table: TableId, key: u128) {
         if let Some(at) = self.lent_at(table, false) {
-            let _label = labels::enter(self.held, labels::Kind::Operator);
             self.lent[at].delete(key);
         }
     }
@@ -732,7 +727,7 @@ impl<'a> Rows<'a> {
 #[cfg(feature = "test-support")]
 impl<'a> Rows<'a> {
     pub fn lending(store: &'a Store, lent: Vec<Lent>) -> Self {
-        Self::new(store, lent, Vec::new(), Names::default(), Owner::RUN)
+        Self::new(store, lent, Vec::new(), Names::default())
     }
 
     pub(crate) fn check_writes(self) -> io::Result<()> {
@@ -782,17 +777,11 @@ pub struct Writers {
     checked: bool,
     definitions: Definitions,
     reader: definitions::Reader,
-    owners: Vec<Owner>,
-    held: Owner,
     given: Vec<Vec<Given>>,
     format: u16,
     cached_keyed: Vec<usize>,
     cached_dropped: Vec<usize>,
     cached_deleted: Vec<usize>,
-}
-
-fn owner(writer: &dyn Writer) -> Owner {
-    if labels::ENABLED { labels::owner(&format!("writer: {}", writer.name())) } else { Owner::RUN }
 }
 
 fn fresh_given(writer: &dyn Writer) -> Vec<Given> {
@@ -808,7 +797,6 @@ impl Writers {
         let withheld = vec![None; writers.len()];
         let ran = vec![false; writers.len()];
         let spent = vec![0; writers.len()];
-        let owners = writers.iter().map(|writer| owner(&**writer)).collect();
         let given = writers.iter().map(|writer| fresh_given(&**writer)).collect();
         Self {
             writers,
@@ -819,26 +807,12 @@ impl Writers {
             checked: false,
             definitions: Definitions::unpacked(),
             reader: definitions::read,
-            owners,
-            held: labels::owner("store"),
             given,
             format: replay_data::FORMAT_VERSION,
             cached_keyed: Vec::new(),
             cached_dropped: Vec::new(),
             cached_deleted: Vec::new(),
         }
-    }
-
-    pub fn set_format(&mut self, format: u16) {
-        self.format = format;
-    }
-
-    fn label(&self, at: usize) -> Scope {
-        labels::enter(self.owners[at], labels::Kind::Operator)
-    }
-
-    fn store_label(&self) -> Scope {
-        labels::enter(self.held, labels::Kind::Operator)
     }
 
     pub fn wanted(&self) -> Vec<Definition> {
@@ -927,22 +901,7 @@ impl Writers {
         tables
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn derived_from(&self, table: TableId) -> Vec<usize> {
-        let mut from = vec![table.index()];
-        for writer in &self.writers {
-            if writer.reads().iter().any(|read| from.contains(&read.table.index())) {
-                from.extend(writer.tables().iter().map(|written| written.table().index()));
-            }
-        }
-        from.remove(0);
-        from.sort_unstable();
-        from.dedup();
-        from
-    }
-
     pub fn push(&mut self, writer: Box<dyn Writer>) {
-        self.owners.push(owner(&*writer));
         self.given.push(fresh_given(&*writer));
         self.writers.push(writer);
         self.withheld.push(None);
@@ -980,7 +939,6 @@ impl Writers {
 
     pub fn start_run(&mut self) {
         for at in 0..self.writers.len() {
-            let _label = self.label(at);
             self.writers[at].start();
             self.given[at] = fresh_given(&*self.writers[at]);
         }
@@ -994,7 +952,6 @@ impl Writers {
     }
 
     fn string(&mut self, store: &mut Store, text: &[u8]) -> io::Result<u32> {
-        let _label = self.store_label();
         let id = self.names.id(text)?;
         self.names.pin(store)?;
         Ok(id)
@@ -1007,7 +964,6 @@ impl Writers {
             self.cached_dropped = self.watched(Watch::Dropped);
             self.cached_deleted = self.watched(Watch::Deleted);
             self.checked = true;
-            let _label = self.store_label();
             for &table in &self.cached_keyed {
                 store.index(table);
             }
@@ -1091,10 +1047,9 @@ impl Writers {
                     return Err(error);
                 }
                 let (result, misread, rows) = {
-                    let mut rows = Rows::new(store, lent, logs, std::mem::take(&mut self.names), self.held);
+                    let mut rows = Rows::new(store, lent, logs, std::mem::take(&mut self.names));
                     let seen = Hour::new(store, branch, hour, first, !self.ran[at], &strings).with_format(self.format).owning(tables).defined(&self.definitions);
                     let result = {
-                        let _label = labels::enter(self.owners[at], labels::Kind::Operator);
                         self.writers[at].hour(&seen, &mut rows)
                     };
                     let Rows { lent, logs, names, statuses, fault, refused, .. } = rows;
@@ -1117,14 +1072,12 @@ impl Writers {
                 };
                 match failure {
                     None => {
-                        let _label = labels::enter(self.held, labels::Kind::Operator);
                         landings = lent.into_iter().map(|table| store.take_back(table)).collect();
                         appended = logs;
                         self.names.pin(store)?;
                         statuses = set_statuses;
                     }
                     Some(failure) => {
-                        let _label = labels::enter(self.held, labels::Kind::Operator);
                         let mut undone = Ok(());
                         for mut table in lent {
                             undone = undone.and(table.undo());
@@ -1168,7 +1121,6 @@ impl Writers {
                 let read = blocked.is_none();
                 let sampled = if read { Some(hour) } else { held_sampled };
                 let sectioned = read && (landing.as_ref().is_some_and(Landing::named) || log.as_ref().is_some_and(Appends::named));
-                let _label = self.store_label();
                 any_landed |= status != held_status;
                 store.status(index, status, read, sampled, sectioned)?;
                 if read {
@@ -1183,7 +1135,6 @@ impl Writers {
                 }
             }
             if any_landed || blocked.is_some() {
-                let _label = self.store_label();
                 store.settle();
             }
             self.spent[at] += clock.elapsed().as_nanos() as u64;
@@ -1245,7 +1196,6 @@ impl Writers {
     }
 
     pub fn load(&mut self, bytes: &[u8], store: &mut Store) -> io::Result<()> {
-        let held = self.store_label();
         self.keep(store);
         let mut reader = Reader::new(bytes);
         self.names = Names { next: reader.varint_u32()?, ..Names::default() };
@@ -1260,7 +1210,6 @@ impl Writers {
             store.pin_string(id, text)?;
             self.names.ids.insert(text.into(), id);
         }
-        drop(held);
         let count = reader.count()?;
         let mut saved = HashMap::new();
         for _ in 0..count {
@@ -1299,7 +1248,6 @@ impl Writers {
         }
         reader.finish()?;
         for (at, writer) in self.writers.iter_mut().enumerate() {
-            let _label = labels::enter(self.owners[at], labels::Kind::Operator);
             writer.start();
             let fresh = fresh_given(&**writer);
             (self.withheld[at], self.ran[at], self.given[at]) = match saved.remove(writer.name()) {
@@ -1313,23 +1261,12 @@ impl Writers {
         Ok(())
     }
 
-    pub fn table_versions(&self) -> Vec<(usize, u32)> {
-        self.writers
-            .iter()
-            .filter(|writer| writer.version() > 1)
-            .flat_map(|writer| {
-                let version = writer.version();
-                writer.tables().iter().map(move |output| (output.table().index(), version))
-            })
-            .collect()
-    }
 }
 
 impl Writers {
     pub fn prime(&mut self, store: &Store, branch: u64, hour: i32) {
         for (at, writer) in self.writers.iter_mut().enumerate() {
             if self.withheld[at].is_none() && self.ran[at] {
-                let _label = labels::enter(self.owners[at], labels::Kind::Operator);
                 writer.prime(&Hour::new(store, branch, hour, false, false, &[]).with_format(self.format).defined(&self.definitions));
             }
         }

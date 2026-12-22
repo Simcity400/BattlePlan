@@ -12,9 +12,9 @@ use recording_format::RecordingFile;
 use crate::cache::{expected_groups, version_of};
 
 pub const FORM_CACHE_ENV: &str = "BATTLEPLAN_FORM_CACHE";
-pub const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
-pub const DEFAULT_FORM_CACHE_MAX_BYTES: u64 = 2 << 30;
-pub const PRIMARY_SECTION: &str = "bp.primary";
+pub(crate) const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
+pub(crate) const DEFAULT_FORM_CACHE_MAX_BYTES: u64 = 2 << 30;
+pub(crate) const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
@@ -105,7 +105,7 @@ pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: 
     }
 }
 
-pub struct ActiveCacheGuard {
+pub(crate) struct ActiveCacheGuard {
     #[expect(dead_code, reason = "holds shared OS file lock until the cache operation finishes")]
     lock: File,
 }
@@ -148,7 +148,7 @@ pub fn cache_root() -> PathBuf {
     std::env::temp_dir().join("battleplan-form-cache")
 }
 
-pub fn max_cache_bytes() -> u64 {
+pub(crate) fn max_cache_bytes() -> u64 {
     std::env::var(FORM_CACHE_MAX_BYTES_ENV)
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
@@ -169,7 +169,7 @@ fn is_hex_fingerprint(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn recording_fingerprint(file: &RecordingFile) -> String {
+pub(crate) fn recording_fingerprint(file: &RecordingFile) -> String {
     hex_digest(file.identity().root)
 }
 
@@ -191,7 +191,7 @@ pub fn recording_dir(file: &RecordingFile) -> PathBuf {
     recording_dir_in(&cache_root(), file)
 }
 
-pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+pub(crate) fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
     fs::create_dir_all(dir)?;
     let marker = dir.join(CACHE_MARKER);
     if !marker.exists() {
@@ -213,7 +213,7 @@ fn try_lock_dir_shared(dir: &Path) -> Option<ActiveCacheGuard> {
     Some(ActiveCacheGuard { lock })
 }
 
-pub fn bucket_file_name(groups: &[String]) -> String {
+pub(crate) fn bucket_file_name(groups: &[String]) -> String {
     let mut sorted: Vec<(&str, u32)> = groups
         .iter()
         .map(|name| (name.as_str(), version_of(name).unwrap_or(0)))
@@ -233,7 +233,7 @@ pub fn bucket_file_name(groups: &[String]) -> String {
     format!("{}.form", hex_digest(short))
 }
 
-pub fn temp_path_for(final_path: &Path) -> PathBuf {
+pub(crate) fn temp_path_for(final_path: &Path) -> PathBuf {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = final_path
@@ -243,7 +243,7 @@ pub fn temp_path_for(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
 }
 
-pub fn publish_shard(
+pub(crate) fn publish_shard(
     tmp_path: &Path,
     final_path: &Path,
     primary: &RecordingFile,
@@ -274,7 +274,7 @@ pub fn publish_shard(
     }
 }
 
-pub fn touch_used(dir: &Path) {
+pub(crate) fn touch_used(dir: &Path) {
     let marker = dir.join(USED_MARKER);
     if let Ok(meta) = fs::metadata(&marker)
         && let Ok(modified) = meta.modified()
@@ -405,14 +405,7 @@ fn present_covers_groups(present: &BTreeMap<String, (u32, bool)>, groups: &[Stri
     !groups.is_empty()
 }
 
-pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
-    let Some(present) = file_verified_forms(overlay) else {
-        return false;
-    };
-    present_covers_groups(&present, groups)
-}
-
-pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
+pub(crate) fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -427,7 +420,7 @@ pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<Re
     }
 }
 
-pub fn open_valid_overlay_for_groups(
+pub(crate) fn open_valid_overlay_for_groups(
     primary: &RecordingFile,
     path: &Path,
     groups: &[String],
@@ -446,7 +439,7 @@ pub fn open_valid_overlay_for_groups(
     }
 }
 
-pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+pub(crate) fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
     use rayon::prelude::*;
 
     if !primary.root().open.is_empty() || primary.runs().is_empty() {
@@ -500,11 +493,11 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     overlays
 }
 
-pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+pub(crate) fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
     load_overlays_in(&cache_root(), primary)
 }
 
-pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
+pub(crate) fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
     let overlays = load_overlays_in(root, primary);
     let mut present: BTreeMap<String, (u32, bool)> = file_verified_forms(primary).unwrap_or_default();
     for overlay in &overlays {
@@ -535,11 +528,11 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSe
     ready
 }
 
-pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
+pub(crate) fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
     cached_groups_on_disk_in(&cache_root(), primary)
 }
 
-pub fn present_groups(reader: &Reader) -> BTreeSet<String> {
+pub(crate) fn present_groups(reader: &Reader) -> BTreeSet<String> {
     let mut ready = BTreeSet::new();
     for group in expected_groups() {
         let ok = group.mandatory.iter().all(|name| matches!(reader.form(name, group.version), Stored::Current(_)))
@@ -613,7 +606,7 @@ fn remove_owned_cache_dir(dir: &Path) -> bool {
     fs::remove_dir(dir).is_ok()
 }
 
-pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
+pub(crate) fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };

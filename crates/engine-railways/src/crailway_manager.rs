@@ -19,9 +19,8 @@ pub const VTABLE_RVA: Rva = Rva(0x029e_f450);
 
 pub use engine_native_parts::crailway_manager_layout::{CONSTRUCTOR_RVA, DESTRUCTOR_RVA, LOAD_TOKEN_RVA, PROVINCE_INFO_STRIDE, PROVINCE_INFO_TABLE, SET_PROVINCE_ON_COOLDOWN_RVA, UPDATE_COOLDOWNS_RVA};
 #[cfg(test)]
-pub const PROVINCE_INFO_COUNT: usize = 0x14;
+pub(crate) const PROVINCE_INFO_COUNT: usize = 0x14;
 pub const COOLDOWN_PROVINCES: usize = 0x20;
-pub const COOLDOWN_PROVINCE_COUNT: usize = 0x2c;
 
 pub fn movement_speed(
     memory: &impl Memory,
@@ -45,7 +44,7 @@ pub fn movement_speed(
     Ok(road.max(rail))
 }
 
-pub fn railway_percentage(
+pub(crate) fn railway_percentage(
     memory: &impl Memory,
     base: usize,
     state: usize,
@@ -563,7 +562,7 @@ pub fn walk(
 }
 
 #[cfg(test)]
-pub fn walk_with_buildings(
+pub(crate) fn walk_with_buildings(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -1134,7 +1133,7 @@ const PROVINCE_FIELDS: [RecordField; 3] = [
     },
 ];
 const NEIGHBOR_FIELDS: [RecordField; 2] = [PROVINCE_FIELDS[0], PROVINCE_FIELDS[1]];
-pub const INFO_BYTES: usize = info::BUILDING + 8;
+pub(crate) const INFO_BYTES: usize = info::BUILDING + 8;
 const INFO_FIELD: [RecordField; 1] = [RecordField {
     source_offset: 0,
     destination_offset: 0,

@@ -20,16 +20,16 @@ pub const STATIC_POOL_VTABLE: Rva = Rva(0x029d_ba88);
 pub const DYNAMIC_POOL_VTABLE: Rva = Rva(0x029d_b9e8);
 pub const SOURCE_VTABLE: Rva = Rva(0x029d_ba38);
 pub const REFERENCE_VTABLE: Rva = Rva(0x029d_bad8);
-pub const POOL_SOURCES: usize = 0x28;
+pub(crate) const POOL_SOURCES: usize = 0x28;
 pub const NEXT_ID: usize = 0x40;
 pub const SOURCE_STRIDE: usize = 0x28;
-pub const SOURCE_VALUES: usize = 8;
+pub(crate) const SOURCE_VALUES: usize = 8;
 pub const SOURCE_ID: usize = 0x20;
-pub const SOURCE_REMOVED: usize = 0x24;
-pub const DYNAMIC_VALUES: usize = 8;
+pub(crate) const SOURCE_REMOVED: usize = 0x24;
+pub(crate) const DYNAMIC_VALUES: usize = 8;
 pub const DYNAMIC_ACCUMULATORS: usize = 0x20;
-pub const KEYED_STRIDE: usize = 0x28;
-pub const DENSE_STRIDE: usize = 0x20;
+pub(crate) const KEYED_STRIDE: usize = 0x28;
+pub(crate) const DENSE_STRIDE: usize = 0x20;
 pub const OUTER_STRIDE: usize = 0x18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -294,7 +294,7 @@ pub fn contributions(
     Ok(())
 }
 
-pub fn static_source(
+pub(crate) fn static_source(
     memory: &impl Memory,
     base: usize,
     object: usize,
@@ -306,7 +306,7 @@ pub fn static_source(
     keyed(memory, object, SOURCE_VALUES, &mut output.entries)
 }
 
-pub fn static_pool(
+pub(crate) fn static_pool(
     memory: &impl Memory,
     base: usize,
     object: usize,
@@ -326,7 +326,7 @@ pub fn static_pool(
     Ok(())
 }
 
-pub fn dynamic_pool(
+pub(crate) fn dynamic_pool(
     memory: &impl Memory,
     base: usize,
     object: usize,

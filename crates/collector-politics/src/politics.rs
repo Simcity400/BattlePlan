@@ -1011,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    pub fn compact_handoff_rows_are_byte_identical_to_original_event_stream() {
+    pub(crate) fn compact_handoff_rows_are_byte_identical_to_original_event_stream() {
         let mut native_bytes = vec![0u8; 64];
         native_bytes[..8].copy_from_slice(b"mod_item");
         native_bytes[16..24].copy_from_slice(&8u64.to_le_bytes());

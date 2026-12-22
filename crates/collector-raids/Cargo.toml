@@ -39,7 +39,7 @@ collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["default", "test-support"] }
+collector-observers = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 
 [lints]
@@ -51,7 +51,7 @@ workspace = true
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
-collector-model-inputs = { workspace = true, features = ["default", "local_subunit_changes", "test-support"] }
+collector-model-inputs = { workspace = true, features = ["test-support"] }
 collector-raids = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -64,7 +64,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
-collector-model-inputs = { workspace = true, features = ["default", "local_subunit_changes", "test-support"] }
+collector-model-inputs = { workspace = true, features = ["test-support"] }
 collector-raids = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }

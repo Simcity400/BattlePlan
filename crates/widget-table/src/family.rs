@@ -141,7 +141,7 @@ fn stored_order(model: &TableModel) -> Option<&widget_models::table::Stored> {
     model.spec().stored.as_ref().filter(|_| model.spec().order == widget_models::table::Order::Stored)
 }
 
-pub fn stored_picks(model: &TableModel, stored: &widget_models::table::Stored, column: &Arc<str>) -> Vec<Intent> {
+pub(crate) fn stored_picks(model: &TableModel, stored: &widget_models::table::Stored, column: &Arc<str>) -> Vec<Intent> {
     use widget_core::body::{Action, Pick};
     let Some(choice) = stored.choice(column) else { return Vec::new() };
     let label = model.column(column).map_or_else(|| column.to_string(), |at| model.columns()[at].label.to_string());

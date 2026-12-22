@@ -29,7 +29,7 @@ pub struct CountryColors {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProvinceImage {
+pub(crate) struct ProvinceImage {
     pub width: u32,
     pub height: u32,
     pub province_ids: Vec<u32>,
@@ -181,7 +181,7 @@ pub fn province_terrains(input: &[u8]) -> io::Result<BTreeMap<u32, Vec<u8>>> {
 }
 
 
-pub fn decode_provinces_bmp(
+pub(crate) fn decode_provinces_bmp(
     input: &[u8],
     definitions: &mut Definitions,
 ) -> io::Result<ProvinceImage> {

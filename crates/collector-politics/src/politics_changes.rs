@@ -3250,21 +3250,6 @@ pub(crate) fn mismatch(country: u32, hour: i32, currency: PowerCurrency, amount:
         });
     }
 }
-pub fn conservation_status() -> impl serde::Serialize {
-    use crate::status::{DebugValue, DisplayValue, sequence, status};
-    let metrics = *CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    status!({
-        "pp_mismatches": metrics.counts[0], "cp_mismatches": metrics.counts[1],
-        "pp_amount_raw": DisplayValue(metrics.amounts[0]), "cp_amount_raw": DisplayValue(metrics.amounts[1]),
-        "pp_absolute_amount_raw": DisplayValue(metrics.absolute_amounts[0]), "cp_absolute_amount_raw": DisplayValue(metrics.absolute_amounts[1]),
-        "examples": sequence(metrics.examples.into_iter().flatten().map(|example| status!({
-            "country": example.country, "hour": example.hour,
-            "currency": DebugValue(example.currency), "amount_raw": DisplayValue(example.amount),
-        }))),
-    })
-}
 
 pub struct Hooks {
     entries: Vec<Hook>,
@@ -3279,13 +3264,6 @@ impl Hooks {
         RUNTIME_ENABLED.store(runtime_enabled, Ordering::Relaxed);
         if !runtime_enabled {
             let _ = UNHOOKED.set("politics_capture disabled by attach config".into());
-            return Self {
-                entries: Vec::new(),
-                taps: Vec::new(),
-            };
-        }
-        if !cfg!(feature = "politics_capture") {
-            let _ = UNHOOKED.set("politics_capture feature disabled".into());
             return Self {
                 entries: Vec::new(),
                 taps: Vec::new(),
@@ -3407,13 +3385,13 @@ impl Hooks {
     }
 }
 
-pub fn short_handoff() {
+pub(crate) fn short_handoff() {
     COUNTERS[6].fetch_add(1, Ordering::Relaxed);
 }
-pub fn daily_failure() {
+pub(crate) fn daily_failure() {
     COUNTERS[7].fetch_add(1, Ordering::Relaxed);
 }
-pub fn government_mismatch() {
+pub(crate) fn government_mismatch() {
     COUNTERS[5].fetch_add(1, Ordering::Relaxed);
 }
 
@@ -3478,24 +3456,6 @@ pub fn stage_fixture(events: &[Event], memory: &impl Memory) -> (Drained, Vec<Ev
     let drain = drain_from(&log, &mut output, &mut bytes).unwrap();
     bytes.truncate(drain.bytes);
     (drain, output, bytes)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn fixture_identities(receiver: usize, kind: usize) -> (Identity, Identity) {
-    match kind {
-        0..=3 => (
-            relation_identity_with(&memory(), receiver),
-            relation_identity(receiver),
-        ),
-        4..=5 => (
-            mio_identity_with(&memory(), receiver),
-            mio_identity(receiver),
-        ),
-        _ => (
-            upkeep_identity_with(&memory(), receiver),
-            upkeep_identity(receiver),
-        ),
-    }
 }
 
 #[cfg(test)]
