@@ -7,6 +7,7 @@ use crate::ship::Ship;
 use crate::targeting::Role;
 use crate::{ratio, rounded, scaled};
 use game_base::fixed5::{SCALE, power};
+use std::cmp::Reverse;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wing {
@@ -146,14 +147,14 @@ impl<'a> Air<'a> {
         self.searched[side]
     }
 
-    fn stance(&self, wing: &Wing) -> i64 {
-        self.rules.stance_ratios.get(wing.stance).copied().unwrap_or(SCALE / 2)
+    fn stance(&self, stance: usize) -> i64 {
+        self.rules.stance_ratios.get(stance).copied().unwrap_or(SCALE / 2)
     }
 
     fn sortie(&self, side: usize, at: usize, member: &Member) -> i64 {
         let wing = &self.wings.sides[side][self.flights[side][at].wings[0]];
         let base = if self.hours < self.rules.stance_from {
-            if side == self.attacker { self.stance(wing) } else { SCALE - self.stance(wing) }
+            if side == self.attacker { self.stance(wing.stance) } else { SCALE - self.stance(wing.stance) }
         } else {
             self.rules.base_sortie
         };
@@ -241,7 +242,7 @@ fn better_speed(rules: &Rules, target: i64, attacker: i64, damage: i64) -> i64 {
 }
 
 impl Battle<'_> {
-    fn intercepted(&mut self, side: usize, at: usize) -> i32 {
+    fn intercepted(&mut self, side: usize, at: usize, target: usize) -> i32 {
         let foe = 1 - side;
         let rules = self.rules();
         let wings = &self.air.wings.sides[foe];
@@ -257,8 +258,17 @@ impl Battle<'_> {
             return 0;
         }
         let mean = |value: fn(&Wing) -> i64| self.air.mean(foe, &defenders, value);
-        let up: i64 = defenders.iter().map(|&index| i64::from(self.air.planes[foe][index]) * (SCALE - self.air.stance(&wings[index]))).sum();
-        let up = scaled(up, rules.carrier_defenders);
+        let planes = |held: &dyn Fn(&Wing) -> bool| -> i64 {
+            defenders.iter().filter(|&&index| held(&wings[index])).map(|&index| i64::from(self.air.planes[foe][index])).sum()
+        };
+        let guarded = if self.ship(foe, target).role == Role::Convoy {
+            let hosts = defenders.iter().filter_map(|&index| wings[index].carrier);
+            hosts.max_by_key(|&host| (planes(&|wing| wing.carrier == Some(host)), Reverse(host))).unwrap_or(target)
+        } else {
+            target
+        };
+        let kept = SCALE - self.air.stance(self.ship(foe, guarded).stance);
+        let up = scaled(planes(&|_| true) * kept, rules.carrier_defenders);
         let raid = |value: fn(&Wing) -> i64| self.air.mean(side, &self.air.flights[side][at].wings, value);
         let raiders = i64::from(self.air.flying(side, at)) * SCALE;
         let paired = up.min(scaled(raiders, rules.planes_on_one));
@@ -436,7 +446,7 @@ impl Battle<'_> {
             }
             let Some(target) = self.picks_from_the_air(foe) else { continue };
             struck = true;
-            let intercepted = self.intercepted(side, at);
+            let intercepted = self.intercepted(side, at, target);
             let exposed = i64::from(planes - intercepted) * room;
             let exposed = i32::try_from(exposed / SCALE).unwrap_or(0) + i32::from(exposed % SCALE > 0);
             let shot = self.flak(side, at, target, exposed);

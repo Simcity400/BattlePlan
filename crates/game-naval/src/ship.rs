@@ -161,6 +161,7 @@ pub struct Ship {
     pub offensive: bool,
     pub risk: Risk,
     pub convoy_raider: bool,
+    pub stance: usize,
 }
 
 impl Ship {

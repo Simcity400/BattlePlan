@@ -651,6 +651,7 @@ impl Command<'_> {
                     offensive: offensive(content, design),
                     risk: risk(task_force.risk),
                     convoy_raider: task_force.mission == Mission::ConvoyRaiding,
+                    stance: usize::from(task_force.stance),
                 }
             })
             .collect()
@@ -835,6 +836,7 @@ fn convoys(
             offensive: offensive(content, &design),
             risk: Risk::Low,
             convoy_raider: false,
+            stance: 0,
         });
         berths.push(None);
     }
