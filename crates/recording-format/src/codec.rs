@@ -38,10 +38,37 @@ const SETTLED_LDM_WINDOW_LOG: u32 = 22;
 const SETTLED_LDM_MIN: usize = 8 << 20;
 
 pub const ZSTD_FINAL_LEVEL: i32 = 12;
-const ZSTD_BACKGROUND_SETTLED_LEVEL: i32 = 19;
+const ZSTD_TIGHT_LEVEL: i32 = 19;
 
-pub(crate) fn background_settled_compressor() -> Option<Compressor> {
-    new_compressor(&ZSTD_WRITE, ZSTD_BACKGROUND_SETTLED_LEVEL, SETTLED_WINDOW_LOG)
+pub(crate) fn tight_compressor() -> std::io::Result<Compressor> {
+    new_compressor(&ZSTD_WRITE, ZSTD_TIGHT_LEVEL, SETTLED_WINDOW_LOG).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
+}
+
+pub(crate) fn based_compressor() -> std::io::Result<Compressor> {
+    new_compressor(&ZSTD_WRITE, ZSTD_TIGHT_LEVEL, BASE_MAX.ilog2() + 1).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
+}
+
+pub(crate) const BASE_MAX: usize = 4 << 20;
+
+pub(crate) fn decompress_on(base: &[u8], stored: &[u8], raw: usize, out: &mut Vec<u8>) -> Result<(), Refused> {
+    out.clear();
+    out.reserve(raw);
+    let decompress = |context: &mut Decompressor, out: &mut Vec<u8>| context.decompress_append_prefixed(base, stored, out).map_err(|error| undecompressed(error.refused(|held| held)));
+    let kept = ZSTD.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = Decompressor::new(&ZSTD_READ).ok();
+        }
+        Some(decompress(held.as_mut()?, out))
+    });
+    match kept.ok().flatten() {
+        Some(done) => done,
+        None => decompress(&mut Decompressor::new(&ZSTD_READ)?, out),
+    }?;
+    if out.len() != raw {
+        return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
+    }
+    Ok(())
 }
 
 fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
@@ -246,6 +273,7 @@ impl Compression for Codec {
             Codec::Packed => 0,
             Codec::Lz4 => 1,
             Codec::Zstd => 2,
+            Codec::ZstdOn => 3,
         }
     }
 
@@ -254,6 +282,7 @@ impl Compression for Codec {
             0 => Ok(Codec::Packed),
             1 => Ok(Codec::Lz4),
             2 => Ok(Codec::Zstd),
+            3 => Ok(Codec::ZstdOn),
             _ => Err(Refused::Codec { tag }),
         }
     }
@@ -302,6 +331,7 @@ impl Compression for Codec {
                 out.reserve(raw);
                 zstd_into(stored, out)?;
             }
+            Codec::ZstdOn => return Err(Refused::damaged("a section", "is read without the one it builds on")),
         }
         if out.len() != raw {
             return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
@@ -312,7 +342,7 @@ impl Compression for Codec {
 
 fn compress_at(codec: Codec, raw: Vec<u8>, level: i32) -> (Codec, Vec<u8>) {
     let stored = match codec {
-        Codec::Packed => return (Codec::Packed, raw),
+        Codec::Packed | Codec::ZstdOn => return (Codec::Packed, raw),
         Codec::Lz4 => lz4_flex::block::compress(&raw),
         Codec::Zstd => {
             if raw.len() < 48 {

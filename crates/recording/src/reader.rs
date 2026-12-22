@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::source::{FileSource, Source};
+use crate::source::FileSource;
 use crate::{Clock, Limits, OverlaySource, ReadAt, RecordingFile, RecordingSource, Refused, Threads, Wall};
 
 #[derive(Clone)]
@@ -74,7 +74,7 @@ impl Reader {
     pub fn reopen_with(&self, file: Arc<dyn ReadAt + Send + Sync>, threads: Threads) -> Result<Reader, Refused> {
         let (source, primary) = if let Some(previous) = &self.primary {
             let primary = Arc::new(RecordingSource::open_from_previous(previous, file)?);
-            let overlays = if primary.revision().root == previous.revision().root { self.source.overlays().to_vec() } else { Vec::new() };
+            let overlays = if primary.recording_file().identity() == previous.recording_file().identity() { self.source.overlays().to_vec() } else { Vec::new() };
             (layered(&primary, overlays), Some(primary))
         } else {
             (self.source.reopen(file)?, None)

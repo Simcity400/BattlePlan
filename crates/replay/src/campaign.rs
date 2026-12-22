@@ -7,6 +7,8 @@ use std::{collections::{BTreeMap, HashMap, HashSet}, io::{self, Read, Seek, Seek
 
 pub mod file;
 pub mod recorded;
+pub mod refresh_lock;
+pub mod tighten;
 pub const SESSION_FACTS_MAGIC: &[u8; 4] = b"H4SF";
 pub const SESSION_FACTS_FILE: &str = "facts.bin";
 

@@ -192,7 +192,7 @@ impl RecordingFile {
         Ok(out)
     }
 
-    fn read_extent_into(&self, extent: &Extent, raw: &mut Vec<u8>) -> Result<(), Refused> {
+    pub(crate) fn read_extent_into(&self, extent: &Extent, raw: &mut Vec<u8>) -> Result<(), Refused> {
         let immutable = self.root.open.is_empty() && self.revision.number != 0;
         let key = (extent.offset, extent.stored);
         let shard = &self.verified[((extent.offset >> 6) as usize) & 15];

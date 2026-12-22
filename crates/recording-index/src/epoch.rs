@@ -17,6 +17,7 @@ pub enum Codec {
     Packed,
     Lz4,
     Zstd,
+    ZstdOn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

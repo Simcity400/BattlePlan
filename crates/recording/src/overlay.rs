@@ -421,7 +421,7 @@ impl crate::source::FileSource for OverlaySource {
 
     fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn crate::source::FileSource>, Refused> {
         let reopened = Arc::new(File::open_from_previous(&self.primary, file)?);
-        if reopened.revision().root == self.primary.revision().root && !self.overlays.is_empty() {
+        if reopened.recording_file().identity() == self.primary.recording_file().identity() && !self.overlays.is_empty() {
             Ok(Arc::new(OverlaySource::new(reopened, self.overlays.clone())))
         } else {
             Ok(reopened)

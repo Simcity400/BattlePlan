@@ -27,7 +27,7 @@ pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
 }
 
 pub fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
-    let saved = replay::campaign::file::newest(path)?.saved.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
+    let saved = replay::campaign::file::newest(path)?.identity.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
     Ok(recording_line::revision_identity(recording_line::Revision { number: saved.number, length: saved.length, root: saved.root }))
 }
 
@@ -289,7 +289,10 @@ impl Native {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
         }
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-        let identity = recording_line::revision_identity(recorded.reader().revision());
+        let identity = recording_line::revision_identity(recorded.reader().file().map_or(recorded.reader().revision(), |file| {
+            let held = file.identity();
+            recording_line::Revision { number: held.number, length: held.length, root: held.root }
+        }));
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
         let branches = branches(&recorded, &choices)?;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
