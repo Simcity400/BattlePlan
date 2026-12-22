@@ -80,11 +80,14 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if shell.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                 shell.dashboard.clear(&mut shell.renderer);
             }
-            content_reader_layers::release_playback_caches();
-            shader_pipeline::artwork::release_caches();
-            recording::broadcast_workers(engine_heap::return_freed);
-            dashboard_engine::broadcast_workers(engine_heap::return_freed);
-            engine_heap::purge_all();
+            shell.pool.run_quietly(|| {
+                content_reader_layers::release_playback_caches();
+                shader_pipeline::artwork::release_caches();
+                recording::broadcast_workers(engine_heap::return_freed);
+                dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                engine_heap::purge_all();
+                None
+            });
         }
         AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
             shell.pool.run(move || {
