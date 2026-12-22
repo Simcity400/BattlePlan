@@ -255,6 +255,7 @@ pub trait ChromeHost: PreparedPass {
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;
     fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId>;
     fn tree(&self) -> Vec<crate::ui_types::A11y>;
+    fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate>;
     fn causes(&self) -> &[String];
     fn run(&mut self, shown: &Shown<'_>, events: Vec<egui::Event>, size: Pixels, pixels_per_point: f32, zoom: f32, dt: f64, focused: bool) -> Out;
     fn refresh_layout(&mut self, shown: &Shown<'_>, size: Pixels, pixels_per_point: f32, zoom: f32);
@@ -295,6 +296,10 @@ impl PreparedPass for Box<dyn ChromeHost> {
         clip: Option<crate::draw_pass::PixelClip>,
     ) {
         PreparedPass::render(&mut **self, device, queue, encoder, target, target_size, clip);
+    }
+
+    fn page_dimmed(&self) -> bool {
+        PreparedPass::page_dimmed(&**self)
     }
 
     fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
