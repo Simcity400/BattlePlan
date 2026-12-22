@@ -212,16 +212,16 @@ impl<D: Send + 'static> Pool<D> {
         }
     }
 
-    pub fn run_quietly(&self, task: impl FnOnce() -> Option<D> + Send + 'static) {
-        let sent = Arc::clone(&self.sent);
-        self.push_task(
-            Box::new(move || {
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten();
-                sent.fetch_add(u64::from(done.is_some()), Ordering::Release);
-                done
-            }),
-            false,
-        );
+    pub fn run_apart(&self, name: &str, task: impl FnOnce() -> Option<D> + Send + 'static) {
+        let (finished, ringer, wake, sent) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent));
+        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            let Some(done) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten() else { return };
+            sent.fetch_add(1, Ordering::Release);
+            if finished.send(Some(done)).is_ok() {
+                ringer.ring();
+                wake();
+            }
+        });
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {

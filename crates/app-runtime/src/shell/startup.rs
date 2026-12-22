@@ -97,6 +97,9 @@ pub(super) fn prepare(
     let text = shared_text.unwrap_or_else(|| Arc::new(dashboard_base::stamps::span("fonts: text system", text_system)));
     if look.families.iter().any(Option::is_some) {
         text.choose(look.families.clone());
+        if !scene_text::Catalogue::bundles(&look.families) {
+            dashboard_base::stamps::span("fonts: installed", scene_text::Catalogue::system);
+        }
     }
     let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
     let wake_pool = Arc::clone(&wake);
@@ -357,7 +360,6 @@ pub(super) fn assemble(
         gpu_timer,
         text,
         revision: app_capture::ctx_revision(mode, ppp),
-        fonts_opened: look.families.clone(),
         look,
         grid,
         unavailable,

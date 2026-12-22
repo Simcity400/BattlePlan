@@ -80,7 +80,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if shell.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                 shell.dashboard.clear(&mut shell.renderer);
             }
-            shell.pool.run_quietly(|| {
+            shell.pool.run_apart("campaign released", || {
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
                 recording::broadcast_workers(engine_heap::return_freed);

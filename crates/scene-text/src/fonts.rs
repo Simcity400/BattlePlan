@@ -309,11 +309,7 @@ const CJK_SAMPLES: [char; 8] = ['\u{4e2d}', '\u{3042}', '\u{30a2}', '\u{d55c}', 
 static CJK_FACES: OnceLock<Vec<SystemFace>> = OnceLock::new();
 
 pub fn cjk_faces() -> &'static [SystemFace] {
-    CJK_FACES.get_or_init(|| {
-        let system = Catalogue::system();
-        system.open_fallbacks();
-        system.covering(&CJK_SAMPLES)
-    })
+    CJK_FACES.get_or_init(|| Catalogue::system().covering(&CJK_SAMPLES))
 }
 
 pub fn cjk_faces_ready() -> Option<&'static [SystemFace]> {
@@ -359,6 +355,9 @@ impl Catalogue {
         Arc::clone(SYSTEM.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            for id in db.faces().map(|face| face.id).collect::<Vec<_>>() {
+                Catalogue::shared(&mut db, id);
+            }
             with_theme_faces(&mut db);
             Arc::new(Catalogue::over(db))
         }))
@@ -366,6 +365,11 @@ impl Catalogue {
 
     pub fn system_ready() -> Option<Arc<Catalogue>> {
         SYSTEM.get().cloned()
+    }
+
+    pub fn bundles(families: &crate::Families) -> bool {
+        let bundled = Self::bundled_shared();
+        families.iter().flatten().all(|name| bundled.family(name).is_some())
     }
 
     #[cfg(windows)]
@@ -452,26 +456,9 @@ impl Catalogue {
     }
 
     pub fn regular(&self, name: &str) -> Option<(Vec<u8>, u32)> {
-        let mut db = self.lock();
+        let db = self.lock();
         let id = Self::best(&db, name, 400)?;
-        Self::shared(&mut db, id).map(|(data, index, _)| ((*data).as_ref().to_vec(), index))
-    }
-
-    pub fn open(&self, name: &str) {
-        Self::open_family(&mut self.lock(), name);
-    }
-
-    fn open_family(db: &mut fontdb::Database, name: &str) {
-        let faces: Vec<fontdb::ID> = db.faces().filter(|face| face.families.iter().any(|(family, _)| family == name)).map(|face| face.id).collect();
-        for id in faces {
-            Self::shared(db, id);
-        }
-    }
-
-    fn open_fallbacks(&self) {
-        for &id in &self.fallbacks {
-            Self::shared(&mut self.lock(), id);
-        }
+        db.with_face_data(id, |data, index| (data.to_vec(), index))
     }
 
     pub fn covering(&self, samples: &[char]) -> Vec<SystemFace> {
@@ -602,7 +589,6 @@ impl Fonts {
         }
         let catalogue = self.catalogue()?;
         let mut db = catalogue.lock();
-        Catalogue::open_family(&mut db, &name);
         let id = Catalogue::best(&db, &name, weight)?;
         self.load(0, &mut db, id)
     }
@@ -749,7 +735,7 @@ impl Fonts {
         let mut db = catalogue.lock();
         let id = catalogue.fallbacks.iter().copied().find(|id| match self.loaded.get(&(0, *id)) {
             Some(&i) => self.faces[usize::from(i)].covers_cluster(cluster),
-            None => Catalogue::shared(&mut db, *id).is_some_and(|(data, index, _)| FontRef::from_index((*data).as_ref(), index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))),
+            None => db.with_face_data(*id, |data, index| FontRef::from_index(data, index).is_ok_and(|f| charmap_covers(&f.charmap(), cluster))).unwrap_or(false),
         })?;
         self.load(0, &mut db, id)
     }

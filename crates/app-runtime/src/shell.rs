@@ -520,6 +520,15 @@ impl Picker {
     }
 }
 
+type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+fn released(gate: &Gate) {
+    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *waiting {
+        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
 
 fn file_bytes(path: &Path) -> Option<u64> {
@@ -535,9 +544,9 @@ pub enum Done {
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
-    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<replay_settings::shared_folders::Stamp, String>> },
+    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
     SharedFolders(Box<shared_folders::Seen>),
-    GameKeys { wanted: KeyFolders, read: crate::input::GameKeybinds },
+    GameKeys { wanted: Arc<KeyFolders>, read: crate::input::GameKeybinds },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
@@ -547,7 +556,6 @@ pub enum Done {
     InvalidGame,
     Fonts(Option<Arc<scene_text::Catalogue>>),
     LastResortFonts,
-    FontsOpened(scene_text::Families),
     PickedRecording { path: Option<PathBuf>, replace_failed: Option<(Role, PathBuf)> },
     #[cfg(windows)]
     RecorderPanel(Result<(), String>),
@@ -1166,7 +1174,7 @@ pub struct Shell {
     export_need: Option<SizeProbe>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
-    held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    held_pool: Option<Gate>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     first_frame_drawn: bool,
@@ -1191,8 +1199,7 @@ pub struct Shell {
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
-    keybinds_asked: Option<KeyFolders>,
-    fonts_opened: scene_text::Families,
+    keybinds_asked: Option<Arc<KeyFolders>>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     keys_cached: Option<(
@@ -2160,24 +2167,6 @@ impl Shell {
         }
     }
 
-    fn fonts_opened(&mut self, families: &scene_text::Families) -> bool {
-        let bundled = scene_text::Catalogue::bundled_shared();
-        if self.fonts_opened == *families || families.iter().flatten().all(|name| bundled.family(name).is_some()) {
-            return true;
-        }
-        let (wanted, failed) = (families.clone(), families.clone());
-        self.pool.run(
-            move || {
-                crate::pool::off_frame();
-                let system = scene_text::Catalogue::system();
-                wanted.iter().flatten().for_each(|name| system.open(name));
-                Done::FontsOpened(wanted)
-            },
-            move |why| panicked("fonts", why, Done::FontsOpened(failed)),
-        );
-        false
-    }
-
     fn restyle(&mut self) {
         let key = (self.app.changes(), self.system_dark, self.system_reduced, self.system_glass, self.pixels_per_point.to_bits(), self.dev_theme_rev);
         if self.restyle_key == Some(key) {
@@ -2187,7 +2176,7 @@ impl Shell {
         let settings = self.previewed();
         self.renderer.set_tier(if crate::style::glass(&settings, self.system_glass) { scene_style::GlassTier::Full } else { scene_style::GlassTier::Solid });
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
-        if self.look == look || (self.first_frame_drawn && !self.fonts_opened(&look.families)) {
+        if self.look == look || (self.first_frame_drawn && scene_text::Catalogue::system_ready().is_none() && !scene_text::Catalogue::bundles(&look.families)) {
             return;
         }
         self.draft_refused = match self.app.theme() {
@@ -3285,11 +3274,12 @@ impl Shell {
     }
 
     fn ask_keybinds(&mut self, wanted: &KeyFolders) {
-        if self.keybinds_asked.as_ref() == Some(wanted) {
+        if self.keybinds_asked.as_deref() == Some(wanted) {
             return;
         }
-        self.keybinds_asked = Some(wanted.clone());
-        let (asked, failed) = (wanted.clone(), wanted.clone());
+        let asked = Arc::new(wanted.clone());
+        let failed = Arc::clone(&asked);
+        self.keybinds_asked = Some(Arc::clone(&asked));
         self.pool.run(
             move || {
                 crate::pool::off_frame();
@@ -3317,19 +3307,19 @@ impl Shell {
         }
         let campaign_owned = campaign.map(str::to_owned);
         let overrides_owned = overrides.clone();
-        if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
-            if self.first_frame_drawn {
-                self.ask_keybinds(&wanted);
-            } else {
-                let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
-                self.keybinds = Some((wanted.clone(), read));
-            }
+        if self.keybinds.as_ref().is_some_and(|(held, _)| *held == wanted) {
+            self.keybinds_asked = None;
+        } else if self.first_frame_drawn {
+            self.ask_keybinds(&wanted);
+        } else {
+            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+            self.keybinds = Some((wanted.clone(), read));
         }
-        let Some((_, installed)) = &self.keybinds else { return };
+        let installed = self.keybinds.as_ref().filter(|(held, _)| (&held.0, &held.1) == (&wanted.0, &wanted.1)).map(|(_, read)| read);
         let read = self.map.game_buttons();
         let buttons = self.game_buttons.follow(campaign_owned.as_deref(), read);
         let layered = self.map.game_keybinds();
-        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).unwrap_or(installed);
+        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).or(installed);
         let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
         let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
         if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
@@ -7245,14 +7235,14 @@ impl Shell {
             gate.1.notify_all();
         }
         if held {
+            while self.shared_known.checking() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
             for _ in 0..self.pool.threads() {
                 let gate = Arc::clone(&gate);
                 self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
-                    while *waiting {
-                        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
-                    }
+                    released(&gate);
                     Done::Held
                 }, |_| Done::Held);
             }

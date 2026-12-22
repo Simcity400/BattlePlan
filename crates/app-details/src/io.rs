@@ -159,6 +159,7 @@ impl Reader {
             *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start: cached.game_start }));
             return table;
         }
+        let key = self.native.header_cache_key(branch);
         let live = self.native.live(branch);
         let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let mut computed_without_states = None;
@@ -180,6 +181,7 @@ impl Reader {
             );
             self.native.save_branch_header(
                 branch,
+                key,
                 crate::header_cache::CachedBranchHeader {
                     map_levels,
                     game_start,

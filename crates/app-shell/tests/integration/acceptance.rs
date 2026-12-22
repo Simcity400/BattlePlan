@@ -4628,8 +4628,7 @@ fn a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_n
     let steps = script([
         past_first_run(),
         vec![json!("settle"), json!("hold-pool"), json!({ "rename": [changed, shared_folders(&run)] }), json!({ "wait": 2500 })],
-        vec![go("KeyBindings"), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool")],
-        vec![go("Folders"), json!({ "until": { "label": chosen, "frames": 6000 } }), json!("settle"), frames(1)],
+        vec![go("KeyBindings"), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), json!({ "wait": 2500 })],
     ]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
@@ -4637,6 +4636,35 @@ fn a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_n
     assert_ne!(held["app"]["settings"]["folders"]["user"], json!(chosen), "a worker looks at the file, not the frame");
     assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "the change is taken once the check answers: {:?}", notices(&end));
     assert_eq!(end["filesTouchedOnFrame"], 0, "no file was touched on the frame thread");
+}
+
+#[test]
+fn the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read() {
+    app_shell::install();
+    let run = Run::new("keys-of-another-folder");
+    let game = run.dir.join("game");
+    std::fs::create_dir_all(game.join("keybinds")).unwrap();
+    std::fs::write(game.join("keybinds/00_keybinds.txt"), "camera_pan_up = {\n\tprimary = \"w\"\n}\n").unwrap();
+    let user = |key: &str| {
+        let folder = run.dir.join(format!("user-{key}"));
+        std::fs::create_dir_all(folder.join("keybind_profiles")).unwrap();
+        std::fs::write(folder.join("settings.txt"), "keybind_profile=\"own\"\n").unwrap();
+        std::fs::write(folder.join("keybind_profiles/own.txt"), format!("camera_pan_up = {{\n\tprimary = \"{key}\"\n}}\n")).unwrap();
+        let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
+        settings["folders"]["user"] = json!(folder);
+        app(json!({ "Settings": settings }))
+    };
+    let steps = script([
+        past_first_run(),
+        vec![user("i"), json!("settle"), app(json!({ "Go": { "Settings": "KeyBindings" } })), json!({ "wait": 1500 }), json!({ "snapshot": run.path("first.json") })],
+        vec![user("k"), json!({ "wait": 2500 })],
+    ]);
+    let end = run.play(steps, &["--game", game.to_str().unwrap()]);
+    let pan_up = |snapshot: &Value| labels(snapshot).into_iter().filter(|label| label.contains(app_state::keys::Action::PanUp.label())).collect::<Vec<_>>();
+    let (first, second) = (pan_up(&run.snapshot("first.json")), pan_up(&end));
+    assert!(first.iter().any(|label| label.contains(" I")), "the first folder's key: {first:?}");
+    assert!(second.iter().any(|label| label.contains(" K")), "the second folder's key, without another input: {second:?}");
+    assert!(!second.iter().any(|label| label.contains(" I")), "and no longer the first one's: {second:?}");
 }
 
 #[test]

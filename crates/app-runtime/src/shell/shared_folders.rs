@@ -11,17 +11,21 @@ pub(super) struct SharedKnown {
     stamp: Stamp,
     checked: Option<std::time::Instant>,
     checking: Arc<std::sync::atomic::AtomicBool>,
-    saving: usize,
     saves: u64,
 }
 
 pub struct Seen {
-    saves: u64,
+    asked: (u64, app_state::settings::Folders),
     stamp: Stamp,
     folders: Option<(Option<PathBuf>, PathBuf)>,
 }
 
-pub(super) type Save = Box<dyn FnOnce() -> Result<Stamp, String> + Send>;
+pub struct Shared {
+    recordings: Option<PathBuf>,
+    user: Option<Option<PathBuf>>,
+}
+
+pub(super) type Save = Box<dyn FnOnce() -> Result<Shared, String> + Send>;
 
 struct Checking(Arc<std::sync::atomic::AtomicBool>);
 
@@ -40,39 +44,53 @@ impl SharedKnown {
         Self { recordings: Some(store.default_recordings.clone()), ..Self::default() }
     }
 
+    pub fn checking(&self) -> bool {
+        self.checking.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn folders(&self) -> app_state::settings::Folders {
         app_state::settings::Folders { game: None, user: self.user.clone(), recordings: self.recordings.clone() }
     }
 }
 
 impl Shell {
+    fn folders_unsaved(&self) -> bool {
+        matches!(self.app.settings().state(), app_state::document::Save::Saving { .. })
+    }
+
+    fn folders_now(&self) -> (u64, app_state::settings::Folders) {
+        (self.shared_known.saves, self.app.settings().value().folders.clone())
+    }
+
     pub(super) fn follow_shared_folders(&mut self) {
-        let known = &mut self.shared_known;
         let now = std::time::Instant::now();
-        if known.saving > 0
-            || known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < CHECK)
-            || known.checking.swap(true, std::sync::atomic::Ordering::Acquire)
+        if self.folders_unsaved()
+            || self.shared_known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < CHECK)
+            || self.shared_known.checking.swap(true, std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
+        let asked = self.folders_now();
+        let known = &mut self.shared_known;
         known.checked = Some(now);
-        let (store, saves, held, checking) = (self.folders.shared.clone(), known.saves, known.stamp, Checking(Arc::clone(&known.checking)));
-        self.pool.run_quietly(move || {
+        let (store, held, checking, gate) = (self.folders.shared.clone(), known.stamp, Checking(Arc::clone(&known.checking)), self.held_pool.clone());
+        self.pool.run_apart("shared folders", move || {
             let _checking = checking;
+            gate.iter().for_each(released);
             crate::pool::off_frame();
             let stamp = store.stamp();
             (stamp != held).then(|| {
                 let folders = store.read().ok().map(|read| (read.folders.user.clone(), store.effective_recordings(&read.folders)));
-                Done::SharedFolders(Box::new(Seen { saves, stamp, folders }))
+                Done::SharedFolders(Box::new(Seen { asked, stamp, folders }))
             })
         });
     }
 
     pub(super) fn shared_folders_seen(&mut self, seen: Seen, queue: &mut VecDeque<AppEvent>) {
-        let known = &mut self.shared_known;
-        if known.saving > 0 || known.saves != seen.saves {
+        if self.folders_unsaved() || self.folders_now() != seen.asked {
             return;
         }
+        let known = &mut self.shared_known;
         known.stamp = seen.stamp;
         let Some((user, recordings)) = seen.folders.map(|(user, recordings)| (user, Some(recordings))) else { return };
         if (&user, &recordings) == (&known.user, &known.recordings) {
@@ -93,34 +111,35 @@ impl Shell {
         if recordings.is_none() && user.is_none() {
             return None;
         }
-        if let Some(chosen) = &recordings {
-            known.recordings = Some(chosen.clone());
-        }
-        if let Some(user) = &user {
-            known.user.clone_from(user);
-        }
-        known.saving += 1;
         known.saves += 1;
-        let store = self.folders.shared.clone();
+        let (store, choice) = (self.folders.shared.clone(), Shared { recordings, user });
         Some(Box::new(move || {
             crate::pool::off_frame();
             let written = store.change(|shared| {
-                if let Some(chosen) = recordings {
-                    shared.choose_recordings(chosen, &store.default_recordings)?;
+                if let Some(chosen) = &choice.recordings {
+                    shared.choose_recordings(chosen.clone(), &store.default_recordings)?;
                 }
-                if let Some(user) = user {
-                    shared.user = user;
+                if let Some(user) = &choice.user {
+                    shared.user.clone_from(user);
                 }
                 Ok(())
             });
-            written.map(|_| store.stamp()).map_err(|error| error.to_string())
+            written.map(|_| choice).map_err(|error| error.to_string())
         }))
     }
 
-    pub(super) fn folders_shared(&mut self, written: Result<Stamp, String>) {
-        self.shared_known.saving -= 1;
+    pub(super) fn folders_shared(&mut self, written: Result<Shared, String>) {
+        let known = &mut self.shared_known;
         match written {
-            Ok(stamp) => self.shared_known.stamp = stamp,
+            Ok(Shared { recordings, user }) => {
+                if recordings.is_some() {
+                    known.recordings = recordings;
+                }
+                if let Some(user) = user {
+                    known.user = user;
+                }
+                known.stamp = None;
+            }
             Err(error) => self.post(About::Fact(SHARED_FOLDERS.into()), format!("Folders Not Shared: BattlePlan Recorder keeps its earlier folders until this saves. {error}"), Dismissal::ByUser),
         }
     }

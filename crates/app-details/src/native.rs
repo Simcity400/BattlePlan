@@ -506,7 +506,7 @@ impl Native {
         }
     }
 
-    fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], &Path)> {
+    pub(crate) fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], &Path)> {
         let dir = self.forms.as_deref()?;
         let file = self.reader().file()?;
         if !file.root().open.is_empty() {
@@ -543,8 +543,8 @@ impl Native {
         loaded
     }
 
-    pub(crate) fn save_branch_header(&self, branch: u64, header: crate::header_cache::CachedBranchHeader) {
-        let Some((key, dir)) = self.header_cache_key(branch) else { return };
+    pub(crate) fn save_branch_header(&self, branch: u64, key: Option<([u8; 32], &Path)>, header: crate::header_cache::CachedBranchHeader) {
+        let Some((key, dir)) = key.filter(|key| self.header_cache_key(branch).as_ref() == Some(key)) else { return };
         let header = Arc::new(header);
         crate::header_cache::save(dir, branch, &key, &header);
         self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, Some(header));
