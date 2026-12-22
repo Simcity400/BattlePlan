@@ -712,32 +712,44 @@ impl Documents {
     }
 }
 
-pub fn pick_file(title: &str, extension: &str) -> Option<PathBuf> {
-    off_frame();
-    rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file()
+pub enum Picker {
+    Window,
+    Given(Option<PathBuf>),
 }
 
-pub fn pick_program(title: &str) -> Option<PathBuf> {
-    off_frame();
-    rfd::FileDialog::new().set_title(title).pick_file()
+impl Picker {
+    fn or(self, window: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+        off_frame();
+        match self {
+            Picker::Window => window(),
+            Picker::Given(path) => path,
+        }
+    }
 }
 
-pub fn pick_save(title: &str, name: &str) -> Option<PathBuf> {
-    off_frame();
-    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file()
+pub fn pick_file(picker: Picker, title: &str, extension: &str) -> Option<PathBuf> {
+    picker.or(|| rfd::FileDialog::new().set_title(title).add_filter(extension, &[extension]).pick_file())
 }
 
-pub fn pick_media(title: &str, name: &str, extension: &str) -> Option<PathBuf> {
-    off_frame();
-    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(extension.to_uppercase(), &[extension]).save_file()
+pub fn pick_program(picker: Picker, title: &str) -> Option<PathBuf> {
+    picker.or(|| rfd::FileDialog::new().set_title(title).pick_file())
 }
 
-pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
-    off_frame();
-    let dialog = rfd::FileDialog::new().set_title(title);
-    let dialog = match start.filter(|path| path.is_dir()) {
-        Some(start) => dialog.set_directory(start),
-        None => dialog,
-    };
-    dialog.pick_folder()
+pub fn pick_save(picker: Picker, title: &str, name: &str) -> Option<PathBuf> {
+    picker.or(|| rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("json", &["json"]).save_file())
+}
+
+pub fn pick_media(picker: Picker, title: &str, name: &str, extension: &str) -> Option<PathBuf> {
+    picker.or(|| rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(extension.to_uppercase(), &[extension]).save_file())
+}
+
+pub fn pick_folder(picker: Picker, title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    picker.or(|| {
+        let dialog = rfd::FileDialog::new().set_title(title);
+        let dialog = match start.filter(|path| path.is_dir()) {
+            Some(start) => dialog.set_directory(start),
+            None => dialog,
+        };
+        dialog.pick_folder()
+    })
 }

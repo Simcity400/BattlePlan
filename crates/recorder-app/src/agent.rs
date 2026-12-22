@@ -166,14 +166,15 @@ fn change_settings(host: &Host, args: &Value) -> Result<Reply, Failure> {
     use replay_settings::recorder_settings::NextLoad;
     let pairs = |key: &str| args[key].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
     let (mut patch, mut folders) = (SettingsPatch::default(), Vec::new());
+    let SettingsPatch { record_every_campaign, auto_save, show_after_save, start_with_windows, start_with_replay, campaigns } = &mut patch;
     let refused = |fault: Fault| faulted("change its settings", &fault);
     for (name, value) in pairs("set") {
         let field = match name.as_str() {
-            "recordEveryCampaign" => &mut patch.record_every_campaign,
-            "autoSave" => &mut patch.auto_save,
-            "showAfterSave" => &mut patch.show_after_save,
-            "startWithBattlePlan" => &mut patch.start_with_replay,
-            "startWithWindows" => &mut patch.start_with_windows,
+            "recordEveryCampaign" => &mut *record_every_campaign,
+            "autoSave" => &mut *auto_save,
+            "showAfterSave" => &mut *show_after_save,
+            "startWithBattlePlan" => &mut *start_with_replay,
+            "startWithWindows" => &mut *start_with_windows,
             "saveFolder" | "gameUserFolder" if !Path::new(&value).is_absolute() => return Err(Failure::usage("setting.value", format!("{name} is a full folder path, not {value:?}."))),
             "gameUserFolder" if !Path::new(&value).is_dir() => return Err(Failure::usage("setting.value", format!("{value:?} isn't a folder that exists."))),
             "saveFolder" | "gameUserFolder" => {
@@ -196,7 +197,7 @@ fn change_settings(host: &Host, args: &Value) -> Result<Reply, Failure> {
                 other => return Err(Failure::usage("setting.value", format!("A campaign takes on or off, and continue or new-file, not {other:?}."))),
             }
         }
-        patch.campaigns.push(choice);
+        campaigns.push(choice);
     }
     let before = shared_folders().0;
     let mut warnings = Vec::new();

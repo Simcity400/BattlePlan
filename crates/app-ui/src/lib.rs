@@ -17,6 +17,7 @@ pub mod map_rows;
 pub mod menu;
 pub mod overlay;
 pub mod popovers;
+pub mod reach;
 pub mod recording_diagnostics;
 pub mod settings_map;
 pub mod simulator;
