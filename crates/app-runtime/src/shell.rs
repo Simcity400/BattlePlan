@@ -6917,7 +6917,13 @@ impl Shell {
         let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
         self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
         self.readers_rev = self.readers_rev.wrapping_add(1);
-        let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        let shown_before = |old: &Arc<Reader>| ready_groups.iter().any(|group| matches!(recorder_forms::cache::stored(old.native().reader(), group), recording::Stored::Current(_)));
+        let retried = if outgoing.as_ref().is_some_and(shown_before) {
+            self.dashboard.renew(role);
+            true
+        } else {
+            self.dashboard.refresh_not_up_to_date_for(role, ready_groups)
+        };
         self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
         if crate::details::leaders::groups().any(|group| ready_groups.contains(&group)) {
             self.leaders.results_arrived();
