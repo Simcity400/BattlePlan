@@ -580,7 +580,7 @@ pub enum Done {
     BattleRows { id: app_state::details::DetailId, result: Result<Arc<crate::details::battle_rows::BattleRows>, String> },
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
-    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, arrivals: u64, result: Result<app_state::details::Read<native_land::detail::leaders::CommanderDossier>, String> },
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
@@ -5081,17 +5081,17 @@ impl Shell {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
-        let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        let (id, ticket, arrivals, subject, hour, branch_id) = (want.id, want.ticket, want.arrivals, want.subject, want.hour, branch.id);
         let Some(live) = self.leaders.reading(id, branch_id, || reader.native().window_live(branch_id)) else { return };
         self.pool.run(
             move || {
                 let result = match live {
-                    Ok(live) => crate::details::leaders::read_dossier(&live, &subject, hour),
-                    Err(why) => app_state::details::Read::Failed(why),
+                    Ok(live) => crate::details::leaders::read_up_to_date(&live, &subject, hour),
+                    Err(why) => Ok(app_state::details::Read::Failed(why)),
                 };
-                Done::LeaderDossier { id, ticket, result }
+                Done::LeaderDossier { id, ticket, arrivals, result }
             },
-            move |why| Done::LeaderDossier { id, ticket, result: app_state::details::Read::Failed(why) },
+            move |why| Done::LeaderDossier { id, ticket, arrivals, result: Ok(app_state::details::Read::Failed(why)) },
         );
     }
 
@@ -6754,6 +6754,10 @@ impl Shell {
             .collect()
     }
 
+    fn more_results_come(&self) -> bool {
+        self.paused_analytics || self.app.campaigns().shown_role().is_some_and(|role| self.analytics_refreshes.contains_key(&role))
+    }
+
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
         let (progress, reason) = if entry.waiting {
@@ -6799,6 +6803,12 @@ impl Shell {
             && (self.app.page() == Location::Map || self.app.map_place().is_some())
         {
             groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
+        }
+        if self.app.campaigns().shown_role() == Some(role)
+            && self.details_shown()
+            && self.app.details().windows().iter().any(|window| window.endpoint == crate::details::leaders::DETAIL)
+        {
+            groups.extend(crate::details::leaders::groups());
         }
         let widgets = if self.app.page() == Location::Analytics { self.app.pages().placements() } else { &[] };
         for placement in widgets {
@@ -6909,6 +6919,10 @@ impl Shell {
         self.readers_rev = self.readers_rev.wrapping_add(1);
         let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
         self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
+        if crate::details::leaders::groups().any(|group| ready_groups.contains(&group)) {
+            self.leaders.results_arrived();
+            self.redraw = true;
+        }
         if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
         }
@@ -7107,6 +7121,9 @@ impl Shell {
             result => result,
         };
         let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        if !interrupted {
+            self.leaders.results_arrived();
+        }
         let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
