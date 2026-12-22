@@ -62,6 +62,10 @@ pub trait TextMeasure {
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
         self.shape(text, style, None).width
     }
+
+    fn widest<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        texts.map(|text| self.width(text, style)).fold(0.0, f32::max)
+    }
 }
 
 pub const NOT_RECORDED: &str = "Not Recorded";
