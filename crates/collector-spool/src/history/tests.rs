@@ -895,6 +895,7 @@ fn resident_history_lease_never_blocks_recorder_append_or_rollback() {
 
 #[test]
 fn the_history_load_leaves_no_thread_it_started_running() {
+    use replay::campaign::recorded::Threads;
     use replay_data::{
         politics::PoliticsCaptureCoverageRow, rows::CampaignRow, rows::TableId,
         rows::TableRows,
@@ -970,7 +971,7 @@ fn the_history_load_leaves_no_thread_it_started_running() {
                     .map(|country| PoliticsCaptureCoverageRow {
                         country,
                         instance: 1,
-                        epoch: 1,
+                        epoch: u64::from(country) + hour as u64,
                         since_hour: 100,
                         through_hour: hour,
                         streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
@@ -997,6 +998,13 @@ fn the_history_load_leaves_no_thread_it_started_running() {
 
     let before = census();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
+    let refused = Recorded::open_newest_with(&unsaved, Threads::Inline).unwrap();
+    for span in &refused.index {
+        let table = TableId::PoliticsCaptureCoverage;
+        Numbers::default()
+            .see_hours(&refused, span, table, span.first_hour..=span.last_hour)
+            .unwrap();
+    }
     let left: Vec<_> = census()
         .into_iter()
         .filter(|id| !before.contains(id))
