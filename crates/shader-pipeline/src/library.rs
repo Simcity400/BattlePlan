@@ -40,6 +40,7 @@ pub fn with_recorded_selection<T, E: std::fmt::Display>(
 pub struct Effect {
     pub(crate) id: uuid::Uuid,
     pub source: Arc<Program>,
+    original: Option<Arc<Program>>,
     pub defines: Vec<String>,
     globals: usize,
     compiled: Vec<OnceLock<Result<Arc<Compiled>, String>>>,
@@ -108,10 +109,10 @@ impl PartialEq for Effect {
 }
 impl Effect {
     pub fn new(source: Arc<Program>, defines: Vec<String>, cache: Arc<cache::Cache>) -> Arc<Self> {
-        Self::with_globals(source, Vec::new(), defines, cache, None)
+        Self::with_globals((source, None), Vec::new(), defines, cache, None)
     }
     pub(crate) fn with_globals(
-        source: Arc<Program>,
+        (source, original): (Arc<Program>, Option<Arc<Program>>),
         globals: Vec<String>,
         caller: Vec<String>,
         cache: Arc<cache::Cache>,
@@ -126,6 +127,7 @@ impl Effect {
                 .map(|_| Default::default())
                 .collect(),
             source,
+            original,
             globals: globals.len(),
             defines: globals.into_iter().chain(caller).collect(),
             cache,
@@ -152,6 +154,7 @@ impl Effect {
                 .map(|_| Default::default())
                 .collect(),
             source,
+            original: None,
             defines,
             globals: 0,
             compiled: programs.into_iter().map(OnceLock::from).collect(),
@@ -178,7 +181,7 @@ impl Effect {
                     let globals = self.defines[..self.globals].to_vec();
                     let Some(recorded) = &self.recorded else {
                         return Self::with_globals(
-                            self.source.clone(),
+                            (self.source.clone(), self.original.clone()),
                             globals,
                             caller,
                             self.cache.clone(),
@@ -187,7 +190,7 @@ impl Effect {
                     };
                     let base = recorded.effect.variant(caller.clone());
                     let shown = Self::with_globals(
-                        self.source.clone(),
+                        (self.source.clone(), self.original.clone()),
                         globals,
                         caller,
                         self.cache.clone(),
@@ -221,8 +224,7 @@ impl Effect {
         let result = slot
             .get_or_init(|| {
                 super::gpu::stats::build();
-                self.cache
-                    .get(&self.source, &self.source.techniques[index], &self.defines)
+                self.compile(index)
             })
             .clone();
         if let Err(reason) = &result {
@@ -230,6 +232,18 @@ impl Effect {
         }
         result
     }
+
+    fn compile(&self, index: usize) -> Result<Arc<Compiled>, String> {
+        let compile = |source: &Program| self.cache.get(source, &source.techniques[index], &self.defines);
+        compile(&self.source).or_else(|why| match &self.original {
+            Some(original) => {
+                eprintln!("shader {}: its rewritten form does not compile, so it runs as written: {why}", self.source.effect);
+                compile(original)
+            }
+            None => Err(why),
+        })
+    }
+
     pub fn compiled_now(&self, index: usize) -> Option<Result<Arc<Compiled>, String>> {
         self.compiled.get(index)?.peek().cloned()
     }
@@ -287,8 +301,7 @@ impl Effect {
         for (index, slot) in self.compiled.iter().enumerate() {
             slot.get_or_init(|| {
                 super::gpu::stats::build();
-                self.cache
-                    .get(&self.source, &self.source.techniques[index], &self.defines)
+                self.compile(index)
             });
         }
     }
@@ -368,8 +381,11 @@ fn next_power_of_two(side: f32) -> f32 {
 
 type Variant = (Vec<u8>, Vec<String>);
 
+pub type Rewrite = fn(&Program) -> Option<Program>;
+
 pub struct Library {
     layers: Arc<ResolvedLayers>,
+    rewrite: Option<Rewrite>,
     globals: Vec<String>,
     pub cache: Arc<cache::Cache>,
     sources: BTreeMap<Vec<u8>, Observed<Result<Arc<Program>, String>>>,
@@ -386,6 +402,7 @@ impl Library {
     pub fn with_cache(layers: Arc<ResolvedLayers>, cache: Arc<cache::Cache>) -> Self {
         Self {
             layers,
+            rewrite: None,
             globals: Vec::new(),
             cache,
             sources: BTreeMap::new(),
@@ -398,6 +415,11 @@ impl Library {
     }
     pub fn with_globals(mut self, globals: Vec<String>) -> Self {
         self.globals = globals;
+        self
+    }
+
+    pub fn with_rewrite(mut self, rewrite: Rewrite) -> Self {
+        self.rewrite = Some(rewrite);
         self
     }
 
@@ -429,7 +451,10 @@ impl Library {
             .clone();
         let effect = |source: Arc<Program>, recorded: Option<Recorded>| {
             Effect::with_globals(
-                source,
+                match self.rewrite.and_then(|rewrite| rewrite(&source)) {
+                    Some(rewritten) => (Arc::new(rewritten), Some(source)),
+                    None => (source, None),
+                },
                 self.globals.clone(),
                 defines.to_vec(),
                 self.cache.clone(),

@@ -11351,6 +11351,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "serde",
+ "sha2",
  "shader-pipeline",
  "viewer-runtime",
  "wgpu",
