@@ -148,7 +148,6 @@ pub struct Ship {
     pub attack_bonus: i64,
     pub defence_bonus: i64,
     pub night_attack_bonus: i64,
-    pub night_defence_bonus: i64,
     pub speed_bonus: i64,
     pub fuel: i64,
     pub strength_ratio: i64,
@@ -236,7 +235,6 @@ impl Ship {
         let bonus = self.role_bonus(factors, true)
             + factors[Factor::Defence]
             + self.defence_bonus
-            + scaled(self.night_defence_bonus, scene.darkness)
             + scene.pride_defence;
         scaled(bonus + SCALE, stats.armour).max(0)
     }
