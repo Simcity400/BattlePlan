@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -145,7 +145,7 @@ pub(super) struct Node {
     id: Digest,
     key: Key,
     result: Mutex<Option<Arc<Entry>>>,
-    confirmed: OnceLock<Digest>,
+    accepted: Mutex<Option<Arc<Metadata>>>,
     refresh: Mutex<()>,
     builds: AtomicU64,
     building: AtomicBool,
@@ -572,7 +572,7 @@ impl Graph {
                 id: key.digest(),
                 key,
                 result: Mutex::new(None),
-                confirmed: OnceLock::new(),
+                accepted: Mutex::new(None),
                 refresh: Mutex::new(()),
                 builds: AtomicU64::new(0),
                 building: AtomicBool::new(false),
@@ -589,7 +589,7 @@ impl Graph {
                     id: key.digest(),
                     key,
                     result: Mutex::new(None),
-                    confirmed: OnceLock::new(),
+                    accepted: Mutex::new(None),
                     refresh: Mutex::new(()),
                     builds: AtomicU64::new(0),
                     building: AtomicBool::new(false),
@@ -664,7 +664,7 @@ impl Graph {
                     id: key.digest(),
                     key,
                     result: Mutex::new(None),
-                    confirmed: OnceLock::new(),
+                    accepted: Mutex::new(None),
                     refresh: Mutex::new(()),
                     builds: AtomicU64::new(0),
                     building: AtomicBool::new(false),
@@ -732,17 +732,13 @@ impl Graph {
     }
 
     fn confirm(&self, node: &Node, rebuilt: &Product) -> io::Result<()> {
-        if *node.confirmed.get_or_init(|| rebuilt.content) == rebuilt.content {
-            return Ok(());
-        }
-        let before = node
-            .result
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(|entry| Arc::clone(&entry.metadata));
-        let reread = before.is_none_or(|before| read_otherwise(&before.reads, &rebuilt.reads));
-        if !reread && self.validate(true).is_ok() {
+        let mut accepted = node.accepted.lock().unwrap_or_else(|error| error.into_inner());
+        let stands = accepted.as_ref().is_none_or(|before| {
+            before.content == rebuilt.content
+                || (!read_otherwise(&before.reads, &rebuilt.reads) && self.validate(true).is_ok())
+        });
+        if stands {
+            *accepted = Some(Arc::clone(&rebuilt.metadata));
             return Ok(());
         }
         self.stale.store(true, Ordering::Release);

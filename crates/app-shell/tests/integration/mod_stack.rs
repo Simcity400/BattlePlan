@@ -89,7 +89,8 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
     let _ = std::fs::remove_dir_all(&root.0);
     let game = root.0.join("game");
     let (first, second) = ("common/ideas/zz_first.txt", "common/ideas/zz_second.txt");
-    let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &[(first, "ideas = { }"), (second, "ideas = { hidden_ideas = { } }")]);
+    let files = [(first, "ideas = { }"), (second, "ideas = { hidden_ideas = { } }")];
+    let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &files);
     let options = options.options;
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: options.game_dir.clone(),
@@ -101,20 +102,25 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
     let source = Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
     let (pack, _) = write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap();
     let length = pack.len() as u64;
-    let content = content_reader_layers::playback(&identity, Ok(Arc::new(Pack::open(Arc::new(pack), 0, length).unwrap())), &options).unwrap();
-    let layers = &content.layers;
-    layers.release_caches();
-    let again = |files: &[&str]| {
-        let read = layers.product("zz read again", 1, &[], |layers| files.iter().map(|file| layers.read(file).map(|bytes| bytes.to_vec())).collect::<std::io::Result<Vec<_>>>());
+    let pack = Arc::new(pack);
+    for (last, changed) in [(&[first][..], first), (&[first, second], second)] {
+        for (file, text) in files {
+            std::fs::write(options.game_dir.join(file), text).unwrap();
+        }
+        let content = content_reader_layers::playback(&identity, Ok(Arc::new(Pack::open(pack.clone(), 0, length).unwrap())), &options).unwrap();
+        let layers = &content.layers;
         layers.release_caches();
-        read.map(|read| read.len())
-    };
-    let held = layers.product("zz read again", 1, &[], |layers| layers.read(first).map(|bytes| vec![bytes.to_vec()])).unwrap();
-    layers.release_caches();
-    drop(held);
-    assert_eq!(again(&[first, second]).unwrap(), 2, "a build that also reads another unchanged file is no change");
-    assert_eq!(again(&[first]).unwrap(), 1, "nor is one that reads fewer");
-    std::fs::write(options.game_dir.join(first), "ideas = { changed = { } }").unwrap();
-    let refused = again(&[first]).expect_err("a file that changed is refused");
-    assert!(refused.to_string().contains("changed"), "{refused}");
+        let again = |files: &[&str]| {
+            let read = layers.product("zz read again", 1, &[], |layers| files.iter().map(|file| layers.read(file).map(|bytes| bytes.to_vec())).collect::<std::io::Result<Vec<_>>>());
+            layers.release_caches();
+            read.map(|read| read.len())
+        };
+        assert_eq!(again(&[first]).unwrap(), 1);
+        assert_eq!(again(&[first, second]).unwrap(), 2, "a build that also reads another unchanged file is no change");
+        assert_eq!(again(&[first]).unwrap(), 1, "nor is one that reads fewer");
+        assert_eq!(again(last).unwrap(), last.len());
+        std::fs::write(options.game_dir.join(changed), "ideas = { changed = { } }").unwrap();
+        let refused = again(&[first]).expect_err("a file that changed since the last build is refused, even one this build does not read");
+        assert!(refused.to_string().contains("changed"), "{refused}");
+    }
 }
