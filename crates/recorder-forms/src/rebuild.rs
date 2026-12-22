@@ -37,142 +37,13 @@ pub(crate) mod batch;
 
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const PROCESS_BUDGET_MB: usize = 1_024;
-const MAX_REBUILD_ALLOWANCE_MB: usize = 4_096;
-
-fn occupied_mb() -> usize {
-    let memory = platform::meter::memory();
-    let bytes = if memory.private_working_set > 0 {
-        memory.private_working_set
-    } else {
-        memory.private.max(memory.working_set)
-    };
-    bytes.div_ceil(1 << 20) as usize
-}
-
-fn rebuild_ceiling_mb(occupied: usize, available_phys_mb: Option<usize>) -> usize {
-    match available_phys_mb {
-        Some(avail) => occupied
-            .saturating_add((avail / 3).min(MAX_REBUILD_ALLOWANCE_MB))
-            .max(PROCESS_BUDGET_MB),
-        None => PROCESS_BUDGET_MB,
-    }
-}
-
-fn process_rebuild_budget() -> (usize, usize) {
-    let occupied = occupied_mb();
-    let available = platform::meter::available_physical_memory().map(|bytes| (bytes >> 20) as usize);
-    let ceiling = rebuild_ceiling_mb(occupied, available);
-    (ceiling, ceiling.saturating_sub(occupied))
-}
-
-const MAX_LIGHT_BUCKET_MEM: usize = 36;
-const MAX_LIGHT_BUCKET_CPU: usize = 26;
-const GROUP_BASE_MEM_MB: usize = 20;
-const LEXICAL_BASE_MEM_MB: usize = 9;
-const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
 
 const UNPLACED: u32 = u32::MAX;
 
-fn rebuild_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1)
-}
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum FoldGroup {
-    MonthlySpending,
-    MilitarySpending,
-    LandSpending,
-    OtherSpending,
-    PowerSpending,
-}
-
-impl FoldGroup {
-    fn for_spec(spec: &FormSpec) -> Option<Self> {
-        let params = &spec.instance.params;
-        match spec.decl.name {
-            "production.spending-month-totals" if params.get("scope") != Some("dockyards") => Some(Self::MonthlySpending),
-            "production.spending" => Some(match params.get("scope") {
-                Some("military") => Self::MilitarySpending,
-                Some("land") => Self::LandSpending,
-                _ => Self::OtherSpending,
-            }),
-            "politics.power-spending" => Some(Self::PowerSpending),
-            _ => None,
-        }
-    }
-
-    fn cost(&self, forms: &[FormSpec]) -> (usize, usize) {
-        let extra = forms.len().saturating_sub(1);
-        match self {
-            Self::PowerSpending => (95 + 5 * extra, 18),
-            Self::MonthlySpending => (55 + 25 * extra, 6),
-            Self::OtherSpending => (45 + 4 * extra, 26),
-            Self::MilitarySpending | Self::LandSpending => (45 + 4 * extra, 32),
-        }
-    }
-}
-
-fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
-    Some(match spec.decl.name {
-        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 22),
-        "land.equipment-losses-months" => (95, 34),
-        "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 20),
-        "production.losses" => (75, 32),
-        "production.stockpile" => (55, 22),
-        "world.weather-temperature" => (45, 22),
-        "world.weather-modifiers" => (35, 16),
-        "world.weather" => (30, 12),
-        "production.produced-models" => (75, 21),
-        "land.division-choices" => (65, 21),
-        "production.lines" => (55, 19),
-        "land.battle-details" => (80, 19),
-        "economy.trade-totals" => (55, 18),
-        "land.leader-career" => (105, 17),
-        "politics.feed" => (90, 14),
-        "land.losses-month-totals" => (65, 12),
-        "production.spending-month-totals" => (60, 12),
-        "production.repairs" => (45, 10),
-        "wars.casualty-breakdown" => (45, 10),
-        "air.aces" => (60, 6),
-        "wars.occupation-reserve" => (60, 4),
-        _ => return None,
-    })
-}
-
-fn dataset_weight(name: &str) -> usize {
-    match name {
-        "politics.government-changes" => 16,
-        "land.army" => 12,
-        "air.force-parts" => 10,
-        "world.tension" => 14,
-        "air.wings" | "land.divisions" | "naval.ships" => 14,
-        "wars.occupied-states" => 12,
-        "production.produced" => 10,
-        "economy.licence-totals" => 10,
-        "naval.sunk-classes" => 6,
-        "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
-        "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 4,
-        _ => 1,
-    }
-}
-
-fn memory_cost_mb(spec: &FormSpec, same_decl_as_prev: bool) -> usize {
-    if same_decl_as_prev {
-        return match spec.decl.name {
-            "wars.faction-strength" => 0,
-            "production.produced" => 4,
-            _ => 1,
-        };
-    }
-    match spec.decl.name {
-        "land.service-record" => 28,
-        "land.battles-log" => 16,
-        "economy.trade-totals" | "economy.licence-totals" => 10,
-        "production.produced" => 8,
-        _ => 4,
-    }
+fn occupied_memory() -> u64 {
+    let memory = platform::meter::memory();
+    if memory.private_working_set > 0 { memory.private_working_set } else { memory.private.max(memory.working_set) }
 }
 
 fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
@@ -774,8 +645,7 @@ pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct CacheBuildOptions {
     pub wanted_groups: BTreeSet<String>,
-    pub priority_groups: BTreeSet<String>,
-    pub codec: Option<Codec>,
+    pub wanted_first: Option<Wanted>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<ProgressSink>,
     pub on_shard_ready: Option<ShardReadySink>,
@@ -792,17 +662,6 @@ pub struct CacheBuildReport {
     pub runs: usize,
     pub total_hours: usize,
     pub unsettled: Option<crate::local_cache::Lacking>,
-}
-
-fn bucket_group_names(task: &BucketTask) -> Vec<String> {
-    let mut names = Vec::with_capacity(usize::from(task.engaged) + task.forms.len());
-    if task.engaged {
-        names.push(engagement_fold::form::NAME.to_owned());
-    }
-    for spec in &task.forms {
-        names.push(spec.name.clone());
-    }
-    names
 }
 
 fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
@@ -863,43 +722,8 @@ pub fn build_groups_to_cache(
 
     let stale = stale_for_groups(remaining.clone());
     let any_branch_carried = stale.any_branch_carried;
-    let mut buckets = plan_buckets(&stale);
-    if !options.priority_groups.is_empty() {
-        let (mut heavy, mut prio, mut rest): (Vec<BucketTask>, Vec<BucketTask>, Vec<BucketTask>) = (Vec::new(), Vec::new(), Vec::new());
-        for task in buckets {
-            let has_priority = (task.engaged && options.priority_groups.contains(engagement_fold::form::NAME))
-                || task.forms.iter().any(|spec| options.priority_groups.contains(&spec.name));
-            if has_priority {
-                prio.push(task);
-            } else if task.cpu >= 18 {
-                heavy.push(task);
-            } else {
-                rest.push(task);
-            }
-        }
-        let mut merged = Vec::with_capacity(heavy.len() + prio.len() + rest.len());
-        let (mut hi, mut pi) = (heavy.into_iter(), prio.into_iter());
-        loop {
-            let mut pushed = false;
-            if let Some(t) = pi.next() {
-                merged.push(t);
-                pushed = true;
-            }
-            if let Some(t) = hi.next() {
-                merged.push(t);
-                pushed = true;
-            }
-            if !pushed {
-                break;
-            }
-        }
-        merged.extend(rest);
-        buckets = merged;
-    }
-    for (id, task) in buckets.iter_mut().enumerate() {
-        task.id = id;
-    }
-
+    let ordered_runs = order_runs(src)?;
+    let buckets = plan_buckets(src, &ordered_runs, &stale)?;
     let built_groups: usize = buckets.iter().map(|b| usize::from(b.engaged) + b.forms.len()).sum();
     let stale_names: Vec<String> = remaining.iter().cloned().collect();
     let tracker_opts = RebuildOptions {
@@ -910,7 +734,6 @@ pub fn build_groups_to_cache(
     let tracker = ProgressTracker::new(stale_names, total_hours, buckets.len(), &tracker_opts);
     tracker.emit(0, 0);
 
-    let ordered_runs = order_runs(src)?;
     if ordered_runs.is_empty() || buckets.is_empty() {
         return Ok(CacheBuildReport {
             built_groups: 0,
@@ -922,7 +745,6 @@ pub fn build_groups_to_cache(
         });
     }
 
-    let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
     let shared = if buckets.iter().flat_map(|task| &task.forms).any(reads_lexical) {
         Some(Arc::new(shared_token_texts(src, &ordered_runs)?))
@@ -939,13 +761,11 @@ pub fn build_groups_to_cache(
         .map(|dir| src.lexicon(dir).map_err(io::Error::from))
         .collect::<io::Result<Vec<_>>>()?;
 
-    let threads = rebuild_threads();
-    let n_threads = threads.min(buckets.len()).max(1);
-    let queue = BudgetQueue::for_process(buckets);
+    let queue = TaskQueue::new(buckets, options.wanted_first.clone());
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
-        codec,
+        codec: None,
         tracker: &tracker,
         shared: shared.as_ref(),
         queue: &queue,
@@ -968,7 +788,7 @@ pub fn build_groups_to_cache(
 
     let run_one = |task: &BucketTask| -> io::Result<()> {
         let failed_before = recording_facts::failed_reads();
-        let names = bucket_group_names(task);
+        let names = task.names();
         let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
         if final_path.exists() {
             if crate::local_cache::open_valid_overlay_for_groups(src, &final_path, &names).is_some() {
@@ -984,9 +804,6 @@ pub fn build_groups_to_cache(
         let write_result = (|| -> io::Result<()> {
             let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
             let mut writer = FileWriter::create(FileSink::new(file)?)?;
-            if let Some(c) = codec {
-                writer = writer.with_codec(c);
-            }
             writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
                 .iter()
@@ -1024,22 +841,7 @@ pub fn build_groups_to_cache(
         Ok(())
     };
 
-    if n_threads == 1 {
-        drain(&queue, cancel, run_one);
-    } else {
-        std::thread::scope(|scope| {
-            for idx in 0..n_threads {
-                let queue = &queue;
-                let run_one = &run_one;
-                let spawned = std::thread::Builder::new()
-                    .name(format!("bp-cache-{idx}"))
-                    .spawn_scoped(scope, move || drain(queue, cancel, run_one));
-                if spawned.is_err() {
-                    drain(queue, cancel, run_one);
-                }
-            }
-        });
-    }
+    queue.drain_on_every_core("bp-cache", cancel, run_one);
     recording_format::codec::release_thread_scratch();
     queue.take_error()?;
     check_cancelled(cancel)?;
@@ -1088,15 +890,14 @@ fn rebuild_into_writer<S: Sink + Send>(
         runs: src.runs().len(),
         total_hours,
     };
-    let threads = rebuild_threads();
-    let buckets = plan_buckets(&stale);
+    let ordered_runs = order_runs(src)?;
+    let buckets = plan_buckets(src, &ordered_runs, &stale)?;
     let tracker = ProgressTracker::new(stale.groups.iter().cloned().collect(), total_hours, buckets.len(), options);
     tracker.emit(0, 0);
 
     recording_writer::copy_all_but_runs(src, writer, options.resume_caller.as_deref())?;
     check_cancelled(tracker.cancel_flag())?;
 
-    let ordered_runs = order_runs(src)?;
     if ordered_runs.is_empty() {
         writer.commit()?;
         return Ok(report);
@@ -1136,7 +937,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::for_process(buckets);
+    let queue = TaskQueue::new(buckets, None);
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
@@ -1148,24 +949,10 @@ fn rebuild_into_writer<S: Sink + Send>(
         skip_carry_rows: true,
     };
     let cancel = tracker.cancel_flag();
-    let n_threads = threads.min(bucket_count).max(1);
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
         let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, task.id, &handoff_template, &cfg, shared_sink, &run_shards);
-        if n_threads == 1 {
-            drain(&queue, cancel, run);
-        } else {
-            std::thread::scope(|scope| {
-                for idx in 0..n_threads {
-                    let queue = &queue;
-                    let run = &run;
-                    let spawned = std::thread::Builder::new().name(format!("bp-rebuild-{idx}")).spawn_scoped(scope, move || drain(queue, cancel, run));
-                    if spawned.is_err() {
-                        drain(queue, cancel, run);
-                    }
-                }
-            });
-        }
+        queue.drain_on_every_core("bp-rebuild", cancel, run);
         queue.take_error()?;
         check_cancelled(cancel)?;
         Ok(())
@@ -2330,111 +2117,69 @@ impl FormSpec {
 
 struct BucketTask {
     id: usize,
-    mem_mb: usize,
-    cpu: usize,
+    cost: u64,
     engaged: bool,
     forms: Vec<FormSpec>,
 }
 
-struct BudgetState {
+pub type Wanted = Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>;
+
+struct QueueState {
     pending: Vec<BucketTask>,
-    used: usize,
     active: usize,
-    paused: usize,
-    last_occupied: (Instant, usize),
+    largest_share: u64,
     error: Option<io::Error>,
 }
 
-struct BudgetQueue {
-    ceiling_mb: usize,
-    limit: usize,
-    reserve: usize,
-    state: Mutex<BudgetState>,
+struct TaskQueue {
+    wanted: Option<Wanted>,
+    held_before: u64,
+    state: Mutex<QueueState>,
     cv: Condvar,
     aborted: AtomicBool,
 }
 
-impl BudgetQueue {
-    fn for_process(pending: Vec<BucketTask>) -> Self {
-        let (ceiling_mb, headroom) = process_rebuild_budget();
-        Self::with_ceiling(pending, ceiling_mb, headroom)
-    }
-
-    fn with_ceiling(pending: Vec<BucketTask>, ceiling_mb: usize, headroom: usize) -> Self {
+impl TaskQueue {
+    fn new(pending: Vec<BucketTask>, wanted: Option<Wanted>) -> Self {
         Self {
-            ceiling_mb,
-            limit: headroom * 4 / 5,
-            reserve: headroom / 10,
-            state: Mutex::new(BudgetState {
-                pending,
-                used: 0,
-                active: 0,
-                paused: 0,
-                last_occupied: (Instant::now(), occupied_mb()),
-                error: None,
-            }),
+            wanted,
+            held_before: occupied_memory(),
+            state: Mutex::new(QueueState { pending, active: 0, largest_share: 0, error: None }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
         }
     }
 
-    fn available(&self, state: &mut BudgetState) -> usize {
-        if state.active == state.paused {
-            usize::MAX
-        } else {
-            let now = Instant::now();
-            if now.duration_since(state.last_occupied.0) >= Duration::from_millis(200) {
-                state.last_occupied = (now, occupied_mb());
-            }
-            self.ceiling_mb.saturating_sub(state.last_occupied.1).saturating_sub(self.reserve)
+    fn has_room(&self, state: &mut QueueState) -> bool {
+        if state.active == 0 {
+            return true;
         }
-    }
-
-    fn resume_run(&self, cost: usize, cancel: Option<&AtomicBool>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.paused += 1;
-        while cost > self.available(&mut state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
-            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
-            state = next;
-        }
-        state.paused -= 1;
+        let share = occupied_memory().saturating_sub(self.held_before) / state.active as u64;
+        state.largest_share = state.largest_share.max(share);
+        platform::meter::available_physical_memory().is_none_or(|free| free > state.largest_share.saturating_mul(state.active as u64 + 1))
     }
 
     fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
+        let wanted = self.wanted.as_ref().map(|wanted| wanted()).unwrap_or_default();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if self.aborted.load(Ordering::Acquire) || cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            if self.aborted.load(Ordering::Acquire) || cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) || state.pending.is_empty() {
                 return None;
             }
-            if state.pending.is_empty() {
-                return None;
-            }
-            let available = if state.active == 0 {
-                usize::MAX
-            } else {
-                let avail = self.available(&mut state);
-                self.limit.saturating_sub(state.used).min(avail)
-            };
-            let idx = state.pending.iter().position(|task| task.mem_mb <= available);
-            if let Some(idx) = idx {
-                let task = state.pending.remove(idx);
-                state.used += task.mem_mb;
+            if self.has_room(&mut state) {
+                let next = state.pending.iter().position(|task| task.makes_any(&wanted)).unwrap_or(0);
                 state.active += 1;
-                return Some(task);
+                return Some(state.pending.remove(next));
             }
-            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
-            state = next;
+            state = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
-    fn release(&self, mem_mb: usize, error: Option<io::Error>) {
+    fn release(&self, error: Option<io::Error>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.used = state.used.saturating_sub(mem_mb);
-        state.active = state.active.saturating_sub(1);
+        state.active -= 1;
         if let Some(err) = error {
-            if state.error.is_none() {
-                state.error = Some(err);
-            }
+            state.error.get_or_insert(err);
             self.aborted.store(true, Ordering::Release);
         }
         self.cv.notify_all();
@@ -2448,127 +2193,99 @@ impl BudgetQueue {
     }
 
     fn take_error(&self) -> io::Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(err) = state.error.take() {
-            return Err(err);
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).error.take().map_or(Ok(()), Err)
+    }
+
+    fn drain(&self, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
+        while let Some(task) = self.take_next(cancel) {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
+            self.release(result.err());
         }
-        Ok(())
+        recording_format::codec::release_thread_scratch();
+    }
+
+    fn drain_on_every_core(&self, name: &str, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()> + Sync) {
+        let pending = self.state.lock().unwrap_or_else(PoisonError::into_inner).pending.len();
+        let caller = job_priority::Caller::current();
+        std::thread::scope(|scope| {
+            for idx in 1..job_priority::usable_processors().min(pending) {
+                let (run, caller) = (&run, caller.clone());
+                let spawned = std::thread::Builder::new().name(format!("{name}-{idx}")).spawn_scoped(scope, move || {
+                    caller.enter();
+                    self.drain(cancel, run);
+                });
+                if spawned.is_err() {
+                    break;
+                }
+            }
+            self.drain(cancel, &run);
+        });
     }
 }
 
-fn drain(queue: &BudgetQueue, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
-    while let Some(task) = queue.take_next(cancel) {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
-        queue.release(task.mem_mb, result.err());
+impl BucketTask {
+    fn names(&self) -> Vec<String> {
+        self.engaged.then(|| engagement_fold::form::NAME.to_owned()).into_iter().chain(self.forms.iter().map(|spec| spec.name.clone())).collect()
     }
-    recording_format::codec::release_thread_scratch();
+
+    fn makes_any(&self, wanted: &BTreeSet<String>) -> bool {
+        self.engaged && wanted.contains(engagement_fold::form::NAME) || self.forms.iter().any(|spec| wanted.contains(&spec.name))
+    }
 }
 
 fn stopped(task: &BucketTask, payload: &(dyn std::any::Any + Send)) -> io::Error {
     let why = payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("it gave no reason");
-    let forms: Vec<&str> = task.engaged.then_some(engagement_fold::form::NAME).into_iter().chain(task.forms.iter().map(|spec| spec.name.as_str())).collect();
-    io::Error::other(format!("Rebuilding {} stopped: {why}", forms.join(", ")))
+    io::Error::other(format!("Rebuilding {} stopped: {why}", task.names().join(", ")))
 }
 
 fn reads_lexical(spec: &FormSpec) -> bool {
     spec.registration.inputs().iter().any(|i| i.table == RecordedTable::LexicalTokens)
 }
 
-fn affinity_key(spec: &FormSpec) -> (u8, usize, bool, usize, &'static str, &str) {
-    let inputs = spec.registration.inputs();
-    let has_slices = inputs.iter().any(|i| i.table == RecordedTable::SliceReads);
-    let has_lexical = inputs.iter().any(|i| i.table == RecordedTable::LexicalTokens);
-    let tier = if has_slices {
-        0
-    } else if has_lexical {
-        1
-    } else {
-        2
-    };
-    let specific = inputs
-        .iter()
-        .map(|i| i.table)
-        .find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames | RecordedTable::CountryLinks | RecordedTable::Countries | RecordedTable::LexicalTokens | RecordedTable::SliceReads));
-    let primary = specific
-        .or_else(|| inputs.iter().map(|i| i.table).find(|t| !matches!(t, RecordedTable::TagHolders | RecordedTable::TagNames)))
-        .map_or(usize::MAX, RecordedTable::index);
-    (tier, primary, has_lexical, inputs.len(), spec.decl.name, spec.name.as_str())
+fn recorded_sizes(src: &RecordingFile, runs: &[RunDir]) -> io::Result<HashMap<TableId, u64>> {
+    let mut sizes: HashMap<TableId, u64> = HashMap::new();
+    for table in runs.iter().flat_map(|dir| &dir.tables) {
+        let size = sizes.entry(table.spec.table).or_default();
+        *size += table.log_blocks.iter().map(|block| u64::from(block.extent.raw)).sum::<u64>();
+        for column in &table.columns {
+            let recent = column.recent.iter().flat_map(|entry| &entry.parts).map(|part| u64::from(part.extent.raw)).sum::<u64>();
+            *size += recent;
+            for year in column.years.iter().flatten() {
+                let page = src.year_page(year).map_err(io::Error::from)?;
+                *size += page.epochs.iter().flat_map(|entry| &entry.parts).map(|part| u64::from(part.extent.raw)).sum::<u64>();
+            }
+        }
+    }
+    Ok(sizes)
 }
 
-fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
+fn plan_buckets(src: &RecordingFile, runs: &[RunDir], stale: &StaleForms) -> io::Result<Vec<BucketTask>> {
+    let sizes = recorded_sizes(src, runs)?;
+    let cost_of = |tables: &mut dyn Iterator<Item = RecordedTable>| tables.filter_map(|table| sizes.get(&TableId::from(table))).sum::<u64>();
     let mut tasks: Vec<BucketTask> = Vec::new();
-    let mut paired: BTreeMap<FoldGroup, Vec<FormSpec>> = BTreeMap::new();
-    let mut rest: Vec<FormSpec> = Vec::new();
     if stale.groups.contains(engagement_fold::form::NAME) {
-        tasks.push(BucketTask { id: 0, mem_mb: ENGAGED_MEM_MB, cpu: 24, engaged: true, forms: Vec::new() });
+        tasks.push(BucketTask { id: 0, cost: cost_of(&mut engaged_raw_tables().into_iter().map(|(table, ..)| table)), engaged: true, forms: Vec::new() });
     }
-    for (decl, reg) in decl::written() {
-        for instance in instances(reg.descriptor()) {
-            let name = form_name(&instance);
-            if !stale.groups.contains(&name) {
-                continue;
-            }
-            let spec = FormSpec { decl, registration: reg, name, instance };
-            if let Some(key) = FoldGroup::for_spec(&spec) {
-                paired.entry(key).or_default().push(spec);
-            } else if let Some((mem_mb, cpu)) = dedicated_cost(&spec) {
-                tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms: vec![spec] });
-            } else {
-                rest.push(spec);
-            }
+    for (decl, registration) in decl::written() {
+        let forms: Vec<FormSpec> = instances(registration.descriptor())
+            .into_iter()
+            .map(|instance| FormSpec { decl, registration, name: form_name(&instance), instance })
+            .filter(|spec| stale.groups.contains(&spec.name))
+            .collect();
+        if !forms.is_empty() {
+            let cost = cost_of(&mut registration.inputs().iter().map(|input| input.table)) * forms.len() as u64;
+            tasks.push(BucketTask { id: 0, cost, engaged: false, forms });
         }
     }
-    for (key, forms) in paired {
-        let (mem_mb, cpu) = key.cost(&forms);
-        tasks.push(BucketTask { id: 0, mem_mb, cpu, engaged: false, forms });
-    }
-    rest.sort_by(|a, b| affinity_key(a).cmp(&affinity_key(b)));
-
-    let mut cur: Vec<FormSpec> = Vec::new();
-    let mut cur_mem = 0usize;
-    let mut cur_cpu = 0usize;
-    let mut cur_lexical = false;
-    for spec in rest {
-        let same_decl = cur.last().is_some_and(|prev| prev.decl.name == spec.decl.name);
-        let mem = memory_cost_mb(&spec, same_decl);
-        let cpu = dataset_weight(spec.decl.name);
-        let spec_lexical = reads_lexical(&spec);
-        let lexical_add = if spec_lexical && !cur_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
-        if !cur.is_empty() && (cur_mem + mem + lexical_add > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {
-            tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: std::mem::take(&mut cur) });
-            let first_mem = memory_cost_mb(&spec, false);
-            let first_lexical = if spec_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
-            let first_cpu = dataset_weight(spec.decl.name);
-            cur.push(spec);
-            cur_mem = first_mem + first_lexical;
-            cur_cpu = first_cpu;
-            cur_lexical = spec_lexical;
-        } else {
-            cur.push(spec);
-            cur_mem += mem + lexical_add;
-            cur_cpu += cpu;
-            cur_lexical |= spec_lexical;
-        }
-    }
-    if !cur.is_empty() {
-        tasks.push(BucketTask { id: 0, mem_mb: cur_mem + GROUP_BASE_MEM_MB, cpu: cur_cpu, engaged: false, forms: cur });
-    }
-
-    tasks.sort_by(|a, b| {
-        b.cpu
-            .cmp(&a.cpu)
-            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
-            .then_with(|| b.engaged.cmp(&a.engaged))
-            .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
-    });
+    tasks.sort_by_key(|task| std::cmp::Reverse(task.cost));
     for (id, task) in tasks.iter_mut().enumerate() {
         task.id = id;
     }
-    tasks
+    Ok(tasks)
 }
 
 struct RunRebuildConfig<'a> {
-    queue: &'a BudgetQueue,
+    queue: &'a TaskQueue,
     shared: Option<&'a Arc<SharedTexts>>,
     facts: &'a Facts,
     codec: Option<Codec>,
@@ -2608,12 +2325,7 @@ fn run_bucket_all_runs<'a>(
     let mut remaining_children = if task.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
     let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
     for (run_idx, dir) in ordered_runs.iter().enumerate() {
-        if run_idx > 0 {
-            cfg.queue.resume_run(task.mem_mb, cfg.tracker.cancel_flag());
-            if cfg.queue.aborted.load(Ordering::Acquire) {
-                return Ok(());
-            }
-        }
+        cfg.queue.check_aborted()?;
         check_cancelled(cfg.tracker.cancel_flag())?;
         let child_plan = if task.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
         let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);

@@ -761,6 +761,8 @@ struct AnalyticsRefresh {
     upgrade: app_base::ui_types::SaveUpgrade,
     waiting: bool,
     work: RefreshWork,
+    wanted_first: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    wanted_at: u64,
 }
 
 fn join_refresh_handles(
@@ -6761,7 +6763,20 @@ impl Shell {
         Some((progress, reason))
     }
 
+    fn sync_analytics_order(&mut self) {
+        let now = self.app.changes();
+        let moved: Vec<Role> = self.analytics_refreshes.iter().filter(|(_, entry)| entry.wanted_at != now).map(|(&role, _)| role).collect();
+        for role in moved {
+            let wanted = self.priority_groups_for(role);
+            if let Some(entry) = self.analytics_refreshes.get_mut(&role) {
+                *entry.wanted_first.lock().unwrap_or_else(PoisonError::into_inner) = wanted;
+                entry.wanted_at = now;
+            }
+        }
+    }
+
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
+        self.sync_analytics_order();
         let updating = self.analytics_updating_for(shown_role);
         self.dashboard.set_analytics_updating(shown_role, updating);
         let compared: Vec<Role> = self.dashboard.shown().map(|content| content.compared.iter().map(|track| track.role).collect()).unwrap_or_default();
@@ -6893,7 +6908,9 @@ impl Shell {
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
-        let priority_groups = self.priority_groups_for(role);
+        let wanted_first = Arc::new(Mutex::new(self.priority_groups_for(role)));
+        let wanted_at = self.app.changes();
+        let wanted_now = Arc::clone(&wanted_first);
         let content_changed = self.content_changed.contains(&role);
         let reader = Arc::clone(reader);
         let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
@@ -6948,28 +6965,25 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
-            priority_groups,
+            wanted_first: Some(Arc::new(move || wanted_now.lock().unwrap_or_else(PoisonError::into_inner).clone())),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = job_priority::confined(|| {
-                job_priority::background_thread();
-                job_priority::lowest_thread();
-                let refreshed = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
-                if content_changed && let Ok(Ok((_, reader))) = &refreshed {
-                    let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
-                    reader.native().keep_rows(&by_rows, &going_rows);
-                }
-                refreshed
-            });
+            job_priority::background_thread();
+            job_priority::lowest_thread();
+            let result = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
+            if content_changed && let Ok(Ok((_, reader))) = &result {
+                let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
+                reader.native().keep_rows(&by_rows, &going_rows);
+            }
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), wanted_first, wanted_at });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
