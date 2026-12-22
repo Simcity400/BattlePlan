@@ -552,6 +552,48 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
 }
 
 #[test]
+fn a_restart_to_update_waits_until_a_chosen_folder_is_saved_and_a_campaign_flag_is_changed() {
+    use app_state::document::{SaveEffect, SaveEvent};
+    use app_state::library::{EditsEffect, EditsEvent, Finished, Job};
+    use app_state::update::{UpdateEffect, UpdateEvent};
+
+    app_shell::install();
+    let mut app = test_app(None);
+    let check = match app.step(AppEvent::Update(UpdateEvent::Check)).effects().as_slice() {
+        [AppEffect::Update(UpdateEffect::Check { token })] => *token,
+        other => panic!("{other:?}"),
+    };
+    app.step(AppEvent::Update(UpdateEvent::Checked { token: check, found: Found::Available { version: "0.2.0".into(), offer: Offer::Update } })).effects();
+    let download = match app.step(AppEvent::Update(UpdateEvent::Download)).effects().as_slice() {
+        [AppEffect::Update(UpdateEffect::Download { token })] => *token,
+        other => panic!("{other:?}"),
+    };
+    app.step(AppEvent::Update(UpdateEvent::Downloaded { token: download, blocked: None })).effects();
+
+    let mut chosen = app.settings().value().clone();
+    chosen.folders.game = Some(PathBuf::from(r"D:\Hearts of Iron IV"));
+    let folder = match app.step(AppEvent::Settings(chosen.clone())).effects().as_slice() {
+        [AppEffect::CheckFolders { token, .. }] => *token,
+        other => panic!("{other:?}"),
+    };
+    let flag = Job::Flag { recording: app_state::session::RecordingId("campaign".into()), tag: Some("GER".into()) };
+    let edit = match app.step(AppEvent::Edits(EditsEvent::Do(flag))).effects().as_slice() {
+        [AppEffect::Edits(EditsEffect::Run { token, .. })] => *token,
+        other => panic!("{other:?}"),
+    };
+
+    let installs = |effects: &[AppEffect]| effects.iter().any(|effect| matches!(effect, AppEffect::Update(UpdateEffect::Install { .. })));
+    assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "the folder is still being checked");
+    assert!(matches!(app.leaving(), Leaving::Finishing { kind: Leave::Restart, .. }), "{:?}", app.leaving());
+    let effects = app.step(AppEvent::FoldersChecked { token: folder, refused: None }).effects();
+    assert!(!installs(&effects), "the folder is still being saved");
+    let write = effects.iter().find_map(|effect| if let AppEffect::Settings(SaveEffect::Write { token, .. }) = effect { Some(*token) } else { None }).unwrap();
+    assert!(!installs(&app.step(AppEvent::SettingsWrite(SaveEvent::Written(write))).effects()), "the campaign flag is still being changed");
+    assert!(installs(&app.step(AppEvent::Edits(EditsEvent::Done { token: edit, result: Ok(Finished { warning: None, flags: None, renamed: None }) })).effects()), "{:?}", app.leaving());
+    assert_eq!(app.settings().value().folders.game, chosen.folders.game, "the update starts with the folder saved");
+}
+
+#[test]
 fn shared_channel_preference_writes_through_admitted_exit_and_refuses_after_seal() {
     app_shell::install();
     let exit = fresh_exit();

@@ -257,6 +257,14 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest::of([7; 32]), b"whole").unwrap();
     assert!(!of_an_ended_program.exists(), "the map's cache clears away what an ended program left half-written");
     assert!(of_a_running_program.exists(), "and leaves what another program may still be writing");
+
+    let lists = root.0.join("lists");
+    std::fs::create_dir_all(&lists).unwrap();
+    let cut_off_list = lists.join(format!(".tmp.{}.3", other.id()));
+    std::fs::write(&cut_off_list, b"cut off").unwrap();
+    assert_eq!(app_shell::io::list_cached(&root.recordings(), false, &lists).unwrap().len(), 1);
+    assert!(!cut_off_list.exists(), "and so does the saved library list");
+    assert_eq!(within(&lists).len(), 1, "which leaves nothing beside itself");
 }
 
 #[test]

@@ -8292,20 +8292,12 @@ fn gather_selected(
 }
 
 fn publish_hash_cache(path: &Path, cache: HashCache) -> io::Result<()> {
-    static PUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let turn = File::create(path.with_file_name(HASH_CACHE_LOCK))?;
     turn.lock()?;
     let published = HeldHashes::read(path).unwrap_or_default();
-    let staged = path.with_file_name(format!(
-        "{HASH_CACHE}.{}.{}.tmp",
-        std::process::id(),
-        PUBLISHED.fetch_add(1, Ordering::Relaxed)
-    ));
     let framed = crate::disk_cache::encode_frame(HASH_CACHE_VERSION, hash_cache_key(), &cache.encode(&published));
-    let written = fs::write(&staged, framed).and_then(|()| fs::rename(&staged, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&staged);
-    } else {
+    let written = crate::disk_cache::write_atomic(path, &framed);
+    if written.is_ok() {
         for older in ["content-hashes-v1.json", DATED_HASH_CACHE] {
             let _ = fs::remove_file(path.with_file_name(older));
         }

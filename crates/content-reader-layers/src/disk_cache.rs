@@ -283,7 +283,7 @@ pub fn clear_after_ended_programs(ended: fn(u32) -> bool) {
     let _ = ENDED.set(ended);
 }
 
-fn clear_left_behind(folder: &Path) {
+pub(crate) fn clear_left_behind(folder: &Path) {
     let Some(ended) = ENDED.get() else { return };
     if !CLEARED.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_owned()) {
         return;
@@ -296,14 +296,21 @@ fn clear_left_behind(folder: &Path) {
     }
 }
 
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, None, |file| file.write_all(bytes))
+}
+
+pub(crate) fn temporary_path(folder: &Path) -> PathBuf {
+    folder.join(format!(".tmp.{}.{}", std::process::id(), TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)))
+}
+
 fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
     fs::create_dir_all(parent)?;
     clear_left_behind(parent);
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
+    let tmp = temporary_path(parent);
     let mut file = fs::File::create(&tmp)?;
     let written = fill(&mut file);
     drop(file);

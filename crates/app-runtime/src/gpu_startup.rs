@@ -161,13 +161,7 @@ pub fn read_cache(path: &Path) -> Option<CachedVulkanIcd> {
 
 pub fn write_cache(path: &Path, entry: &CachedVulkanIcd) {
     let Ok(bytes) = serde_json::to_vec_pretty(entry) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if std::fs::write(&temp, bytes).is_ok() {
-        let _ = std::fs::rename(&temp, path);
-    }
+    let _ = content_reader_layers::disk_cache::write_atomic(path, &bytes);
 }
 
 pub fn shader_digest(sources: &[&str]) -> [u8; 32] {
@@ -269,15 +263,7 @@ pub fn save_pipeline_cache(cache_dir: &Path, info: &wgpu::AdapterInfo, format: w
         return;
     }
     let key = pipeline_cache_key(info, format, shader_digest);
-    let encoded = encode_pipeline_cache(key, data);
-    let path = cache_dir.join(PIPELINE_CACHE_FILE);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if std::fs::write(&temp, encoded).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
-    }
+    let _ = content_reader_layers::disk_cache::write_atomic(&cache_dir.join(PIPELINE_CACHE_FILE), &encode_pipeline_cache(key, data));
 }
 
 #[cfg(windows)]

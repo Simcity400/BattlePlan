@@ -48,26 +48,27 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
     }
 }
 
-$contentFiles = 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
+$cutOff = '\.tmp\.[0-9]+\.[0-9]+'
+$contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
 $savedMapData = @{ '[\w-]+' = @{ MapEntries = '.+\.bin|\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' } }
 $contentFolders = @{
-    'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
+    'fact-chunks' = @{ Files = "$cutOff|" + '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
     'form-cache' = @{ Children = @{
         '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.[0-9]+\.[0-9]+\.tmp)?' }
     } }
     'map-cache' = @{ Children = @{
-        '(?!stacks$)[\w-]+' = @{ Files = '\.tmp\.[0-9]+\.[0-9]+'; MapEntries = '.*\.bin' }
+        '(?!stacks$)[\w-]+' = @{ Files = $cutOff; MapEntries = '.*\.bin' }
         'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
             Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Children = $savedMapData } }
         } } }
     } }
 }
-$desktopFiles = 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'
+$desktopFiles = "$cutOff|" + 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'
 $desktopFolders = @{
     'viewer' = @{ Files = $contentFiles; Children = $contentFolders }
-    'artwork' = @{ Files = '[a-f0-9]{32}\.png(\.[0-9]+-[0-9]+\.part)?' }
+    'artwork' = @{ Files = "$cutOff|" + '[a-f0-9]{32}\.png(\.[0-9]+-[0-9]+\.part)?' }
     'shader-cache' = @{ Children = @{
-        'v[12]' = @{ Files = '[a-f0-9]{64}\.bin|\.tmp\.[0-9]+\.[0-9]+' }
+        'v[12]' = @{ Files = "$cutOff|" + '[a-f0-9]{64}\.bin' }
     } }
     'driver-shaders' = @{ Children = @{
         'GLCache' = @{ Children = @{ '[a-f0-9]{32}' = @{ Children = @{
