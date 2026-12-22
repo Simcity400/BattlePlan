@@ -10,6 +10,7 @@ use std::{
 };
 
 pub use viewer_playback::{on_reader, reader_frames};
+pub use viewer_world::late_work::hold as hold_late_parts;
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
@@ -516,6 +517,10 @@ impl Map {
 
     pub fn holds_focus(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
+    }
+
+    pub fn typing(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.typing())
     }
 
     pub fn holds_playback_keys(&self) -> bool {

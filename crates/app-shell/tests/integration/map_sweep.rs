@@ -347,69 +347,132 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     assert_eq!(destroyed, opened, "unloading the recording ends the map parked behind the dashboard");
 }
 
+struct Scripted {
+    folder: std::path::PathBuf,
+    said: String,
+}
+
+impl Scripted {
+    fn run(name: &str, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
+        use serde_json::json;
+
+        let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let elsewhere = folder.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let recording = folder.join("map.battleplan");
+        let game = common::map::world(&recording);
+        let mut script = vec![json!({ "scratch": folder.to_string_lossy() }), json!({ "app": { "Load": recording.to_string_lossy() } })];
+        script.extend(steps(&folder));
+        let script_path = folder.join("script.json");
+        std::fs::write(&script_path, serde_json::to_vec(&script).unwrap()).unwrap();
+        let mut command = std::process::Command::new(common::battleplan());
+        command.arg("--headless").arg("--data").arg(folder.join("data")).arg("--game").arg(&game.game_dir).arg("--user").arg(&game.user_dir);
+        command.arg("--script").arg(&script_path).arg("--snapshot").arg(folder.join("end.json")).arg("--size").arg("1280x720");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
+        command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+        command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "the headless run {name} failed: {said}");
+        Self { folder, said }
+    }
+
+    fn snapshot(&self, name: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.folder.join(name)).unwrap()).unwrap()
+    }
+
+    fn told(&self) -> String {
+        let end = self.snapshot("end.json");
+        format!("The map at the end: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["playback"], self.said)
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
 #[test]
 fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
     use serde_json::json;
 
-    let folder = std::env::temp_dir().join(format!("battleplan-scrub-dwell-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
-    let recording = folder.join("map.battleplan");
-    let game = common::map::world(&recording);
-    let data = folder.join("data");
-    let before_dwell = folder.join("before-dwell.json");
-    let after_advance = folder.join("after-advance.json");
-    let end = folder.join("end.json");
-    let script_path = folder.join("script.json");
-    let steps = json!([
-        { "scratch": folder.to_string_lossy() },
-        { "app": { "Load": recording.to_string_lossy() } },
-        "settle",
-        { "measure": { "name": "map_load" } },
-        { "app": { "Go": "Map" } },
-        { "until-pictured": { "name": "map_load", "seconds": 60.0 } },
-        { "measure": { "name": "scrub_10" } },
-        { "app": { "Playback": { "ScrubBegin": 10.0 } } },
-        { "until-pictured": { "name": "scrub_10", "seconds": 30.0 } },
-        { "snapshot": before_dwell.to_string_lossy() },
-        { "frames": { "count": 2, "dt": 0.1 } },
-        { "measure": { "name": "scrub_14" } },
-        { "app": { "Playback": { "ScrubMove": 14.0 } } },
-        { "until-pictured": { "name": "scrub_14", "seconds": 30.0 } },
-        { "snapshot": after_advance.to_string_lossy() },
-        { "app": { "Playback": "ScrubEnd" } },
-        "settle",
-        { "frames": { "count": 2, "dt": 1.0 / 60.0 } },
-    ]);
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = folder.join("elsewhere");
-    let mut command = std::process::Command::new(common::battleplan());
-    command
-        .arg("--headless")
-        .arg("--data")
-        .arg(&data)
-        .arg("--game")
-        .arg(&game.game_dir)
-        .arg("--user")
-        .arg(&game.user_dir)
-        .arg("--script")
-        .arg(&script_path)
-        .arg("--snapshot")
-        .arg(&end)
-        .arg("--size")
-        .arg("1280x720");
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
-    }
-    command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
-    command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
-    command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "headless scrub-dwell run failed: {}", String::from_utf8_lossy(&out.stderr));
-    let before: Value = serde_json::from_slice(&std::fs::read(&before_dwell).unwrap()).unwrap();
-    let after: Value = serde_json::from_slice(&std::fs::read(&after_advance).unwrap()).unwrap();
-    assert_eq!(before["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "initial drag reached hour 10: {:#}", before["map"]);
-    assert_eq!(after["app"]["playback"]["state"].as_str(), Some("scrubbing"), "scrub stayed active across dwell and advance: {:#}", after["app"]["playback"]);
-    assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(14), "map advanced to hour 14 after dwell without releasing: {:#}", after["map"]);
-    let _ = std::fs::remove_dir_all(&folder);
+    let run = Scripted::run("scrub-dwell", |folder| {
+        vec![
+            json!("settle"),
+            json!({ "measure": { "name": "map_load" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
+            json!({ "measure": { "name": "scrub_10" } }),
+            json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
+            json!({ "until-pictured": { "name": "scrub_10", "seconds": 30.0 } }),
+            json!({ "snapshot": folder.join("before-dwell.json").to_string_lossy() }),
+            json!({ "frames": { "count": 2, "dt": 0.1 } }),
+            json!({ "measure": { "name": "scrub_14" } }),
+            json!({ "app": { "Playback": { "ScrubMove": 14.0 } } }),
+            json!({ "until-pictured": { "name": "scrub_14", "seconds": 30.0 } }),
+            json!({ "snapshot": folder.join("after-advance.json").to_string_lossy() }),
+            json!({ "app": { "Playback": "ScrubEnd" } }),
+            json!("settle"),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
+        ]
+    });
+    let (before, after) = (run.snapshot("before-dwell.json"), run.snapshot("after-advance.json"));
+    assert_eq!(before["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "initial drag reached hour 10: {:#}\n{}", before["map"], run.told());
+    assert_eq!(after["app"]["playback"]["state"].as_str(), Some("scrubbing"), "scrub stayed active across dwell and advance: {:#}\n{}", after["app"]["playback"], run.told());
+    assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(14), "map advanced to hour 14 after dwell without releasing: {:#}\n{}", after["map"], run.told());
+}
+
+#[test]
+fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
+    use serde_json::json;
+
+    let run = Scripted::run("open-in-drag", |folder| {
+        vec![
+            json!("settle"),
+            json!({ "frames": { "count": 1, "dt": 1.0 / 60.0 } }),
+            json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
+            json!({ "measure": { "name": "opened" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "opened", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("dragging.json").to_string_lossy() }),
+            json!({ "app": { "Playback": "ScrubEnd" } }),
+        ]
+    });
+    let dragging = run.snapshot("dragging.json");
+    assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
+    assert_eq!(dragging["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "the map shows the hour of the drag: {:#}\n{}", dragging["map"], run.told());
+}
+
+#[test]
+fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window() {
+    use serde_json::json;
+
+    let run = Scripted::run("late-trains", |folder| {
+        vec![
+            json!("settle"),
+            json!("hold-map-parts"),
+            json!({ "measure": { "name": "map_load" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "wait": 2000 }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!("release-map-parts"),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [pictured, closed, ended] = ["pictured.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert!(pictured["showing"]["shown"].is_object(), "the first picture does not wait for the trains held behind it: {pictured:#}\n{}", run.told());
+    assert_eq!(pictured["destroyed"], 0, "the map is open: {pictured:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while the trains were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
 }

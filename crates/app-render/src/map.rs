@@ -348,12 +348,13 @@ impl MapView {
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
-        if self.parked.take().is_some() {
-            self.destroyed += 1;
-        }
-        let token = self.held.as_ref().map(|held| held.token);
-        self.drop_held();
-        token
+        self.end_parked();
+        self.refused = None;
+        self.layers_refused = None;
+        let held = self.held.take()?;
+        self.destroyed += 1;
+        self.teardowns.push(held.map.into_teardown());
+        Some(held.token)
     }
 
     pub fn showing(&self) -> Option<Showing> {
@@ -400,6 +401,10 @@ impl MapView {
 
     pub fn holds_focus(&self) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
+    }
+
+    pub fn typing(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.typing())
     }
 
     pub fn holds_playback_keys(&self) -> bool {

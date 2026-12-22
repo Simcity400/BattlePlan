@@ -207,14 +207,15 @@ pub fn slot_modes(read: &[(String, String)]) -> std::collections::BTreeMap<u8, S
 
 pub const INTERFACE_FILES: &str = "The Game’s Interface Files";
 
-pub fn game_defaults(buttons: Option<&Result<Vec<(String, String)>, String>>, keybinds: &Result<content_reader_settings::keybinds::Keybinds, String>) -> GameDefaults {
+pub fn game_defaults(buttons: Option<&Result<Vec<(String, String)>, String>>, keybinds: Option<&GameKeybinds>) -> GameDefaults {
     let mut game = GameDefaults::new();
     for action in keymap::ACTIONS {
         let bound = match action.source() {
             Source::Ours(_) | Source::Game(GameKey::Zoom { .. }) => continue,
             Source::Game(GameKey::Keybind(name)) => match keybinds {
-                Ok(read) => read.named.get(name).map_or(Bound::Keys(Vec::new()), |keybind| keymap::game_chords(&keybind.file, &keybind.keys.iter().map(String::as_str).collect::<Vec<_>>())),
-                Err(why) => Bound::NotRead(why.clone()),
+                None => continue,
+                Some(Ok(read)) => read.named.get(name).map_or(Bound::Keys(Vec::new()), |keybind| keymap::game_chords(&keybind.file, &keybind.keys.iter().map(String::as_str).collect::<Vec<_>>())),
+                Some(Err(why)) => Bound::NotRead(why.clone()),
             },
             Source::Game(_) => match buttons {
                 Some(Ok(buttons)) => buttons.iter().find(|(id, _)| id == action.id()).map_or(Bound::Keys(Vec::new()), |(_, text)| keymap::game_chords(INTERFACE_FILES, &[text.as_str()])),

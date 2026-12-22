@@ -1071,7 +1071,7 @@ impl Pack {
 pub(super) fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
         LayerSource::Folder(root) => {
-            let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;
+            let mut file = super::opened_file(root, super::folder_text(path)?)?;
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut bytes)?;
             Ok(bytes)

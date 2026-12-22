@@ -9,6 +9,7 @@ pub mod positions;
 pub mod province_geometry;
 pub mod province_graph;
 pub mod railways;
+pub mod raster;
 pub mod scripted_map_modes;
 pub mod strategic_locations;
 pub mod terrain;

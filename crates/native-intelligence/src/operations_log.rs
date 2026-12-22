@@ -604,6 +604,11 @@ impl OperationsLog {
 }
 
 impl Stream for OperationsLog {
+    fn next_wake(&self) -> Option<i32> {
+        let counts_phases = |raw: &RawOp| !raw.terminal && raw.duration_days.is_some_and(|days| days != 0) && raw.phase_count.is_some_and(|count| count > 0);
+        (self.joined.is_some() || self.live_ops.values().any(counts_phases)).then_some(i32::MIN)
+    }
+
     fn joined(&mut self, seam: Seam) {
         self.out.joined(seam);
         self.joined = Some(seam);

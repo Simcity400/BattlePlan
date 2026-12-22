@@ -764,6 +764,78 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
     assert!(before.rgba.chunks_exact(4).all(|pixel| pixel == canvas), "with no map picture the frame is the canvas alone: the map's failure panel, like the loading state, is drawn in the capture-excluded window");
 }
 
+fn a_window(known: &Value) -> Value {
+    let campaign = &known["app"]["campaigns"][0];
+    app(json!({ "Details": { "Open": {
+        "endpoint": app_shell::details::reader::FACTION,
+        "subject": "faction#1",
+        "title": "Faction",
+        "from": "Chrome",
+        "source": null,
+        "size": [700.0, 160.0],
+        "fit": "Centred",
+        "shown": { "recording": campaign["recording"], "revision": known["map"]["given"]["revision"], "branch": campaign["branch"] },
+        "hour": extent(known).0,
+        "stamp": 0,
+        "parent": null,
+        "pauses": false,
+    } } }))
+}
+
+fn pixels(run: &Run, name: &str, [x0, y0, x1, y1]: [usize; 4]) -> Vec<[u8; 4]> {
+    let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
+    let inside = 6;
+    (y0 + inside..y1 - inside).flat_map(|y| (x0 + inside..x1 - inside).map(move |x| (y, x))).map(|(y, x)| shot.rgba[(y * shot.width as usize + x) * 4..][..4].try_into().unwrap()).collect()
+}
+
+#[test]
+fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before_it() {
+    use app_shell::map::BRING_BACK;
+    use app_shell::map_gear::{ALL_MAP_SETTINGS, MAP_SETTINGS};
+    app_shell::install();
+    let run = Run::new("menu-over-window");
+    let recording = run.recording("campaign");
+    let (game, user) = (run.path("no-game"), run.path("no-user"));
+    let folders = ["--game", game.as_str(), "--user", user.as_str()];
+    let rest = || vec![frames(2), json!("settle"), frames(60)];
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let menu = || [vec![json!({ "press": MAP_SETTINGS })], rest()].concat();
+    let escape = || [vec![json!({ "key": { "name": "Escape" } })], rest()].concat();
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], rest(), menu(), seen("plain"), escape(), vec![app(json!({ "PopOut": "Open" }))], rest()]), &folders);
+    let place = |snapshot: &Value, label: &str| {
+        let lowest = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["label"] == label).filter_map(rect).max_by(|a, b| a[1].total_cmp(&b[1]));
+        lowest.unwrap_or_else(|| panic!("{label} is on screen"))
+    };
+    let (row, button) = (place(&run.snapshot("plain.json"), ALL_MAP_SETTINGS), place(&known, BRING_BACK));
+    let middle = |[x0, y0, x1, y1]: [f64; 4]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    let over = |window: u64, at: [f64; 4]| [vec![app(json!({ "Details": { "Resize": { "id": window, "rect": { "x": at[0] - 200.0, "y": at[1] - 60.0, "w": 700.0, "h": 160.0 } } } }))], rest()].concat();
+    let press = |at: [f64; 4]| [vec![json!({ "click": { "x": middle(at)[0], "y": middle(at)[1] } })], rest()].concat();
+    let steps = script([
+        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_window(&known)], rest(), over(1, row), seen("window")].concat(),
+        [menu(), seen("menu"), escape(), seen("escaped"), menu(), press(row), seen("pressed"), escape()].concat(),
+        [vec![app(json!({ "PopOut": "Open" }))], rest(), over(1, button), menu(), seen("covering"), press(button), seen("beside")].concat(),
+    ]);
+    run.play(steps, &folders);
+    let on = |name: &str, label: &str| find(&run.snapshot(name), label).is_some();
+    let window = |name: &str| {
+        let snapshot = run.snapshot(name);
+        rect(snapshot["accessibility"].as_array().unwrap().iter().find(|node| node["role"] == "Dialog" && node["label"] != MAP_SETTINGS).unwrap_or_else(|| panic!("the detail window is open in {name}"))).unwrap()
+    };
+    let covers = |outer: [f64; 4], inner: [f64; 4]| outer[0] < inner[0] && outer[1] < inner[1] && outer[2] > inner[2] && outer[3] > inner[3];
+    assert!(covers(window("menu.json"), row), "the window lies under the menu's last row: {:?} and {row:?}", window("menu.json"));
+    let snapshot = run.snapshot("menu.json");
+    let bounds = pixel_bounds(&snapshot, find(&snapshot, ALL_MAP_SETTINGS).unwrap()).map(|side| side.round() as usize);
+    assert!(pixels(&run, "menu", bounds) != pixels(&run, "window", bounds), "the menu's row is seen over the window");
+    assert!(!on("escaped.json", ALL_MAP_SETTINGS), "Escape closes the menu");
+    window("escaped.json");
+    assert!(run.snapshot("pressed.json")["app"]["location"]["Settings"]["Map"].is_string(), "a press where the row and the window lie is the row's");
+    let button = place(&run.snapshot("covering.json"), BRING_BACK);
+    assert!(covers(window("covering.json"), button), "the window covers the button of the empty map's card: {:?} and {button:?}", window("covering.json"));
+    assert!(!on("beside.json", ALL_MAP_SETTINGS), "a press on the window beside the menu closes the menu");
+    window("beside.json");
+    assert!(on("beside.json", BRING_BACK), "and does not reach the button under the window");
+}
+
 #[test]
 fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     app_shell::install();
@@ -773,21 +845,7 @@ fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     let folders = ["--game", game.as_str(), "--user", user.as_str()];
     let rest = || vec![frames(2), json!("settle"), frames(60)];
     let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
-    let campaign = &known["app"]["campaigns"][0];
-    let open = app(json!({ "Details": { "Open": {
-        "endpoint": app_shell::details::reader::FACTION,
-        "subject": "faction#1",
-        "title": "Faction",
-        "from": "Chrome",
-        "source": null,
-        "size": [700.0, 160.0],
-        "fit": "Centred",
-        "shown": { "recording": campaign["recording"], "revision": known["map"]["given"]["revision"], "branch": campaign["branch"] },
-        "hour": extent(&known).0,
-        "stamp": 0,
-        "parent": null,
-        "pauses": false,
-    } } }));
+    let open = a_window(&known);
     const ASIDE: f64 = 200.0;
     const DITHER: u8 = 2;
     let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
@@ -816,11 +874,7 @@ fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
         }
         pixel_bounds(&snapshot, &dialog).map(|side| side.round() as usize)
     };
-    let picture = |name: &str, [x0, y0, x1, y1]: [usize; 4]| -> Vec<[u8; 4]> {
-        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
-        let inside = 6;
-        (y0 + inside..y1 - inside).flat_map(|y| (x0 + inside..x1 - inside).map(move |x| (y, x))).map(|(y, x)| shot.rgba[(y * shot.width as usize + x) * 4..][..4].try_into().unwrap()).collect()
-    };
+    let picture = |name: &str, bounds| pixels(&run, name, bounds);
     for card in ["failed", "popped"] {
         let name = format!("{card}-over");
         let (over, aside) = (window(&name, 0.0), window(&name, ASIDE));
@@ -1068,6 +1122,52 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     assert!(y(&wheel) < y(&top), "the wheel scrolls the grid up: {} then {}", y(&top), y(&wheel));
     assert!(y(&end) < y(&wheel), "dragging the right gutter scrolls the grid further: {} then {}", y(&wheel), y(&end));
     assert_eq!(end["dashboard"]["generation"], top["dashboard"]["generation"], "scrolling never rebuilds the page");
+}
+
+#[test]
+fn a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window_leaves_the_page_alone() {
+    app_shell::install();
+    use app_state::layout::Cell;
+    let run = Run::unscaled("page-under-window");
+    let recording = run.recording("campaign");
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: app_state::layout::Share::ZERO, y: at * 10, w: app_state::layout::Share::WHOLE, h: 10 })).collect();
+    pages_file(&run, &document);
+    let (game, user) = (run.path("no-game"), run.path("no-user"));
+    let folders = ["--game", game.as_str(), "--user", user.as_str()];
+    let rest = || vec![frames(2), json!("settle"), frames(60)];
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let known = run.play(script([opened(&recording), rest(), seen("layout"), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
+    let layout = run.snapshot("layout.json");
+    let side = |snapshot: &Value, at: usize| snapshot["dashboard"]["widgets"][0]["shown"][at].as_f64().unwrap();
+    let (x, y) = (side(&layout, 0) + 40.0, side(&layout, 1) + 60.0);
+    let settings = || [vec![json!({ "press": "Settings" })], rest()].concat();
+    let escape = || [vec![json!({ "key": { "name": "Escape" } })], rest()].concat();
+    let wheel = || [vec![json!({ "wheel": { "x": x + 100.0, "y": y + 20.0, "dy": -400.0 } })], rest()].concat();
+    run.play(script([
+        [opened(&recording), rest(), seen("page"), settings(), seen("dialog"), escape()].concat(),
+        [vec![a_window(&known)], rest(), vec![app(json!({ "Details": { "Resize": { "id": 1, "rect": { "x": x, "y": y, "w": 700.0, "h": 160.0 } } } }))], rest(), seen("window"), settings(), seen("window-dialog"), escape()].concat(),
+        [vec![json!({ "press": "Go To Date" })], rest(), seen("menu"), wheel(), seen("menu-wheel"), escape()].concat(),
+        [vec![json!({ "press": app_shell::arrange::EDIT })], rest(), seen("editing"), wheel(), seen("editing-wheel")].concat(),
+    ]), &folders);
+    let gutter = |name: &str| -> Vec<u8> {
+        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
+        let (left, right) = (side(&layout, 2).ceil() as usize, layout["dashboard"]["area"][2].as_f64().unwrap() as usize);
+        (side(&layout, 1).ceil() as usize..shot.height as usize - 1).flat_map(|y| shot.rgba[(y * shot.width as usize + left) * 4..(y * shot.width as usize + right) * 4].to_vec()).collect()
+    };
+    let furthest = |a: &str, b: &str| gutter(a).iter().zip(gutter(b)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    let dialogs = |name: &str| run.snapshot(name)["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").map(|node| (node["label"].clone(), rect(node))).collect::<Vec<_>>();
+    let covers = |name: &str| dialogs(name).iter().filter_map(|(_, rect)| *rect).any(|[x0, y0, x1, y1]| (x0..x1).contains(&(x + 100.0)) && (y0..y1).contains(&(y + 20.0)));
+    for name in ["window.json", "menu.json", "editing.json"] {
+        assert!(covers(name), "the detail window lies where the wheel turns, at {} {}: {name} has {:?}", x + 100.0, y + 20.0, dialogs(name));
+    }
+    assert_eq!(dialogs("window-dialog.json").len(), dialogs("dialog.json").len() + 1, "{:?}", dialogs("window-dialog.json"));
+    const DITHER: u8 = 2;
+    assert!(furthest("dialog", "page") > DITHER, "a dialog dims the page's scroll bar");
+    assert!(furthest("dialog", "window-dialog") <= DITHER, "and as much with a detail window on the page, not {} apart", furthest("dialog", "window-dialog"));
+    for (before, after) in [("menu.json", "menu-wheel.json"), ("editing.json", "editing-wheel.json")] {
+        assert_eq!(side(&run.snapshot(before), 1), side(&run.snapshot(after), 1), "the wheel over a detail window does not scroll the page under it: {after}");
+    }
 }
 
 #[test]
@@ -4618,6 +4718,49 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
 }
 
 #[test]
+fn a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames() {
+    app_shell::install();
+    let run = Run::new("stuck-check");
+    let (changed, chosen) = (config(&run).join("changed.json"), run.dir.join("elsewhere"));
+    let folders = replay_settings::shared_folders::SharedFolders { user: Some(chosen.clone()), ..Default::default() };
+    std::fs::write(&changed, serde_json::to_vec(&folders).unwrap()).unwrap();
+    let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
+    let steps = script([
+        past_first_run(),
+        vec![json!("settle"), json!("hold-pool"), json!({ "rename": [changed, shared_folders(&run)] }), json!({ "wait": 2500 })],
+        vec![go("Folders"), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), json!({ "rest-until": { "label": chosen, "seconds": 60 } })],
+    ]);
+    let end = run.play(steps, &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the frames went on while the workers were held");
+    assert_ne!(held["app"]["settings"]["folders"]["user"], json!(chosen), "a worker looks at the file, not the frame");
+    assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "the change is taken once the check answers: {:?}", notices(&end));
+    assert_eq!(end["filesTouchedOnFrame"], 0, "no file was touched on the frame thread");
+}
+
+#[test]
+fn the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read() {
+    app_shell::install();
+    let run = Run::new("keys-of-another-folder");
+    let game = run.dir.join("game");
+    std::fs::create_dir_all(game.join("keybinds")).unwrap();
+    std::fs::write(game.join("keybinds/00_keybinds.txt"), "camera_pan_up = {\n\tprimary = \"w\"\n}\n").unwrap();
+    let user = |key: &str| {
+        let folder = run.dir.join(format!("user-{key}"));
+        std::fs::create_dir_all(folder.join("keybind_profiles")).unwrap();
+        std::fs::write(folder.join("settings.txt"), "keybind_profile=\"own\"\n").unwrap();
+        std::fs::write(folder.join("keybind_profiles/own.txt"), format!("camera_pan_up = {{\n\tprimary = \"{key}\"\n}}\n")).unwrap();
+        type_folder("Paradox User Folder", folder.to_str().unwrap())
+    };
+    let bound = |key: &str| format!("Change {}, {key}", app_state::keys::Action::PanUp.label());
+    let go = |section: &str| vec![frames(2), app(json!({ "Go": { "Settings": section } })), frames(2)];
+    let shown = |key: &str| vec![json!({ "rest-until": { "label": bound(key), "seconds": 60 } })];
+    let steps = script([past_first_run(), go("Folders"), user("i"), go("KeyBindings"), shown("I"), go("Folders"), user("k"), go("KeyBindings"), shown("K")]);
+    let end = run.play(steps, &["--game", game.to_str().unwrap()]);
+    assert!(!labels(&end).contains(&bound("I")), "the first folder's key is no longer shown");
+}
+
+#[test]
 fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     app_shell::install();
     let run = Run::new("aliases");
@@ -7354,6 +7497,84 @@ fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_i
         assert_eq!([opened(&by_first), opened(&by_second)], wanted, "{answer}: the recording is open in {} alone", if stays { "the first" } else { "a window of its own" });
     }
     let _ = std::fs::remove_dir_all(short);
+}
+
+#[test]
+fn the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed() {
+    use egui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+    let [root, region, widget, button, gone] = [1, 2, 3, 4, 5].map(NodeId);
+    let node = |children: &[NodeId]| {
+        let mut node = Node::new(Role::GenericContainer);
+        node.set_children(children.to_vec());
+        node
+    };
+    let update = |nodes, focus| TreeUpdate { nodes, tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus };
+    let mut mirror = app_shell::kept::Mirror::default();
+    assert!(mirror.whole().is_none(), "nothing is given before the first frame");
+    mirror.apply(&mut update(vec![(root, node(&[region])), (region, node(&[widget])), (widget, node(&[button])), (button, node(&[]))], button));
+    mirror.apply(&mut update(vec![(root, node(&[region])), (region, node(&[widget]))], gone));
+    let whole = mirror.whole().unwrap();
+    let given: Vec<NodeId> = whole.nodes.iter().map(|(id, _)| *id).collect();
+    assert_eq!(given, [root, region, widget, button], "everything on screen is given, once");
+    assert_eq!((whole.tree.map(|tree| tree.root), whole.focus), (Some(root), root), "with its root, and a focus that is part of it");
+}
+
+#[cfg(windows)]
+fn read_like_a_screen_reader(process: u32) -> usize {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SMTO_BLOCK, SendMessageTimeoutW, WM_GETOBJECT};
+    struct Reading {
+        process: u32,
+        answered: usize,
+    }
+    unsafe extern "system" fn each(window: HWND, reading: LPARAM) -> i32 {
+        const WHOLE_WINDOW: LPARAM = -25;
+        // SAFETY: the parameter is the Reading that outlives EnumWindows, no other thread touches it, and the calls only read the window.
+        unsafe {
+            let reading = &mut *(reading as *mut Reading);
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &raw mut owner);
+            if owner == reading.process && IsWindowVisible(window) != 0 {
+                let mut answer = 0;
+                SendMessageTimeoutW(window, WM_GETOBJECT, 0, WHOLE_WINDOW, SMTO_BLOCK, 10_000, &raw mut answer);
+                reading.answered += usize::from(answer != 0);
+            }
+        }
+        1
+    }
+    let mut reading = Reading { process, answered: 0 };
+    // SAFETY: the callback matches the signature, and the Reading lives until EnumWindows returns.
+    unsafe { EnumWindows(Some(each), (&raw mut reading) as LPARAM) };
+    reading.answered
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan() {
+    app_shell::install();
+    use std::io::{BufRead, Write};
+    let run = Run::new("window-reader");
+    let recording = run.recording("campaign");
+    let script_path = run.dir.join("reading.json");
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+        app(json!({ "Go": "Analytics" })), app(json!({ "Playback": "Toggle" })), frames(4), json!({ "say": "playing" }), json!("wait-input"), frames(30), app(json!({ "Leave": "Close" })), frames(2),
+    ]]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut window = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(window.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(said.any(|line| line == "playing"), "the campaign plays");
+    let answered = read_like_a_screen_reader(window.id());
+    writeln!(window.stdin.take().unwrap()).unwrap();
+    let ended = window.wait_with_output().unwrap();
+    assert_eq!(answered, 1, "the window answers a program that reads it");
+    assert!(ended.status.success(), "BattlePlan goes on and closes normally: {:?} {}", ended.status, spoken(&ended.stderr));
 }
 
 #[test]
