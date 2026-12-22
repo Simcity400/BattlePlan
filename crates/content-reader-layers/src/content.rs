@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use content_reader_parser::parser::{self, Document};
 pub use crate::script_files::ScriptPath;
 
+pub mod executable;
 pub mod facts;
 mod cached;
 mod changes;

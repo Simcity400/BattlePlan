@@ -1166,14 +1166,11 @@ fn run(open: OpenCampaign) -> Result<(), Box<dyn std::error::Error>> {
             return Err(invalid(error).into());
         }
         render::probe_dump_device()?;
-        let graphics =
-            engine_executable::executable_tables::or_installed(&config.game_dir, || {
-                content_reader_settings::map_settings::read_game(&config.user_dir)
-            })?
-            .graphics;
+        let folders = config.resolve_options()?;
+        let graphics = content_reader_settings::map_settings::read_installed(&config.user_dir, Some(&config.game_dir), &folders.cache_dir)?.graphics;
         let mut document = options.load(
             options.replay.as_ref().unwrap(),
-            &config.resolve_options()?,
+            &folders,
             &document::InitialHour {
 
                 branch: options.branch,
