@@ -320,7 +320,11 @@ impl Page {
             let switched = |w: &Box<dyn Hosted>| w.placement().view.kind == placement.view.kind && w.placement().view.view != placement.view.view;
             let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
             let back = back_pick(&placement, same.as_ref().map(|(w, _)| w.as_ref()));
-            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION));
+            let (kept, left) = match same {
+                Some((w, time)) if std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION) => (Some((w, time)), None),
+                Some((w, _)) if w.placement().view.kind == placement.view.kind => (None, w.leave()),
+                _ => (None, None),
+            };
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
                     if widget.placement().options != placement.options {
@@ -343,6 +347,7 @@ impl Page {
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = crate::hosted::make_host(placement, source);
                     widget.view_mut().set_back_pick(back);
+                    widget.follow(left);
                     if let Some(drilling) = carried {
                         widget.set_drilling(drilling);
                     }
@@ -462,6 +467,7 @@ impl Page {
     }
 
     pub fn set_offering(&mut self, widget: usize, offering: bool) {
+        self.widgets[widget].own_view_mut().set_offering(offering);
         self.widgets[widget].view_mut().set_offering(offering);
     }
 

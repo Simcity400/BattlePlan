@@ -4055,6 +4055,170 @@ fn playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_r
 }
 
 #[test]
+fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_changes_in_one_frame() {
+    use dashboard_engine::{Clock, Content, Delivery, Found, Page, Placement, Presentation, Request, TimeBind};
+    use scene_marks::Fades;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use views::OptionValue;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Body, Ctx, Fixed, Text, TextValue, Value};
+
+    const NOW: i32 = 10;
+    app_shell::install();
+    dashboard_widgets::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let clock = Clock { position: f64::from(NOW), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
+
+    #[derive(Clone, Copy)]
+    struct Choice {
+        view: &'static str,
+        country: &'static str,
+        source: &'static str,
+        lost: i32,
+    }
+    let placement = |choice: Choice| {
+        let view = catalogue::view("equipment-losses", choice.view).unwrap();
+        let options = view.options([("country".into(), OptionValue::Country(Some(choice.country.into()))), ("land-source".into(), OptionValue::Choice(choice.source.into()))]).unwrap();
+        Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
+    };
+    let title = |choice: Choice| format!("Losses of {} by {}", choice.country, choice.source);
+    let mark = |choice: Choice| format!("Rifles of {}", choice.country);
+    let content = |choice: Choice| {
+        let columns = catalogue::view("equipment-losses", choice.view).unwrap().reads[0].dataset.columns;
+        let mut table = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+        let owner = format!("{}#1", choice.country);
+        for (key, cells) in [
+            (owner.clone(), vec![(dataset::parts::NAME.key, word(choice.country))]),
+            (format!("{owner}/attrition/rifle/model"), vec![
+                (dataset::parts::NAME.key, word("Model")),
+                (dataset::parts::VALUE, Cell::Value(Value::known(Fixed::from(choice.lost)))),
+                ("ic", Cell::Value(Value::known(Fixed::from(choice.lost)))),
+                (dataset::categories::CATEGORY.key, word(&mark(choice))),
+                (dataset::categories::CATEGORY_KEY.key, word(dataset::categories::Category::Land.token())),
+            ]),
+        ] {
+            let mut row = vec![Cell::Empty; table.columns().len()];
+            for (column, cell) in cells {
+                row[table.column(column).unwrap()] = cell;
+            }
+            table.push(RowKey::from(key.as_str()), row).unwrap();
+        }
+        Content::Table(dataset::State::new(table).into())
+    };
+    let choose = |page: &mut Page, choice: Choice| {
+        page.arrange(vec![placement(choice)]).unwrap();
+        page.set_presentation(0, Presentation { title: Some(title(choice)), ..Presentation::default() });
+    };
+    let frame = |page: &mut Page| -> Vec<Request> {
+        let asked = page.requests(&clock);
+        page.update(&cx, &clock, 1.0 / 60.0, Fades { enter: 0.2, exit: 0.2 }, |_, _| {});
+        asked
+    };
+    let answer = |page: &mut Page, asked: Vec<Request>, found: Found| asked.into_iter().map(|request| page.deliver(Delivery { request, found: found.clone() })).collect::<Vec<_>>();
+    let reading = |choice: Choice| Found::Reading { shows: NOW, quality: timeline::Quality::Exact, content: content(choice) };
+    let said = |page: &Page| {
+        let view = page.hosted(0).view();
+        assert!(view.scene().mark_count() > 0, "the widget is never empty");
+        (view.body().clone(), view.frame().title.clone(), view.semantics().into_iter().map(|node| node.name).collect::<Vec<_>>())
+    };
+    let alone = |choice: Choice| {
+        let mut page = Page::new(vec![placement(choice)], timeline::Span::new(0, 24).unwrap()).unwrap();
+        page.set_presentation(0, Presentation { title: Some(title(choice)), ..Presentation::default() });
+        let asked = frame(&mut page);
+        assert!(!asked.is_empty() && answer(&mut page, asked, reading(choice)).iter().all(|taken| *taken));
+        frame(&mut page);
+        said(&page)
+    };
+    let shows_only = |page: &Page, shown: Choice, others: &[Choice], when: &str| {
+        let (body, drawn_title, names) = said(page);
+        assert_eq!(drawn_title, title(shown), "{when}: the title belongs to the figures under it");
+        let marked = |names: &[String]| names.iter().any(|name| name.contains(&mark(shown)));
+        assert_eq!(marked(&names), marked(&alone(shown).2), "{when}: {names:?}");
+        assert!(!names.iter().any(|name| others.iter().any(|other| other.country != shown.country && name.contains(other.country))), "{when}: {names:?}");
+        body
+    };
+
+    let first = Choice { view: "parts", country: "AAA", source: "destruction", lost: 111 };
+    let second = Choice { country: "BBB", lost: 222, ..first };
+    let third = Choice { source: "combat-log", lost: 333, ..second };
+    let fourth = Choice { view: "ring", country: "CCC", lost: 444, ..third };
+    let mut page = Page::new(vec![placement(first)], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, Presentation { title: Some(title(first)), ..Presentation::default() });
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(first));
+    frame(&mut page);
+    assert_eq!(said(&page), alone(first));
+    assert!(said(&page).2.iter().any(|name| name.contains(&mark(first))), "the picture names whose losses it shows");
+
+    for (old, new) in [(first, second), (second, third), (third, fourth), (fourth, first)] {
+        choose(&mut page, new);
+        let mut asked = Vec::new();
+        for at in 0..4 {
+            asked.extend(frame(&mut page));
+            let when = format!("frame {at} between {} and {}", title(old), title(new));
+            assert_eq!(shows_only(&page, old, &[new], &when), Body::Held { since: NOW }, "{when}");
+            assert!(page.hosted(0).follows(), "{when}: the widget's own answer is still to come");
+        }
+        assert!(!asked.is_empty(), "{} asks a question of its own", title(new));
+        assert!(answer(&mut page, asked, reading(new)).iter().all(|taken| *taken));
+        frame(&mut page);
+        assert_eq!(said(&page), alone(new), "one frame after its answer, nothing of {} is left", title(old));
+        assert!(!page.hosted(0).follows());
+    }
+
+    choose(&mut page, second);
+    let left = frame(&mut page);
+    choose(&mut page, fourth);
+    let mut asked = frame(&mut page);
+    assert!(!left.is_empty() && answer(&mut page, left, reading(second)).iter().all(|taken| !*taken), "nobody waits for the choice that was left");
+    asked.extend(frame(&mut page));
+    shows_only(&page, first, &[second, fourth], "a choice was made and left again");
+    answer(&mut page, asked, reading(fourth));
+    frame(&mut page);
+    assert_eq!(said(&page), alone(fourth));
+
+    let refusals = [
+        Found::Gap(recording::Gap { first: NOW, last: NOW, reason: "The recorder was closed".into() }),
+        Found::Outside,
+        reading(Choice { country: "DDD", ..first }),
+        Found::NotShown("Not drawn here".into()),
+        Found::NotOverTime("Not kept over time".into()),
+        Found::NotUpToDate("Made by an older version".into()),
+        Found::Failed("the disk went away".into()),
+    ];
+    for (at, found) in refusals.into_iter().enumerate() {
+        let choice = if at % 2 == 0 { first } else { second };
+        let before = said(&page);
+        choose(&mut page, choice);
+        let asked = frame(&mut page);
+        assert_eq!(said(&page).1, before.1, "the old picture, or the old refusal, stays until there is an answer");
+        answer(&mut page, asked, found.clone());
+        frame(&mut page);
+        let (body, drawn_title, names) = said(&page);
+        assert!(!page.hosted(0).follows() && !body.shows_picture() && !matches!(body, Body::Loading { .. }), "{found:?} is an answer too: {body:?}");
+        assert_eq!(drawn_title, title(choice));
+        assert!(!names.iter().any(|name| name.contains("Rifles of")), "{names:?}");
+    }
+
+    choose(&mut page, second);
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(second));
+    frame(&mut page);
+    page.set_time(0, TimeBind::Pin(4));
+    let asked = frame(&mut page);
+    assert_eq!(shows_only(&page, second, &[first], "another time was chosen"), Body::Held { since: NOW });
+    let later = Choice { lost: 555, ..second };
+    assert!(!asked.is_empty());
+    answer(&mut page, asked, Found::Reading { shows: 4, quality: timeline::Quality::Exact, content: content(later) });
+    frame(&mut page);
+    assert_eq!(shows_only(&page, later, &[first], "the other time was read"), Body::Picture);
+}
+
+#[test]
 fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
     use dashboard_engine::{Content, Decision, Input, Page, Placement, hosted::{Sided, WindowSided}};
     use scene_marks::{Fades, Point, Role};

@@ -162,7 +162,17 @@ pub trait Hosted: Send {
 
     fn set_views(&mut self, views: Option<ViewSwitch>);
 
+    fn presentation(&self) -> &Presentation;
+
     fn set_presentation(&mut self, presentation: Presentation);
+
+    fn restyle(&mut self, presentation: &Presentation);
+
+    fn leave(self: Box<Self>) -> Option<Box<dyn Hosted>>;
+
+    fn follow(&mut self, before: Option<Box<dyn Hosted>>);
+
+    fn follows(&self) -> bool;
 
     fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 
@@ -217,6 +227,8 @@ pub trait Hosted: Send {
     fn view(&self) -> &dyn PanelView;
 
     fn view_mut(&mut self) -> &mut dyn PanelView;
+
+    fn own_view_mut(&mut self) -> &mut dyn PanelView;
 
     fn tooltip(&self) -> Option<Tooltip>;
 
