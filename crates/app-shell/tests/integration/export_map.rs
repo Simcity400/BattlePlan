@@ -104,7 +104,7 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
 
 #[test]
 fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade() {
-    let session = common::map::Session::new("map-film");
+    let session = common::map::Session::new("map-film-twice");
     let recording = session.folder.join("map.battleplan");
     let names_fade_at = [("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n")];
     let game = common::map::world_with(&recording, &common::map::Variant { files: &names_fade_at, ..Default::default() });
@@ -115,7 +115,7 @@ fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_wher
         let (recording, out_text) = (recording.to_str().unwrap(), out.to_str().unwrap());
         let made = session.ok(&[
             "export", recording, "--target", "map", "--from", "0", "--to", "3", "--speed", "2", "--fps", "15", "--size", "320x180",
-            "--framing", "0:32,32,60", "--framing", "3:32,32,400", "--date-stamp", "off", "--out", out_text, "--session", "map-film",
+            "--framing", "0:32,32,60", "--framing", "3:32,32,400", "--date-stamp", "off", "--out", out_text, "--session", "map-film-twice",
         ]);
         assert!(made["frames"].as_u64().is_some_and(|frames| frames > 15), "{made}");
         std::fs::read(out).unwrap()
@@ -123,4 +123,20 @@ fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_wher
     let first = film("first.webp");
     let second = film("second.webp");
     assert!(first == second, "the same clip gave {} and {} bytes: something in it still follows the computer's clock", first.len(), second.len());
+}
+
+#[test]
+fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map() {
+    let session = common::map::Session::new("map-film");
+    let recording = session.folder.join("map.battleplan");
+    let game = common::map::world(&recording);
+    let profile = session.profile(&game);
+    let film = |name: &str, camera: [&str; 2]| {
+        let out = session.folder.join(name);
+        session.ok(&["export", recording.to_str().unwrap(), "--target", "map", "--from", "0", "--to", "1", "--fps", "10", "--speed", "1", camera[0], camera[1], "--size", "320x180", "--date-stamp", "off", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+        std::fs::read(&out).unwrap()
+    };
+    let fixed = film("fixed.gif", ["--camera", "16,16,60"]);
+    assert!(fixed != film("whole.gif", ["--camera", "32,32,120"]), "the camera decides what the film shows");
+    assert!(fixed == film("scripted.gif", ["--framing", "0:16,16,60"]), "one framing is a camera that stands still, from the first frame on");
 }
