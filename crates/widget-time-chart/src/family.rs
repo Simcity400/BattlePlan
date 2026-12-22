@@ -369,9 +369,23 @@ fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
     model.visible_keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(seen).min()
 }
 
-fn announce(model: &TimeChartModel, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
-    let key = line.cloned().or_else(|| model.visible_keys().next().cloned())?;
-    Some(Intent::Announce(said_at(model, &key, hour)?.spoken()))
+fn announce(model: &TimeChartModel, layout: &ChartLayout, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
+    let key = line.or_else(|| model.visible_keys().next())?;
+    let Some(years) = layout.months.as_ref().filter(|m| m.drills()) else {
+        return Some(Intent::Announce(said_at(model, key, hour)?.spoken()));
+    };
+    let slot = years.slot_of(hour)?;
+    let col = &years.cols[slot.cols.0];
+    let (name, value) = match line {
+        Some(key) => (crate::facts::name_of(model.name(key)).spoken, col.parts.iter().find(|p| &p.key == key).map(|p| p.value.clone())),
+        None => (TOTAL.to_owned(), col.total()),
+    };
+    let spoken = match value {
+        Some(value) => formatted(&value, model).spoken,
+        None if col.outside => NONE_HELD.to_owned(),
+        None => months::UNREAD_KEY.to_owned(),
+    };
+    Some(Intent::Announce(format!("{name}, {}: {spoken}", years.slot_title(slot))))
 }
 
 pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input: &Input<ChartTarget>, cx: &Ctx<'_>) -> (ChartState, Vec<Intent>) {
@@ -448,6 +462,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 }
                 Nav::Home if l.months.is_some() => s.cursor = l.months.as_ref().and_then(|m| Some(m.hour_of(m.slots.first()?))),
                 Nav::Home => s.cursor = first_reading(model, line.as_ref()).or(Some(first)),
+                Nav::End if l.months.is_some() => s.cursor = l.months.as_ref().and_then(|m| Some(m.hour_of(m.slots.last()?))),
                 Nav::End => s.cursor = Some(l.hour),
                 Nav::Up | Nav::Down => {
                     let keys: Vec<&RowKey> = model.visible_keys().collect();
@@ -479,7 +494,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let moved = s.cursor != state.cursor || s.line != state.line;
             if moved
                 && let Some(h) = s.cursor
-                && let Some(a) = announce(model, s.line.as_ref(), h)
+                && let Some(a) = announce(model, l, s.line.as_ref(), h)
             {
                 intents.push(a);
             }
@@ -578,11 +593,6 @@ pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recor
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const MARKERS: &str = "Events";
 
-fn month_row(model: &TimeChartModel, label: impl Into<String>, value: &Value, short: Option<&'static str>) -> TipRow {
-    let bounded = short.zip(value.exact()).map(|(why, figure)| Value::partial(figure, widget_core::Reason::from(why), widget_core::Bound::AtLeast));
-    TipRow::of(label, &formatted(bounded.as_ref().unwrap_or(value), model))
-}
-
 pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
@@ -592,17 +602,19 @@ fn unread(why: &'static str) -> Value {
 fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) -> Vec<TipRow> {
     model
         .visible_keys()
-        .filter(|key| col.missing.contains(key) || crate::layout::drawn_in(model, key, l.window))
         .filter_map(|key| {
+            let incomplete = col.missing.contains(key) || col.unread.contains(key);
+            if !incomplete && !crate::layout::drawn_in(model, key, l.window) {
+                return None;
+            }
             let value = match col.parts.iter().find(|p| &p.key == key) {
-                Some(p) if p.value.is_zero() && col.whole() && col.missing.is_empty() => return None,
+                Some(p) if p.value.is_nothing() => return None,
                 Some(p) => p.value.clone(),
-                None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
+                None if incomplete => unread(YEAR_PART_UNREAD),
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            let short = col.unread.contains(key).then_some(YEAR_PART_UNREAD);
-            Some(series_row(month_row(model, name, &value, short), model, l, key))
+            Some(series_row(TipRow::of(name, &formatted(&value, model)), model, l, key))
         })
         .collect()
 }
@@ -645,10 +657,9 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         }
         rows.extend(fact_rows(model, "", at, false));
     }
-    if model.visible_keys().nth(1).is_some() {
+    if model.visible_keys().nth(1).is_some() || (annual && rows.is_empty() && last.drawn()) {
         let value = last.total().filter(|_| annual || last.whole()).unwrap_or_else(|| unread(MONTH_TOTAL_UNREAD));
-        let short = (annual && !last.whole()).then_some(YEAR_PART_UNREAD);
-        rows.insert(0, month_row(model, TOTAL, &value, short).unit(model.spec().unit.as_deref()).strong());
+        rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref()).strong());
     }
     for row in &mut rows {
         row.hour = None;
@@ -871,10 +882,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 .iter()
                 .filter(|s| m.unread(s) || m.short(s))
                 .map(|s| {
-                    let parts = &m.cols[s.cols.0].parts;
-                    let sum = m.short(s).then(|| Value::sum(parts.iter().map(|p| &p.value)).ok()).flatten();
-                    let value = sum.unwrap_or_else(|| unread(MONTH_PART_UNREAD));
-                    month_row(model, m.slot_title(s), &value, Some(months::PART_UNREAD))
+                    let value = m.cols[s.cols.0].recorded_total().unwrap_or_else(|| unread(MONTH_PART_UNREAD));
+                    TipRow::of(m.slot_title(s), &formatted(&value, model))
                 })
                 .collect();
             Some(Tooltip::new(months::UNREAD_KEY.to_owned(), None, rows, anchor))

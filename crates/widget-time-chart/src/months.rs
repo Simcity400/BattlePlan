@@ -83,10 +83,18 @@ impl MonthCol {
     }
 
     pub fn total(&self) -> Option<Value> {
-        if !self.drawn() || !self.missing.is_empty() {
+        if !self.missing.is_empty() {
             return None;
         }
-        Value::sum(self.parts.iter().map(|p| &p.value)).ok()
+        self.recorded_total()
+    }
+
+    pub(crate) fn recorded_total(&self) -> Option<Value> {
+        if !self.drawn() {
+            return None;
+        }
+        let sum = Value::sum(self.parts.iter().map(|p| &p.value)).ok()?;
+        Some(with_coverage(sum, self.lower_bound()))
     }
 }
 
@@ -293,6 +301,14 @@ pub const PART_UNREAD: &str = "Some months shown were not wholly read, so the to
 pub const NONE_READ: &str = "No month shown holds a recorded reading";
 pub const TOO_LARGE: &str = "The months' figures are too large to add together";
 
+fn with_coverage(sum: Value, incomplete: bool) -> Value {
+    if incomplete && let Some(value) = sum.exact() {
+        Value::partial(value, PART_UNREAD.into(), Bound::AtLeast)
+    } else {
+        sum
+    }
+}
+
 pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> Option<widget_core::frame::Total> {
     model.spec().months?;
     let (a, z) = shown_for(Columns::of(model, drill), months_shown(model, window));
@@ -320,10 +336,8 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
     }
     let value = if !read {
         Value::NotRecorded(widget_core::Reason::new(NONE_READ).ok()?)
-    } else if short && let Some(value) = sum.exact() {
-        Value::partial(value, widget_core::Reason::new(PART_UNREAD).ok()?, Bound::AtLeast)
     } else {
-        sum
+        with_coverage(sum, short)
     };
     Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None })
 }
@@ -355,27 +369,27 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     let (first, last) = (&months[0], &months[months.len() - 1]);
     let year = first.year();
     let open = head < month_last_hour(year_months(year).1);
-    let dark = months.iter().find_map(|c| c.dark.clone());
     let mut parts = Vec::new();
     let mut missing = Vec::new();
-    let unread: Vec<RowKey> = keys.iter().filter(|key| months.iter().any(|c| c.unread.contains(key))).cloned().collect();
+    let mut unread = Vec::new();
     let outside = months.iter().all(|c| c.outside);
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
-        if months.iter().any(|c| c.missing.contains(key)) {
-            missing.push(key.clone());
-            continue;
+        let incomplete = months.iter().any(|c| c.missing.contains(key) || c.unread.contains(key));
+        if incomplete {
+            unread.push(key.clone());
         }
         let mut readings = months.iter().filter_map(|c| c.parts.iter().find(|p| &p.key == key).map(|p| &p.value)).peekable();
         if readings.peek().is_none() {
             continue;
         }
         match Value::sum(readings) {
-            Ok(value) => parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity }),
+            Ok(sum) => parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value: with_coverage(sum, incomplete), colour, opacity }),
             Err(_) => missing.push(key.clone()),
         }
     }
     stacked(&mut parts);
-    let read = dark.is_none() && !parts.is_empty();
+    let read = !parts.is_empty();
+    let dark = if read { None } else { months.iter().find_map(|c| c.dark.clone()) };
     MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, from: first.from, partial: months.iter().any(|c| c.partial), stamp: Stamp::fresh() }
 }
 
