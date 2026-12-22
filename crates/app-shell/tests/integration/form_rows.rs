@@ -267,7 +267,7 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
             let held = holding.reader().counts().work.built;
             let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find_map(|part| part.split_once('#')).map(|(tag, _)| tag)).collect();
             let population = &shown.0.population;
-            let placed = population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none();
+            let placed = dashboard_engine::on_reader::UNPLACED_HAVE_NO_COUNTRY.contains(&whole.name()) || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
             for tag in &tags {
                 let only = whole.clone().only(&format!("{tag}#"));
                 let alone = read_new(&only);

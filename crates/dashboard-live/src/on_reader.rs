@@ -287,13 +287,16 @@ pub(crate) enum Reads {
     Ahead,
 }
 
+pub const UNPLACED_HAVE_NO_COUNTRY: [&str; 3] = ["production.designs", "production.organisations", "production.produced-models"];
+
 fn from_the_country(key: &str) -> Option<&str> {
     let named = |part: &str| part.split('/').next().is_some_and(|first| first.contains('#'));
     std::iter::once(key).chain(key.split_once('/').map(|(_, rest)| rest)).find(|part| named(part))
 }
 
-fn of_one_country(whole: &State, rows: &str) -> Option<Arc<State>> {
-    if whole.population != widget_data::missing::Population::default() {
+fn of_one_country(whole: &State, asked: &Instance) -> Option<Arc<State>> {
+    let rows = asked.rows()?;
+    if whole.population != widget_data::missing::Population::default() && !UNPLACED_HAVE_NO_COUNTRY.contains(&asked.name()) {
         return None;
     }
     let mut table = widget_data::model::Table::new(whole.table.columns().to_vec());
@@ -778,7 +781,7 @@ impl OnReader {
                     Share::Made(state, standing) => Joined::Whole(state, standing),
                 };
                 match joined {
-                    Joined::Whole(state, standing) => match asks[index].instance.rows().and_then(|rows| of_one_country(&state, rows)) {
+                    Joined::Whole(state, standing) => match of_one_country(&state, &asks[index].instance) {
                         Some(state) => answered.push((index, Ok((state, standing)))),
                         None => alone.push(index),
                     },
