@@ -3,13 +3,13 @@ use egui::Id;
 use naval_setup::catalogue::{Hull, Slot};
 use naval_setup::setup::{Design, Edit, Maker, Reach};
 use naval_setup::wording;
-use scene_style::TypeRole;
+use scene_style::{SpaceRole, TypeRole};
 use taffy::prelude::*;
 
 use super::{Desk, forces, parts};
 use crate::components::Availability;
 use crate::icons::Icon;
-use crate::menu::{Menu, build};
+use crate::menu::{Kind as Mark, Menu, build};
 
 pub const NEW_DESIGN: &str = "New Design";
 pub const DUPLICATE: &str = "Duplicate";
@@ -39,6 +39,7 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
             let current = design == shown;
             let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_row_height) }, padding: build::pad(c.settings_row_pad_x, 0.0), ..build::row(m.kit.menu.gap) };
             let response = m.nav_row(Id::new(("simulator design", side, at, design)), current, Availability::Open, style, |m| {
+                parts::picture(m, hull.and_then(|hull| hull.item.icon.as_deref()), &held.name, c.simulator_small_ship_width, c.simulator_small_ship_height);
                 m.boxed(build::grow(build::column(0.0)), |m| {
                     m.label(&held.name, if current { TypeRole::BodyStrong } else { TypeRole::Body }, c.overlay_ink, false);
                     parts::quiet_label(m, hull.map_or("", |hull| hull.item.name.as_str()));
@@ -55,7 +56,7 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
         list(m, desk);
         crate::settings_page::hairline(m, true);
         if let Some(design) = designs.get(shown) {
-            one(m, desk, (side, at, shown), design);
+            one(m, desk, (side, at, shown), design, width);
         }
         return;
     }
@@ -64,7 +65,7 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
         crate::settings_page::hairline(m, false);
         m.boxed(build::grow(build::column(0.0)), |m| {
             if let Some(design) = designs.get(shown) {
-                one(m, desk, (side, at, shown), design);
+                one(m, desk, (side, at, shown), design, width - c.simulator_list_width);
             }
         });
     });
@@ -99,18 +100,17 @@ fn new(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, at: usize) {
     });
 }
 
-fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design) {
+fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design, width: f32) {
     let c = m.kit.c;
     let id = Id::new(("simulator design editor", place));
     let hull = desk.catalogue.hull(&held.hull);
     parts::padded(m, |m| {
         title(m, desk, place, held, id);
         if let Some(hull) = hull {
-            m.row(c.simulator_gap, |m| {
-                let scale = c.simulator_ship_width + c.simulator_ship_width;
-                parts::picture(m, hull.item.icon.as_deref(), &hull.item.name, scale, c.simulator_ship_height + c.simulator_ship_height);
+            m.row(m.kit.space(SpaceRole::Xl), |m| {
+                parts::picture(m, hull.item.icon.as_deref(), &hull.item.name, c.simulator_big_ship_width, c.simulator_big_ship_height);
+                parts::field(m, "Hull", |m| hulls(m, desk, place, held, id));
                 m.filler();
-                hulls(m, desk, place, held, id);
             });
         }
     });
@@ -118,9 +118,9 @@ fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design) {
         parts::empty(m, "This hull is not in your game or mods.");
         return;
     };
-    for slot in &hull.slots {
-        module(m, desk, place, (held, hull, slot), id);
-    }
+    crate::settings_page::hairline(m, true);
+    parts::section(m, "Modules", "");
+    parts::grid(m, width, c.simulator_slot_min_width, &hull.slots, |m, slot| module(m, desk, place, (held, hull, slot), id));
     for key in &hull.upgrades {
         let Some(upgrade) = desk.catalogue.upgrades.get(key) else { continue };
         let level = held.upgrades.get(key).copied().unwrap_or(0);
@@ -133,8 +133,8 @@ fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design) {
             }
         });
     }
-    designer(m, desk, place, (held, hull), id);
-    stats(m, desk, place, held);
+    designer(m, desk, place, (held, hull), id, width);
+    stats(m, desk, place, held, width);
 }
 
 fn title(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design, id: Id) {
@@ -226,9 +226,15 @@ fn module(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, _, slot): 
         }
     }
     let shown = fitted.and_then(|key| desk.catalogue.modules.get(key));
-    let told = shown.map(|module| parts::told(&module.item).replace('\n', ", ")).unwrap_or_default();
-    parts::noted_line(m, false, &slot.name, &told, |m| {
-        parts::picture(m, shown.and_then(|module| module.item.icon.as_deref()), "module", c.simulator_row_height, c.simulator_icon_size);
+    let told = shown.map(|module| parts::told(&module.item).replace('\n', " · ")).unwrap_or_default();
+    let radius = m.kit.tokens.radius.get(c.chip_radius);
+    let at = m.add(Style { padding: build::pad(c.simulator_scrub_pad, c.simulator_scrub_pad), align_items: AlignItems::CENTER, ..build::grow(build::row(c.simulator_scrub_pad)) }, Mark::Plate { fill: None, line: Some((c.control_line, 1.0)), width: c.control_stroke, radius });
+    m.inside(at, |m| {
+        parts::tile(m, shown.and_then(|module| parts::art(module.item.icon.as_deref(), &module.item.name)), Icon::Plus);
+        m.boxed(build::grow(build::column(m.kit.space(SpaceRole::Xs))), |m| {
+            m.label(&slot.name, TypeRole::BodyStrong, c.overlay_ink, false);
+            parts::quiet_label(m, if told.is_empty() { NOT_FITTED } else { &told });
+        });
         if let Some(to) = parts::select(m, id.with(("slot", slot.key.as_str())), &slot.name, &fitted.cloned(), &options) {
             changed(desk, place, None, |design| {
                 match to {
@@ -240,7 +246,7 @@ fn module(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, _, slot): 
     });
 }
 
-fn designer(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, hull): (&Design, &Hull), id: Id) {
+fn designer(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, hull): (&Design, &Hull), id: Id, width: f32) {
     let tag = &desk.setup.sides[place.0].nations[place.1].tag;
     let open: Vec<_> = desk
         .catalogue
@@ -262,40 +268,33 @@ fn designer(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (held, hull): (
     });
     let Some(maker) = &held.maker else { return };
     let Some(designer) = open.iter().find(|designer| designer.item.key == maker.organisation) else { return };
-    for held in &designer.traits {
+    parts::grid(m, width, m.kit.c.simulator_choice_min_width, &designer.traits, |m, held| {
         let on = maker.traits.contains(&held.key);
-        parts::noted_line(m, false, &held.name, &parts::told(held).replace('\n', ", "), |m| {
-            if let Some(to) = m.switch(id.with(("trait", held.key.as_str())), on, &held.name, Availability::Open).to {
-                changed(desk, place, None, |design| {
-                    if let Some(maker) = &mut design.maker {
-                        if to {
-                            maker.traits.insert(held.key.clone());
-                        } else {
-                            maker.traits.remove(&held.key);
-                        }
+        if let Some(to) = parts::choice(m, id.with(("trait", held.key.as_str())), held, Icon::Star, on) {
+            changed(desk, place, None, |design| {
+                if let Some(maker) = &mut design.maker {
+                    if to {
+                        maker.traits.insert(held.key.clone());
+                    } else {
+                        maker.traits.remove(&held.key);
                     }
-                });
-            }
-        });
-    }
+                }
+            });
+        }
+    });
 }
 
-fn stats(m: &mut Menu<'_>, desk: &Desk<'_>, place: Place, held: &Design) {
+fn stats(m: &mut Menu<'_>, desk: &Desk<'_>, place: Place, held: &Design, width: f32) {
     let c = m.kit.c;
     let Some(class) = desk.report().and_then(|report| report.sides[place.0].classes.iter().find(|class| class.nation == place.1 && class.design == place.2 && class.name == held.name)) else {
         return;
     };
     crate::settings_page::hairline(m, true);
-    parts::padded(m, |m| {
-        parts::quiet(m, "In Battle, With Research, Doctrine And Designer");
-        let wrap = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.simulator_gap), height: length(m.kit.menu.gap) }, ..build::row(c.simulator_gap) };
-        m.boxed(wrap, |m| {
-            for line in class.stats.iter().filter(|line| line.value != 0) {
-                m.boxed(Style { size: taffy::Size { width: length(c.simulator_select_width), height: auto() }, ..build::row(m.kit.menu.gap) }, |m| {
-                    parts::quiet_label(m, desk.catalogue.label(&line.key));
-                    m.text(&wording::fixed(line.value), TypeRole::Data, c.overlay_ink);
-                });
-            }
+    parts::section(m, "In Battle", "With research, doctrine and designer");
+    parts::grid(m, width, c.simulator_stat_min_width, class.stats.iter().filter(|line| line.value != 0), |m, line| {
+        m.row(m.kit.menu.gap, |m| {
+            parts::quiet_label(m, desk.catalogue.label(&line.key));
+            m.text(&wording::fixed(line.value), TypeRole::DataStrong, c.overlay_ink);
         });
     });
 }

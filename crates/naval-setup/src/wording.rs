@@ -124,6 +124,18 @@ pub fn clock(hour: f64) -> String {
     format!("{:02}:00", hour.rem_euclid(24.0) as u32)
 }
 
+pub const AXIS_STEPS: u8 = 4;
+
+pub fn rounded_up(value: f64) -> f64 {
+    let size = 10_f64.powf(value.max(1.0).log10().floor());
+    [1.0, 2.0, 4.0, 5.0, 8.0, 10.0].into_iter().map(|step| step * size).find(|most| *most >= value).unwrap_or(value)
+}
+
+pub fn ticks(last: usize) -> impl Iterator<Item = usize> {
+    let step = [6, 12, 24, 48, 96, 240].into_iter().find(|step| last / step <= 7).unwrap_or(480);
+    (0..=last).step_by(step)
+}
+
 pub fn lasting(hours: f64) -> String {
     let hours = hours.round() as i64;
     match (hours / 24, hours % 24) {
@@ -257,7 +269,7 @@ pub fn trade(value: Option<f64>) -> String {
 
 pub fn attacker(attacker: Attacker, names: [&str; 2]) -> String {
     match attacker {
-        Attacker::Either => "Either, Half Each".to_owned(),
+        Attacker::Either => "Either Side".to_owned(),
         Attacker::Own => names[0].to_owned(),
         Attacker::Enemy => names[1].to_owned(),
     }

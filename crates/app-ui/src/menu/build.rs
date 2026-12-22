@@ -49,6 +49,10 @@ pub fn pad(x: f32, y: f32) -> taffy::Rect<LengthPercentage> {
     taffy::Rect { left: length(x), right: length(x), top: length(y), bottom: length(y) }
 }
 
+pub fn sq_gap(gap: f32) -> Size<LengthPercentage> {
+    Size { width: length(gap), height: length(gap) }
+}
+
 pub fn row(gap: f32) -> Style {
     Style { display: Display::Flex, flex_direction: FlexDirection::Row, align_items: AlignItems::CENTER, gap: Size { width: length(gap), height: length(0.0) }, flex_shrink: 0.0, ..Default::default() }
 }
@@ -117,6 +121,11 @@ impl<'u> Menu<'u> {
 
     pub fn boxed<R>(&mut self, style: Style, f: impl FnOnce(&mut Self) -> R) -> R {
         let at = self.add(style, Kind::Box);
+        self.inside(at, f)
+    }
+
+    pub fn keyed_box<R>(&mut self, key: Id, style: Style, f: impl FnOnce(&mut Self) -> R) -> R {
+        let at = self.put(key, style, Kind::Box);
         self.inside(at, f)
     }
 

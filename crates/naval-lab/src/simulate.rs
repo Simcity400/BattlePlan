@@ -533,8 +533,9 @@ impl Prepared {
             {
                 reasons.push(Reason::MainWeapon { side: who, cause: Cause::ALL[at], share: share(most / dealt) });
             }
-            let guarded = own.classes.iter().any(|class| matches!(class.role, Role::Capital | Role::Carrier) && class.count > 0);
-            if guarded && own.least_screening < 0.99 {
+            let torpedoed = |class: &ClassReport| Cause::ALL.iter().zip(class.received).any(|(cause, received)| *cause == Cause::Torpedoes && received > 0.0);
+            let reached = own.classes.iter().any(|class| matches!(class.role, Role::Capital | Role::Carrier) && torpedoed(class));
+            if reached && own.least_screening < 0.99 {
                 reasons.push(Reason::ThinScreens { side: who, least: share(own.least_screening) });
             }
             let stat = |class: &ClassReport, name: &str| class.stats.iter().find(|line| line.key == name).map_or(0, |line| line.value);

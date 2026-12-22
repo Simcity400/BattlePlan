@@ -9,26 +9,32 @@ use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub const NOTHING: &str = "Add battles here from the Battle tab to see them side by side. Change something, add it again, and only the differences are listed.";
+pub const NOTHING: &str = "Add a battle, change something, then add it again to see what the change did.";
 pub const OPEN_THIS: &str = "Open";
+pub const ADD_BATTLE: &str = "Add This Battle";
 pub const ALIKE: &str = "These battles are set up the same way.";
 
 pub fn tab(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     let c = m.kit.c;
     let compared = desk.sim.compared();
-    parts::railed_column(m, Id::new("simulator compare"), size.x, size.y, |m| {
+    if compared.is_empty() {
+        let mut add = false;
         parts::card(m, |m| {
-            parts::head(m, "Battles Side By Side", |m| {
-                let ready = desk.sim.run().report.is_some() && !desk.sim.stale() && !desk.sim.running();
-                if m.button_as(Id::new("simulator compare add"), Kind::Primary, Size::Small, Some(Icon::Plus), "Add This Battle", ready).clicked() {
-                    desk.send(SimulatorEvent::Compare);
-                }
+            parts::nothing(m, Icon::Layers, "Compare Battles", NOTHING, size.y, |m| {
+                add = m.button_as(Id::new("simulator compare add"), Kind::Primary, Size::Regular, Some(Icon::Plus), ADD_BATTLE, desk.report().is_some() && !desk.sim.stale()).clicked();
             });
-            if compared.is_empty() {
-                crate::settings_page::hairline(m, true);
-                parts::empty(m, NOTHING);
-                return;
-            }
+        });
+        if add {
+            desk.send(SimulatorEvent::Compare);
+        }
+        return;
+    }
+    parts::railed_column(m, Id::new("simulator compare"), size.x - parts::rail(m), size.y, |m| {
+        let mut add = false;
+        let fresh = desk.report().is_some() && !desk.sim.stale();
+        parts::widget(m, Icon::Layers, "Battles Side By Side", |m| {
+            add = m.button_as(Id::new("simulator compare add"), Kind::Secondary, Size::Small, Some(Icon::Plus), ADD_BATTLE, fresh).clicked();
+        }, |m| {
             let label = c.simulator_list_width;
             let column = share(m, size.x, compared.len());
             row(m, "", label, |m| {
@@ -57,6 +63,9 @@ pub fn tab(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
                 });
             }
         });
+        if add {
+            desk.send(SimulatorEvent::Compare);
+        }
         if compared.len() > 1 {
             m.space(c.simulator_gap);
             differences(m, desk, compared, size.x);
@@ -105,10 +114,8 @@ fn differences(m: &mut Menu<'_>, desk: &Desk<'_>, compared: &[Compared], width: 
     let c = m.kit.c;
     let setups: Vec<&naval_setup::setup::Setup> = compared.iter().map(|held| &*held.setup).collect();
     let rows = naval_setup::compare::differences(&setups, desk.catalogue);
-    parts::card(m, |m| {
-        parts::head(m, "What Is Different", |_| {});
+    parts::widget(m, Icon::Edit, "What Is Different", |_| {}, |m| {
         if rows.is_empty() {
-            crate::settings_page::hairline(m, true);
             parts::empty(m, ALIKE);
             return;
         }

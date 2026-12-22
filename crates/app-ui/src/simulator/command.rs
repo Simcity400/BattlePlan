@@ -1,31 +1,42 @@
 use egui::Id;
 use naval_setup::setup::Commander;
 use naval_setup::wording;
-use scene_style::TypeRole;
+use scene_style::SpaceRole;
 
-use super::{Desk, knowledge, parts};
+use super::{Desk, parts};
+use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Menu, build};
 
 pub const NO_ADMIRAL: &str = "No Admiral";
 pub const NONE_LISTED: &str = "Choose a fleet with its own admirals, or set the skills below.";
 
-pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
+    let c = m.kit.c;
     let id = Id::new(("simulator admiral", side));
     let held = desk.setup.sides[side].commander.clone();
     parts::padded(m, |m| roster(m, desk, side, &held, id));
-    let mut skill = |m: &mut Menu<'_>, name: &str, value: i32, span: wording::Span, set: fn(&mut Commander, i32)| {
-        parts::line(m, false, name, |m| {
-            if let Some(to) = parts::slider(m, id.with(name), name, f64::from(value), span, "") {
-                desk.change(Some(id.with(name)), |setup| set(&mut setup.sides[side].commander, to as i32));
-            }
-        });
-    };
-    skill(m, "Level", held.level, wording::LEVEL, |admiral, to| admiral.level = to);
-    skill(m, "Attack", held.attack, wording::SKILL, |admiral, to| admiral.attack = to);
-    skill(m, "Defence", held.defence, wording::SKILL, |admiral, to| admiral.defence = to);
-    skill(m, "Maneuvering", held.maneuvering, wording::SKILL, |admiral, to| admiral.maneuvering = to);
-    skill(m, "Coordination", held.coordination, wording::SKILL, |admiral, to| admiral.coordination = to);
     crate::settings_page::hairline(m, true);
+    parts::section(m, "Skills", "");
+    parts::padded(m, |m| {
+        parts::wrapped(m, m.kit.space(SpaceRole::Xl), |m| {
+            let mut skill = |m: &mut Menu<'_>, name: &str, value: i32, span: wording::Span, set: fn(&mut Commander, i32)| {
+                parts::field(m, name, |m| {
+                    m.row(m.kit.menu.gap, |m| {
+                        if let Some(to) = parts::stepper(m, id.with(name), name, f64::from(value), span, "") {
+                            desk.change(Some(id.with(name)), |setup| set(&mut setup.sides[side].commander, to as i32));
+                        }
+                    });
+                });
+            };
+            skill(m, "Level", held.level, wording::LEVEL, |admiral, to| admiral.level = to);
+            skill(m, "Attack", held.attack, wording::SKILL, |admiral, to| admiral.attack = to);
+            skill(m, "Defence", held.defence, wording::SKILL, |admiral, to| admiral.defence = to);
+            skill(m, "Maneuvering", held.maneuvering, wording::SKILL, |admiral, to| admiral.maneuvering = to);
+            skill(m, "Coordination", held.coordination, wording::SKILL, |admiral, to| admiral.coordination = to);
+        });
+    });
+    crate::settings_page::hairline(m, true);
+    parts::section(m, "Traits", &wording::count(held.traits.len() as u32));
     let mut wanted = String::new();
     parts::padded(m, |m| wanted = parts::searched(m, id.with("find"), "Search Traits"));
     let mut traits: Vec<_> = desk
@@ -36,8 +47,8 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         .filter(|(_, known)| wanted.is_empty() || known.name.to_lowercase().contains(&wanted))
         .collect();
     traits.sort_by_key(|(on, _)| !on);
-    for (on, known) in traits {
-        if let Some(to) = knowledge::item(m, id.with(("trait", known.key.as_str())), false, known, on) {
+    parts::grid(m, width, c.simulator_choice_min_width, traits, |m, (on, known)| {
+        if let Some(to) = parts::choice(m, id.with(("trait", known.key.as_str())), known, Icon::Star, on) {
             let key = known.key.clone();
             desk.change(None, |setup| {
                 let traits = &mut setup.sides[side].commander.traits;
@@ -48,7 +59,7 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
                 }
             });
         }
-    }
+    });
 }
 
 fn roster(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, held: &Commander, id: Id) {
@@ -63,8 +74,9 @@ fn roster(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, held: &Commander, 
         m.boxed(build::grow(build::column(m.kit.menu.gap)), |m| {
             let name = if held.name.is_empty() { NO_ADMIRAL } else { held.name.as_str() };
             m.label(name, c.heading_font, c.overlay_ink, false);
-            let traits: Vec<&str> = held.traits.iter().map(|key| desk.catalogue.traits.iter().find(|known| known.key == *key).map_or(key.as_str(), |known| known.name.as_str())).collect();
-            m.lines(&traits.join(", "), TypeRole::Label, c.quiet_ink, wording::SHORT_NOTE);
+            if !held.name.is_empty() {
+                parts::quiet(m, &format!("Level {}", held.level));
+            }
             let admirals = &desk.setup.sides[side].admirals;
             if admirals.is_empty() {
                 m.note(NONE_LISTED);

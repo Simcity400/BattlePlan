@@ -23,6 +23,7 @@ use taffy::prelude::*;
 use crate::chrome::{Act, Shown};
 use crate::components::{self as kit_ui, Availability, Kind, Kit, Size};
 use crate::icons::Icon;
+use crate::menu::build::Segments;
 use crate::menu::{Menu, build};
 
 pub use board::{COMPARE_THIS, NOBODY_LOOKING, NOT_DRAWN, PLAY, SEND_PATROLS, START_IN_BATTLE, WHOLE_ENCOUNTER};
@@ -48,7 +49,8 @@ pub const COULD_NOT_FIGHT: &str = "The Battles Could Not Be Fought";
 pub const OPEN_SETTINGS: &str = "Open Folder Settings";
 pub const LOAD: &str = "Open";
 pub const DELETE: &str = "Delete";
-pub const RECORDED_BATTLES: &str = "Battles In This Recording";
+pub const RECORDED_BATTLES: &str = "Recorded Battles";
+pub const BACK: &str = "Back To The Battle";
 pub const NO_BATTLES: &str = "This recording has no naval battles.";
 
 pub(crate) struct Desk<'a> {
@@ -146,9 +148,9 @@ fn failed(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
 fn body(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     let c = m.kit.c;
     let pad = c.simulator_page_pad;
-    header(m, desk);
+    toolbar(m, desk, size.x >= c.simulator_narrow_below);
     crate::settings_page::hairline(m, true);
-    let height = (size.y - c.simulator_head_height - m.kit.hairline() - pad - pad).max(0.0);
+    let height = (size.y - c.simulator_toolbar_height - m.kit.hairline() - pad - pad).max(0.0);
     let inner = egui::vec2((size.x - pad - pad).max(0.0), height);
     m.boxed(Style { padding: build::pad(pad, pad), size: taffy::Size { width: auto(), height: length(height + pad + pad) }, ..build::column(0.0) }, |m| match desk.sim.view().tab {
         Tab::Battle => battle(m, desk, inner),
@@ -158,38 +160,39 @@ fn body(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     });
 }
 
-fn header(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
+fn tool(m: &mut Menu<'_>, named: bool, id: Id, icon: Icon, label: &str, open: bool) -> egui::Response {
+    let availability = if open { Availability::Open } else { Availability::Held("") };
+    if named { m.button_held(id, Kind::Quiet, Size::Small, Some(icon), label, availability) } else { m.icon_button(id, icon, label, false, availability) }
+}
+
+fn toolbar(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let c = m.kit.c;
-    let style = Style { size: taffy::Size { width: auto(), height: length(c.simulator_head_height) }, padding: build::pad(c.simulator_page_pad, 0.0), ..build::row(m.kit.space(SpaceRole::Lg)) };
+    let gap = m.kit.space(SpaceRole::Xs);
+    let style = Style { size: taffy::Size { width: auto(), height: length(c.simulator_toolbar_height) }, padding: build::pad(c.simulator_page_pad, 0.0), flex_shrink: 0.0, ..build::row(m.kit.space(SpaceRole::Lg)) };
     m.boxed(style, |m| {
-        let current = desk.sim.view().tab;
-        m.named(Id::new("simulator tabs"), egui::accesskit::Role::TabList, crate::chrome::NAVAL_SIMULATOR, |m| {
-            m.row(c.simulator_page_pad, |m| {
-                for (tab, label) in Tab::ALL {
-                    if m.underline_tab(Id::new(("simulator tab", label)), label, current == tab, c.simulator_head_height).clicked() {
-                        desk.send(SimulatorEvent::Tab(tab));
-                    }
-                }
-            });
-        });
+        let labels = Tab::ALL.map(|(_, label)| label);
+        let current = Tab::ALL.iter().position(|(tab, _)| *tab == desk.sim.view().tab);
+        let chosen = parts::segments(m, Id::new("simulator tabs"), &Segments::new(crate::chrome::NAVAL_SIMULATOR, &labels, current));
+        if let Some(at) = chosen {
+            desk.send(SimulatorEvent::Tab(Tab::ALL[at].0));
+        }
         m.filler();
         progress(m, desk);
-        m.boxed(build::row(m.kit.menu.gap), |m| {
-            let open = |on: bool| if on { Availability::Open } else { Availability::Held("") };
-            if m.icon_button(Id::new("simulator undo"), Icon::Undo, UNDO, false, open(desk.sim.can_undo())).clicked() {
+        m.boxed(Style { flex_shrink: 0.0, ..build::row(gap) }, |m| {
+            if tool(m, false, Id::new("simulator undo"), Icon::Undo, UNDO, desk.sim.can_undo()).clicked() {
                 desk.send(SimulatorEvent::Undo);
             }
-            if m.icon_button(Id::new("simulator redo"), Icon::Redo, REDO, false, open(desk.sim.can_redo())).clicked() {
+            if tool(m, false, Id::new("simulator redo"), Icon::Redo, REDO, desk.sim.can_redo()).clicked() {
                 desk.send(SimulatorEvent::Redo);
             }
-            if m.icon_button(Id::new("simulator new"), Icon::Plus, NEW_BATTLE, false, Availability::Open).clicked() {
+            if tool(m, named, Id::new("simulator new"), Icon::Plus, NEW_BATTLE, true).clicked() {
                 desk.send(SimulatorEvent::New);
             }
             if desk.playhead.is_some() {
-                battles(m, desk);
+                battles(m, desk, named);
             }
-            saved(m, desk);
-            share(m, desk);
+            saved(m, desk, named);
+            share(m, desk, named);
         });
     });
 }
@@ -213,9 +216,9 @@ fn progress(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
     }
 }
 
-fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
+fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let id = Id::new("simulator battles");
-    let trigger = m.icon_button(id.with("trigger"), Icon::History, RECORDED_BATTLES, false, Availability::Open);
+    let trigger = tool(m, named, id.with("trigger"), Icon::History, RECORDED_BATTLES, true);
     parts::dropped(m, id, &trigger, RECORDED_BATTLES, |m| {
         desk.list();
         let Some(recorded) = desk.sim.recorded() else {
@@ -248,9 +251,9 @@ fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
     });
 }
 
-fn saved(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
+fn saved(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let id = Id::new("simulator saved");
-    let trigger = m.icon_button(id.with("trigger"), Icon::Save, SAVED, false, Availability::Open);
+    let trigger = tool(m, named, id.with("trigger"), Icon::Save, SAVED, true);
     let name_id = id.with("name");
     if trigger.clicked() {
         m.ctx().data_mut(|data| data.remove::<String>(name_id));
@@ -291,9 +294,9 @@ fn saved(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
     });
 }
 
-fn share(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
+fn share(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let id = Id::new("simulator share");
-    let trigger = m.icon_button(id.with("trigger"), Icon::Upload, SHARE, false, Availability::Open);
+    let trigger = tool(m, named, id.with("trigger"), Icon::Upload, SHARE, true);
     parts::dropped(m, id, &trigger, SHARE, |m| {
         if m.item(&kit_ui::MenuItem::new(COPY_BATTLE).icon(Icon::Copy)).clicked() {
             desk.send(SimulatorEvent::ShareBattle);
@@ -326,10 +329,16 @@ fn battle(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     let gap = c.simulator_gap;
     let panel = desk.sim.view().panel;
     let narrow = size.x < c.simulator_narrow_below;
-    let sides = if narrow { c.simulator_side_width } else { c.simulator_side_width + c.simulator_side_width + gap };
-    let middle = (size.x - sides - gap).max(0.0);
+    let side = c.simulator_side_width;
+    let columns = if narrow { 1.0 } else { 1.0 + 1.0 };
+    let middle = (size.x - (side + parts::between(m)) * columns - parts::rail(m)).max(0.0);
+    let bar = Id::new("simulator conditions bar");
+    let top = m.prev_rect(bar).map_or(0.0, |rect| rect.height()) + gap;
+    let height = (size.y - top).max(0.0);
+    m.keyed_box(bar, Style { flex_shrink: 0.0, ..build::column(0.0) }, |m| board::conditions(m, desk));
+    m.space(gap);
     parts::columns(m, |m| {
-        parts::railed_column(m, Id::new("simulator own side"), c.simulator_side_width, size.y, |m| {
+        parts::railed_column(m, Id::new("simulator own side"), side, height, |m| {
             side::panel(m, desk, 0);
             if narrow {
                 m.space(gap);
@@ -337,35 +346,31 @@ fn battle(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
             }
         });
         let shown = Id::new(("simulator middle", panel.map(|(side, panel)| (side, panel.label()))));
-        parts::railed_column(m, shown, middle, size.y, |m| match panel {
-            None => board::overview(m, desk, middle),
+        parts::railed_column(m, shown, middle, height, |m| match panel {
+            None => board::overview(m, desk, egui::vec2(middle, height)),
             Some((side, panel)) => editor(m, desk, usize::from(side), panel, middle),
         });
         if !narrow {
-            parts::railed_column(m, Id::new("simulator enemy side"), c.simulator_side_width, size.y, |m| side::panel(m, desk, 1));
+            parts::railed_column(m, Id::new("simulator enemy side"), side, height, |m| side::panel(m, desk, 1));
         }
     });
 }
 
 fn editor(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, panel: Panel, width: f32) {
     let gap = m.kit.c.simulator_gap;
-    board::summary(m, desk);
+    board::score(m, desk);
     m.space(gap);
     let title = format!("{} · {}", desk.names[side], panel.label());
     let mut close = false;
-    parts::card(m, |m| {
-        parts::head(m, &title, |m| close = m.icon_button(Id::new("simulator editor close"), Icon::Close, "Back To The Battle", false, Availability::Open).clicked());
-        crate::settings_page::hairline(m, true);
-        match panel {
-            Panel::Forces => forces::edit(m, desk, side, width),
-            Panel::Designs => designs::edit(m, desk, side, width),
-            Panel::Research => knowledge::research(m, desk, side),
-            Panel::Doctrine => knowledge::doctrine(m, desk, side),
-            Panel::Spirits => knowledge::spirits(m, desk, side),
-            Panel::Admiral => command::edit(m, desk, side),
-            Panel::Planes => support::planes(m, desk, side),
-            Panel::Situation => support::situation(m, desk, side),
-        }
+    parts::widget(m, side::icon(panel), &title, |m| close = m.button_as(Id::new("simulator editor close"), Kind::Secondary, Size::Small, Some(Icon::ChevronLeft), BACK, true).clicked(), |m| match panel {
+        Panel::Forces => forces::edit(m, desk, side, width),
+        Panel::Designs => designs::edit(m, desk, side, width),
+        Panel::Research => knowledge::research(m, desk, side, width),
+        Panel::Doctrine => knowledge::doctrine(m, desk, side, width),
+        Panel::Spirits => knowledge::spirits(m, desk, side, width),
+        Panel::Admiral => command::edit(m, desk, side, width),
+        Panel::Planes => support::planes(m, desk, side),
+        Panel::Situation => support::situation(m, desk, side),
     });
     if close {
         desk.send(SimulatorEvent::Panel(None));

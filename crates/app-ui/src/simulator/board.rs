@@ -5,7 +5,7 @@ use naval_setup::catalogue::{Catalogue, Role};
 use naval_setup::report::{Cause, ClassReport, Meeting, Report};
 use naval_setup::setup::{Attacker, Group, Mission, Nation, Opening, Setup, TaskForce, Weather};
 use naval_setup::wording;
-use scene_style::{ColourRole, SpaceRole, TypeRole};
+use scene_style::{SpaceRole, TypeRole};
 use taffy::prelude::*;
 
 use super::{Desk, parts};
@@ -17,6 +17,7 @@ use crate::menu::{Kind as Mark, Look, Menu, build};
 pub const ADD_SHIPS: &str = "Give both sides ships to see how a battle goes.";
 pub const FIGHTING: &str = "Fighting the first battles…";
 pub const NEVER_MET: &str = "The fleets never met in the days you gave them. Try more days, bolder orders or more ships on patrol.";
+pub const UNMET: &str = "The Fleets Never Met";
 pub const NOBODY_LOOKING: &str = "Nobody is looking for the enemy. Strike forces wait in port until a patrol finds something.";
 pub const NOBODY_AT_SEA: &str = "There is nobody at sea to find. Strike forces wait in port until their own patrol finds something.";
 pub const SEND_PATROLS: &str = "Send Patrols Out";
@@ -28,10 +29,8 @@ pub const COMPARE_THIS: &str = "Add To Compare";
 pub const START_IN_BATTLE: &str = "Start In Battle";
 pub const WHOLE_ENCOUNTER: &str = "Whole Encounter";
 
-pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, width: f32) {
+pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     let gap = m.kit.c.simulator_gap;
-    conditions(m, desk);
-    m.space(gap);
     if let Some(why) = &desk.sim.run().failed {
         let shown = chrome_controls::status::failure(super::COULD_NOT_FIGHT, super::RETRY, why);
         let pressed = parts::card(m, |m| parts::padded(m, |m| m.status(Id::new("simulator not fought"), &shown)));
@@ -41,97 +40,97 @@ pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, width: f32) {
         return;
     }
     let Some(report) = desk.report() else {
-        parts::card(m, |m| parts::empty(m, if desk.sim.ready() { FIGHTING } else { ADD_SHIPS }));
+        parts::waiting(m, desk.sim.ready(), if desk.sim.ready() { FIGHTING } else { ADD_SHIPS }, size.y);
         return;
     };
     if let Some(meeting) = report.meeting.as_ref().filter(|meeting| meeting.met <= 0.0) {
-        unmet(m, desk, report, meeting);
+        unmet(m, desk, report, meeting, size.y);
         return;
     }
-    outcome(m, desk, report);
+    score(m, desk);
     m.space(gap);
-    watch(m, desk, report, width);
-    m.space(gap);
-    results(m, report);
-    m.space(gap);
-    reasons(m, desk, report);
-    m.space(gap);
-    losses(m, desk, report);
-}
-
-pub fn summary(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
-    match desk.report() {
-        Some(report) => parts::card(m, |m| {
-            parts::padded(m, |m| chances(m, desk, report));
-        }),
-        None => parts::card(m, |m| parts::empty(m, ADD_SHIPS)),
+    if let Some(problem) = report.problems.first() {
+        let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(problem);
+        parts::card(m, |m| parts::padded(m, |m| m.status(Id::new("simulator left out"), &shown)));
+        m.space(gap);
     }
+    watch(m, desk, report, size);
+    m.space(gap);
+    let wide = size.x >= m.kit.c.simulator_pair_below;
+    parts::pair(m, wide, |m, right| {
+        if right {
+            decided(m, desk, report);
+            m.space(gap);
+            positioning(m, desk, report);
+        } else {
+            results(m, desk, report);
+            m.space(gap);
+            weapons(m, desk, report);
+        }
+    });
 }
 
-fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
+pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
     let c = m.kit.c;
     let id = Id::new("simulator conditions");
     let held = desk.setup.conditions.clone();
+    let hours: Vec<(u8, String)> = (0..=wording::CLOCK.high as u8).map(|hour| (hour, wording::clock(f64::from(hour)))).collect();
     parts::card(m, |m| {
-        parts::padded(m, |m| {
-            let wrap = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.simulator_gap), height: length(m.kit.space(SpaceRole::Sm)) }, ..build::row(c.simulator_gap) };
-            m.boxed(wrap, |m| {
-                let terrains: Vec<(String, String)> = desk.catalogue.terrains.iter().map(|held| (held.key.clone(), held.name.clone())).collect();
-                let width = c.simulator_bar_track_width;
-                if let Some(terrain) = m.select(id.with("sea"), "Sea", &held.terrain, &terrains, width) {
-                    desk.change(None, |setup| setup.conditions.terrain = terrain);
+        m.boxed(Style { padding: build::pad(c.settings_row_pad_x, m.kit.space(SpaceRole::Md)), ..build::column(0.0) }, |m| {
+            parts::wrapped(m, m.kit.space(SpaceRole::Md), |m| {
+                parts::field(m, "Start From", |m| {
+                    let openings = [Opening::InBattle, Opening::Hunting];
+                    let selected = openings.iter().position(|opening| *opening == held.opening);
+                    if let Some(at) = parts::segments(m, id.with("opening"), &Segments::new("Start From", &[START_IN_BATTLE, WHOLE_ENCOUNTER], selected)) {
+                        desk.change(None, |setup| setup.conditions.opening = openings[at]);
+                    }
+                });
+                parts::field(m, "Sea", |m| {
+                    let terrains: Vec<(String, String)> = desk.catalogue.terrains.iter().map(|held| (held.key.clone(), held.name.clone())).collect();
+                    if let Some(terrain) = m.select(id.with("sea"), "Sea", &held.terrain, &terrains, c.simulator_condition_width) {
+                        desk.change(None, |setup| setup.conditions.terrain = terrain);
+                    }
+                });
+                parts::field(m, "Weather", |m| {
+                    let weathers = Weather::ALL.map(|weather| (weather, weather.name().to_owned()));
+                    if let Some(weather) = m.select(id.with("weather"), "Weather", &held.weather, &weathers, c.simulator_condition_width) {
+                        desk.change(None, |setup| setup.conditions.weather = weather);
+                    }
+                });
+                parts::field(m, "Water", |m| {
+                    let waters = [(false, "Normal".to_owned()), (true, "Arctic".to_owned())];
+                    if let Some(arctic) = m.select(id.with("arctic"), "Water", &held.arctic_water, &waters, c.simulator_condition_short_width) {
+                        desk.change(None, |setup| setup.conditions.arctic_water = arctic);
+                    }
+                });
+                let mut hour = |m: &mut Menu<'_>, name: &str, value: u8, set: fn(&mut naval_setup::setup::Conditions, u8)| {
+                    parts::field(m, name, |m| {
+                        if let Some(to) = m.select(id.with(name), name, &value, &hours, c.simulator_condition_short_width) {
+                            desk.change(None, |setup| set(&mut setup.conditions, to));
+                        }
+                    });
+                };
+                hour(m, "Battle Starts", held.start_hour, |held, to| held.start_hour = to);
+                hour(m, "Sunrise", held.sunrise, |held, to| held.sunrise = to);
+                hour(m, "Sunset", held.sunset, |held, to| held.sunset = to);
+                match held.opening {
+                    Opening::InBattle => parts::field(m, "Attacker", |m| {
+                        let options = Attacker::ALL.map(|attacker| (attacker, wording::attacker(attacker, [&desk.names[0], &desk.names[1]])));
+                        if let Some(attacker) = m.select(id.with("attacker"), "Attacker", &held.attacker, &options, c.simulator_condition_width) {
+                            desk.change(None, |setup| setup.conditions.attacker = attacker);
+                        }
+                    }),
+                    Opening::Hunting => parts::field(m, "Days To Search", |m| {
+                        m.row(m.kit.menu.gap, |m| {
+                            if let Some(to) = parts::stepper(m, id.with("days"), "Days To Search", f64::from(held.search_days), wording::SEARCH_DAYS, "") {
+                                desk.change(Some(id.with("days")), |setup| setup.conditions.search_days = to as u16);
+                            }
+                        });
+                    }),
                 }
-                let weathers = Weather::ALL.map(|weather| (weather, weather.name().to_owned()));
-                if let Some(weather) = m.select(id.with("weather"), "Weather", &held.weather, &weathers, width) {
-                    desk.change(None, |setup| setup.conditions.weather = weather);
-                }
-                let hours: Vec<(u8, String)> = (0..=wording::CLOCK.high as u8).map(|hour| (hour, wording::clock(f64::from(hour)))).collect();
-                if let Some(hour) = m.select(id.with("hour"), "Start Hour", &held.start_hour, &hours, c.simulator_field_width) {
-                    desk.change(None, |setup| setup.conditions.start_hour = hour);
-                }
-                let openings = [Opening::InBattle, Opening::Hunting];
-                let selected = openings.iter().position(|opening| *opening == held.opening);
-                if let Some(at) = m.segments(id.with("opening"), &Segments::new("Begin With", &[START_IN_BATTLE, WHOLE_ENCOUNTER], selected)) {
-                    desk.change(None, |setup| setup.conditions.opening = openings[at]);
-                }
-                let trigger = m.icon_button(id.with("more"), Icon::Sliders, "More Conditions", false, Availability::Open);
-                parts::dropped(m, id.with("popover"), &trigger, "More Conditions", |m| m.column(m.kit.space(SpaceRole::Sm), |m| more(m, desk, id)));
             });
         });
     });
-}
-
-fn more(m: &mut Menu<'_>, desk: &mut Desk<'_>, id: Id) {
-    let held = desk.setup.conditions.clone();
-    let mut hour = |m: &mut Menu<'_>, name: &str, value: u8, set: fn(&mut naval_setup::setup::Conditions, u8)| {
-        m.labelled(name, |m| {
-            if let Some(to) = parts::stepper(m, id.with(name), name, f64::from(value), wording::CLOCK, "h") {
-                desk.change(Some(id.with(name)), |setup| set(&mut setup.conditions, to as u8));
-            }
-        });
-    };
-    hour(m, "Sunrise", held.sunrise, |held, to| held.sunrise = to);
-    hour(m, "Sunset", held.sunset, |held, to| held.sunset = to);
-    m.labelled("Arctic Water", |m| {
-        if let Some(to) = m.switch(id.with("arctic"), held.arctic_water, "Arctic Water", Availability::Open).to {
-            desk.change(None, |setup| setup.conditions.arctic_water = to);
-        }
-    });
-    if held.opening == Opening::InBattle {
-        m.labelled("Attacker", |m| {
-            let options = Attacker::ALL.map(|attacker| (attacker, wording::attacker(attacker, [&desk.names[0], &desk.names[1]])));
-            if let Some(attacker) = m.select(id.with("attacker"), "Attacker", &held.attacker, &options, m.kit.c.simulator_select_width) {
-                desk.change(None, |setup| setup.conditions.attacker = attacker);
-            }
-        });
-    }
-    if held.opening == Opening::Hunting {
-        m.labelled("Days To Search", |m| {
-            if let Some(to) = parts::stepper(m, id.with("days"), "Days To Search", f64::from(held.search_days), wording::SEARCH_DAYS, "d") {
-                desk.change(Some(id.with("days")), |setup| setup.conditions.search_days = to as u16);
-            }
-        });
-    }
 }
 
 fn aground(desk: &Desk<'_>, meeting: &Meeting) -> &'static str {
@@ -167,81 +166,86 @@ fn send_patrols(setup: &mut Setup, catalogue: &Catalogue) {
     }
 }
 
-fn unmet(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, meeting: &Meeting) {
-    let c = m.kit.c;
+fn unmet(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, meeting: &Meeting, height: f32) {
+    let gap = m.kit.c.simulator_gap;
     let message = aground(desk, meeting);
-    parts::card(m, |m| {
-        parts::padded(m, |m| {
-            m.note(message);
-            if message == NEVER_MET {
-                return;
-            }
-            m.row(c.button_gap, |m| {
-                if m.button_as(Id::new("simulator send patrols"), Kind::Secondary, Size::Small, Some(Icon::Ship), SEND_PATROLS, true).clicked() {
+    if message != NEVER_MET {
+        parts::card(m, |m| {
+            parts::nothing(m, Icon::Eye, UNMET, message, height, |m| {
+                if m.button_as(Id::new("simulator send patrols"), Kind::Primary, Size::Regular, Some(Icon::Ship), SEND_PATROLS, true).clicked() {
                     let catalogue = desk.catalogue;
                     desk.change(None, |setup| send_patrols(setup, catalogue));
                 }
             });
         });
-    });
-    if message != NEVER_MET {
         return;
     }
-    m.space(c.simulator_gap);
-    parts::card(m, |m| {
-        if !report.reasons.is_empty() {
-            told(m, desk, report);
-            crate::settings_page::hairline(m, true);
-        }
-        breakdown(m, desk, "Spotting", [0, 1].map(|side: usize| &meeting.spotting[side][..]), wording::spotting, false);
-    });
+    parts::widget(m, Icon::Eye, UNMET, |_| {}, |m| parts::empty(m, message));
+    m.space(gap);
+    if !report.reasons.is_empty() {
+        decided(m, desk, report);
+        m.space(gap);
+    }
+    spotting(m, desk, meeting);
 }
 
-fn told(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
+fn spotting(m: &mut Menu<'_>, desk: &Desk<'_>, meeting: &Meeting) {
+    parts::widget(m, Icon::Eye, "Spotting", |_| {}, |m| breakdown(m, desk, [0, 1].map(|side: usize| &meeting.spotting[side][..]), wording::spotting, false));
+}
+
+fn decided(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
     let names = [desk.names[0].as_str(), desk.names[1].as_str()];
-    let ink = m.kit.c.overlay_ink;
-    parts::padded(m, |m| {
-        for reason in &report.reasons {
-            m.wrapped(&wording::reason(reason, names, report), TypeRole::Body, ink);
+    let c = m.kit.c;
+    parts::widget(m, Icon::Info, "What Decided It", |_| {}, |m| {
+        if report.reasons.is_empty() {
+            parts::empty(m, "Nothing stood out. The two fleets are evenly matched.");
+        }
+        for (at, reason) in report.reasons.iter().enumerate() {
+            if at > 0 {
+                crate::settings_page::hairline(m, true);
+            }
+            let style = Style { align_items: AlignItems::FLEX_START, padding: build::pad(c.settings_row_pad_x, c.simulator_scrub_pad), ..build::row(c.simulator_scrub_pad) };
+            m.boxed(style, |m| {
+                m.boxed(Style { size: taffy::Size { width: auto(), height: length(m.kit.space(SpaceRole::Xl)) }, flex_shrink: 0.0, ..build::row(0.0) }, |m| parts::dot(m, usize::from(reason.side())));
+                m.boxed(build::grow(build::column(0.0)), |m| m.wrapped(&wording::reason(reason, names, report), TypeRole::Body, c.overlay_ink));
+            });
         }
     });
 }
 
-fn chances(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report) {
+pub fn score(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
     let c = m.kit.c;
-    if let Some(meeting) = report.meeting.as_ref().filter(|meeting| meeting.met <= 0.0) {
-        m.note(aground(desk, meeting));
+    let Some(report) = desk.report() else {
+        parts::card(m, |m| parts::empty(m, ADD_SHIPS));
         return;
-    }
-    let ink = if desk.sim.stale() { c.quiet_ink } else { c.overlay_ink };
-    m.row(c.simulator_gap, |m| {
-        m.boxed(build::grow(build::column(0.0)), |m| {
-            m.text(&wording::percent(report.wins[0]), TypeRole::FigureTotal, ink);
-            parts::quiet_label(m, &format!("{} wins", desk.names[0]));
-        });
-        m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::column(0.0)) }, |m| {
-            m.text(&wording::percent(report.draws), TypeRole::FigureLarge, c.quiet_ink);
-            parts::quiet(m, if report.meeting.is_some() { "Draw Or No Battle" } else { "Draw" });
-        });
-        m.boxed(Style { align_items: AlignItems::FLEX_END, ..build::grow(build::column(0.0)) }, |m| {
-            m.text(&wording::percent(report.wins[1]), TypeRole::FigureTotal, ink);
-            parts::quiet(m, &format!("{} wins", desk.names[1]));
-        });
-    });
-    let (own, rival) = (parts::side_mark(m, 0), parts::side_mark(m, 1));
-    parts::stacked(m, &[(report.wins[0], own), (report.draws, c.shell_track), (report.wins[1], rival)], c.simulator_win_bar_height);
-}
-
-fn outcome(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report) {
+    };
     parts::card(m, |m| {
-        parts::padded(m, |m| {
-            chances(m, desk, report);
-            if let Some(problem) = report.problems.first() {
-                let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(problem);
-                m.status(Id::new("simulator left out"), &shown);
+        m.boxed(Style { padding: build::pad(c.settings_row_pad_x, m.kit.space(SpaceRole::Lg)), ..build::column(m.kit.space(SpaceRole::Md)) }, |m| {
+            if let Some(meeting) = report.meeting.as_ref().filter(|meeting| meeting.met <= 0.0) {
+                m.note(aground(desk, meeting));
+                return;
             }
-            m.row(m.kit.c.button_gap, |m| {
+            let ink = if desk.sim.stale() { c.quiet_ink } else { c.overlay_ink };
+            let figure = |m: &mut Menu<'_>, side: usize| {
+                let end = side == 1;
+                m.boxed(Style { flex_direction: if end { FlexDirection::RowReverse } else { FlexDirection::Row }, align_items: AlignItems::BASELINE, ..build::grow(build::row(m.kit.space(SpaceRole::Md))) }, |m| {
+                    m.text(&wording::percent(report.wins[side]), TypeRole::FigureHero, ink);
+                    parts::quiet(m, &format!("{} wins", desk.names[side]));
+                });
+            };
+            m.boxed(Style { align_items: AlignItems::BASELINE, ..build::row(c.simulator_gap) }, |m| {
+                figure(m, 0);
+                m.boxed(Style { align_items: AlignItems::BASELINE, flex_shrink: 0.0, ..build::row(m.kit.space(SpaceRole::Xs)) }, |m| {
+                    m.text(&wording::percent(report.draws), TypeRole::FigureLarge, c.quiet_ink);
+                    parts::quiet(m, if report.meeting.is_some() { "Draw Or No Battle" } else { "Draw" });
+                });
+                figure(m, 1);
+            });
+            let (own, rival) = (parts::side_mark(m, 0), parts::side_mark(m, 1));
+            parts::stacked(m, &[(report.wins[0], own), (report.draws, c.shell_track), (report.wins[1], rival)], c.simulator_win_bar_height);
+            m.row(c.button_gap, |m| {
                 parts::quiet_label(m, &battle_length(report));
+                m.filler();
                 if m.button_as(Id::new("simulator compare this"), Kind::Quiet, Size::Small, Some(Icon::Plus), COMPARE_THIS, !desk.sim.stale() && !desk.sim.running()).clicked() {
                     desk.send(SimulatorEvent::Compare);
                 }
@@ -250,9 +254,9 @@ fn outcome(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report) {
     });
 }
 
-fn results(m: &mut Menu<'_>, report: &Report) {
-    parts::card(m, |m| {
-        parts::head(m, "Results", |_| {});
+fn results(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
+    parts::widget(m, Icon::List, "Results", |_| {}, |m| {
+        parts::versus(m, &desk.names);
         for row in figures(report) {
             crate::settings_page::hairline(m, true);
             figure(m, &row);
@@ -346,55 +350,89 @@ fn hour_shown(m: &Menu<'_>, desk: &mut Desk<'_>, report: &Report) -> usize {
     shown
 }
 
-fn watch(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, width: f32) {
-    let c = m.kit.c;
+fn watch(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, size: egui::Vec2) {
     if report.hours.is_empty() {
         return;
     }
     let at = hour_shown(m, desk, report);
-    let hour = &report.hours[at];
-    let last = report.hours.len() - 1;
     parts::card(m, |m| {
-        parts::head(m, "A Typical Battle", |m| {
-            m.icon(if hour.night { Icon::Moon } else { Icon::Sun }, m.kit.menu.icon, c.quiet_ink, false);
-            parts::quiet(m, &format!("{} · {} in", wording::clock(f64::from(hour.clock)), wording::lasting(f64::from(hour.hour))));
-        });
+        stage(m, desk, size);
         crate::settings_page::hairline(m, true);
-        parts::padded(m, |m| {
-            m.row(c.simulator_gap, |m| {
-                let playing_id = Id::new("simulator playing");
-                let ctx = m.ctx();
-                let playing = ctx.data(|data| data.get_temp::<f64>(playing_id)).is_some();
-                let (icon, label) = if playing { (Icon::Pause, PAUSE) } else { (Icon::Play, PLAY) };
-                if m.icon_button(Id::new("simulator play"), icon, label, false, Availability::Open).clicked() {
-                    if playing {
-                        ctx.data_mut(|data| data.remove::<f64>(playing_id));
-                    } else {
-                        let now = ctx.input(|input| input.time);
-                        ctx.data_mut(|data| data.insert_temp(playing_id, now));
-                        if at >= last {
-                            desk.send(SimulatorEvent::Hour(Some(0)));
-                        }
-                    }
-                }
-                let mut value = at as f64;
-                let text = |value: f64| wording::lasting(value);
-                let steps = Steps { low: 0.0, high: last as f64, step: 1.0, text: &text };
-                m.range_wide(Id::new("simulator hour"), &mut value, &steps, "Hour Of The Battle", Availability::Open);
-                if value as usize != at {
-                    desk.send(SimulatorEvent::Hour(Some(value as usize)));
-                }
-            });
-        });
-        crate::settings_page::hairline(m, true);
-        stage(m, desk, width);
-        sinkings(m, report, hour.hour);
+        transport(m, desk, report, at);
+        sinkings(m, report, report.hours[at].hour);
     });
 }
 
-fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, width: f32) {
+fn transport(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize) {
+    let c = m.kit.c;
+    let hour = &report.hours[at];
+    let last = report.hours.len() - 1;
+    m.boxed(Style { padding: build::pad(c.settings_row_pad_x, c.simulator_scrub_pad), ..build::row(m.kit.space(SpaceRole::Lg)) }, |m| {
+        let playing_id = Id::new("simulator playing");
+        let ctx = m.ctx();
+        let playing = ctx.data(|data| data.get_temp::<f64>(playing_id)).is_some();
+        let (icon, label) = if playing { (Icon::Pause, PAUSE) } else { (Icon::Play, PLAY) };
+        if m.play_button(Id::new("simulator play"), icon, label).clicked() {
+            if playing {
+                ctx.data_mut(|data| data.remove::<f64>(playing_id));
+            } else {
+                let now = ctx.input(|input| input.time);
+                ctx.data_mut(|data| data.insert_temp(playing_id, now));
+                if at >= last {
+                    desk.send(SimulatorEvent::Hour(Some(0)));
+                }
+            }
+        }
+        m.boxed(build::grow(build::column(0.0)), |m| scrub(m, desk, report, at));
+        m.boxed(Style { size: taffy::Size { width: length(c.simulator_clock_width), height: auto() }, flex_shrink: 0.0, ..build::row(m.kit.space(SpaceRole::Md)) }, |m| {
+            m.icon(if hour.night { Icon::Moon } else { Icon::Sun }, m.kit.menu.icon, c.quiet_ink, false);
+            m.boxed(build::column(0.0), |m| {
+                m.text(&wording::clock(f64::from(hour.clock)), TypeRole::DataStrong, c.overlay_ink);
+                parts::quiet(m, &format!("{} in", wording::lasting(f64::from(hour.hour))));
+            });
+        });
+    });
+}
+
+fn scrub(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize) {
+    let c = m.kit.c;
+    let last = (report.hours.len() - 1).max(1) as f32;
+    let first = report.hours[0].hour;
+    let place = |hour: i32| ((hour - first) as f32 / last).clamp(0.0, 1.0);
+    let thumb = m.kit.slider().thumb;
+    let ends = f32::midpoint(thumb, 0.0);
+    let track = Id::new("simulator hour");
+    let long = m.prev_rect(track).map_or(0.0, |rect| (rect.width() - thumb).max(0.0));
+    let lane = |height: f32| Style { size: taffy::Size { width: auto(), height: length(height) }, ..Default::default() };
+    let pin = |at: f32, width: f32, height: f32| Style { position: Position::Absolute, inset: taffy::Rect { left: length(ends + at * long - f32::midpoint(width, 0.0)), right: auto(), top: length(0.0), bottom: auto() }, size: build::sq(width, height), ..Default::default() };
+    m.boxed(lane(c.simulator_sink_height), |m| {
+        for sinking in &report.sinkings {
+            let role = parts::side_mark(m, usize::from(sinking.side));
+            m.add(pin(place(sinking.hour), c.simulator_sink_width, c.simulator_sink_height), Mark::Fill { role, radius: 0.0, opacity: 1.0 });
+        }
+    });
+    let mut value = at as f64;
+    let text = |value: f64| wording::lasting(value);
+    let steps = Steps { low: 0.0, high: f64::from(last), step: 1.0, text: &text };
+    m.row(0.0, |m| m.range_full(track, &mut value, &steps, "Hour Of The Battle", Availability::Open));
+    if value as usize != at {
+        desk.send(SimulatorEvent::Hour(Some(value as usize)));
+    }
+    m.boxed(lane(m.kit.space(SpaceRole::Lg)), |m| {
+        for hour in wording::ticks(report.hours.len() - 1) {
+            let style = Style { justify_content: JustifyContent::CENTER, ..pin(hour as f32 / last, c.simulator_figure_width, m.kit.space(SpaceRole::Lg)) };
+            m.boxed(Style { display: Display::Flex, flex_direction: FlexDirection::Row, ..style }, |m| parts::quiet(m, &wording::lasting(hour as f64)));
+        }
+    });
+}
+
+fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, room: egui::Vec2) {
+    let c = m.kit.c;
     let (size, said) = match desk.stage {
-        Stage::Setting => return parts::padded(m, parts::spinner),
+        Stage::Setting => {
+            m.boxed(Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, size: taffy::Size { width: auto(), height: length((room.y - c.simulator_stage_reserve_height).max(0.0)) }, ..build::column(0.0) }, parts::spinner);
+            return;
+        }
         Stage::Failed(why) => {
             let shown = chrome_controls::status::failure(NOT_DRAWN, super::RETRY, why);
             if parts::padded(m, |m| m.status(Id::new("simulator window not drawn"), &shown)) == Some(kit_ui::Press::Action) {
@@ -404,14 +442,15 @@ fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, width: f32) {
         }
         Stage::Shown { size, said } => (*size, said),
     };
-    let scale = (width / size[0]).min(1.0);
+    let tall = ((room.y - c.simulator_stage_reserve_height) / size[1]).max(c.simulator_stage_least_ratio / m.ctx().pixels_per_point());
+    let scale = (room.x / size[0]).min(tall).min(1.0);
     m.boxed(Style { justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| {
         let (response, ()) = m.hit(super::stage(), Look::Bare, Sense::hover(), build::fixed(size[0] * scale, size[1] * scale), |_, _| {});
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, said));
     });
 }
 
-fn hull_icon<'a>(desk: &Desk<'a>, side: usize, class: &ClassReport) -> Option<&'a str> {
+pub fn hull_icon<'a>(desk: &Desk<'a>, side: usize, class: &ClassReport) -> Option<&'a str> {
     let design = desk.setup.sides[side].nations.get(class.nation)?.designs.get(class.design)?;
     desk.catalogue.hull(&design.hull)?.item.icon.as_deref()
 }
@@ -436,30 +475,18 @@ fn sinkings(m: &mut Menu<'_>, report: &Report, until: i32) {
     });
 }
 
-fn reasons(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
-    if report.reasons.is_empty() {
-        return;
+fn positioning(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
+    parts::widget(m, Icon::Target, "Positioning At The Start", |_| {}, |m| breakdown(m, desk, [0, 1].map(|side: usize| &report.sides[side].positioning[..]), wording::part, true));
+    if let Some(meeting) = &report.meeting {
+        m.space(m.kit.c.simulator_gap);
+        spotting(m, desk, meeting);
     }
-    parts::card(m, |m| {
-        parts::head(m, "Why It Goes This Way", |_| {});
-        crate::settings_page::hairline(m, true);
-        told(m, desk, report);
-        crate::settings_page::hairline(m, true);
-        parts::padded(m, |m| weapons(m, report));
-        crate::settings_page::hairline(m, true);
-        breakdown(m, desk, "Positioning At The Start", [0, 1].map(|side: usize| &report.sides[side].positioning[..]), wording::part, true);
-        if let Some(meeting) = &report.meeting {
-            crate::settings_page::hairline(m, true);
-            breakdown(m, desk, "Spotting", [0, 1].map(|side: usize| &meeting.spotting[side][..]), wording::spotting, false);
-        }
-    });
 }
 
-fn breakdown(m: &mut Menu<'_>, desk: &Desk<'_>, title: &str, sides: [&[(String, f64)]; 2], name: fn(&str) -> &'static str, signed: bool) {
+fn breakdown(m: &mut Menu<'_>, desk: &Desk<'_>, sides: [&[(String, f64)]; 2], name: fn(&str) -> &'static str, signed: bool) {
     let c = m.kit.c;
     parts::padded(m, |m| {
-        parts::quiet(m, title);
-        m.boxed(Style { align_items: AlignItems::FLEX_START, ..build::row(m.kit.space(SpaceRole::Lg)) }, |m| {
+        m.boxed(Style { align_items: AlignItems::FLEX_START, ..build::row(m.kit.space(SpaceRole::Xxxl)) }, |m| {
             for (side, held) in sides.into_iter().enumerate() {
                 m.boxed(build::grow(build::column(m.kit.space(SpaceRole::Hair))), |m| {
                     m.label(&desk.names[side], TypeRole::BodyStrong, c.overlay_ink, false);
@@ -479,61 +506,70 @@ fn breakdown(m: &mut Menu<'_>, desk: &Desk<'_>, title: &str, sides: [&[(String, 
     });
 }
 
-fn weapons(m: &mut Menu<'_>, report: &Report) {
+fn weapons(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
     let c = m.kit.c;
     let most = report.sides.iter().flat_map(|side| side.dealt).fold(0.0_f64, f64::max);
-    if most <= 0.0 {
-        return;
-    }
-    parts::quiet(m, "Damage Dealt");
-    for (at, cause) in Cause::ALL.into_iter().enumerate() {
-        if report.sides.iter().all(|side| side.dealt[at] <= 0.0) {
-            continue;
+    parts::widget(m, Icon::Swords, "Damage Dealt", |_| {}, |m| {
+        if most <= 0.0 {
+            parts::empty(m, "Neither side landed a hit.");
+            return;
         }
-        m.row(c.simulator_gap, |m| {
-            for side in 0..2_usize {
-                let value = report.sides[side].dealt[at];
-                let mark: ColourRole = parts::side_mark(m, side);
-                let bar = |m: &mut Menu<'_>| {
-                    m.boxed(build::grow(build::column(0.0)), |m| parts::meter(m, value / most, mark));
-                };
-                let text = wording::amount(value);
-                if side == 0 {
-                    parts::cell(m, c.simulator_field_width, &text, TypeRole::Data, c.overlay_ink);
-                    bar(m);
-                    m.boxed(Style { size: taffy::Size { width: length(c.simulator_bar_track_width), height: auto() }, justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| parts::quiet(m, cause.name()));
-                } else {
-                    bar(m);
-                    m.boxed(Style { size: taffy::Size { width: length(c.simulator_field_width), height: auto() }, ..build::row(0.0) }, |m| m.text(&text, TypeRole::Data, c.overlay_ink));
+        parts::versus(m, &desk.names);
+        crate::settings_page::hairline(m, true);
+        parts::padded(m, |m| {
+            for (at, cause) in Cause::ALL.into_iter().enumerate() {
+                if report.sides.iter().all(|side| side.dealt[at] <= 0.0) {
+                    continue;
                 }
-            }
-        });
-    }
-}
-
-fn losses(m: &mut Menu<'_>, desk: &Desk<'_>, report: &Report) {
-    let c = m.kit.c;
-    parts::card(m, |m| {
-        parts::head(m, "Ships In The Battle", |m| {
-            for label in ["Sunk", "Damage Dealt", "Production Each"] {
-                parts::cell(m, c.simulator_bar_track_width, label, TypeRole::Label, c.quiet_ink);
-            }
-        });
-        for side in 0..2_usize {
-            for class in &report.sides[side].classes {
-                crate::settings_page::hairline(m, true);
-                let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_row_height) }, padding: build::pad(c.settings_row_pad_x, 0.0), ..build::row(c.button_gap) };
-                m.boxed(style, |m| {
-                    let mark = parts::side_mark(m, side);
-                    m.add(build::fixed(c.simulator_dot_size, c.simulator_dot_size), Mark::Fill { role: mark, radius: c.simulator_dot_size, opacity: 1.0 });
-                    parts::picture(m, hull_icon(desk, side, class), &class.name, c.simulator_ship_width, c.simulator_ship_height);
-                    m.label(&class.name, TypeRole::Body, c.overlay_ink, false);
-                    let sunk = format!("{} of {}", wording::number(class.mean_sunk, 1), class.count);
-                    parts::cell(m, c.simulator_bar_track_width, &sunk, TypeRole::Data, c.overlay_ink);
-                    parts::cell(m, c.simulator_bar_track_width, &wording::amount(class.dealt.iter().sum()), TypeRole::Data, c.overlay_ink);
-                    parts::cell(m, c.simulator_bar_track_width, &wording::amount(class.cost), TypeRole::Data, c.quiet_ink);
+                m.boxed(build::column(m.kit.space(SpaceRole::Xs)), |m| {
+                    m.row(c.simulator_gap, |m| {
+                        let values = [0, 1].map(|side: usize| wording::amount(report.sides[side].dealt[at]));
+                        m.text(&values[0], TypeRole::DataStrong, c.overlay_ink);
+                        m.filler();
+                        parts::quiet(m, cause.name());
+                        m.filler();
+                        m.text(&values[1], TypeRole::DataStrong, c.overlay_ink);
+                    });
+                    m.row(m.kit.space(SpaceRole::Xs), |m| {
+                        for side in 0..2_usize {
+                            let role = parts::side_mark(m, side);
+                            m.boxed(build::grow(build::column(0.0)), |m| parts::reaching(m, report.sides[side].dealt[at] / most, role, side == 0));
+                        }
+                    });
                 });
             }
+        });
+    });
+}
+
+pub fn losses(m: &mut Menu<'_>, desk: &Desk<'_>, side: usize) {
+    let c = m.kit.c;
+    let Some(report) = desk.report() else { return };
+    let held = &report.sides[side];
+    let mut classes: Vec<&ClassReport> = held.classes.iter().collect();
+    classes.sort_by(|a, b| b.cost.total_cmp(&a.cost));
+    let count = classes.iter().map(|class| class.count).sum::<u32>();
+    parts::widget(m, Icon::Ship, "Ships Lost", |m| {
+        m.text(&wording::number(held.mean_sunk, 1), TypeRole::DataStrong, c.overlay_ink);
+        parts::quiet(m, &format!("of {}", wording::count(count)));
+    }, |m| {
+        for (at, class) in classes.into_iter().enumerate() {
+            if at > 0 {
+                crate::settings_page::hairline(m, true);
+            }
+            let share = class.mean_sunk / f64::from(class.count.max(1));
+            let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_loss_row_height) }, padding: build::pad(c.simulator_scrub_pad, 0.0), ..build::row(c.simulator_scrub_pad) };
+            m.boxed(style, |m| {
+                parts::picture(m, hull_icon(desk, side, class), &class.name, c.simulator_small_ship_width, c.simulator_small_ship_height);
+                m.boxed(build::grow(build::column(m.kit.space(SpaceRole::Xs))), |m| {
+                    m.row(m.kit.space(SpaceRole::Xs), |m| {
+                        m.label(&class.name, TypeRole::Body, c.overlay_ink, false);
+                        m.text(&wording::number(class.mean_sunk, 1), TypeRole::DataStrong, c.overlay_ink);
+                        parts::quiet(m, &format!("of {}", wording::count(class.count)));
+                    });
+                    parts::meter(m, share, c.negative_ink);
+                });
+            });
         }
     });
 }

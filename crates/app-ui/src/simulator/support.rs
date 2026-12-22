@@ -2,7 +2,6 @@ use egui::Id;
 use naval_setup::SCALE;
 use naval_setup::setup::{AirGroup, Nation};
 use naval_setup::wording;
-use scene_style::TypeRole;
 
 use super::{Desk, forces, parts};
 use crate::components::Availability;
@@ -38,7 +37,8 @@ pub fn planes(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         let id = id.with(row);
         let open_id = id.with("open");
         let open = ctx.data(|data| data.get_temp::<bool>(open_id)).unwrap_or_default();
-        parts::noted_line(m, row == 0, &group.name, role(group), |m| {
+        let art = desk.catalogue.plane(group).and_then(|plane| parts::art(plane.item.icon.as_deref(), &group.name));
+        parts::pictured_line(m, row == 0, (art, Icon::Plane), &group.name, role(group), |m| {
             if let Some(to) = parts::stepper(m, id.with("count"), &format!("{} Count", group.name), f64::from(group.planes), wording::PLANES, "") {
                 changed(desk, place, Some(id.with("count")), |nation| nation.planes[row].planes = to as i32);
             }
@@ -91,13 +91,17 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     let id = Id::new(("simulator situation", side));
     let held = desk.setup.sides[side].clone();
     let conditions = desk.setup.conditions.clone();
+    parts::section(m, "In The Battle", "");
     parts::noted_line(m, true, "Convoys", "Merchant ships this side has in the fight.", |m| {
         if let Some(to) = parts::slider(m, id.with("convoys"), "Convoys", f64::from(held.convoys), wording::CONVOYS, "") {
             desk.change(Some(id.with("convoys")), |setup| setup.sides[side].convoys = to as u32);
         }
     });
+    crate::settings_page::hairline(m, true);
+    parts::section(m, "While The Fleets Search", "These have no effect once a battle has begun");
+    let mut first = true;
     let mut share = |m: &mut Menu<'_>, name: &str, note: &str, value: i64, set: &dyn Fn(&mut naval_setup::setup::Setup, i64)| {
-        parts::noted_line(m, false, name, note, |m| {
+        parts::noted_line(m, std::mem::take(&mut first), name, note, |m| {
             if let Some(to) = parts::percent(m, id.with(name), name, value) {
                 desk.change(Some(id.with(name)), |setup| set(setup, to));
             }
@@ -115,6 +119,4 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
             desk.change(Some(id.with("codes")), |setup| setup.conditions.decryption = toward(wording::of_shares(to)));
         }
     });
-    let ink = m.kit.c.quiet_ink;
-    parts::padded(m, |m| m.wrapped("Radar, air superiority, mines, dominance and codebreaking matter while the fleets look for each other, not once a battle has begun.", TypeRole::Label, ink));
 }

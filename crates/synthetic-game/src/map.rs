@@ -922,7 +922,7 @@ fn bgra_dds(width: u32, height: u32, colour: [u8; 4]) -> Vec<u8> {
     dds(width, height, |_, _| colour)
 }
 
-fn dds(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+pub fn dds(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     const CAPS: u32 = 0x1;
     const HEIGHT: u32 = 0x2;
     const WIDTH: u32 = 0x4;
