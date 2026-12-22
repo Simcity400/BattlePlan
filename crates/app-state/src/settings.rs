@@ -445,6 +445,14 @@ pub struct IconStyle {
     pub icon: Option<Icon>,
 }
 
+pub const MAP_ICON: &str = "map";
+pub const ANALYTICS_ICON: &str = "analytics";
+pub const LIBRARY_ICON: &str = "library";
+
+pub fn page_icon(id: &crate::layout::PageId) -> String {
+    format!("page:{}", id.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub shown: bool,

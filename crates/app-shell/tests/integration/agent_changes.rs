@@ -36,6 +36,9 @@ fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
         ("appearance.scheme", "Light"), ("appearance.smooth_numbers", "off"), ("appearance.colour_saturation", "150"), ("typography.size", "18"), ("map.frame_limit", "60"),
         ("map.interface_scale", "125"), ("widgets.footers", "off"), ("widgets.top", "20"), ("map.fog", "off"), ("map.samples", "4"), ("map.texture", "Low"), ("map.volume.music", "30"), ("map.shadows", "off"),
         ("export_backend", "MediaFoundation"), ("show_hidden", "on"), ("folders.recordings", folder),
+        ("sidebar.width", "300"), ("sidebar.shown", "off"), ("map.overlay", "5000,9000"), ("catalogue.look", "Gallery"), ("windows.battle.land", "Map"), ("windows.dossier_columns", "Two"),
+        ("sidebar_icons", r##"{"page:overview":{"colour":"#ff0000","icon":{"Named":"anchor"}}}"##), ("widget_icons", r##"{"scoreboard":{"colour":"#00ff00","icon":null}}"##),
+        ("windows.battle.folds.land.Equipment", "on"), ("windows.battle.folds.naval.Fleet", "off"), ("windows.battle.choices.land.Course", "Progress"), ("map.visual_mods", r#"[{"id":"zz","name":"Z"}]"#),
     ];
     for (name, value) in changes {
         assert_ne!(setting(&all, name), value, "{name} starts at something else, so the change is seen");
@@ -48,8 +51,10 @@ fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
         assert_eq!((setting(&changed, name).as_str(), setting(&after, name).as_str()), (value, value), "{name}");
     }
     app.run(&["app", "settings", "--set", &format!("folders.recordings={folder}/"), "--set", "typography.size=17"]);
-    let back = app.run(&["app", "settings", "--set", "map.shadows=game", "--set", "map.samples=game", "--set", "map.frame_limit=default", "--set", "folders.recordings=none"]);
-    assert_eq!((setting(&back, "map.shadows"), setting(&back, "map.samples"), setting(&back, "map.frame_limit")), ("game".into(), "game".into(), "default".into()));
+    let back = app.run(&["app", "settings", "--set", "windows.battle.folds.land.Equipment=default", "--set", "windows.battle.choices.land.Course=default", "--set", "map.shadows=game", "--set", "map.samples=game", "--set", "map.frame_limit=default", "--set", "folders.recordings=none", "--set", "map.overlay=default", "--set", "sidebar_icons=default", "--set", "map.visual_mods=game"]);
+    for (name, value) in [("windows.battle.folds.land.Equipment", "default"), ("windows.battle.choices.land.Course", "default"), ("map.shadows", "game"), ("map.samples", "game"), ("map.frame_limit", "default"), ("map.overlay", "default"), ("sidebar_icons", "{}"), ("map.visual_mods", "game")] {
+        assert_eq!(setting(&back, name), value, "{name} goes back");
+    }
     let themes = app.run(&["app", "settings", "--match", "appearance.theme"]);
     assert_eq!(themes["settings"].as_array().unwrap().len(), 1);
     let (shown, other) = (setting(&themes, "appearance.theme"), themes["settings"][0]["choices"].as_array().unwrap().iter().rev().find(|id| **id != themes["settings"][0]["value"]).unwrap().as_str().unwrap().to_owned());
@@ -61,7 +66,9 @@ fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
     app.refuse(&["app", "settings", "--set", &format!("{}=Ctrl+Shift+F11", names[1])], "app.refused");
     let near = app.refuse(&["app", "settings", "--set", "appearance.sceme=Dark"], "setting.unknown");
     assert_eq!(near["details"]["nearest"][0], "appearance.scheme");
-    for wrong in ["appearance.scheme=Blue", "typography.size=99", "map.volume.music=101", "map.samples=3", "map.texture=Huge", "folders.game=C:/nowhere", "appearance.theme=nosuch", "export_backend=Gif", "widgets.top=7"] {
+    for wrong in ["appearance.scheme=Blue", "typography.size=99", "map.volume.music=101", "map.samples=3", "map.texture=Huge", "folders.game=C:/nowhere", "appearance.theme=nosuch", "export_backend=Gif", "widgets.top=7", "sidebar.width=900", "map.overlay=5", "windows.designs=oops", "widget_icons=[]", "windows.battle.choices.land.Course=5",
+        r#"backdrops=[{"name":"never-stored.png","label":"X"}]"#, r#"windows.designs=[{"recording":"R","branch":1,"source":"S","hour":0,"edit":"{}"}]"#,
+        r#"sidebar_icons={"overview":{"colour":null,"icon":null}}"#, r#"widget_icons={"scorebord":{"colour":null,"icon":null}}"#, r#"sidebar_icons={"map":{"colour":null,"icon":{"Named":"anchr"}}}"#] {
         app.refuse(&["app", "settings", "--set", "show_hidden=off", "--set", wrong], "setting.value");
     }
     assert_eq!(setting(&app.run(&["app", "settings", "--match", "show_hidden"]), "show_hidden"), "on", "one wrong value changes nothing");
@@ -186,6 +193,7 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let game = common::map::world(&recording);
     session.open(&game, &recording);
     session.loaded(0, &[]);
+    assert_eq!(unnamed(&session.ok(&["app", "ui", "--all", "--limit", "0"])), [""; 0], "everything on a map that takes a click has a name");
     let camera = || {
         let camera = session.ok(&["app", "state", "--fields", "map"])["map"]["camera"].clone();
         ["x", "z", "height"].map(|side| camera[side].as_f64().unwrap_or_default())
@@ -233,4 +241,67 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
     assert_eq!(made["ok"], true, "{made}");
     assert!(picture.is_file());
+}
+
+fn unnamed(listing: &Value) -> Vec<String> {
+    let takes_clicks = |node: &&Value| node["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| action == "click"));
+    listing["nodes"].as_array().unwrap().iter().filter(takes_clicks).filter(|node| node["name"].as_str().is_none_or(|name| name.trim().is_empty()) && node["value"].as_str().is_none_or(str::is_empty)).map(|node| format!("{} at {}", node["role"], node["box"])).collect()
+}
+
+#[test]
+fn everything_the_app_does_names_the_command_that_does_it() {
+    use app_agent::{reach::Reach, registry};
+    use app_runtime::agent::reach::TABLES;
+    let root = state_only("reach");
+    let listed = Session(&root).run(&["app", "settings"]);
+    let settings: Vec<&str> = listed["settings"].as_array().unwrap().iter().map(|setting| setting["name"].as_str().unwrap()).collect();
+    let answers = |command: &str, argument: &str| registry::find(command).is_some_and(|command| !command.unstable() && (argument.is_empty() || command.arg(argument).is_some()));
+    let mut wrong = Vec::new();
+    for (kind, entries) in TABLES {
+        for (name, reach) in *entries {
+            let held = match *reach {
+                Reach::Command(command, argument) => answers(command, argument),
+                Reach::Setting(setting) => settings.contains(&setting),
+                Reach::In(other) => TABLES.iter().any(|(kind, _)| kind.replace(' ', "") == other),
+                Reach::Click(why) | Reach::Inside(why) => why.split(' ').count() > 2,
+            };
+            if !held {
+                wrong.push(format!("{kind}::{name}: {reach:?}"));
+            }
+        }
+    }
+    let panel = include_str!("../../../recorder-app/src/reach.rs");
+    let named: Vec<Vec<&str>> = panel.split("Command(").skip(1).map(|rest| rest.split(')').next().unwrap().split(',').map(|word| word.trim().trim_matches('"')).collect()).collect();
+    assert!(!named.is_empty(), "the recorder panel's table is read");
+    wrong.extend(named.iter().filter(|words| !answers(words[0], words[1])).map(|words| format!("the recorder panel: {words:?}")));
+    assert!(wrong.is_empty(), "these name a command, argument or setting that does not exist:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn everything_that_takes_a_click_has_a_name_an_agent_can_find() {
+    use app_shell::settings_page::{MAP_PAGES, SECTIONS};
+    use app_state::app::Section;
+    let root = state_only("named");
+    let app = Session(&root);
+    app.run(&["app", "open", root.recording().to_str().unwrap(), "--hour", "20"]);
+    let pages: Vec<String> = app.run(&["app", "state", "--fields", "pages"])["pages"].as_array().unwrap().iter().map(|page| format!("page:{}", page["id"].as_str().unwrap())).collect();
+    let settings = SECTIONS.iter().map(|(section, _)| if matches!(section, Section::Map(_)) { "settings:map".to_owned() } else { format!("settings:{section:?}").to_lowercase() });
+    let mut nameless = Vec::new();
+    let mut read = |place: &str| {
+        let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
+        nameless.extend(unnamed(&listing).into_iter().map(|node| format!("{place}: {node}")));
+        listing
+    };
+    for place in pages.into_iter().chain(settings) {
+        app.run(&["app", "show", &place]);
+        read(&place);
+    }
+    app.run(&["app", "show", "settings:map"]);
+    let mut shown = std::collections::BTreeSet::new();
+    for (_, label) in MAP_PAGES {
+        app.run(&["app", "click", label]);
+        let names: Vec<String> = read(label)["nodes"].as_array().unwrap().iter().map(|node| node["name"].to_string()).collect();
+        assert!(shown.insert(names), "{label} opens a page of its own");
+    }
+    assert!(nameless.is_empty(), "{} controls take a click but have no name:\n{}", nameless.len(), nameless.join("\n"));
 }

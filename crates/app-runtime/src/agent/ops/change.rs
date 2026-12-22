@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use app_state::app::App as State;
@@ -6,16 +7,33 @@ use app_state::library::{EditsEvent, Job, Task};
 use app_state::machine::{Ignored, Outcome};
 use app_state::map_settings::{MapChange, SAMPLE_COUNTS, Sound, Switch, Texture};
 use app_state::pages::{Edit, PageTask, PagesEvent, SaveAs, Shift};
-use app_state::settings::{ExportBackend, Settings};
+use app_state::settings::{ANALYTICS_ICON, CustomDesign, ExportBackend, Icon, IconStyle, LIBRARY_ICON, MAP_ICON, Settings, page_icon};
 use app_state::widget_defaults::Key;
+use game_model::battle_link::BattleKind;
 
 use super::*;
+use crate::details::battle::Section;
 
 const SWITCH: &[&str] = &["on", "off"];
 const GAME: &str = "game";
 const UNSET: &str = "default";
 const FOLDERS: [&str; 3] = ["folders.game", "folders.user", "folders.recordings"];
-const PLAIN: [(&str, &[&str]); 21] = [
+const DOCUMENTS: [(&str, &str, &str); 4] = [
+    ("sidebar_icons", "{}", r##"{"map|analytics|library|page:PAGE":{"colour":"#RRGGBB","icon":{"Named":"ICON"}}}"##),
+    ("widget_icons", "{}", r##"{"KIND":{"colour":"#RRGGBB","icon":{"Named":"ICON"}}}, with KIND/VIEW as `app page --views` lists them"##),
+    ("backdrops", "[]", "the images listed, some left out or with another label"),
+    ("windows.designs", "[]", "the designs listed, some left out or with another name"),
+];
+const PLAIN: [(&str, &[&str]); 30] = [
+    ("sidebar.shown", SWITCH),
+    ("sidebar.width", &["200..400"]),
+    ("sidebar.library_open", SWITCH),
+    ("catalogue.look", &["List", "Gallery"]),
+    ("catalogue.columns", &["Two", "Three"]),
+    ("windows.battle.land", &["Details", "Map"]),
+    ("windows.battle.naval", &["Details", "Map"]),
+    ("windows.battle.collapsed", SWITCH),
+    ("windows.dossier_columns", &["One", "Two"]),
     ("appearance.scheme", &["System", "Light", "Dark"]),
     ("appearance.motion", &["System", "Full", "Reduced"]),
     ("appearance.transparency", &["System", "On", "Off"]),
@@ -106,9 +124,44 @@ fn volume_names() -> impl Iterator<Item = (String, Sound)> {
     Sound::ALL.iter().map(|sound| (format!("map.volume.{}", token(sound)), *sound))
 }
 
+fn battle_sections() -> impl Iterator<Item = (String, Section)> {
+    [BattleKind::Land, BattleKind::Naval].into_iter().flat_map(|kind| Section::of(kind).iter().map(move |section| (section.saved_key(kind), *section)))
+}
+
+fn section_choices(section: Section) -> Vec<&'static str> {
+    section.choices().iter().copied().chain([UNSET]).collect()
+}
+
+fn some_left_out<T>(asked: &[T], held: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
+    let mut held = held.iter();
+    asked.iter().all(|asked| held.any(|held| same(asked, held)))
+}
+
+fn icons_known(name: &str, asked: &BTreeMap<String, IconStyle>, held: &BTreeMap<String, IconStyle>, keys: &[String]) -> Result<(), Failure> {
+    let unknown = |what: &str, text: &str, all: &[&str]| {
+        let near = app_agent::request::nearest(text, all.iter().copied());
+        Failure::usage("setting.value", format!("{name}: {text:?} is not {what}.")).details(json!({ "nearest": near, "choices": all }))
+    };
+    for (key, style) in asked.iter().filter(|(key, style)| held.get(*key) != Some(style)) {
+        if !keys.contains(key) {
+            return Err(unknown("something with an icon", key, &keys.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        if let Some(Icon::Named(icon)) = &style.icon
+            && widget_core::icons::Icon::from_name(icon).is_none()
+        {
+            return Err(unknown("an icon", icon, &widget_core::icons::Icon::ALL.iter().map(|icon| icon.name()).collect::<Vec<_>>()));
+        }
+    }
+    Ok(())
+}
+
 fn listed(settings: &Settings) -> Vec<Setting> {
     let json = serde_json::to_value(settings).unwrap_or(Value::Null);
     let mut out: Vec<Setting> = PLAIN.iter().map(|(name, choices)| Setting::new(*name, token(json.pointer(&format!("/{}", name.replace('.', "/"))).unwrap_or(if *choices == SWITCH { &Value::Bool(false) } else { &Value::Null })), choices)).collect();
+    out.extend(DOCUMENTS.iter().map(|(name, empty, shape)| {
+        let held = json.pointer(&format!("/{}", name.replace('.', "/")));
+        Setting::new(*name, held.map_or_else(|| (*empty).to_owned(), Value::to_string), &[*shape, UNSET])
+    }));
     let ids: Vec<String> = themes(settings).into_iter().map(|(id, _)| id).collect();
     out.push(Setting { name: "appearance.theme".into(), value: settings.appearance.theme.clone(), choices: ids });
     let mut copy = settings.clone();
@@ -121,8 +174,16 @@ fn listed(settings: &Settings) -> Vec<Setting> {
     };
     out.push(Setting::new("export_backend", backend, &["Auto", "MediaFoundation", "Ffmpeg", "Ffmpeg:PATH"]));
     out.extend(Key::EVERY.iter().map(|key| Setting { name: format!("widgets.{}", key.id()), value: settings.widgets.token(*key).to_owned(), choices: key.values().iter().map(|(token, _)| (*token).to_owned()).collect() }));
+    let battle = &settings.windows.battle;
+    out.extend(battle_sections().map(|(key, _)| Setting::new(format!("windows.battle.folds.{key}"), token(battle.folds.get(&key)), &["on", "off", UNSET])));
+    out.extend(battle_sections().filter(|(_, section)| !section.choices().is_empty()).map(|(key, section)| {
+        let held = battle.choices.get(&key).and_then(|at| section.choices().get(usize::from(*at)).or(section.choices().last()));
+        Setting::new(format!("windows.battle.choices.{key}"), held.copied().unwrap_or(UNSET), &section_choices(section))
+    }));
     let map = &settings.map;
     let game = |value: Option<String>| value.unwrap_or_else(|| GAME.to_owned());
+    out.push(Setting::new("map.overlay", map.overlay.map_or_else(|| UNSET.to_owned(), |place| format!("{},{}", place.x, place.y)), &["X,Y from 0,0 to 10000,10000", UNSET]));
+    out.push(Setting::new("map.visual_mods", game(map.choices.visual_mods.as_ref().and_then(|mods| serde_json::to_string(mods).ok())), &[r#"[{"id":"ID","name":"NAME"}]"#, GAME]));
     out.push(Setting::new("map.fog", token(map.fog), SWITCH));
     out.push(Setting::new("map.samples", game(map.choices.samples.map(token)), &["1", "2", "4", "8", GAME]));
     out.push(Setting::new("map.texture", game(map.choices.texture.map(token)), &["High", "Medium", "Low", GAME]));
@@ -135,20 +196,46 @@ fn listed(settings: &Settings) -> Vec<Setting> {
     out
 }
 
-fn changed(current: &Settings, asked: &[(String, String)]) -> Result<(Settings, Vec<MapChange>), Failure> {
+fn changed(app: &State, asked: &[(String, String)]) -> Result<(Settings, Vec<MapChange>), Failure> {
+    let current = app.settings().value();
     let mut json = serde_json::to_value(current).map_err(|error| Failure::internal(error.to_string()))?;
     for (name, text) in asked {
-        let Some((_, choices)) = PLAIN.iter().find(|(known, _)| known == name) else { continue };
-        let value = within(name, text, choices)?;
+        let value = if let Some((_, choices)) = PLAIN.iter().find(|(known, _)| known == name) {
+            within(name, text, choices)?
+        } else if let Some((_, empty, shape)) = DOCUMENTS.iter().find(|(known, ..)| known == name) {
+            let text = if text == UNSET { empty } else { text.as_str() };
+            serde_json::from_str(text).map_err(|_| bad(name, text, &[*shape, UNSET]))?
+        } else {
+            continue;
+        };
         let (section, field) = name.rsplit_once('.').unwrap_or(("", name));
         let held = if section.is_empty() { Some(&mut json) } else { json.pointer_mut(&format!("/{}", section.replace('.', "/"))) };
         held.ok_or_else(|| Failure::internal(format!("{name} is not in the settings")))?[field] = value;
     }
     let mut next: Settings = serde_json::from_value(json).map_err(|error| Failure::usage("setting.value", error.to_string()))?;
+    let pages = app.pages();
+    let places: Vec<String> = [MAP_ICON, ANALYTICS_ICON, LIBRARY_ICON].map(str::to_owned).into_iter().chain(pages.document().pages.iter().map(|page| page_icon(&page.id))).collect();
+    let kinds: Vec<String> = pages.catalogue().views.iter().map(|entry| entry.view.kind.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    icons_known("sidebar_icons", &next.sidebar_icons, &current.sidebar_icons, &places)?;
+    icons_known("widget_icons", &next.widget_icons, &current.widget_icons, &kinds)?;
+    let designs = some_left_out(&next.windows.designs, &current.windows.designs, |asked, held| CustomDesign { name: held.name.clone(), ..asked.clone() } == *held);
+    let images = some_left_out(&next.backdrops, &current.backdrops, |asked, held| asked.name == held.name);
+    if let Some((name, _, shape)) = DOCUMENTS.iter().find(|(name, ..)| (*name == "windows.designs" && !designs) || (*name == "backdrops" && !images)) {
+        return Err(Failure::usage("setting.value", format!("{name} takes {shape}, in the same order.")));
+    }
     next.folders = current.folders.clone();
     let mut maps = Vec::new();
-    for (name, text) in asked.iter().filter(|(name, _)| !PLAIN.iter().any(|(known, _)| known == name)) {
-        if FOLDERS.contains(&name.as_str()) {
+    for (name, text) in asked.iter().filter(|(name, _)| !PLAIN.iter().any(|(known, _)| known == name) && !DOCUMENTS.iter().any(|(known, ..)| known == name)) {
+        if name == "map.overlay" {
+            let place = || {
+                let (x, y) = text.split_once(',')?;
+                Some(app_state::settings::OverlayPlace { x: x.trim().parse().ok()?, y: y.trim().parse().ok()? })
+            };
+            next.map.overlay = if text == UNSET { None } else { Some(place().ok_or_else(|| bad(name, text, &["X,Y from 0,0 to 10000,10000", UNSET]))?) };
+        } else if name == "map.visual_mods" {
+            let mods = (text != GAME).then(|| serde_json::from_str(text)).transpose().map_err(|_| bad(name, text, &[r#"[{"id":"ID","name":"NAME"}]"#, GAME]))?;
+            maps.push(MapChange::VisualMods(mods));
+        } else if FOLDERS.contains(&name.as_str()) {
             let path = (text != "none").then(|| PathBuf::from(text));
             if path.as_ref().is_some_and(|path| !path.is_dir()) {
                 return Err(bad(name, text, &["a full path to a folder that exists", "none"]));
@@ -173,6 +260,17 @@ fn changed(current: &Settings, asked: &[(String, String)]) -> Result<(Settings, 
             let tokens: Vec<&str> = key.values().iter().map(|(token, _)| *token).collect();
             let token = tokens.iter().find(|token| token.eq_ignore_ascii_case(text)).ok_or_else(|| bad(name, text, &tokens))?;
             next.widgets = next.widgets.with(*key, Some(token));
+        } else if let Some((key, _)) = battle_sections().find(|(key, _)| name.strip_prefix("windows.battle.folds.") == Some(key)) {
+            match within(name, text, &["on", "off", UNSET])?.as_bool() {
+                Some(open) => next.windows.battle.folds.insert(key, open),
+                None => next.windows.battle.folds.remove(&key),
+            };
+        } else if let Some((key, section)) = battle_sections().find(|(key, section)| !section.choices().is_empty() && name.strip_prefix("windows.battle.choices.") == Some(key)) {
+            let chosen = within(name, text, &section_choices(section))?;
+            match section.choices().iter().position(|choice| chosen == *choice).and_then(|at| u8::try_from(at).ok()) {
+                Some(at) => next.windows.battle.choices.insert(key, at),
+                None => next.windows.battle.choices.remove(&key),
+            };
         } else if let Some(action) = app_state::keys::ACTIONS.iter().find(|action| name.strip_prefix("keys.") == Some(action.id())) {
             if text == UNSET {
                 next.keys.remove(action.id());
@@ -251,7 +349,7 @@ impl Operator<'_> {
     pub(super) fn settings(&mut self, request: &Request) -> Result<Value, Failure> {
         let asked = request.pairs("set");
         let current = self.state_of().settings().value().clone();
-        let (next, maps) = changed(&current, &asked)?;
+        let (next, maps) = changed(self.state_of(), &asked)?;
         let folders = Settings { folders: next.folders.clone(), ..current.clone() };
         let mut events: Vec<AppEvent> = (next != current).then_some(AppEvent::Settings(next)).into_iter().collect();
         events.extend(maps.into_iter().map(AppEvent::MapChoice));

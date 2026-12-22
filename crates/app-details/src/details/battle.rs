@@ -110,6 +110,16 @@ impl Section {
         format!("{side}.{self:?}")
     }
 
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Section::Course => &["Casualties", "PerDay", "Men", "Divisions", "Progress"],
+            Section::Forces | Section::Fleet => &["Organisation", "Strength"],
+            Section::Ships => &["Engaged", "Sunk"],
+            Section::Damage => &["ToAttacker", "ToDefender"],
+            Section::Equipment | Section::Reinforcements | Section::Tactics | Section::Sources | Section::Sunk | Section::Damaged | Section::Weather => &[],
+        }
+    }
+
     pub fn open_at_first(self) -> bool {
         matches!(self, Section::Course | Section::Forces | Section::Damage | Section::Fleet)
     }

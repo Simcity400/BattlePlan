@@ -514,20 +514,6 @@ pub(crate) struct AgentFile {
     pub folder: Option<crate::settings_page::Folder>,
 }
 
-enum Picker {
-    Window,
-    Given(Option<PathBuf>),
-}
-
-impl Picker {
-    fn or(self, window: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-        match self {
-            Picker::Window => window(),
-            Picker::Given(path) => path,
-        }
-    }
-}
-
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Arc<Reader>, Option<Prewarmed>, Option<PrewarmedArt>)>, Unopened> },
     IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
@@ -2927,7 +2913,8 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
-    fn picker(&mut self, writes: bool) -> Picker {
+    fn picker(&mut self, writes: bool) -> crate::io::Picker {
+        use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
         if writes && file.path.is_some() && file.unwritable.is_some() {
@@ -2947,7 +2934,7 @@ impl Shell {
         self.pool.run(move || {
             let game = folder == crate::settings_page::Folder::Game;
             let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };
-            let path = picker.or(|| crate::io::pick_folder(title, start.as_deref()));
+            let path = crate::io::pick_folder(picker, title, start.as_deref());
             if game && path.as_deref().is_some_and(|path| !crate::detect::game_installed(path)) {
                 return Done::InvalidGame;
             }
@@ -6397,7 +6384,7 @@ impl Shell {
                 };
                 let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
                 let picker = self.picker(true);
-                self.pool.run(move || Done::ExportPicked { token, path: picker.or(|| crate::io::pick_media(title, &name, output.extension())) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
+                self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(picker, title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
             }
             ExportEffect::RenderPreview { token, job } => {
                 let job = *job;

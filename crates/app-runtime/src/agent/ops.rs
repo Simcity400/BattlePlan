@@ -177,7 +177,8 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
     let ppp = shell.pixels_per_point;
     let pixels = |rect: egui::Rect| edges(rect).map(|point| (point * ppp).round() as i32);
     for node in &tree {
-        let name = node.label.as_deref().unwrap_or_default();
+        let unlabelled = if node.role == "ScrollBar" { "Scroll Bar" } else { "" };
+        let name = node.label.as_deref().filter(|label| !label.is_empty()).unwrap_or(unlabelled);
         if name.is_empty() && node.actions.is_empty() && node.value.is_none() {
             continue;
         }
@@ -234,7 +235,8 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
                 index
             });
             let target = &mut out[index];
-            for action in ["hover", "click"] {
+            let actions: &[&str] = if role == "List" { &["hover"] } else { &["hover", "click"] };
+            for &action in actions {
                 if !target.actions.iter().any(|held| held == action) {
                     target.actions.push(action.to_owned());
                 }
@@ -1463,11 +1465,19 @@ impl Operator<'_> {
                     self.warnings.push(Warning::new("ui.nothingThere", format!("No control is listed at {:.0},{:.0}, so this click may have reached nothing. `app ui` lists what takes a click.", at.x, at.y)));
                 }
                 let (button, held) = (button(request), held(request)?);
-                let mut events = vec![egui::Event::PointerMoved(at)];
-                for _ in 0..if request.flag("double") { 2 } else { 1 } {
-                    events.extend([press(at, button, held, true), press(at, button, held, false)]);
-                }
-                self.by_hand(request, |this| this.holding(held, |this| this.turn(0.0, Vec::new(), events)))?;
+                let clicks = if request.flag("double") { 2 } else { 1 };
+                self.by_hand(request, |this| {
+                    this.holding(held, |this| {
+                        let clicked = (0..clicks).try_for_each(|_| {
+                            this.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), press(at, button, held, true)])?;
+                            this.turn(0.0, Vec::new(), vec![press(at, button, held, false)])
+                        });
+                        if clicked.is_err() {
+                            this.frames.shell().cancel_agent_drag();
+                        }
+                        clicked
+                    })
+                })?;
                 out.insert("target".into(), target.said);
             }
             "app key" => {
