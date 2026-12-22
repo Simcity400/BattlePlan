@@ -137,6 +137,15 @@ class WindowsCommands(unittest.TestCase):
                 self.assertEqual((program, args, cwd, env["CARGO_MANIFEST_DIR"]),
                                  (exe, filters, self.ROOT / "crates/dataset", str(cwd)))
 
+    def test_app_tests_start_the_recorder_that_came_back_with_them_unless_the_caller_named_one(self):
+        package = {"name": "app-shell", "version": "0.1.0", "manifest": "crates/app-shell/Cargo.toml", "env": []}
+        program = {"package": package, "kind": ["test"]}
+        recorder = {"package": "recorder-app", "name": "battleplan-recorder", "executable": "battleplan-recorder.exe"}
+        folder = Path("delivered")
+        for base, binaries, expected in [({}, [recorder], "delivered"), ({}, [], None), ({bt.ci.RECORDER_DIR_ENV: "named"}, [recorder], "named")]:
+            with self.subTest(base=base, binaries=binaries):
+                self.assertEqual(bt.test_environment(base, self.ROOT, folder, program, binaries).get(bt.ci.RECORDER_DIR_ENV), expected)
+
 
 class Pool(unittest.TestCase):
     def test_a_free_live_sandbox_saves_a_start_even_when_the_lanes_own_one_is_stopped(self):

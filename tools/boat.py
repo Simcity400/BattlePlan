@@ -551,6 +551,8 @@ def test_environment(base, worktree, folder, program, binaries):
         for binary in binaries:
             if binary["package"] == package["name"]:
                 env["CARGO_BIN_EXE_" + binary["name"]] = str(folder / binary["executable"])
+    if any(binary["package"] == "recorder-app" for binary in binaries):
+        env.setdefault(ci.RECORDER_DIR_ENV, str(folder))
     path = next((key for key in base if key.upper() == "PATH"), "PATH")
     env[path] = os.pathsep.join(filter(None, [str(folder), base.get(path)]))
     return env
