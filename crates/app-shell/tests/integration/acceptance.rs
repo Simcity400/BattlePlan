@@ -7494,3 +7494,22 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
     }
     assert!(wrong.is_empty(), "{} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[test]
+fn the_graphics_driver_is_given_a_shader_folder_that_exists() {
+    app_shell::install();
+    let run = Run::new("driver-shaders");
+    let script_path = run.dir.join("script.json");
+    std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1)]])).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    command.env_remove("BATTLEPLAN_TEST_SHADER_CACHE");
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
+    let shaders = run.data().join(platform::Layout::CURRENT.app_folder()).join("driver-shaders");
+    assert!(shaders.is_dir(), "a driver told to keep its shaders in a folder that is not there keeps none: {}", shaders.display());
+}

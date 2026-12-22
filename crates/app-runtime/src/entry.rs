@@ -52,9 +52,9 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
-    #[cfg(target_os = "linux")]
-    if explicit_data {
-        let driver_shaders = shader_cache.as_deref().unwrap_or(&data).join("driver-shaders");
+    let driver_shaders = shader_cache.as_deref().unwrap_or(&data).join("driver-shaders");
+    let writable = || std::fs::create_dir_all(&driver_shaders).and_then(|()| std::fs::write(driver_shaders.join("writable"), [])).is_ok();
+    if (cfg!(windows) || cfg!(target_os = "linux") && explicit_data) && writable() {
         for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
             if std::env::var_os(variable).is_none() {
                 // SAFETY: folders() runs on the main thread before the frame thread, the shared pool or the graphics driver exist, so no other thread reads the environment while it is written.
