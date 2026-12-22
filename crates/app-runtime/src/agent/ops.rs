@@ -239,7 +239,7 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
                 index
             });
             let target = &mut out[index];
-            let actions: &[&str] = if role == "List" { &["hover"] } else { &["hover", "click"] };
+            let actions: &[&str] = if matches!(role.as_str(), "List" | "Label") { &["hover"] } else { &["hover", "click"] };
             for &action in actions {
                 if !target.actions.iter().any(|held| held == action) {
                     target.actions.push(action.to_owned());
@@ -628,8 +628,7 @@ impl Operator<'_> {
                 let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
                     shell.app.expanded() != Some(frame.placement) || frame.grow < 1.0 || frame.others > 0.0
                 });
-                let gliding = shell.chrome.moving();
-                let moving = scrolling || expanding || gliding;
+                let moving = scrolling || expanding;
                 if pictured && !moving {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
@@ -643,9 +642,6 @@ impl Operator<'_> {
                     }
                     if expanding {
                         waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": "The widget is still expanding or restoring." }));
-                    }
-                    if gliding {
-                        waiting.push(json!({ "widget": 0, "title": "BattlePlan", "reason": "A menu or bar is still opening or closing." }));
                     }
                     return Ok(Settled { settled: true, pictured: false, waiting });
                 }

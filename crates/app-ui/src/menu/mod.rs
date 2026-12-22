@@ -198,18 +198,6 @@ pub fn measure(ctx: &egui::Context) -> Arc<dyn TextMeasure + Send + Sync> {
     ctx.data(|data| data.get_temp::<Measure>(measure_id())).map_or_else(|| Arc::new(EguiMeasure(ctx.clone())) as Arc<dyn TextMeasure + Send + Sync>, |held| held.0)
 }
 
-fn moving_key() -> Id {
-    Id::new("a menu is moving")
-}
-
-pub(crate) fn moving(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(moving_key())).unwrap_or(false)
-}
-
-pub(crate) fn begin(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove_temp::<bool>(moving_key()));
-}
-
 pub(crate) fn toward(ctx: &egui::Context, key: Id, on: bool, motion: scene_style::Motion, snap: bool) -> f32 {
     use crate::frame::motion::Tween;
     let goal = if on { 1.0 } else { 0.0 };
@@ -225,7 +213,6 @@ pub(crate) fn toward(ctx: &egui::Context, key: Id, on: bool, motion: scene_style
         *tween
     });
     if tween.moving() {
-        ctx.data_mut(|data| data.insert_temp(moving_key(), true));
         ctx.request_repaint();
     }
     tween.value()

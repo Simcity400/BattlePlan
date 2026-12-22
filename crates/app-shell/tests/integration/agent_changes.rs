@@ -309,6 +309,7 @@ fn everything_that_takes_a_click_has_a_name_an_agent_can_find() {
         read(&place);
     }
     app.run(&["app", "show", "settings:map"]);
+    app.run(&["app", "wait", "--seconds", "1"]);
     let mut shown = std::collections::BTreeSet::new();
     for (_, label) in MAP_PAGES {
         app.run(&["app", "click", label]);

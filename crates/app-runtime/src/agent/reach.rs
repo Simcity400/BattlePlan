@@ -111,12 +111,12 @@ reach!(MAP_CAMERA: struct app_state::map::Camera {
 
 reach!(MAP_BUTTON: enum viewer_combat::picker::Control {
     Slot => Command("app map", "mode"),
-    All => Command("app map", "mode"),
+    All => Click("the button that opens the list of map modes; `app map --mode` picks one"),
     Toggle => Click("the button itself, beside the map modes"),
     Entry => Command("app map", "mode"),
     SlotEntry => Click("the list of map modes puts one on the bar"),
     Default => Click("the list of map modes puts the bar back"),
-    FindView => Command("app map", "frame"),
+    FindView => Click("the button that opens the find window; `app map --frame` goes to a place"),
     Minimap => In("viewer_combat::minimap::Control"),
     Find => In("viewer_combat::find_view::Control"),
     Window => Inside(WINDOW_BODY),
@@ -130,7 +130,7 @@ reach!(MINIMAP: enum viewer_combat::minimap::Control {
 });
 
 reach!(MAP_FIND: enum viewer_combat::find_view::Control {
-    Field => Command("app type", "text"),
+    Field => Command("app map", "frame"),
     Result => Command("app map", "frame"),
     Find => Command("app map", "frame"),
     Home => Click("the find window's own buttons"),

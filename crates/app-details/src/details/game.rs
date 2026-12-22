@@ -350,10 +350,22 @@ impl DesignVersions {
             DESIGNER => subject.to_owned(),
             _ => return None,
         };
-        let copies = designs.iter().filter(|design| {
-            design.recording == recording && design.branch == branch && design.source == source
-        }).cloned().collect();
-        Some(Self { recording: recording.to_owned(), branch, source, copies, selected: 0 })
+        let mut versions = Self { recording: recording.to_owned(), branch, source, copies: Vec::new(), selected: 0 };
+        versions.follow(designs);
+        Some(versions)
+    }
+
+    pub fn follow(&mut self, designs: &[CustomDesign]) -> Option<bool> {
+        let ours = || designs.iter().filter(|design| design.recording == self.recording && design.branch == self.branch && design.source == self.source);
+        if ours().eq(&self.copies) {
+            return None;
+        }
+        let shown = self.selected().cloned();
+        let copies: Vec<CustomDesign> = ours().cloned().collect();
+        let same = |held: &CustomDesign, copy: &CustomDesign| (held.hour, &held.edit) == (copy.hour, &copy.edit);
+        self.selected = shown.as_ref().and_then(|held| copies.iter().position(|copy| same(held, copy))).map_or(0, |at| at + 1);
+        self.copies = copies;
+        Some(self.selected() != shown.as_ref())
     }
 
     pub fn selected(&self) -> Option<&CustomDesign> {
@@ -1077,6 +1089,14 @@ impl Games {
             }
             if held.versions.is_none() && matches!(window.endpoint.as_str(), DIVISION | DESIGNER) {
                 held.versions = DesignVersions::new(&window.endpoint, &held.subject, recording, branch, designs);
+            }
+            if !held.view.draft
+                && let Some(other) = held.versions.as_mut().and_then(|versions| versions.follow(designs))
+            {
+                held.drawn = None;
+                if other {
+                    held.restore_design();
+                }
             }
             let target = held.versions.as_ref().and_then(DesignVersions::selected).map_or(window.hour, |copy| copy.hour);
             if window.endpoint != EVENT && !held.view.draft && held.target_hour != target {

@@ -2971,6 +2971,15 @@ fn division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_ow
         assert_eq!(copies.selected(), Some(&first));
         copies.step(true);
         assert_eq!(copies.selected().unwrap().name.as_deref(), Some("Second"));
+        let mut fewer = settings.designs.clone();
+        fewer.retain(|design| *design != first);
+        let last = fewer.last_mut().unwrap();
+        last.name = Some("Renamed".to_owned());
+        assert_eq!((copies.follow(&fewer), copies.follow(&fewer)), (Some(true), None));
+        assert_eq!(copies.selected().unwrap().name.as_deref(), Some("Renamed"), "an open window follows the design it shows when another is removed and it is renamed");
+        assert_eq!((copies.follow(&[]), copies.selected()), (Some(true), None), "a design that is removed is no longer shown");
+        assert_eq!(copies.follow(&settings.designs), Some(false), "the original stays shown when a design is added");
+        copies.step(false);
         copies.step(true);
         assert!(copies.selected().is_none());
     }
