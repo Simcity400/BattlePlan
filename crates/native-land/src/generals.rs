@@ -4,7 +4,7 @@ use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_data::date::format_date_time;
-use widget_data::model::{Cell, Table, Valid};
+use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
 use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Tone, Who};
 
@@ -153,7 +153,7 @@ fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
 }
 
 struct Battles<'a> {
-    career: Result<(&'a Table, [usize; 3], FastMap<&'a str, usize>), Reason>,
+    career: Result<(&'a Table, [usize; 3]), Reason>,
 }
 
 impl<'a> Battles<'a> {
@@ -167,16 +167,7 @@ impl<'a> Battles<'a> {
                         .map(|key| t.column(key))
                         .into_iter()
                         .collect::<Option<Vec<usize>>>()
-                        .map(|at| {
-                            let mut pos = HashMap::with_capacity_and_hasher((t.len() / 8).max(64), FnvBuild);
-                            for (row, entry) in t.rows().iter().enumerate() {
-                                let key = entry.key.as_str();
-                                if !key.as_bytes().contains(&b'/') {
-                                    pos.insert(key, row);
-                                }
-                            }
-                            (t, [at[0], at[1], at[2]], pos)
-                        })
+                        .map(|at| (t, [at[0], at[1], at[2]]))
                         .ok_or_else(|| reason(NO_CAREER))
                 }
             },
@@ -186,10 +177,10 @@ impl<'a> Battles<'a> {
         Battles { career }
     }
 
-    fn counts(&self, key: &str) -> [Value; 3] {
+    fn counts(&self, key: &RowKey) -> [Value; 3] {
         match &self.career {
-            Ok((t, columns, pos)) => match pos.get(key) {
-                Some(&row) => columns.map(|at| value(t, row, at)),
+            Ok((t, columns)) => match t.position(key) {
+                Some(row) => columns.map(|at| value(t, row, at)),
                 None => [(); 3].map(|()| Value::NotRecorded(reason(NOT_IN_CAREER))),
             },
             Err(why) => [(); 3].map(|()| Value::NotRecorded(why.clone())),
@@ -274,7 +265,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             Cell::Text(TextValue::NotRecorded(why)) => r.icons_missing(strip, why.clone()),
             _ => r.icons(strip, by_parent.remove(key).unwrap_or_default()),
         };
-        let [f, w, l] = battles.counts(key);
+        let [f, w, l] = battles.counts(&t.rows()[row].key);
         let open = unresolved(&f, &w, &l);
         let r = r
             .value(won_col, w.clone())

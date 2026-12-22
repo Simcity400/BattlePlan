@@ -235,6 +235,25 @@ impl ResolvedContent {
         }
     }
 
+    pub fn as_recorded(&self) -> Result<(), String> {
+        if let Some(changed) = self.changed.first() {
+            return Err(changed.to_string());
+        }
+        let installed = |layer: &&ResolvedLayer| layer.facts.as_ref().is_some_and(|facts| facts.pack.is_install_backed());
+        if !self.layers.layers.iter().any(|layer| installed(&layer)) {
+            return Ok(());
+        }
+        let unproven = |layer: &ResolvedLayer| {
+            let why = layer.unproven.as_deref()?;
+            Some(format!("{} cannot be compared with the recording's: {why}", layer.display_name().unwrap_or(&layer.id)))
+        };
+        match self.layers.layers.iter().filter(installed).find_map(unproven) {
+            Some(why) => Err(why),
+            None if self.layers.base_uncompared => Err("The installed game was not compared with the recording's".to_owned()),
+            None => Ok(()),
+        }
+    }
+
     pub fn append_changed_to(&self, warnings: &mut Vec<String>) {
         warnings.retain(|line| {
             !line.ends_with(CHANGED_LAYER) && !self.notes.iter().any(|note| note == line)
@@ -799,6 +818,9 @@ impl EffectiveList {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FoldersSeen(u64);
+
 #[derive(Debug)]
 struct Released {
     paths: PathList,
@@ -1120,6 +1142,7 @@ impl ReadTrace {
 #[derive(Clone, Debug, Default)]
 pub struct ResolvedLayers {
     context: [u8; 32],
+    base_uncompared: bool,
     recorded_projection: Arc<std::sync::OnceLock<Result<Arc<ResolvedLayers>, Arc<io::Error>>>>,
     generation: Arc<graph::Graph>,
     read_trace: Option<ReadTrace>,
@@ -3557,6 +3580,19 @@ impl ResolvedLayers {
         self.validate_generation_in(false)
     }
 
+
+    pub fn is_unsound(&self) -> bool {
+        self.generation.is_unsound() || self.changes().iter().any(|change| change.get().is_some())
+    }
+
+    pub fn watch_folders(&self) -> FoldersSeen {
+        self.generation.arm_watches();
+        FoldersSeen(self.generation.changes.seen())
+    }
+
+    pub fn folders_may_have_changed_since(&self, seen: &FoldersSeen) -> bool {
+        self.generation.changes.may_have_changed_since(seen.0)
+    }
 
     pub fn is_generation_scoped(&self) -> bool {
         self.generation.is_scoped()
@@ -7121,6 +7157,8 @@ pub fn playback(
             && let Ok(actual) = cache.file(&executable, &mut stats)
         {
             check_hash(&mut changed, "Game", WINDOWS_EXECUTABLE, actual, identity.exe_hash);
+        } else {
+            layers.base_uncompared = true;
         }
         let mut vanilla_files: BTreeMap<LayerPath, [u8; 32]> = BTreeMap::new();
         let mut vanilla_complete = false;
@@ -7206,8 +7244,11 @@ pub fn playback(
                 }
             }
         }
-        if vanilla_complete && !vanilla_broken && let Ok(actual) = layer_hash(&vanilla_files) {
-            check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
+        match layer_hash(&vanilla_files) {
+            Ok(actual) if vanilla_complete && !vanilla_broken => {
+                check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
+            }
+            _ => layers.base_uncompared = true,
         }
         if cache.dirty
             && let Some(path) = cache_path
@@ -7392,7 +7433,7 @@ pub fn playback_shared(
         match existing {
             Lookup::Exact(shared) => {
                 if shared.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && shared.layers.generation_is_current()
+                    && !shared.layers.is_unsound()
                     && shared.layers.admit_generation().is_ok()
                 {
                     return Ok(shared);
@@ -7404,7 +7445,7 @@ pub fn playback_shared(
             }
             Lookup::Sibling(sibling) => {
                 if sibling.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && sibling.layers.generation_is_current()
+                    && !sibling.layers.is_unsound()
                     && sibling.layers.admit_generation().is_ok()
                 {
                     let mut forked_layers = sibling.layers.clone();
@@ -7724,6 +7765,7 @@ fn gather_selected(
         let mut vanilla_files = (*vanilla.hashes).clone();
         let mut layers = ResolvedLayers {
             context: [0; 32],
+            base_uncompared: false,
             recorded_projection: Default::default(),
             generation: Default::default(),
             coverage,

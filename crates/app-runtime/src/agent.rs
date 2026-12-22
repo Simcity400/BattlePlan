@@ -467,7 +467,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
     let mut opened = match held.filter(|opened| {
-        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
+        !opened.needs_refresh(&instance) && opened.reading.is_as_read() && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
     }) {
         Some(opened) => opened,
         None => {
@@ -507,9 +507,10 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
 }
 
 fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
-    if opened.damage.is_some() {
+    if opened.damage.is_some() || opened.incomplete {
         return;
     }
+    opened.reading.watch();
     opened.reading.cancel = None;
     let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
     readers.held.insert(0, (key, opened));
