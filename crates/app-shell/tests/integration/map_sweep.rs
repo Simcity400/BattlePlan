@@ -247,6 +247,14 @@ const WATER_ON_ANOTHER_QUARTER: Drawn<'static> = Drawn {
     colour: "float4( 0.2f, 0.8f, 0.4f, 0.0f )",
     techniques: &["water", "water_no_refractions", "water_low_gfx"],
 };
+const BORDERS_OFF_THE_SCREEN: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "float4( 2.0f + v.vPosition.x * 0.0f, 2.0f, 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
+    techniques: &["border"],
+};
 const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
     constants: "",
     inputs: "\tint4 vPosition : POSITION;\n",
@@ -261,10 +269,13 @@ fn land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and
     for (name, land) in [("map-shader-no-constants", LAND_ON_A_QUARTER_OF_THE_SCREEN), ("map-shader-no-light-grid", LAND_IN_ITS_PLACE)] {
         let session = Session::new(name);
         let recording = session.folder.join("map.battleplan");
-        let shaders = [land.shader(), WATER_ON_ANOTHER_QUARTER.shader(), THE_SCENE_AS_IT_IS.shader()];
-        let files = [("gfx/FX/pdxmap.shader", shaders[0].as_str()), ("gfx/FX/pdxwater.shader", shaders[1].as_str()), ("gfx/FX/restorescene.shader", shaders[2].as_str())];
+        let shaders = [land.shader(), WATER_ON_ANOTHER_QUARTER.shader(), THE_SCENE_AS_IT_IS.shader(), BORDERS_OFF_THE_SCREEN.shader()];
+        let files = [("gfx/FX/pdxmap.shader", shaders[0].as_str()), ("gfx/FX/pdxwater.shader", shaders[1].as_str()), ("gfx/FX/restorescene.shader", shaders[2].as_str()), ("gfx/FX/border.shader", shaders[3].as_str())];
         let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
         session.open(&game, &recording);
+        session.loaded(0, &[]);
+        session.ok(&["app", "map", "--move", WHOLE_MAP, "--timeout", "120"]);
+        session.ok(&["app", "wait", "--pictured", "--timeout", "120"]);
         let report = session.loaded(0, &[]);
 
         let refused: Vec<&str> = report["warnings"]
@@ -272,7 +283,7 @@ fn land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|warning| ["Map shader terrain:", "Map shader underwater:", "Map shader water:"].iter().any(|pass| warning.starts_with(pass)))
+            .filter(|warning| ["Map shader terrain:", "Map shader underwater:", "Map shader land borders:", "Map shader water:"].iter().any(|pass| warning.starts_with(pass)))
             .collect();
         assert!(refused.is_empty(), "{name}: land and water are drawn with what their shaders declare: {refused:#?}");
 

@@ -208,12 +208,14 @@ impl Water {
                 (binding(3, Stage::Vertex), b3.clone()),
                 (binding(3, Stage::Pixel), b3.clone()),
             ]);
-            self.retained.bind_frame(inputs.retained, &inputs.retained_pixel_b2, &buffers, &textures, (3, 0..12));
-            bound.push(
-                self.pipeline
-                    .bindings(arena, &buffers, &textures)
-                    .map_err(refuse)?,
-            );
+            let bindings = self
+                .pipeline
+                .bindings(arena, &buffers, &textures)
+                .map_err(refuse)?;
+            bound.push((bindings, buffers));
+        }
+        for (_, buffers) in &bound {
+            self.retained.bind_frame(inputs.retained, &inputs.retained_pixel_b2, buffers, &textures, (3, 0..12));
         }
         if bound.is_empty() {
             return Ok(());
@@ -242,7 +244,7 @@ impl Water {
         shader_pipeline::gpu::stats::state();
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         let mut previous = None;
-        for bindings in &bound {
+        for (bindings, _) in &bound {
             bindings.bind_after(pass, previous);
             previous = Some(bindings);
             shader_pipeline::gpu::stats::draw();
