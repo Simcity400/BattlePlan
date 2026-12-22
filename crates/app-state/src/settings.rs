@@ -445,11 +445,19 @@ pub struct IconStyle {
     pub icon: Option<Icon>,
 }
 
+pub const MAP_ICON: &str = "map";
+pub const SIMULATOR_ICON: &str = "simulator";
+pub const ANALYTICS_ICON: &str = "analytics";
+pub const LIBRARY_ICON: &str = "library";
+
+pub fn page_icon(id: &crate::layout::PageId) -> String {
+    format!("page:{}", id.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub shown: bool,
     pub width: u16,
-    pub library_open: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,7 +706,7 @@ impl Default for Settings {
             widget_icons: BTreeMap::new(),
             themes: Vec::new(),
             backdrops: Vec::new(),
-            sidebar: Sidebar { shown: true, width: 232, library_open: true },
+            sidebar: Sidebar { shown: true, width: 232 },
             folders: Folders::default(),
             review_folders: false,
             map: MapSettings { vsync: true, interface_scale: DEFAULT_INTERFACE_SCALE, map_scale: Some(UNSCALED), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
