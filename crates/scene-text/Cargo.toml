@@ -14,9 +14,9 @@ bench = false
 [dependencies]
 scene-marks.workspace = true
 scene-style.workspace = true
-skrifa = { version = "=0.47.0", default-features = false, features = ["std"] }
-harfrust = "=0.13.3"
-vello_cpu = { version = "=0.2.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
+harfrust = "=0.16.2"
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 fontdb = { version = "=0.24.0", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
