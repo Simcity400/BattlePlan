@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::time::{Duration, Instant};
 
 use playhead::Step;
 use playhead::changes::Changes;
@@ -21,6 +21,19 @@ pub enum Moved {
 }
 
 const MAX_WALK_HOURS: Hour = 48;
+
+static SLOWED_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn slow_reads(milliseconds: u64) {
+    SLOWED_MS.store(milliseconds, Ordering::Relaxed);
+}
+
+fn read_slowly(deadline: Option<Instant>) {
+    let by = Duration::from_millis(SLOWED_MS.load(Ordering::Relaxed));
+    if !by.is_zero() {
+        std::thread::sleep(deadline.map_or(by, |until| by.min(until.saturating_duration_since(Instant::now()))));
+    }
+}
 
 fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
     let at = |hour| line.stretches.iter().position(|stretch| stretch.first <= hour && hour <= stretch.last);
@@ -649,6 +662,7 @@ impl HourTables {
         read_work.state_tables_read += state_tables_asked;
         read_work.columns_read += columns_asked_count;
         let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
+        read_slowly(deadline);
         let mut answers = batch.run(deadline);
         drop(_first_read);
         let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());
