@@ -202,7 +202,7 @@ fn required_groups(instance: &Instance) -> std::collections::BTreeSet<String> {
     let mut groups = std::collections::BTreeSet::new();
     let needs_own = match instance.descriptor.shape {
         dataset::Shape::History | dataset::Shape::Log => true,
-        dataset::Shape::Table | dataset::Shape::Series => crate::details::reading::registered(instance.name())
+        dataset::Shape::Table | dataset::Shape::Countries(_) | dataset::Shape::Series => crate::details::reading::registered(instance.name())
             .is_some_and(|registration| matches!(back::route(registration), Route::Form(_))),
     };
     if needs_own && let Some(group) = recorder_forms::cache::group_for_instance(instance) {

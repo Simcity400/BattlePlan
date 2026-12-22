@@ -34,7 +34,7 @@ pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
     version: 13,
     title: "Production lines",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

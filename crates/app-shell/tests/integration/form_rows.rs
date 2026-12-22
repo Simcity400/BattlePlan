@@ -245,8 +245,11 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
     let generation = Generation::new(0);
     let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
     let mut shared = Vec::new();
-    let read_by_country = |name: &str| catalogue::read_by_rows(name) || name == "production.produced-models";
-    for registration in catalogue::datasets().filter(|registration| registration.chain() && read_by_country(registration.name()) && !formed(registration.name())) {
+    for registration in catalogue::datasets().filter(|registration| registration.chain() && !formed(registration.name())) {
+        let dataset::Shape::Countries(unplaced) = registration.descriptor().shape else {
+            assert!(!catalogue::read_by_rows(registration.name()), "a view asks {} for one country, so it declares whose the rows are that it cannot place", registration.name());
+            continue;
+        };
         for whole in recorder_forms::instances(registration.descriptor()) {
             let ask = |instance: &dataset::Instance| Ask { instance: instance.clone(), at: live.at(hour) };
             let read = |live: &dashboard_engine::Live, instance: &dataset::Instance, generation: &Generation| live.answer(&[ask(instance)], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"));
@@ -267,13 +270,13 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
             let held = holding.reader().counts().work.built;
             let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find_map(|part| part.split_once('#')).map(|(tag, _)| tag)).collect();
             let population = &shown.0.population;
-            let placed = dashboard_engine::on_reader::UNPLACED_HAVE_NO_COUNTRY.contains(&whole.name()) || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
+            let shareable = unplaced == dataset::Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
             for tag in &tags {
                 let only = whole.clone().only(&format!("{tag}#"));
                 let alone = read_new(&only);
                 assert_eq!(read(&holding, &only, &generation), alone, "{only} at hour {hour}: asked while the whole table is held, it is the answer read by itself");
-                assert_eq!(holding.reader().counts().work.built > held, !placed, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
-                if !placed {
+                assert_eq!(holding.reader().counts().work.built > held, !shareable, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
+                if !shareable {
                     break;
                 }
             }
@@ -285,7 +288,7 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
                 let mut answers: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))).collect();
                 assert_eq!(answers.remove(at), alone, "{only} asked beside the whole table is the answer read by itself");
                 assert_eq!(answers.remove(0), Ok(shown.clone()), "{whole} reads the same with {only} beside it");
-                assert_eq!(beside.reader().counts().work.built > built, !placed, "{whole} asked with {only} beside it");
+                assert_eq!(beside.reader().counts().work.built > built, !shareable, "{whole} asked with {only} beside it");
             }
             let (meanwhile, left) = (live.apart(), Generation::new(0));
             std::thread::scope(|scope| {
@@ -300,7 +303,7 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
                 assert!(left == alone || left.as_ref().is_err_and(|why| why == "Cancelled"), "{only}: a question nobody waits for any more ends there: {left:?}");
                 assert_eq!(making.join().unwrap(), Ok(shown.clone()));
             });
-            assert_eq!(meanwhile.reader().counts().work.built > built, !placed, "{only}: asked while the whole table is being made");
+            assert_eq!(meanwhile.reader().counts().work.built > built, !shareable, "{only}: asked while the whole table is being made");
             shared.push(whole.to_string());
         }
     }

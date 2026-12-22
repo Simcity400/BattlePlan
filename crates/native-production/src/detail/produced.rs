@@ -44,7 +44,7 @@ pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
     version: 8,
     title: "Equipment produced by model",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

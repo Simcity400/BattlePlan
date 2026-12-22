@@ -27,7 +27,7 @@ pub static ORGANISATIONS: Descriptor = Descriptor {
     name: "production.organisations",
     version: 3,
     title: "Industrial organisations",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

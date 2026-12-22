@@ -44,7 +44,7 @@ pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
     version: 10,
     title: "Production spending",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,

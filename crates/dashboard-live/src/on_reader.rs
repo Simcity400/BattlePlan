@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use dataset::stream::Kind;
-use dataset::{Facts, Instance, Registration, Seed, State};
+use dataset::{Facts, Instance, Registration, Seed, Shape, State, Unplaced};
 use recorder_forms::back::{self, Asked, Assembled, Followed, FormCache, Formed, FormedRead, Route, Rows, Work};
 use recorder_forms::rows::{FormRows, Prefixed};
 use recording::{ColumnId, Interest, Keys, Line, Reader, Revision, RunId};
@@ -287,8 +287,6 @@ pub(crate) enum Reads {
     Ahead,
 }
 
-pub const UNPLACED_HAVE_NO_COUNTRY: [&str; 3] = ["production.designs", "production.organisations", "production.produced-models"];
-
 fn from_the_country(key: &str) -> Option<&str> {
     let named = |part: &str| part.split('/').next().is_some_and(|first| first.contains('#'));
     std::iter::once(key).chain(key.split_once('/').map(|(_, rest)| rest)).find(|part| named(part))
@@ -296,7 +294,7 @@ fn from_the_country(key: &str) -> Option<&str> {
 
 fn of_one_country(whole: &State, asked: &Instance) -> Option<Arc<State>> {
     let rows = asked.rows()?;
-    if whole.population != widget_data::missing::Population::default() && !UNPLACED_HAVE_NO_COUNTRY.contains(&asked.name()) {
+    if whole.population != widget_data::missing::Population::default() && asked.descriptor.shape != Shape::Countries(Unplaced::OfNoCountry) {
         return None;
     }
     let mut table = widget_data::model::Table::new(whole.table.columns().to_vec());
@@ -815,7 +813,7 @@ impl OnReader {
         let may_wait = rayon::current_thread_index().is_none();
         let mut held = self.wholes();
         let shares = from_rows()
-            .filter(|&index| asks[index].instance.rows().is_some())
+            .filter(|&index| asks[index].instance.rows().is_some() && matches!(asks[index].instance.descriptor.shape, Shape::Countries(_)))
             .filter_map(|index| {
                 let whole = asks[index].instance.without_rows();
                 if let Some(beside) = from_rows().find(|&other| asks[other].instance == whole) {

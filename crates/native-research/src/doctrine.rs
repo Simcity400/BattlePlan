@@ -36,7 +36,7 @@ pub static DOCTRINE: Descriptor = Descriptor {
     name: "research.doctrine",
     version: 3,
     title: "Doctrine mastery",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
     columns: &[
         ColumnSpec::new(COL_FOLDER_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine folder").label("Folder Ordinal"),
