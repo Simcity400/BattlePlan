@@ -160,13 +160,13 @@ impl Viewer {
             self.map_keys.names = Some((content, size, names));
         }
         let authored = self.map_keys.names.as_ref().map(|(_, _, names)| names.as_slice()).unwrap_or_default();
-        let results = self.picker.find.results();
+        let results = self.picker.find.names();
         let (slots, modes) = self.picker.mode_names();
         let name = |control: &Control| -> String {
             match control {
                 Control::Slot(slot) | Control::SlotEntry(slot) => slots.get(*slot).cloned(),
                 Control::Entry(token) => modes.iter().find(|(held, _)| held == token).map(|(_, name)| name.clone()),
-                Control::Find(FindControl::Result(index)) => results.get(*index).map(|text| content_reader_localisation::localisation::display_text(text.as_bytes()).unwrap_or_else(|_| text.clone())),
+                Control::Find(FindControl::Result(index)) => results.get(*index).cloned(),
                 Control::Find(FindControl::Field) => authored.iter().find(|(held, _)| *held == Control::FindView).map(|(_, name)| name.clone()),
                 _ => authored.iter().find(|(held, _)| held == control).map(|(_, name)| name.clone()),
             }
