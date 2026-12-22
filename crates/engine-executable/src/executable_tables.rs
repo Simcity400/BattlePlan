@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 pub type Tables = &'static ExecutableTables;
@@ -378,34 +378,13 @@ pub fn recorded_facts_from(path: &Path, recorded: [u8; 32]) -> Result<Vec<u8>, S
     Ok(recorded::encode(&decode(identity, bytes, game_dir)))
 }
 
-pub fn installed(game_dir: &Path) -> io::Result<Tables> {
-    type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
-    static READ: Mutex<Vec<(Stamp, Tables)>> = Mutex::new(Vec::new());
-    let exe_path = game_dir.join("hoi4.exe");
-    let metadata = fs::metadata(&exe_path)?;
-    let stamp = (exe_path, metadata.len(), metadata.modified().ok());
-    let mut read = READ.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some((_, tables)) = read.iter().find(|(kept, _)| *kept == stamp) {
-        return Ok(tables);
-    }
-    let bytes = fs::read(&stamp.0)?;
-    let tables = register(decode(ExecutableIdentity::of(&bytes), bytes, game_dir));
-    read.retain(|(kept, _)| kept.0 != stamp.0);
-    read.push((stamp, tables));
-    Ok(tables)
+pub fn installed_files(game_dir: &Path) -> [PathBuf; 2] {
+    [game_dir.join("hoi4.exe"), game_dir.join(variables::DOCUMENTATION_FILE)]
 }
 
-pub fn or_installed<T>(game_dir: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    if current().is_some() {
-        return work();
-    }
-    let tables = installed(game_dir).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("{}: {error}", game_dir.join("hoi4.exe").display()),
-        )
-    })?;
-    scope(Some(tables), work)
+pub fn installed(game_dir: &Path) -> io::Result<Tables> {
+    let bytes = fs::read(game_dir.join("hoi4.exe"))?;
+    Ok(register(decode(ExecutableIdentity::of(&bytes), bytes, game_dir)))
 }
 
 pub fn initialize_recorded(bytes: &[u8]) -> io::Result<Tables> {

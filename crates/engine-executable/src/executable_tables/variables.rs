@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 use super::{leak_string, verified_1_20, verify_digest};
 use crate::build::ExecutableIdentity;
 
-const DOCUMENTATION_FILE: &str = "documentation/dynamic_variables_documentation.md";
+pub(super) const DOCUMENTATION_FILE: &str = "documentation/dynamic_variables_documentation.md";
 const SCOPE_HEADING: &str = "## Dynamic variables for scope ";
 const GLOBAL_DIGEST: &str = "d53ce197135d0b5761e928a3f9d98aaa090945a0cc0040f697fb56b1f5a43415";
 const COUNTRY_DIGEST: &str = "02a404e2978857358947650ebe3707e85d53d0cb7912e64e53d16c4388c212f3";
