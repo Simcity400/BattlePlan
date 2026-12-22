@@ -151,14 +151,16 @@ impl Reader {
         if let Some(countries) = self.cached_countries(branch) {
             return countries.table;
         }
+        let generation = self.content_generation();
         if let Some(cached) = self.native.cached_branch_header(branch) {
             let table = dashboard_base::stamps::span("header: countries", || {
                 let countries = crate::header::Countries::of_tenures(&cached.tenures, Arc::new(cached.identities.clone()))?;
                 Ok(Arc::new(countries.with_ownership(&cached.without_states)))
             });
-            *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start: cached.game_start }));
+            self.keep_countries(generation, branch, BranchCountries { table: table.clone(), game_start: cached.game_start });
             return table;
         }
+        let key = self.native.header_cache_key(branch);
         let live = self.native.live(branch);
         let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let mut computed_without_states = None;
@@ -180,6 +182,7 @@ impl Reader {
             );
             self.native.save_branch_header(
                 branch,
+                key,
                 crate::header_cache::CachedBranchHeader {
                     map_levels,
                     game_start,
@@ -189,8 +192,15 @@ impl Reader {
                 },
             );
         }
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
+        self.keep_countries(generation, branch, BranchCountries { table: table.clone(), game_start });
         table
+    }
+
+    fn keep_countries(&self, generation: u64, branch: u64, countries: BranchCountries) {
+        let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.content_generation() == generation {
+            *held = Some((branch, countries));
+        }
     }
 
     pub fn game_start(&self, branch: u64) -> Option<i32> {

@@ -1,12 +1,9 @@
 use content_reader_script::key_names::{KeyNames, KeyNamesSource};
-use std::{
-    collections::{BTreeMap, HashMap},
-    io,
-};
+use std::{collections::BTreeMap, io, sync::Arc};
 
-use content_reader_layers::ResolvedLayers;
+use content_reader_layers::{ResolvedLayers, content::Bytes};
 use content_reader_parser::{fields::invalid, parser};
-use crate::movement::{bitmap::NativeBitmap, records::engine_number};
+use crate::{movement::{bitmap::NativeBitmap, records::engine_number}, raster::{self, ProvinceRaster}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProvinceKind {
@@ -26,13 +23,6 @@ pub struct ProvinceDefinition {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CountryColors {
     pub use_overlord_color: BTreeMap<Vec<u8>, bool>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProvinceImage {
-    pub width: u32,
-    pub height: u32,
-    pub province_ids: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +53,16 @@ impl DefinitionRow {
             b"lake" => Some(ProvinceKind::Lake),
             _ => None,
         }
+    }
+
+    pub(crate) fn native_kind(&self) -> io::Result<ProvinceKind> {
+        self.kind().ok_or_else(|| {
+            invalid(format!(
+                "definition.csv line {} has an unsupported province kind {:?}",
+                self.line,
+                String::from_utf8_lossy(&self.kind)
+            ))
+        })
     }
 }
 
@@ -113,10 +113,6 @@ pub fn definition_rows(input: &[u8]) -> io::Result<Vec<DefinitionRow>> {
     Ok(rows)
 }
 
-fn color_key([red, green, blue]: [u8; 3]) -> u32 {
-    (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)
-}
-
 pub(crate) fn require_positions(rows: &[DefinitionRow]) -> io::Result<()> {
     match rows
         .iter()
@@ -134,41 +130,31 @@ pub(crate) fn require_positions(rows: &[DefinitionRow]) -> io::Result<()> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definitions {
     pub provinces: BTreeMap<u32, ProvinceDefinition>,
-    colors: HashMap<u32, u32>,
 }
 
 pub fn read_definitions(input: &[u8]) -> io::Result<Definitions> {
-    let rows = definition_rows(input)?;
-    require_positions(&rows)?;
-    let mut provinces = BTreeMap::new();
-    let mut colors = HashMap::new();
-    for row in &rows {
-        let id = u32::from(row.id);
-        let kind = row.kind().ok_or_else(|| {
-            invalid(format!(
-                "definition.csv line {} has province kind {:?}, which the game stores as kind 1; \
-                 the map does not support it",
-                row.line,
-                String::from_utf8_lossy(&row.kind)
-            ))
-        })?;
-        provinces.insert(
-            id,
-            ProvinceDefinition {
-                id,
-                rgb: row.rgb,
-                kind,
-                continent: row.continent,
-            },
-        );
-        if id != 0 {
-            colors.insert(color_key(row.rgb), id);
-        }
-    }
-    if provinces.is_empty() {
+    defined_provinces(&definition_rows(input)?).map(|provinces| Definitions { provinces })
+}
+
+fn defined_provinces(rows: &[DefinitionRow]) -> io::Result<BTreeMap<u32, ProvinceDefinition>> {
+    require_positions(rows)?;
+    if rows.is_empty() {
         return Err(invalid("definition.csv contains no provinces"));
     }
-    Ok(Definitions { provinces, colors })
+    rows.iter()
+        .map(|row| {
+            let id = u32::from(row.id);
+            let kind = row.kind().ok_or_else(|| {
+                invalid(format!(
+                    "definition.csv line {} has province kind {:?}, which the game stores as kind 1; \
+                     the map does not support it",
+                    row.line,
+                    String::from_utf8_lossy(&row.kind)
+                ))
+            })?;
+            Ok((id, ProvinceDefinition { id, rgb: row.rgb, kind, continent: row.continent }))
+        })
+        .collect()
 }
 
 pub fn province_terrains(input: &[u8]) -> io::Result<BTreeMap<u32, Vec<u8>>> {
@@ -180,83 +166,27 @@ pub fn province_terrains(input: &[u8]) -> io::Result<BTreeMap<u32, Vec<u8>>> {
         .collect())
 }
 
-
-pub fn decode_provinces_bmp(
-    input: &[u8],
-    definitions: &mut Definitions,
-) -> io::Result<ProvinceImage> {
-    let bitmap = NativeBitmap::decode(input)?;
-    bitmap.require_rgb()?;
-    let count = bitmap
-        .width
-        .checked_mul(bitmap.height)
-        .ok_or_else(|| invalid("BMP pixel count overflows"))?;
-    let mut province_ids = Vec::new();
-    province_ids
-        .try_reserve_exact(count)
-        .map_err(|_| invalid("province image exceeds available memory"))?;
-    province_ids.resize(count, 0);
-    read_provinces(&bitmap, definitions, |file_row, x, id| {
-        province_ids[(bitmap.height - 1 - file_row) * bitmap.width + x] = id;
-    })?;
-    Ok(ProvinceImage {
-        width: bitmap.width as u32,
-        height: bitmap.height as u32,
-        province_ids,
-    })
+fn read_raster(definitions: &Bytes, provinces: &Bytes) -> io::Result<Arc<ProvinceRaster>> {
+    let bitmap = NativeBitmap::decode(provinces)?;
+    let raster = ProvinceRaster::shared(definitions, provinces, &bitmap)?;
+    if raster.count > 1 << 16 {
+        return Err(invalid(format!(
+            "{} province records exceed the native u16 province IDs",
+            (1 << 16) + 1
+        )));
+    }
+    Ok(raster)
 }
 
-fn read_provinces(
-    bitmap: &NativeBitmap,
-    definitions: &mut Definitions,
-    mut pixel: impl FnMut(usize, usize, u32),
-) -> io::Result<()> {
-    let mut next_id = definitions.provinces.len();
-    let mut added_colors = HashMap::new();
-    let mut added_provinces = Vec::new();
-    for file_row in 0..bitmap.height {
-        let mut previous = None;
-        for (x, rgb) in bitmap.rgb_row(file_row).enumerate() {
-            if let Some((held, id)) = previous && held == rgb {
-                pixel(file_row, x, id);
-                continue;
-            }
-            let key = color_key(rgb);
-            let id = match definitions
-                .colors
-                .get(&key)
-                .or_else(|| added_colors.get(&key))
-                .copied()
-            {
-                Some(id) => id,
-                None => {
-                    let id = u16::try_from(next_id).map_err(|_| {
-                        invalid(format!(
-                            "{} province records exceed the native u16 province IDs",
-                            next_id + 1
-                        ))
-                    })?;
-                    let id = u32::from(id);
-                    next_id += 1;
-                    added_colors.insert(key, id);
-                    added_provinces.push(ProvinceDefinition {
-                        id,
-                        rgb,
-                        kind: ProvinceKind::Land,
-                        continent: 0,
-                    });
-                    id
-                }
-            };
-            pixel(file_row, x, id);
-            previous = Some((rgb, id));
-        }
-    }
-    definitions.colors.extend(added_colors);
-    for province in added_provinces {
-        definitions.provinces.insert(province.id, province);
-    }
-    Ok(())
+pub(crate) fn read_provinces(layers: &ResolvedLayers) -> io::Result<(BTreeMap<u32, ProvinceDefinition>, Arc<ProvinceRaster>)> {
+    let files = crate::terrain::read_default_map(layers)?;
+    let definitions = layers.read(&files.file("definitions")?)?;
+    let mut provinces = defined_provinces(&raster::shared_rows(&definitions)?)?;
+    let raster = read_raster(&definitions, &layers.read(&files.file("provinces")?)?)?;
+    provinces.extend(raster.added.iter().map(|&(id, rgb)| {
+        (id, ProvinceDefinition { id, rgb, kind: ProvinceKind::Land, continent: 0 })
+    }));
+    Ok((provinces, raster))
 }
 
 fn apply_autonomy_colors(
@@ -304,23 +234,16 @@ pub fn read_country_colors(layers: &ResolvedLayers, names: KeyNamesSource<'_, Re
 }
 
 pub fn load_definitions(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, ProvinceDefinition>> {
-    let files = crate::terrain::read_default_map(layers)?;
-    let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
-    let bitmap = NativeBitmap::decode(&layers.read(&files.file("provinces")?)?)?;
-    bitmap.require_rgb()?;
-    read_provinces(&bitmap, &mut definitions, |_, _, _| {})?;
-    Ok(definitions.provinces)
+    read_provinces(layers).map(|(definitions, _)| definitions)
 }
 
 pub fn load(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<MapData> {
-    let files = crate::terrain::read_default_map(layers)?;
-    let mut definitions = read_definitions(&layers.read(&files.file("definitions")?)?)?;
-    let image = decode_provinces_bmp(&layers.read(&files.file("provinces")?)?, &mut definitions)?;
+    let (definitions, raster) = read_provinces(layers)?;
     Ok(MapData {
-        width: image.width,
-        height: image.height,
-        province_ids: image.province_ids,
-        definitions: definitions.provinces,
+        width: raster.runs.width as u32,
+        height: raster.runs.height as u32,
+        province_ids: raster.runs.top_down()?,
+        definitions,
         country_colors: read_country_colors(layers, names)?,
     })
 }

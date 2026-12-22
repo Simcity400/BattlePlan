@@ -1,14 +1,13 @@
 
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::Arc,
 };
 
-use content_reader_layers::ResolvedLayers;
+use content_reader_layers::{ResolvedLayers, content::Bytes};
 use content_reader_parser::fields::invalid;
-use crate::map::ProvinceKind;
+use crate::{map::ProvinceKind, movement::bitmap::NativeBitmap, raster::{self, ProvinceRaster}};
 
 pub mod land_areas;
 
@@ -50,53 +49,23 @@ impl ProvinceGeometry {
     }
 
     pub(crate) fn from_map(map: &EngineMap) -> Self {
-        let mut sums: BTreeMap<u32, (i32, i32, u32)> =
-            map.defined.iter().map(|&id| (id, (0, 0, 0))).collect();
-        let mut bounds: BTreeMap<u32, Bounds> = BTreeMap::new();
-        for_each_run(&map.ids, map.width, map.height, |id, y, start, length| {
-            if let Some(entry) = sums.get_mut(&id) {
-                let x_sum = i64::from(length) * (2 * i64::from(start) + i64::from(length) - 1) / 2;
-                entry.0 = entry.0.wrapping_add(x_sum as i32);
-                entry.1 = entry.1.wrapping_add(y.wrapping_mul(length));
-                entry.2 = entry.2.wrapping_add(length as u32);
+        let mut boxes: Vec<Option<Bounds>> = vec![None; map.raster.count];
+        for y in 0..map.raster.runs.height {
+            for run in map.raster.runs.native_row(y) {
+                let (start, end, y) = (run.start, run.start + run.length, run.y);
+                let held = boxes[run.id as usize].get_or_insert([start, y, end, y]);
+                *held = [held[0].min(start), held[1].min(y), held[2].max(end), held[3].max(y)];
             }
-            let end = start + length;
-            bounds
-                .entry(id)
-                .and_modify(|[x, bottom, width, height]| {
-                    if start < *x {
-                        *width += *x - start;
-                        *x = start;
-                    }
-                    if *width + *x < end {
-                        *width = end - *x;
-                    }
-                    if y < *bottom {
-                        *height += *bottom - y;
-                        *bottom = y;
-                    }
-                    if *height + *bottom < y + 1 {
-                        *height = y - *bottom + 1;
-                    }
-                })
-                .or_insert([start, y, length, 1]);
-        });
-        let centroids = sums
-            .into_iter()
-            .map(|(id, (x, y, count))| {
-                let point = if count == 0 {
-                    [0, 0]
-                } else {
-                    [x.wrapping_div(count as i32), y.wrapping_div(count as i32)]
-                };
-                (id, point)
-            })
-            .collect();
+        }
         Self {
-            width: map.width as i32,
-            height: map.height as i32,
-            centroids,
-            bounds,
+            width: map.raster.runs.width as i32,
+            height: map.raster.runs.height as i32,
+            centroids: map.raster.anchors().iter().enumerate().skip(1).map(|(id, &point)| (id as u32, point)).collect(),
+            bounds: boxes
+                .into_iter()
+                .enumerate()
+                .filter_map(|(id, held)| held.map(|[west, south, east, north]| (id as u32, [west, south, east - west, north + 1 - south])))
+                .collect(),
             land: map.land.clone(),
             lake: map.lake.clone(),
             nonsea_indices: map.nonsea_indices.clone(),
@@ -238,123 +207,60 @@ fn sqrt_newton(input: i64) -> i64 {
     }
 }
 
-pub struct EngineMap {
-    pub ids: Vec<u32>,
-    pub width: usize,
-    pub height: usize,
-    pub defined: BTreeSet<u32>,
-    pub land: BTreeSet<u32>,
-    pub lake: BTreeSet<u32>,
-    pub nonsea_indices: BTreeMap<u32, i32>,
+pub(crate) struct EngineMap {
+    pub raster: Arc<ProvinceRaster>,
+    land: BTreeSet<u32>,
+    lake: BTreeSet<u32>,
+    nonsea_indices: BTreeMap<u32, i32>,
 }
 
 fn color_key(red: u8, green: u8, blue: u8) -> u32 {
     (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)
 }
 
-pub(crate) fn engine_map(definition_csv: &[u8], provinces_bmp: &[u8]) -> io::Result<EngineMap> {
-    engine_map_checked(definition_csv, provinces_bmp, &mut || Ok(()))
-}
-
-pub fn engine_map_checked(
-    definition_csv: &[u8],
-    provinces_bmp: &[u8],
-    check: &mut impl FnMut() -> io::Result<()>,
-) -> io::Result<EngineMap> {
-    check()?;
-    let mut color_to_id = HashMap::new();
-    let rows = crate::map::definition_rows(definition_csv)?;
-    let mut count = u32::try_from(rows.len())
-        .map_err(|_| invalid("definition.csv has more records than native u32 indexes"))?;
-    let (mut land, mut lake) = (BTreeSet::new(), BTreeSet::new());
-    for (ordinal, row) in rows.iter().enumerate() {
-        if ordinal % 4096 == 0 {
-            check()?;
-        }
-        if ordinal != 0 {
-            match row.kind() {
-                Some(ProvinceKind::Land) => {
-                    land.insert(ordinal as u32);
-                }
-                Some(ProvinceKind::Lake) => {
-                    lake.insert(ordinal as u32);
-                }
-                _ => {}
-            }
-        }
-        let [red, green, blue] = row.rgb;
-        if row.id != 0 {
-            color_to_id.insert(color_key(red, green, blue), u32::from(row.id));
-        }
+pub(crate) fn engine_map(definition_csv: &Bytes, provinces_bmp: &Bytes) -> io::Result<EngineMap> {
+    let rows = raster::shared_rows(definition_csv)?;
+    if provinces_bmp.len() < raster_layout(provinces_bmp)?.file_end()? {
+        return Err(invalid("provinces.bmp is short of its native decoded rows"));
     }
-    let (raster, pixels, stride) = raster_bytes(provinces_bmp, check)?;
-    let RasterLayout { width, height, components, .. } = raster;
-    check()?;
-    let mut ids = vec![0_u32; width * height];
-    let mut highest_id = 0;
-    for (engine_row, output) in ids.rchunks_exact_mut(width).enumerate() {
-        check()?;
-        let start = engine_row * stride;
-        let row = pixels.get(start..start + (width - 1) * components + 3)
-            .ok_or_else(|| invalid("native province colour reads unwritten BMP storage"))?;
-        let mut previous = None;
-        for (x, (pixel, output)) in row.windows(3).step_by(components).zip(output).enumerate() {
-            if x % 4096 == 0 {
-                check()?;
-            }
-            let colour = RasterLayout::colour(pixel);
-            if let Some((held, id)) = previous && colour == held {
-                *output = id;
-                continue;
-            }
-            let id = match color_to_id.get(&colour) {
-                Some(&id) if id != 0 => id,
-                _ => {
-                    let invented = count as u16 as u32;
-                    count = count
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("native invented province count exceeds u32"))?;
-                    land.insert(invented);
-                    color_to_id.insert(colour, invented);
-                    invented
-                }
-            };
-            highest_id = highest_id.max(id);
-            *output = id;
-            previous = (id != 0).then_some((colour, id));
-        }
-    }
-    if !ids.is_empty() && highest_id >= count {
+    let bitmap = NativeBitmap::decode(provinces_bmp).map_err(|error| invalid(format!("provinces.bmp: {error}")))?;
+    let raster = ProvinceRaster::for_geometry(definition_csv, provinces_bmp, &bitmap)?;
+    let count = raster.count;
+    let highest = raster.runs.largest();
+    if highest as usize >= count {
         return Err(invalid(format!(
-            "provinces.bmp carries province {highest_id} outside the {count} native records"
+            "provinces.bmp carries province {highest} outside the {count} native records"
         )));
     }
-    if width > usize::from(u16::MAX) {
-        refuse_zero_length_runs(&ids, width, height, check)?;
+    if bitmap.width > usize::from(u16::MAX) {
+        refuse_zero_length_runs(&raster.runs)?;
     }
-    check()?;
-    if count > i32::MAX as u32 {
-        return Err(invalid(
-            "province record count exceeds native signed map index domain",
-        ));
-    }
-    let nonsea_indices = (0..count)
-        .filter(|&ordinal| {
-            rows.get(ordinal as usize)
-                .is_none_or(|row| row.kind() != Some(ProvinceKind::Sea))
-        })
-        .enumerate()
-        .map(|(index, province)| (province, index as i32))
-        .collect();
+    let kind = |ordinal: usize| rows.get(ordinal).map(|row| row.kind());
+    let of_kind = |wanted: ProvinceKind| {
+        (1..rows.len()).filter(move |&ordinal| kind(ordinal) == Some(Some(wanted))).map(|ordinal| ordinal as u32)
+    };
     Ok(EngineMap {
-        ids,
-        width,
-        height,
-        defined: (1..count).collect(),
-        land,
-        lake,
-        nonsea_indices,
+        land: of_kind(ProvinceKind::Land).chain(raster.added.iter().map(|&(id, _)| id)).collect(),
+        lake: of_kind(ProvinceKind::Lake).collect(),
+        nonsea_indices: (0..count)
+            .filter(|&ordinal| kind(ordinal) != Some(Some(ProvinceKind::Sea)))
+            .enumerate()
+            .map(|(index, province)| (province as u32, index as i32))
+            .collect(),
+        raster,
     })
+}
+
+fn refuse_zero_length_runs(runs: &raster::ProvinceRuns) -> io::Result<()> {
+    let mut kept: BTreeMap<u32, (usize, bool)> = BTreeMap::new();
+    for run in (0..runs.height).flat_map(|y| runs.native_row(y)) {
+        let entry = kept.entry(run.id).or_default();
+        *entry = (entry.0 + 1, entry.1 || run.length != 0);
+    }
+    match kept.iter().find(|(_, (_, kept))| !kept) {
+        Some((id, (seen, _))) => Err(invalid(format!("all {seen} raster runs of province {id} narrow to zero length"))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,10 +274,6 @@ pub(crate) struct RasterLayout {
 }
 
 impl RasterLayout {
-    pub fn written(&self) -> usize {
-        (self.height - 1) * self.pitch + self.padded
-    }
-
     pub fn file_end(&self) -> io::Result<usize> {
         self.padded
             .checked_mul(self.height)
@@ -451,96 +353,4 @@ pub(crate) fn raster_layout(data: &[u8]) -> io::Result<RasterLayout> {
         padded: padded_raw as usize,
         pixels,
     })
-}
-
-fn raster_bytes<'a>(
-    data: &'a [u8],
-    check: &mut impl FnMut() -> io::Result<()>,
-) -> io::Result<(RasterLayout, Cow<'a, [u8]>, usize)> {
-    check()?;
-    let layout = raster_layout(data)?;
-    let RasterLayout { height, components, pitch, padded, pixels, .. } = layout;
-    let file = data.get(pixels..layout.file_end()?)
-        .ok_or_else(|| invalid("provinces.bmp is short of its native decoded rows"))?;
-    if components == 3 {
-        return Ok((layout, Cow::Borrowed(file), padded));
-    }
-    let written = layout.written();
-    check()?;
-    let mut decoded = vec![0_u8; written];
-    for row in 0..height {
-        let (dst, src) = (row * pitch, row * padded);
-        for (destination, source) in decoded[dst..dst + padded]
-            .chunks_mut(4096)
-            .zip(file[src..src + padded].chunks(4096))
-        {
-            check()?;
-            destination.copy_from_slice(source);
-        }
-    }
-    Ok((layout, Cow::Owned(decoded), pitch))
-}
-
-fn for_each_run(ids: &[u32], width: usize, height: usize, run: impl FnMut(u32, i32, i32, i32)) {
-    for_each_run_checked(ids, width, height, &mut || Ok(()), run)
-        .expect("uncancellable native raster runs");
-}
-
-fn for_each_run_checked(
-    ids: &[u32],
-    width: usize,
-    height: usize,
-    check: &mut impl FnMut() -> io::Result<()>,
-    mut run: impl FnMut(u32, i32, i32, i32),
-) -> io::Result<()> {
-    for y in 0..height {
-        check()?;
-        let native_y = i32::from((height - 1 - y) as u16);
-        let row = &ids[y * width..(y + 1) * width];
-        let mut start = 0;
-        while start < width {
-            if start % 4096 == 0 {
-                check()?;
-            }
-            let id = row[start];
-            let mut end = start + 1;
-            while end < width && row[end] == id {
-                if end % 4096 == 0 {
-                    check()?;
-                }
-                end += 1;
-            }
-            run(
-                id,
-                native_y,
-                i32::from(start as u16),
-                i32::from((end - start) as u16),
-            );
-            start = end;
-        }
-    }
-    Ok(())
-}
-
-fn refuse_zero_length_runs(
-    ids: &[u32],
-    width: usize,
-    height: usize,
-    check: &mut impl FnMut() -> io::Result<()>,
-) -> io::Result<()> {
-    let mut runs: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
-    for_each_run_checked(ids, width, height, check, |id, _, _, length| {
-        let entry = runs.entry(id).or_default();
-        entry.0 += 1;
-        entry.1 += length as usize;
-    })?;
-    if let Some((id, (seen, _))) = runs
-        .iter()
-        .find(|(_, (seen, kept))| *seen != 0 && *kept == 0)
-    {
-        return Err(invalid(format!(
-            "all {seen} raster runs of province {id} narrow to zero length"
-        )));
-    }
-    Ok(())
 }

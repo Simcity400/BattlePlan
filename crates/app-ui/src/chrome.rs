@@ -186,6 +186,7 @@ pub struct Chrome {
     primitives: Vec<egui::ClippedPrimitive>,
     base: usize,
     base_painted: bool,
+    page_dimmed: bool,
     screen: Option<egui_wgpu::ScreenDescriptor>,
     fresh: bool,
     textures: egui::TexturesDelta,
@@ -247,6 +248,7 @@ impl Chrome {
             primitives: Vec::new(),
             base: 0,
             base_painted: false,
+            page_dimmed: false,
             screen: None,
             fresh: false,
             textures: Default::default(),
@@ -314,9 +316,7 @@ impl Chrome {
         self.laid_key = None;
         self.static_planes = None;
         let catalogue = if families.iter().any(Option::is_some) {
-            let bundled = scene_text::Catalogue::bundled_shared();
-            let all_bundled = families.iter().flatten().all(|name| bundled.family(name).is_some());
-            Some(if all_bundled { bundled } else { scene_text::Catalogue::system() })
+            Some(if scene_text::Catalogue::bundles(families) { scene_text::Catalogue::bundled_shared() } else { scene_text::Catalogue::system() })
         } else {
             None
         };
@@ -743,7 +743,8 @@ impl Chrome {
             }
             self.menus = crate::menu::host::finish(&ctx, &kit);
             self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
-            crate::menu::host::cover(&ctx, &kit, &self.menus, !shown.details.is_empty() && !model.full_screen);
+            crate::menu::host::cover(&ctx, &kit, &self.menus, !model.full_screen);
+            self.page_dimmed = !model.full_screen && self.menus.iter().any(|sheet| sheet.scrim.is_some());
             crate::menu::modal::after_frame(&ctx);
             base_shapes = crate::kept::base_shapes(&ctx);
         });
@@ -1035,6 +1036,10 @@ impl app_base::draw_pass::PreparedPass for Chrome {
         Chrome::render(self, encoder, target);
     }
 
+    fn page_dimmed(&self) -> bool {
+        self.page_dimmed
+    }
+
     fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         Chrome::render_base(self, encoder, target);
     }
@@ -1178,6 +1183,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn tree(&self) -> Vec<A11y> {
         Chrome::tree(self)
+    }
+
+    fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.mirror.whole()
     }
 
     fn causes(&self) -> &[String] {
@@ -2619,7 +2628,7 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
     bar.bar_width = inset;
     let wheel_over_edit = ui.ctx().pointer_hover_pos().filter(|at| viewport.contains(*at)).is_some_and(|at| crate::arrange::over_edit_overlay(ui.ctx(), at));
     let autoscroll = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::new(crate::arrange::EDIT_AUTOSCROLL))).unwrap_or(0.0);
-    let edit_wheel = if wheel_over_edit && !expanded { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 } + autoscroll;
+    let edit_wheel = if wheel_over_edit && mouse_wheel && !expanded { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 } + autoscroll;
     let output = area.show(&mut framed, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
