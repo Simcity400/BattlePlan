@@ -326,7 +326,8 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     let game = bench.battles.get(id).unwrap().arranged.unwrap().game;
     assert!((narrow.x + (game.x0 + game.x1) / 2.0 - (wide.x + game.width() / 2.0)).abs() < 1.0, "the window stays centred on the battle");
     assert!(bench.battles.borrow_map() && bench.battles.lend(&bench.details).is_none(), "a collapsed pane lends no map while the game's window keeps it");
-    let saved = bench.battles.get(id).unwrap().saved(&BattleView::default());
+    let held = bench.battles.get(id).unwrap();
+    let saved = held.saved(&held.saved(&BattleView::default(), Hit::Panel).unwrap(), Hit::Side(Side::Map)).unwrap();
     assert!(saved.collapsed && saved.land == app_state::settings::BattleSide::Map, "the side and the collapse are saved");
 }
 
@@ -340,8 +341,9 @@ fn sections_fold_and_toggle_and_reopen_as_they_were_left(bench: &mut Bench) {
     held.press(Hit::Fold(Section::Equipment));
     held.press(Hit::Segment(Section::Course, 4));
     held.clock.as_mut().unwrap().seek(131.0);
-    let saved = held.saved(&BattleView::default());
-    assert_eq!(saved.folds.get("land.Equipment"), Some(&true));
+    let meanwhile = BattleView { folds: [("land.Tactics".to_owned(), true)].into(), ..BattleView::default() };
+    let saved = held.saved(&held.saved(&meanwhile, Hit::Fold(Section::Equipment)).unwrap(), Hit::Segment(Section::Course, 4)).unwrap();
+    assert_eq!(saved.folds, [("land.Equipment".to_owned(), true), ("land.Tactics".to_owned(), true)].into(), "a press saves its own section and leaves what changed since the window opened");
     assert_eq!(saved.choices.get("land.Course"), Some(&4));
     bench.sync();
     bench.sync();

@@ -59,6 +59,7 @@ timeline.workspace = true
 video-export.workspace = true
 video-plan.workspace = true
 viewer = { path = "../viewer" }
+viewer-combat = { path = "../viewer-combat" }
 viewer-window-host.workspace = true
 viewer-runtime.workspace = true
 views.workspace = true
