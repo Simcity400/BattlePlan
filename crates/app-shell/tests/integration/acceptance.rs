@@ -1125,6 +1125,52 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
 }
 
 #[test]
+fn a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window_leaves_the_page_alone() {
+    app_shell::install();
+    use app_state::layout::Cell;
+    let run = Run::unscaled("page-under-window");
+    let recording = run.recording("campaign");
+    let mut document = fixture::document();
+    document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: app_state::layout::Share::ZERO, y: at * 10, w: app_state::layout::Share::WHOLE, h: 10 })).collect();
+    pages_file(&run, &document);
+    let (game, user) = (run.path("no-game"), run.path("no-user"));
+    let folders = ["--game", game.as_str(), "--user", user.as_str()];
+    let rest = || vec![frames(2), json!("settle"), frames(60)];
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let known = run.play(script([opened(&recording), rest(), seen("layout"), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
+    let layout = run.snapshot("layout.json");
+    let side = |snapshot: &Value, at: usize| snapshot["dashboard"]["widgets"][0]["shown"][at].as_f64().unwrap();
+    let (x, y) = (side(&layout, 0) + 40.0, side(&layout, 1) + 60.0);
+    let settings = || [vec![json!({ "press": "Settings" })], rest()].concat();
+    let escape = || [vec![json!({ "key": { "name": "Escape" } })], rest()].concat();
+    let wheel = || [vec![json!({ "wheel": { "x": x + 100.0, "y": y + 20.0, "dy": -400.0 } })], rest()].concat();
+    run.play(script([
+        [opened(&recording), rest(), seen("page"), settings(), seen("dialog"), escape()].concat(),
+        [vec![a_window(&known)], rest(), vec![app(json!({ "Details": { "Resize": { "id": 1, "rect": { "x": x, "y": y, "w": 700.0, "h": 160.0 } } } }))], rest(), seen("window"), settings(), seen("window-dialog"), escape()].concat(),
+        [vec![json!({ "press": "Go To Date" })], rest(), seen("menu"), wheel(), seen("menu-wheel"), escape()].concat(),
+        [vec![json!({ "press": app_shell::arrange::EDIT })], rest(), seen("editing"), wheel(), seen("editing-wheel")].concat(),
+    ]), &folders);
+    let gutter = |name: &str| -> Vec<u8> {
+        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
+        let (left, right) = (side(&layout, 2).ceil() as usize, layout["dashboard"]["area"][2].as_f64().unwrap() as usize);
+        (side(&layout, 1).ceil() as usize..shot.height as usize - 1).flat_map(|y| shot.rgba[(y * shot.width as usize + left) * 4..(y * shot.width as usize + right) * 4].to_vec()).collect()
+    };
+    let furthest = |a: &str, b: &str| gutter(a).iter().zip(gutter(b)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    let dialogs = |name: &str| run.snapshot(name)["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").map(|node| (node["label"].clone(), rect(node))).collect::<Vec<_>>();
+    let covers = |name: &str| dialogs(name).iter().filter_map(|(_, rect)| *rect).any(|[x0, y0, x1, y1]| (x0..x1).contains(&(x + 100.0)) && (y0..y1).contains(&(y + 20.0)));
+    for name in ["window.json", "menu.json", "editing.json"] {
+        assert!(covers(name), "the detail window lies where the wheel turns, at {} {}: {name} has {:?}", x + 100.0, y + 20.0, dialogs(name));
+    }
+    assert_eq!(dialogs("window-dialog.json").len(), dialogs("dialog.json").len() + 1, "{:?}", dialogs("window-dialog.json"));
+    const DITHER: u8 = 2;
+    assert!(furthest("dialog", "page") > DITHER, "a dialog dims the page's scroll bar");
+    assert!(furthest("dialog", "window-dialog") <= DITHER, "and as much with a detail window on the page, not {} apart", furthest("dialog", "window-dialog"));
+    for (before, after) in [("menu.json", "menu-wheel.json"), ("editing.json", "editing-wheel.json")] {
+        assert_eq!(side(&run.snapshot(before), 1), side(&run.snapshot(after), 1), "the wheel over a detail window does not scroll the page under it: {after}");
+    }
+}
+
+#[test]
 fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order() {
     app_shell::install();
     let run = Run::new("access");

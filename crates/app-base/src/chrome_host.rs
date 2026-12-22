@@ -297,6 +297,10 @@ impl PreparedPass for Box<dyn ChromeHost> {
         PreparedPass::render(&mut **self, device, queue, encoder, target, target_size, clip);
     }
 
+    fn page_dimmed(&self) -> bool {
+        PreparedPass::page_dimmed(&**self)
+    }
+
     fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         PreparedPass::render_base(&mut **self, encoder, target);
     }
