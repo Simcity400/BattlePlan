@@ -158,6 +158,8 @@ struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
+    windows: Vec<Arc<viewer_window_host::Service>>,
+    leaving: Vec<std::sync::Weak<viewer_window_host::Service>>,
 }
 
 impl GpuRecycle {
@@ -238,8 +240,15 @@ impl GpuRecycle {
 
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
+        let windows = std::mem::take(&mut self.windows);
+        self.leaving.retain(|service| service.strong_count() > 0);
+        self.leaving.extend(windows.iter().map(Arc::downgrade));
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
+            if !windows.iter().all(|service| service.close()) {
+                return;
+            }
+            drop(windows);
             viewer::embed::drop_device(old.device());
             old.queue().submit(std::iter::empty());
             let _ = old.device().poll(wgpu::PollType::wait_indefinitely());
@@ -274,6 +283,7 @@ impl GpuRecycle {
 
     fn shutdown(&mut self) {
         self.pending = None;
+        self.leaving.iter().filter_map(std::sync::Weak::upgrade).for_each(|service| service.abandon());
         self.wait_retire();
     }
 }
@@ -1983,7 +1993,7 @@ impl Shell {
         self.dashboard.forget();
         self.details.forget();
         self.battles.forget();
-        self.games.forget();
+        self.gpu_recycle.windows.extend(self.games.forget());
         self.leaders.forget();
         self.lent = None;
         self.popout_chrome = None;
@@ -2031,7 +2041,7 @@ impl Shell {
         self.dashboard.reattach(&mut self.renderer)?;
         self.details.forget();
         self.battles.forget();
-        self.games.forget();
+        self.gpu_recycle.windows.extend(self.games.forget());
         self.leaders.forget();
         self.popout_chrome = None;
         self.overlaying = None;
@@ -7724,26 +7734,31 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
 impl Shell {
     fn games_pass(&mut self) {
         use crate::details::game::Step;
-        if !self.details_shown() {
+        self.games.close_gone(self.app.details(), &mut self.renderer);
+        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
+        if !any_game_window && !self.games.keeps_any() {
             return;
         }
-        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
-        if !any_game_window && self.games.is_empty() {
+        let folders = self.app.folders();
+        let folders = folders.game.zip(folders.user);
+        self.games.keep(self.readers.values(), folders.as_ref().map(|(game, user)| (game.as_path(), user.as_path())));
+        let reader = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role));
+        let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
+        if !self.details_shown() || !any_game_window {
             return;
         }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);
-        let service = self.games.bind(&device, &queue, format);
-        let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let reading = if any_game_window {
-            self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok())
-        } else {
-            None
-        };
+        let campaign = reader.zip(shown.clone()).zip(folders).map(|((reader, (_, revision, _)), (game_dir, user_dir))| {
+            let resolve = content_reader_layers::ResolveOptions { game_dir, user_dir, cache_dir: self.folders.content_cache.clone() };
+            crate::details::game::Campaign { reader: Arc::downgrade(reader), content: reader.content_generation(), revision, resolve }
+        });
+        self.games.show(campaign, || viewer_window_host::Service::in_frame(device.clone(), queue.clone(), format));
+        let reading = reader.and_then(|reader| reader.native().on_reader().ok());
         let frames = reading.map(|on| move || Arc::new(playback_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<playback_frames::Frames>);
         self.games.limit_designers(self.app.settings().value().windows.designers_unlocked_only);
         let steps = self.games.follow(
-            self.app.details(), &mut self.renderer, self.pixels_per_point,
+            self.app.details(), self.pixels_per_point,
             shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)),
             made, &self.app.settings().value().windows.designs,
         );
@@ -7752,17 +7767,14 @@ impl Shell {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
-                Step::Compose(job) => self.compose_game(*job, Arc::clone(&service)),
+                Step::Compose(job) => self.compose_game(*job),
             }
         }
         self.games.panels(&device, &queue, format);
-        if self.games.is_empty() {
-            self.games.release_unused();
-        }
     }
 
-    fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer_window_host::Service>) {
-        use crate::details::game::{self, Inputs, Reply};
+    fn compose_game(&mut self, job: crate::details::game::Job) {
+        use crate::details::game::{self, Reply};
         use viewer_window_host::GameWindowError;
         let (id, epoch, hour, scale) = (job.id, job.epoch, job.asked.hour, job.view.scale);
         let refuse = |games: &mut game::Games, why: GameWindowError| {
@@ -7771,25 +7783,26 @@ impl Shell {
         let Some(kind) = self.games.kind(job.endpoint) else { return };
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let folders = self.app.folders();
-        let (Some(game_dir), Some(user_dir)) = (folders.game.clone(), folders.user) else {
+        if folders.game.is_none() || folders.user.is_none() {
             refuse(&mut self.games, GameWindowError::Setup(game::NO_FOLDERS.to_owned()));
             return;
-        };
+        }
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else {
+            refuse(&mut self.games, GameWindowError::Waiting(game::NO_READER.to_owned()));
+            return;
+        };
+        let Some((service, scope)) = self.games.service().map(Arc::clone).zip(self.games.scope().map(Arc::clone)) else {
             refuse(&mut self.games, GameWindowError::Waiting(game::NO_READER.to_owned()));
             return;
         };
         let cache = self.folders.content_cache.clone();
         let guard = self.guard();
-        let art = self.games.art();
         self.pool.run(
             move || {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
                     let native = reader.native();
-                    let reading = native.on_reader().map_err(GameWindowError::refused)?;
                     let definitions = native.facts(job.asked.branch).ok().map(|facts| Arc::clone(&facts.definitions));
-                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art, definitions };
-                    native.scoped(|| game::run(&job, &inputs, kind))
+                    native.scoped(|| game::run(&job, &service, &scope, &reader, definitions.as_ref(), kind))
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
             },
