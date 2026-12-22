@@ -245,27 +245,40 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
     let generation = Generation::new(0);
     let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
     let mut shared = Vec::new();
-    for registration in catalogue::datasets().filter(|registration| registration.chain() && catalogue::read_by_rows(registration.name()) && !formed(registration.name())) {
+    let read_by_country = |name: &str| catalogue::read_by_rows(name) || name == "production.produced-models";
+    for registration in catalogue::datasets().filter(|registration| registration.chain() && read_by_country(registration.name()) && !formed(registration.name())) {
         for whole in recorder_forms::instances(registration.descriptor()) {
             let ask = |instance: &dataset::Instance| Ask { instance: instance.clone(), at: live.at(hour) };
             let read = |live: &dashboard_engine::Live, instance: &dataset::Instance, generation: &Generation| live.answer(&[ask(instance)], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"));
+            let read_new = |instance: &dataset::Instance| {
+                let new = live.apart();
+                let answer = read(&new, instance, &generation);
+                assert!(new.reader().counts().work.built >= 1, "{instance}: the answer compared with is made by a fold begun for it");
+                answer
+            };
+            let new = live.apart();
+            let Ok(shown) = read(&new, &whole, &generation) else { continue };
+            let built = new.reader().counts().work.built;
             let holding = live.apart();
-            let Ok(shown) = read(&holding, &whole, &generation) else { continue };
-            let built = holding.reader().counts().work.built;
-            let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split_once('#').map(|(tag, _)| tag)).collect();
+            for before in [hour - 25, hour - 3, hour - 2, hour - 1] {
+                let _ = holding.answer(&[Ask { instance: whole.clone(), at: live.at(before) }], &generation);
+            }
+            assert_eq!(read(&holding, &whole, &generation), Ok(shown.clone()), "{whole} at hour {hour}, reached step by step: the answer of a fold begun for it");
+            let held = holding.reader().counts().work.built;
+            let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find_map(|part| part.split_once('#')).map(|(tag, _)| tag)).collect();
             let population = &shown.0.population;
             let placed = population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none();
             for tag in &tags {
                 let only = whole.clone().only(&format!("{tag}#"));
-                let alone = read(&live.apart(), &only, &generation);
+                let alone = read_new(&only);
                 assert_eq!(read(&holding, &only, &generation), alone, "{only} at hour {hour}: asked while the whole table is held, it is the answer read by itself");
-                assert_eq!(holding.reader().counts().work.built > built, !placed, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
+                assert_eq!(holding.reader().counts().work.built > held, !placed, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
                 if !placed {
                     break;
                 }
             }
             let Some(only) = tags.first().map(|tag| whole.clone().only(&format!("{tag}#"))) else { continue };
-            let alone = read(&live.apart(), &only, &generation);
+            let alone = read_new(&only);
             for asks in [[ask(&only), ask(&whole)], [ask(&whole), ask(&only)]] {
                 let beside = live.apart();
                 let at = asks.iter().position(|ask| ask.instance == only).unwrap();
@@ -291,5 +304,7 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
             shared.push(whole.to_string());
         }
     }
-    assert!(!shared.is_empty(), "no dataset a view reads for one country was asked beside its whole table");
+    for name in ["production.designs", "production.produced-models"] {
+        assert!(shared.iter().any(|whole| whole.starts_with(name)), "{name} was asked for one country beside its whole table: {shared:?}");
+    }
 }

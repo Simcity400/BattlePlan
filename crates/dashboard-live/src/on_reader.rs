@@ -287,13 +287,20 @@ pub(crate) enum Reads {
     Ahead,
 }
 
+fn from_the_country(key: &str) -> Option<&str> {
+    let named = |part: &str| part.split('/').next().is_some_and(|first| first.contains('#'));
+    std::iter::once(key).chain(key.split_once('/').map(|(_, rest)| rest)).find(|part| named(part))
+}
+
 fn of_one_country(whole: &State, rows: &str) -> Option<Arc<State>> {
     if whole.population != widget_data::missing::Population::default() {
         return None;
     }
     let mut table = widget_data::model::Table::new(whole.table.columns().to_vec());
-    for row in whole.table.rows().iter().filter(|row| row.key.as_str().starts_with(rows)) {
-        table.push(row.key.clone(), row.cells.clone()).ok()?;
+    for row in whole.table.rows() {
+        if from_the_country(row.key.as_str())?.starts_with(rows) {
+            table.push(row.key.clone(), row.cells.clone()).ok()?;
+        }
     }
     Some(Arc::new(State { table, missing: whole.missing.clone(), population: whole.population.clone() }))
 }
@@ -762,6 +769,7 @@ impl OnReader {
             let mut alone = Vec::new();
             for (index, share) in shares {
                 let joined = match share {
+                    _ if asked.load() != generation => Joined::Cancelled,
                     Share::Beside(whole) => match answered.iter().find(|(at, _)| *at == whole) {
                         Some((_, Ok((state, standing)))) => Joined::Whole(Arc::clone(state), standing.clone()),
                         _ => Joined::Refused,
