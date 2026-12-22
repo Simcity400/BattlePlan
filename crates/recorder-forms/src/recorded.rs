@@ -12,7 +12,7 @@ use replay::campaign::tighten::Original;
 use replay::campaign::recorded::{Recorded, Threads, Which};
 use replay_data::codec::invalid_static;
 
-use crate::rebuild::{self, CacheBuildOptions, ProgressSink, RebuildOptions, RebuildReport, ShardReadySink, Wanted, is_cancelled};
+use crate::rebuild::{self, CacheBuildOptions, Demand, ProgressSink, RebuildOptions, RebuildReport, ShardReadySink, is_cancelled};
 use crate::local_cache::Lacking;
 use crate::{cache, local_cache};
 
@@ -28,7 +28,7 @@ pub struct OpenControl {
     pub can_write_in: Option<CanWriteIn>,
     pub replaced_in_place: Option<Arc<AtomicBool>>,
     pub wanted_groups: Option<BTreeSet<String>>,
-    pub wanted_first: Option<Wanted>,
+    pub demand: Arc<Demand>,
     pub on_shard_ready: Option<ShardReadySink>,
     pub cache_root: Option<PathBuf>,
 }
@@ -196,8 +196,8 @@ enum RefreshOutcome {
 fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>, lacking: Option<Lacking>) -> CacheBuildOptions {
     CacheBuildOptions {
         wanted_groups,
-        wanted_first: control.wanted_first.clone(),
         codec: Some(Codec::Lz4),
+        demand: Arc::clone(&control.demand),
         cancel: control.cancel.clone(),
         progress: control.progress.clone(),
         on_shard_ready: control.on_shard_ready.clone(),

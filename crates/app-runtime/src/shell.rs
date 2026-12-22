@@ -761,7 +761,7 @@ struct AnalyticsRefresh {
     upgrade: app_base::ui_types::SaveUpgrade,
     waiting: bool,
     work: RefreshWork,
-    wanted_first: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    demand: Arc<recorder_forms::rebuild::Demand>,
     wanted_at: u64,
 }
 
@@ -6765,11 +6765,11 @@ impl Shell {
 
     fn sync_analytics_order(&mut self) {
         let now = self.app.changes();
-        let moved: Vec<Role> = self.analytics_refreshes.iter().filter(|(_, entry)| entry.wanted_at != now).map(|(&role, _)| role).collect();
+        let moved: Vec<Role> = self.analytics_refreshes.iter().filter(|(role, entry)| entry.wanted_at != now && !self.content_changed.contains(role)).map(|(&role, _)| role).collect();
         for role in moved {
             let wanted = self.priority_groups_for(role);
             if let Some(entry) = self.analytics_refreshes.get_mut(&role) {
-                *entry.wanted_first.lock().unwrap_or_else(PoisonError::into_inner) = wanted;
+                entry.demand.set(wanted);
                 entry.wanted_at = now;
             }
         }
@@ -6921,10 +6921,9 @@ impl Shell {
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
-        let wanted_first = Arc::new(Mutex::new(self.priority_groups_for(role)));
-        let wanted_at = self.app.changes();
-        let wanted_now = Arc::clone(&wanted_first);
         let content_changed = self.content_changed.contains(&role);
+        let demand = Arc::new(if content_changed { recorder_forms::rebuild::Demand::default() } else { recorder_forms::rebuild::Demand::of(self.priority_groups_for(role)) });
+        let wanted_at = self.app.changes();
         let reader = Arc::clone(reader);
         let live_reader = Mutex::new(Arc::clone(&reader));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6977,7 +6976,7 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
-            wanted_first: Some(Arc::new(move || wanted_now.lock().unwrap_or_else(PoisonError::into_inner).clone())),
+            demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
@@ -6993,7 +6992,7 @@ impl Shell {
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), wanted_first, wanted_at });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), demand, wanted_at });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
