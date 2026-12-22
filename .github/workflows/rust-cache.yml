@@ -92,6 +92,7 @@ jobs:
             target
           key: rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
       - if: steps.warm.outputs.save == 'true'
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

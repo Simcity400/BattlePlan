@@ -250,6 +250,7 @@ jobs:
           key: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
       - name: Retire the caches it replaces
+        continue-on-error: true
         if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -471,6 +472,7 @@ jobs:
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
       - name: Retire the caches it replaces
+        continue-on-error: true
         if: steps.cargo-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
