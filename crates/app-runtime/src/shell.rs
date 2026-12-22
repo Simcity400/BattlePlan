@@ -6789,21 +6789,11 @@ impl Shell {
     ) {
         let engaged_arrived = ready_groups.is_some_and(|groups| groups.contains("map.engaged"))
             || (outgoing.is_none_or(|old| !Self::reader_has_engaged(old)) && Self::reader_has_engaged(new_reader));
-        if !engaged_arrived {
-            return;
-        }
-        self.map.end_parked();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
-        if let Some(surface) = self.app.map_place()
-            && (self.map.is_open() || self.map.loading())
-            && self.app.map().showing().is_some_and(|showing| {
-                new_reader.holds(&showing.recording, &showing.revision, &showing.joins)
-            })
-        {
-            self.drain([AppEvent::Map(surface, MapEvent::Retry)].into());
-            self.redraw = true;
+        if engaged_arrived {
+            self.map.take_engaged(
+                |showing| new_reader.holds(&showing.recording, &showing.revision, &showing.joins),
+                || new_reader.map_source().ok().map(|(on, _)| on),
+            );
         }
     }
 

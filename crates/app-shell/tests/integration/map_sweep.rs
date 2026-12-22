@@ -276,9 +276,9 @@ impl Scripted {
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
         command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
         let out = command.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "the headless run {name} failed: {said}");
-        Self { folder, said }
+        let run = Self { folder, said: String::from_utf8_lossy(&out.stderr).into_owned() };
+        assert!(out.status.success(), "the headless run {name} failed: {}", run.told());
+        run
     }
 
     fn snapshot(&self, name: &str) -> Value {
@@ -286,8 +286,8 @@ impl Scripted {
     }
 
     fn told(&self) -> String {
-        let end = self.snapshot("end.json");
-        format!("The map at the end: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["playback"], self.said)
+        let end: Value = std::fs::read(self.folder.join("end.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        format!("The map at the end: {:#}\nIts state in the app: {:#}\nPlayback at the end: {:#}\nThe program said:\n{}", end["map"], end["app"]["map"], end["app"]["playback"], self.said)
     }
 }
 
@@ -346,4 +346,28 @@ fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
     let dragging = run.snapshot("dragging.json");
     assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
     assert_eq!(dragging["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "the map shows the hour of the drag: {:#}\n{}", dragging["map"], run.told());
+}
+
+#[test]
+fn the_open_map_stays_when_the_analytics_finish() {
+    use serde_json::json;
+
+    let battle = |indexed: bool| json!({ "until-snapshot": { "at": "/map/landBattles", "is": { "count": 1, "indexed": indexed }, "seconds": 60.0 } });
+    let run = Scripted::run("analytics-finish", |folder| {
+        vec![
+            json!({ "app": { "Go": "Map" } }),
+            json!("settle"),
+            json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
+            json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0 } }),
+            battle(false),
+            json!({ "app": { "Playback": "ScrubEnd" } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
+            json!("settle"),
+            battle(true),
+            json!({ "snapshot": folder.join("after.json").to_string_lossy() }),
+        ]
+    });
+    let after = run.snapshot("after.json");
+    assert_eq!((after["map"]["opened"].as_u64(), after["map"]["destroyed"].as_u64()), (Some(1), Some(0)), "the map opened before the analytics finished is the one still open: {:#}\n{}", after["map"], run.told());
+    assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "it still shows its hour: {:#}\n{}", after["map"], run.told());
 }

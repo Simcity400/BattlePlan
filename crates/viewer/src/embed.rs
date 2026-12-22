@@ -540,6 +540,10 @@ impl Map {
         held.loaded != Loaded::of(Some(settings))
     }
 
+    pub fn take_engaged(&mut self, on: Arc<on_reader::OnReader>) {
+        self.held().viewer.take_engaged(on);
+    }
+
     pub fn muted(&mut self, muted: bool) {
         let held = self.held();
         if held.viewer.muted != muted {
@@ -629,6 +633,10 @@ impl Map {
 
     pub fn mode_shown(&self) -> Option<String> {
         self.0.as_ref()?.viewer.mode_shown()
+    }
+
+    pub fn land_battles(&self) -> Option<viewer_playback::side::LandBattles> {
+        self.0.as_ref()?.viewer.land_battles()
     }
 
     pub fn has_province(&self, id: u32) -> bool {

@@ -645,6 +645,7 @@ pub struct Viewer {
     frame_head: viewer_native_gui::frame_head::FrameHead,
     animation_seek: bool,
     playhead_map: Option<viewer_playback::side::SideThread>,
+    engaged: Option<Arc<viewer_playback::on_reader::OnReader>>,
     playhead_refused: Option<String>,
     playhead_for: Option<replay_data::BranchId>,
     playhead_opened: bool,
@@ -1371,6 +1372,7 @@ impl Viewer {
             frame_head: Default::default(),
             animation_seek: false,
             playhead_map: None,
+            engaged: None,
             playhead_opened: false,
             seek_owed: false,
             overlay_hour: None,
@@ -2104,7 +2106,17 @@ impl Viewer {
         self.status_look = Some(Box::new((tokens.clone(), *styles)));
     }
 
+    pub(crate) fn take_engaged(&mut self, on: Arc<viewer_playback::on_reader::OnReader>) {
+        if let Some(side) = &self.playhead_map {
+            side.take_engaged(Arc::clone(&on));
+        }
+        self.engaged = Some(on);
+    }
+
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
+        if let Some(on) = &self.engaged {
+            side.take_engaged(Arc::clone(on));
+        }
         self.playhead_map = Some(side);
         if let Some(hosted) = &mut self.hosted {
             let epoch = self.playhead_map.as_ref().map(|side| side.clock().epoch());
@@ -3082,7 +3094,7 @@ impl Viewer {
     }
 
     pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, Arc<viewer_playback::on_reader::OnReader>)> {
-        self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.recording().clone()))
+        self.document.as_ref().map(|document| (Arc::clone(&document.content), self.engaged.as_ref().unwrap_or_else(|| document.playback.recording()).clone()))
     }
 
 
