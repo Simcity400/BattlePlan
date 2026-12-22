@@ -6,6 +6,7 @@ use crate::Quality;
 use crate::loops::milliseconds;
 
 pub(crate) const TARGET_PASSES: usize = 6;
+const BLOCK: usize = 8;
 
 pub fn quality(quality: Quality) -> f32 {
     match quality {
@@ -15,8 +16,58 @@ pub fn quality(quality: Quality) -> f32 {
     }
 }
 
+fn most_similar(quality: f32) -> u8 {
+    let kept = (f64::from(quality) / 100.0).sqrt();
+    (31.0 * (1.0 - kept) + kept + 0.5) as u8
+}
+
+struct Shown {
+    rgba: Vec<u8>,
+    width: usize,
+    similar: u8,
+}
+
+impl Shown {
+    fn show(&mut self, drawn: &[u8]) -> &[u8] {
+        if self.rgba.is_empty() {
+            self.rgba = drawn.to_vec();
+            return &self.rgba;
+        }
+        let (width, stride, similar) = (self.width, self.width * 4, self.similar);
+        let differs = |shown: &[u8], drawn: &[u8]| shown.iter().zip(drawn).fold(0, |worst, (a, b)| a.abs_diff(*b).max(worst)) > similar;
+        let rows = drawn.len() / stride;
+        let across = width.div_ceil(BLOCK);
+        let mut changed = vec![false; across * rows.div_ceil(BLOCK)];
+        let (mut left, mut right, mut top, mut bottom) = (width, 0, rows, 0);
+        for (y, (shown, drawn)) in self.rgba.chunks_exact(stride).zip(drawn.chunks_exact(stride)).enumerate() {
+            if shown == drawn {
+                continue;
+            }
+            for (column, (shown, drawn)) in shown.chunks(BLOCK * 4).zip(drawn.chunks(BLOCK * 4)).enumerate() {
+                if !differs(shown, drawn) {
+                    continue;
+                }
+                changed[y / BLOCK * across + column] = true;
+                for (x, _) in shown.chunks_exact(4).zip(drawn.chunks_exact(4)).enumerate().filter(|(_, (shown, drawn))| differs(shown, drawn)) {
+                    left = left.min(column * BLOCK + x);
+                    right = right.max(column * BLOCK + x + 1);
+                }
+                (top, bottom) = (top.min(y), y + 1);
+            }
+        }
+        for y in top..bottom {
+            for column in (left / BLOCK..right.div_ceil(BLOCK)).filter(|column| changed[y / BLOCK * across + column]) {
+                let sent = y * stride + (column * BLOCK).max(left) * 4..y * stride + ((column + 1) * BLOCK).min(right) * 4;
+                self.rgba[sent.clone()].copy_from_slice(&drawn[sent]);
+            }
+        }
+        &self.rgba
+    }
+}
+
 pub struct WebpLoop {
     encoder: Encoder,
+    shown: Shown,
     size: [u32; 2],
     fps: u32,
     index: u32,
@@ -33,7 +84,8 @@ impl WebpLoop {
         let encoding = EncodingConfig { encoding_type: EncodingType::Lossy(lossy), quality, method: 4 };
         let options = EncoderOptions { anim_params: AnimParams { loop_count: 0 }, color_mode: ColorMode::Rgba, encoding_config: Some(encoding), ..EncoderOptions::default() };
         let encoder = Encoder::new_with_options((size[0], size[1]), options).map_err(webp_error)?;
-        Ok(WebpLoop { encoder, size, fps: fps.max(1), index: 0, at_ms: 0 })
+        let shown = Shown { rgba: Vec::new(), width: size[0] as usize, similar: most_similar(quality) };
+        Ok(WebpLoop { encoder, shown, size, fps: fps.max(1), index: 0, at_ms: 0 })
     }
 
     pub fn push_rgba(&mut self, rgba: &[u8]) -> io::Result<()> {
@@ -41,7 +93,7 @@ impl WebpLoop {
         if rgba.len() != wanted {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("A WebP frame of {} × {} takes {wanted} bytes of RGBA, not {}", self.size[0], self.size[1], rgba.len())));
         }
-        self.encoder.add_frame(rgba, self.at_ms).map_err(webp_error)?;
+        self.encoder.add_frame(self.shown.show(rgba), self.at_ms).map_err(webp_error)?;
         self.at_ms += milliseconds(self.index, self.fps) as i32;
         self.index += 1;
         Ok(())

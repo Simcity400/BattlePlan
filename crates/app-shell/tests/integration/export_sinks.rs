@@ -360,3 +360,51 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
     println!("4K_CONVERSION_REPORT {:?}", ledger.report());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one_repeats_its_first_frame() {
+    use video_export::loops::{Encoder, Encoding};
+
+    const SIZE: [u32; 2] = [100, 60];
+    const FRAMES: u32 = 40;
+    const MILLISECONDS: i32 = 100;
+    let drawn = |at: u32| -> Vec<u8> {
+        (0..SIZE[1])
+            .flat_map(|y| (0..SIZE[0]).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let moving = (20..34).contains(&y) && (at * 2..at * 2 + 14).contains(&x);
+                let [r, g, b] = if moving { [220, 40, 60] } else { [90 + x, 120 + y, 150].map(|level| level.saturating_sub(at * 2) as u8) };
+                [r, g, b, 255]
+            })
+            .collect()
+    };
+    let film = |frames: &[Vec<u8>], quality: f32| -> Vec<Vec<u8>> {
+        let (mut file, stop) = (Vec::new(), AtomicBool::new(false));
+        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }).unwrap();
+        for frame in frames {
+            encoder.push_rgba(frame, &stop).unwrap();
+        }
+        encoder.finish(&stop).unwrap();
+        let decoded: Vec<(i32, Vec<u8>)> = webp_animation::Decoder::new(&file).unwrap().into_iter().map(|frame| (frame.timestamp(), frame.data().to_vec())).collect();
+        (0..frames.len() as i32).map(|at| decoded.iter().find(|(end, _)| *end > at * MILLISECONDS).expect("a frame is on screen at every moment").1.clone()).collect()
+    };
+    let farthest_block = |seen: &[u8], drawn: &[u8]| {
+        let mut sums = std::collections::BTreeMap::<(usize, usize, usize), (i32, i32)>::new();
+        for (at, (seen, drawn)) in seen.iter().zip(drawn).enumerate() {
+            let (pixel, channel) = (at / 4, at % 4);
+            let block = sums.entry((pixel % SIZE[0] as usize / 8, pixel / SIZE[0] as usize / 8, channel)).or_default();
+            *block = (block.0 + i32::from(*seen) - i32::from(*drawn), block.1 + 1);
+        }
+        sums.values().map(|(sum, count)| (sum / count).abs()).max().unwrap_or_default()
+    };
+    let dusk: Vec<Vec<u8>> = (0..FRAMES).map(drawn).collect();
+    let still = vec![drawn(0); FRAMES as usize];
+    for quality in [60.0, 75.0, 90.0] {
+        for (at, (seen, drawn)) in film(&dusk, quality).iter().zip(&dusk).enumerate() {
+            let far = farthest_block(seen, drawn);
+            assert!(far <= 40, "quality {quality}: a block of frame {at} is {far} levels from what was drawn, so the film kept an older picture there");
+        }
+        let seen = film(&still, quality);
+        assert!(seen.iter().all(|frame| *frame == seen[0]), "quality {quality}: nothing moves, so every frame shows the first");
+    }
+}
