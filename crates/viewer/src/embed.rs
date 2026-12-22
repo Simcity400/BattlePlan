@@ -13,10 +13,10 @@ pub use viewer_playback::{on_reader, reader_frames};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
-pub fn game_map_scale(user: &Path, game: Option<&Path>) -> (f32, Option<String>) {
+pub fn game_map_scale(user: &Path, game: Option<&Path>, cache: &Path) -> (f32, Option<String>) {
     let display = game
         .ok_or_else(|| std::io::Error::other(dashboard_core::map_settings::NO_GAME_FOLDER))
-        .and_then(|game| engine_executable::executable_tables::or_installed(game, || content_reader_settings::settings::read_display(user)))
+        .and_then(|game| content_reader_layers::content::executable::with_installed_tables(game, cache, || content_reader_settings::settings::read_display(user)))
         .map_err(|error| error.to_string());
     let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
     crate::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
@@ -635,6 +635,10 @@ impl Map {
         let (text, whole) = self.0.as_ref()?.viewer.card()?;
         let lines = text.lines().map(|line| plain(line).trim().to_owned()).filter(|line| !line.chars().all(|c| c == '-'));
         Some((lines.collect(), whole))
+    }
+
+    pub fn surface_waits(&self) -> Vec<&'static str> {
+        self.0.as_ref().map_or_else(Vec::new, |held| held.viewer.surface_waits().collect())
     }
 
     pub fn report_ready(&self) -> bool {

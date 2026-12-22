@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, ShapedText, Stamp};
@@ -219,7 +219,7 @@ pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
 
 pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
-        Some(Shade { base, step }) => level::shades(base, Rules::of(&cx.styles.breakdown, cx.tokens), cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
+        Some(Shade { base, step }) => level::shades(base, cx.tokens.colour(cx.styles.breakdown.other_mark).srgb, cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
         None => resolve(s.colour, cx),
     }
 }
@@ -794,7 +794,7 @@ pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<En
     let natural = specs.iter().map(|s| widget_core::list::whole(row_height(s))).sum::<f32>();
     let mut spare = rect.height() - natural;
     let mut tops = Vec::with_capacity(specs.len());
-    let mut wrapped = HashMap::new();
+    let mut wrapped = HashMap::default();
     let mut y = 0.0;
     for (n, s) in specs.iter().enumerate() {
         let mut h = row_height(s);
@@ -1024,8 +1024,8 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         picture_stamp: Stamp::fresh(),
         list: None,
         entries: Vec::new(),
-        index: HashMap::new(),
-        anchors: HashMap::new(),
+        index: HashMap::default(),
+        anchors: HashMap::default(),
         dial: None,
         centre_total: None,
         centre_back: None,

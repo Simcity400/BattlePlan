@@ -45,17 +45,18 @@ pub struct RunCarryContext<'a> {
 }
 
 const MAGIC: &[u8; 4] = b"BPRC";
-const FILE_VERSION: u32 = 2;
+const FILE_VERSION: u32 = 3;
 
-fn disk_path(dir: &Path, dataset: &str, version: u32, line: recording::LineId, run: RunId) -> PathBuf {
+fn disk_path(dir: &Path, key: &CacheKey, told: &[u8; 32]) -> PathBuf {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MAGIC);
     hasher.update(&FILE_VERSION.to_le_bytes());
-    hasher.update(&(dataset.len() as u32).to_le_bytes());
-    hasher.update(dataset.as_bytes());
-    hasher.update(&version.to_le_bytes());
-    hasher.update(&line.0.to_le_bytes());
-    hasher.update(&run.0.to_le_bytes());
+    hasher.update(&(key.dataset.len() as u32).to_le_bytes());
+    hasher.update(key.dataset.as_bytes());
+    hasher.update(&key.version.to_le_bytes());
+    hasher.update(&key.line.0.to_le_bytes());
+    hasher.update(&key.run.0.to_le_bytes());
+    hasher.update(told);
     let digest = hasher.finalize();
     let mut short = [0u8; 16];
     short.copy_from_slice(&digest.as_bytes()[..16]);
@@ -133,15 +134,15 @@ fn decode_disk(bytes: &[u8], revision: Revision, version: u32, run: RunId) -> Op
     (pos == raw.len()).then_some(Some(Arc::new(list)))
 }
 
-fn read_disk(dir: &Path, key: &CacheKey) -> Option<Option<CarryRecords>> {
-    let path = disk_path(dir, &key.dataset, key.version, key.line, key.run);
+fn read_disk(dir: &Path, key: &CacheKey, told: &[u8; 32]) -> Option<Option<CarryRecords>> {
+    let path = disk_path(dir, key, told);
     let bytes = fs::read(path).ok()?;
     decode_disk(&bytes, key.revision, key.version, key.run)
 }
 
-fn write_disk(dir: &Path, key: &CacheKey, records: Option<&[(u128, Vec<u8>)]>) {
+fn write_disk(dir: &Path, key: &CacheKey, told: &[u8; 32], records: Option<&[(u128, Vec<u8>)]>) {
     let Some(encoded) = encode_disk(key.revision, key.version, key.run, records) else { return };
-    let path = disk_path(dir, &key.dataset, key.version, key.line, key.run);
+    let path = disk_path(dir, key, told);
     let tmp = crate::local_cache::temp_path_for(&path);
     if fs::create_dir_all(dir).is_ok() && fs::write(&tmp, &encoded).is_ok() {
         let _ = fs::rename(&tmp, &path).or_else(|_| {
@@ -512,8 +513,9 @@ pub fn carry_for(
     if let Some(hit) = ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return Ok(hit.clone());
     }
+    let told = recording_facts::content_told(facts);
     if let Some(dir) = ctx.cache_dir
-        && let Some(hit) = read_disk(dir, &key)
+        && let Some(hit) = read_disk(dir, &key, &told)
     {
         ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, hit.clone());
         return Ok(hit);
@@ -538,7 +540,7 @@ pub fn carry_for(
     }
     if start_idx == target_idx {
         if let Some(dir) = ctx.cache_dir {
-            write_disk(dir, &key, None);
+            write_disk(dir, &key, &told, None);
         }
         ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, None);
         return Ok(None);
@@ -614,6 +616,7 @@ pub fn carry_for(
     }
 
     let result = produced.last().and_then(|(_, rec)| rec.clone());
+    let saved_in = ctx.cache_dir.filter(|_| recording_facts::content_told(facts) == told);
     {
         let mut map = ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
         for (run_id, rec) in produced {
@@ -624,8 +627,8 @@ pub fn carry_for(
                 version,
                 run: run_id,
             };
-            if let Some(dir) = ctx.cache_dir {
-                write_disk(dir, &k, rec.as_deref().map(Vec::as_slice));
+            if let Some(dir) = saved_in {
+                write_disk(dir, &k, &told, rec.as_deref().map(Vec::as_slice));
             }
             map.insert(k, rec);
         }

@@ -3790,7 +3790,7 @@ impl Scene {
         let lights_profile = viewer_gpu::profiling::thread_span("lights");
         let events_span = viewer_gpu::profiling::span("lights_set_events");
         let lights = match self.weather_effects.as_mut() {
-            Some(pass) => pass.set_events(events)?,
+            Some(pass) => pass.set_events(events),
             None => {
                 for kept in events.iter().filter_map(|event| event.kept.as_ref()) {
                     kept.finish();
@@ -5481,6 +5481,9 @@ impl Scene {
             );
         }
         warnings.extend(self.movement_arrows.warnings());
+        if let Some(weather) = &self.weather_effects {
+            warnings.extend(weather.warnings());
+        }
         if let Some(radar) = &self.radar {
             warnings.extend(radar.warnings());
         }

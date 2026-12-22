@@ -660,6 +660,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
     def check_uninstall_data(self):
         local, roaming = (self.root / name / "BattlePlan" for name in ("local data", "roaming"))
         webview = local.parent / "local.battleplan.replay/EBWebView/Default"
+        driver = local / "driver-shaders/GLCache" / ("ab" * 16) / ("cd" * 8)
         settings = [
             *(roaming / name for name in ("settings.json", "pages.json", "campaign-notes.json", "content.json", "export.json", "video.json")),
             *(local / name for name in ("recorder/settings.json", "folders.json", "updates.json", "map-settings.json", "recorder.json")),
@@ -676,6 +677,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "recorder/session-facts-0123456789abcdef.bin", local / "recorder/fact-chunks" / ("ab" * 32),
             local / "viewer/content-hashes-v2.bin", local / "viewer/map-cache/gui/spriteset.bin",
             local / "agent/cache/library-index.json",
+            driver / "c448d30a90996f89.bin", driver / "c448d30a90996f89.toc", local / "agent/cache" / driver.relative_to(local) / "c448d30a90996f89.bin",
         ]
         kept = [
             local / "captures/campaign.battleplan", local / "captures/sessions/1/bin/recorder.json",
@@ -683,6 +685,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "artwork/banner.png", local / "recorder/saved.battleplan", local / "viewer/map-cache/gui/own.bin",
             local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
             webview / "Local Storage/leveldb/keep.battleplan", webview / "IndexedDB/other/000003.ldb",
+            local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
         ]
         for path in settings + caches + kept:
             path.parent.mkdir(parents=True, exist_ok=True)

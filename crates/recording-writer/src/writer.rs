@@ -28,12 +28,6 @@ impl Cadence {
     pub const RECORDING: Cadence = Cadence { hours: 24, bytes: 4 << 20 };
 }
 
-const TIGHT_MEMORY_ENTER_BYTES: usize = 200 << 20;
-const TIGHT_MEMORY_EXIT_BYTES: usize = 160 << 20;
-const TIGHT_CADENCE_HOURS: Hour = 168;
-const TIGHT_CADENCE_BYTES: u64 = 48 << 20;
-const TIGHT_TRIM_HOURS: Hour = 48;
-const TIGHT_TRIM_BYTES: u64 = 24 << 20;
 const DEFAULT_BATCH_HOURS: Hour = 168;
 
 #[derive(Clone, Debug)]
@@ -123,9 +117,6 @@ pub struct HourWriter<S: Sink> {
     retiring: Option<Retiring>,
     committed_hour: Hour,
     committed_length: u64,
-    trimmed_hour: Hour,
-    trimmed_length: u64,
-    tight_memory: bool,
     finalizing: bool,
     batch_hours: Hour,
 }
@@ -248,7 +239,7 @@ impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length, trimmed_hour: 0, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
@@ -287,7 +278,7 @@ impl<S: Sink> HourWriter<S> {
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length, trimmed_hour: committed_hour, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -371,29 +362,7 @@ impl<S: Sink> HourWriter<S> {
             tables: Vec::new(),
         });
         self.committed_hour = first - 1;
-        self.trimmed_hour = first - 1;
-        self.trimmed_length = self.file.sink().len();
         Ok(())
-    }
-
-    pub fn refresh_memory_pressure(&mut self) {
-        let Some((working, commit)) = engine_allocation::process_memory_bytes() else {
-            return;
-        };
-        let used = working.max(commit);
-        let next = if self.tight_memory {
-            used >= TIGHT_MEMORY_EXIT_BYTES
-        } else {
-            used >= TIGHT_MEMORY_ENTER_BYTES
-        };
-        if next != self.tight_memory {
-            self.tight_memory = next;
-            self.file.set_tight_memory(next);
-        }
-    }
-
-    pub fn tight_memory(&self) -> bool {
-        self.tight_memory
     }
 
     pub fn set_batch_hours(&mut self, hours: Hour) {
@@ -462,10 +431,6 @@ impl<S: Sink> HourWriter<S> {
             return Err(invalid(format!("hour {hour} is written where hour {} is next", open.at.next)));
         }
         let at = open.at;
-        let check_period = if self.tight_memory { 24 } else { 48 };
-        if hour == at.first || (hour - at.first) % check_period == 0 {
-            self.refresh_memory_pressure();
-        }
         let batched = self.batched();
         let open = self.open.as_mut().expect("open run checked");
         {
@@ -525,7 +490,6 @@ impl<S: Sink> HourWriter<S> {
         }
         if hour == at.first {
             engine_allocation::collect_now();
-            self.refresh_memory_pressure();
         }
         Ok(batch_due)
     }
@@ -551,46 +515,11 @@ impl<S: Sink> HourWriter<S> {
     pub fn due(&self) -> bool {
         let Some(open) = &self.open else { return false };
         let ended = open.at.next - 1;
-        let (hours, bytes) = if self.tight_memory && !self.finalizing {
-            (self.settings.cadence.hours.min(TIGHT_CADENCE_HOURS), self.settings.cadence.bytes.min(TIGHT_CADENCE_BYTES))
-        } else {
-            (self.settings.cadence.hours, self.settings.cadence.bytes)
-        };
-        ended - self.committed_hour >= hours || self.file.sink().len() - self.committed_length >= bytes
-    }
-
-    pub fn due_trim(&self) -> bool {
-        if !self.tight_memory || self.finalizing {
-            return false;
-        }
-        let Some(open) = &self.open else { return false };
-        let ended = open.at.next - 1;
-        ended - self.trimmed_hour >= TIGHT_TRIM_HOURS || self.file.sink().len() - self.trimmed_length >= TIGHT_TRIM_BYTES
+        ended - self.committed_hour >= self.settings.cadence.hours || self.file.sink().len() - self.committed_length >= self.settings.cadence.bytes
     }
 
     pub fn resume_bytes(&self) -> ResumeBytes {
         self.resume_bytes
-    }
-
-    pub fn flush_deferred(&mut self) -> io::Result<()> {
-        self.refresh_memory_pressure();
-        let batched = self.batched();
-        if let Some(open) = &self.open {
-            let run = open.at.run;
-            let ended = open.at.next - 1;
-            if batched {
-                self.file.trim_deferred_recorded(run, ended, &open.inline_tables)?;
-            } else if self.tight_memory {
-                self.file.trim_deferred(run)?;
-                self.forms.shed(false, &|| engine_allocation::collect_now());
-            } else {
-                self.file.flush_open_runs(run, 128 << 10)?;
-            }
-            engine_allocation::collect_now();
-            self.trimmed_hour = ended;
-            self.trimmed_length = self.file.sink().len();
-        }
-        Ok(())
     }
 
     pub fn shed_forms(&mut self, evict_idle: bool, collect: &(dyn Fn() + Sync)) {
@@ -657,29 +586,17 @@ impl<S: Sink> HourWriter<S> {
     }
 
     pub fn commit(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Revision> {
-        self.refresh_memory_pressure();
         self.flush_forms_batch()?;
-        if let Some(open) = &self.open
-            && !self.batched()
-            && self.tight_memory
-        {
-            let run = open.at.run;
-            self.file.flush_open_runs(run, 0)?;
-            engine_allocation::collect_now();
-        }
         self.write_resume_entry(store, caller)?;
         let revision = self.file.commit()?;
         engine_allocation::collect_now();
         self.committed_hour = self.open.as_ref().map_or(self.committed_hour, |open| open.at.next - 1);
         self.committed_length = self.file.sink().len();
-        self.trimmed_hour = self.committed_hour;
-        self.trimmed_length = self.committed_length;
         Ok(revision)
     }
 
     pub(crate) fn rebased(&mut self) {
         self.committed_length = self.file.sink().len();
-        self.trimmed_length = self.committed_length;
     }
 
     pub fn finish_run(&mut self, caller: &[u8]) -> io::Result<Revision> {
@@ -698,7 +615,6 @@ impl<S: Sink> HourWriter<S> {
             let drop_tables = self.file.find_carry_tables(retiring.at.run, &[STRINGS, TEXTS]);
             let revision = self.file.finish_run_dropping(retiring.at.run, &drop_tables)?;
             self.committed_length = self.file.sink().len();
-            self.trimmed_length = self.committed_length;
             return Ok(revision);
         }
         self.flush_forms_batch()?;
@@ -718,7 +634,6 @@ impl<S: Sink> HourWriter<S> {
         let revision = self.file.finish_run_dropping(at.run, &drop_tables)?;
         engine_allocation::collect_now();
         self.committed_length = self.file.sink().len();
-        self.trimmed_length = self.committed_length;
         Ok(revision)
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet, HashSetExt};
 use std::sync::Arc;
 
 use dataset::State;
@@ -244,7 +244,7 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
     let whole_row = rows.iter().copied().find(|&i| text(t, i, part).is_none());
     let whole = whole_row.map_or_else(|| Value::NotRecorded(reason(whole_missing)), |i| value_of(t, &cols, i, fallback));
     let mut tops: Vec<(usize, &str)> = Vec::new();
-    let mut by_parent: HashMap<String, Vec<(usize, &str)>> = HashMap::new();
+    let mut by_parent: HashMap<String, Vec<(usize, &str)>> = HashMap::default();
     for &i in &rows {
         if let Some(key) = text(t, i, part) {
             match text(t, i, parent) {

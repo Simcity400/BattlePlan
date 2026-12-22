@@ -62,6 +62,10 @@ pub trait TextMeasure {
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
         self.shape(text, style, None).width
     }
+
+    fn widest<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        texts.map(|text| self.width(text, style)).fold(0.0, f32::max)
+    }
 }
 
 pub const NOT_RECORDED: &str = "Not Recorded";
@@ -155,7 +159,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
 }
 
 pub fn holds_unrecorded(text: &str) -> bool {
-    text.contains('\u{2039}') && parts(text).iter().any(|part| matches!(part, Part::Unrecorded(_)))
+    !text.is_ascii() && text.contains('\u{2039}') && parts(text).iter().any(|part| matches!(part, Part::Unrecorded(_)))
 }
 
 pub fn cuts(text: &str) -> Vec<usize> {

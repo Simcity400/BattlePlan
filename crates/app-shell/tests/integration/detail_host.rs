@@ -290,6 +290,112 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
 }
 
 #[test]
+fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
+    use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
+    use viewer_window_host::{GameWindowError, Service};
+
+    let folder = std::env::temp_dir().join(format!("bp-game-window-content-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let opened = |name: &str| {
+        let path = folder.join(name);
+        dashboard_base::test_fixtures::fixture_projects_recording(&path, dashboard_base::test_fixtures::CAMPAIGN);
+        Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1)
+    };
+    let (campaign, other) = (opened("native.battleplan"), opened("other.battleplan"));
+    let resolve = content_reader_layers::ResolveOptions { game_dir: folder.join("game"), user_dir: folder.join("user"), cache_dir: folder.join("cache") };
+
+    let mut details = Details::default();
+    details.step(DetailsEvent::Shown(Some(shown())));
+    details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1280.0, 760.0)));
+    details.step(DetailsEvent::Open(Opening { endpoint: game::EVENT.into(), fit: Fit::Centred, ..opening("event", Area::new(100.0, 100.0, 40.0, 20.0)) }));
+    let id = details.top().unwrap().id;
+
+    let mut games = Games::default();
+    let show = |games: &mut Games, shown: &Arc<app_shell::io::Reader>, set_up: bool| {
+        let folders = set_up.then_some((resolve.game_dir.as_path(), resolve.user_dir.as_path()));
+        games.keep([&campaign, &other].into_iter(), folders);
+        games.show(folders.map(|_| Campaign { reader: Arc::downgrade(shown), content: shown.content_generation(), revision: "r1".into(), resolve: resolve.clone() }), Service::default);
+    };
+    let ask = |games: &mut Games| -> Option<Box<Job>> {
+        games.follow(&details, 1.0, Some(("one campaign", "r1", 1)), None, &[]).into_iter().find_map(|step| match step {
+            Step::Compose(job) => Some(job),
+            _ => None,
+        })
+    };
+    let follow = |games: &mut Games| {
+        show(games, &campaign, true);
+        ask(games)
+    };
+    let answer = |job: &Job, why: &str| Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Err(GameWindowError::Refused(why.into())) };
+
+    show(&mut games, &campaign, false);
+    let early = ask(&mut games).expect("an opened window asks even before the folders are chosen");
+    assert!(games.scope().is_none(), "and nothing is kept without them");
+    assert!(games.composed(answer(&early, "choose the folders")));
+    let titled = ask(&mut games).expect("a refused window asks once more, for its title");
+    assert_eq!(titled.refused.as_deref(), Some("choose the folders"));
+    assert!(games.composed(answer(&titled, "no title either")));
+    assert!(ask(&mut games).is_none(), "and then rests");
+    let first = follow(&mut games).expect("a window refused for want of folders asks again once they are chosen");
+    assert_eq!(games.get(id).unwrap().refusal(), None);
+    assert!(follow(&mut games).is_none(), "it asks once");
+    campaign.reload_content();
+    let second = follow(&mut games).expect("changed content is asked for again");
+    assert!(first.cancel.load(std::sync::atomic::Ordering::SeqCst), "the answer under way is called off");
+    assert!(!games.composed(answer(&first, "from the old content")), "and refused if it still arrives");
+    assert!(games.composed(answer(&second, "from the new content")));
+    assert_eq!(games.get(id).unwrap().refusal(), Some("from the new content"));
+    campaign.reload_content();
+    let third = follow(&mut games).expect("a finished window asks again too");
+    assert_eq!(games.get(id).unwrap().refusal(), None);
+    assert!(third.epoch > second.epoch);
+
+    let kept = Arc::clone(games.scope().unwrap());
+    let release_maps = || [&campaign, &other].map(|reader| reader.native().release_map());
+    release_maps();
+    show(&mut games, &other, true);
+    assert!(!Arc::ptr_eq(&kept, games.scope().unwrap()), "another campaign has its own");
+    assert_eq!(campaign.id, other.id);
+    assert_ne!(ask(&mut games).unwrap().asked.source_id, third.asked.source_id, "even from another file of the same recording");
+    release_maps();
+    show(&mut games, &campaign, true);
+    assert!(Arc::ptr_eq(&kept, games.scope().unwrap()), "coming back finds the first campaign's as it was, though its map was destroyed twice since");
+    let back = ask(&mut games).expect("the window asks for the campaign shown again");
+    assert_eq!(back.asked.source_id, third.asked.source_id);
+    let old = games.forget().expect("a replaced graphics device takes its pictures along");
+    let replaced = follow(&mut games).expect("a window left open asks again on the new device");
+    assert!(replaced.epoch > back.epoch && !Arc::ptr_eq(&old, games.service().unwrap()));
+    assert!(Arc::ptr_eq(&kept, games.scope().unwrap()), "and what was read for the shown campaign stays");
+    show(&mut games, &campaign, false);
+    let cleared = ask(&mut games).expect("a window left open asks again when a folder is cleared");
+    assert!(games.scope().is_none() && cleared.epoch > replaced.epoch && kept.retired(), "and what was read from that folder goes");
+    show(&mut games, &campaign, true);
+    let kept = Arc::clone(games.scope().unwrap());
+    games.keep([&other].into_iter(), Some((&resolve.game_dir, &resolve.user_dir)));
+    assert!(games.scope().is_none() && kept.retired(), "closing a campaign drops its own");
+    assert_eq!(Arc::strong_count(&kept), 1, "nothing holds what a closed campaign kept");
+
+    let service = Arc::new(Service::default());
+    let working = service.enter().expect("a graphics device in use takes work");
+    let retired = std::thread::spawn({
+        let service = Arc::clone(&service);
+        move || service.close()
+    });
+    while service.enter().is_some() {
+        std::thread::yield_now();
+    }
+    assert!(!retired.is_finished(), "a retiring device waits for the load on it");
+    drop(working);
+    assert!(retired.join().unwrap(), "and goes on once that is done");
+    let hanging = Arc::new(Service::default());
+    let _stuck = hanging.enter();
+    hanging.abandon();
+    assert!(!hanging.close(), "a closing app does not wait for a load that hangs");
+    drop((campaign, other));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);

@@ -10,7 +10,12 @@ use std::{
 
 engine_allocation::counting_system_allocator!();
 
+#[cfg(not(feature = "memory-labels"))]
+#[global_allocator]
+static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
+
 fn main() -> io::Result<()> {
+    engine_heap::return_freed_memory_promptly();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
     if let [flag, directory, capture, block, file] = args.as_slice()
@@ -85,7 +90,8 @@ fn main() -> io::Result<()> {
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
     let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
-    writer.set_cadence(168, 32 << 20);
+    writer.set_cadence(168, 24 << 20);
+    writer.set_parallel_compression(false);
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
         return Err(io::Error::other("--times and --start need a build with the feature recorder-replay/multiplied"));
@@ -119,8 +125,12 @@ fn main() -> io::Result<()> {
         }));
     }
     let taken = host.taken.clone();
+    let recording_cpu = std::cell::Cell::new(0.0);
     loop {
-        let stop = || memory || stop_after.is_some() || taken.get() >= limit;
+        let stop = || {
+            recording_cpu.set(process_cpu());
+            memory || stop_after.is_some() || taken.get() >= limit
+        };
         let progress = writer.advance(source, &mut host, &stop)?;
         if std::mem::take(&mut host.committed) {
             if memory {
@@ -156,6 +166,8 @@ fn main() -> io::Result<()> {
     }
     eprintln!("{}", encode_report::unwritten_line(&writer));
     let mut line = encode_report::written(&writer, out, host.revisions, host.hours, started, timed)?;
+    line.insert("cpu_before_the_end_s".into(), json!(recording_cpu.get()));
+    line.insert("finalize_s".into(), json!(host.last_hour_at.map(|at| at.elapsed().as_secs_f64())));
     line.insert("build".into(), json!({ "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled }));
     println!("{}", serde_json::Value::Object(line));
     Ok(())
@@ -173,4 +185,19 @@ fn journal_facts(directory: &Path, capture: u32, given: Option<PathBuf>) -> io::
     let bytes = std::fs::read(&path)?;
     let pack = encode_report::facts_pack(&path, bytes, &session.identity, session_only)?;
     Ok(Some((path, pack)))
+}
+
+fn process_cpu() -> f64 {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the four times are writable, and the pseudo handle names this process.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) } == 0 {
+        return 0.0;
+    }
+    let ticks = |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) as f64 / 1e7
 }

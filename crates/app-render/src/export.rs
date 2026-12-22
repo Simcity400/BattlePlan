@@ -1982,13 +1982,14 @@ impl SessionProfile {
         };
         let config = folders.config().map_err(|error| error.to_string())?;
         let cache = folders.cache().map_err(|error| error.to_string())?;
+        let content_cache = dashboard_core::config::Config::content_cache_dir_in(&folders).map_err(|error| error.to_string())?;
         let documents = crate::io::Documents::under(&config);
         let mut settings = crate::io::settings_of(&folders)?;
         settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
         settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
         let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
         let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
-        let game = settings.folders.user.as_deref().and_then(|user| content_reader_settings::map_settings::read_installed(user, settings.folders.game.as_deref()).ok()).unwrap_or_default();
+        let game = settings.folders.user.as_deref().and_then(|user| content_reader_settings::map_settings::read_installed(user, settings.folders.game.as_deref(), &content_cache).ok()).unwrap_or_default();
         let map = crate::map_settings::resolve(&game, &settings.map.choices);
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());
