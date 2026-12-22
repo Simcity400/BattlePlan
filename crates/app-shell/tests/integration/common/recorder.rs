@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_recording::identity::{Identity, Verification};
-use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource};
+use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource, EventWindows};
 use replay_data::rows::{CampaignRow, Recorded, TableId, TableRows};
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde_json::Value;
@@ -180,7 +180,7 @@ fn fired(hour: i32) -> EventFeedHistoryRow {
         counts: Some(EventFeedCounts { acquired: count, settled: count, ..EventFeedCounts::default() }),
         events,
         script_tokens: tokens.concat().into_bytes(),
-        windows: Recorded::NotRecorded,
+        windows: Recorded::Value(EventWindows::default()),
         ..EventFeedHistoryRow::default()
     }
 }
