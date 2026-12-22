@@ -526,6 +526,31 @@ fn released(gate: &Gate) {
     }
 }
 
+type Answered = (std::sync::mpsc::Sender<(PathBuf, crate::folder_answers::Answer)>, std::sync::mpsc::Receiver<(PathBuf, crate::folder_answers::Answer)>);
+
+fn answer_heard(heard: &std::sync::mpsc::Sender<(PathBuf, crate::folder_answers::Answer)>, wake: &Arc<dyn Fn() + Send + Sync>) -> impl Fn(PathBuf, crate::folder_answers::Answer) + Clone + Send + 'static + use<> {
+    let (heard, wake) = (heard.clone(), Arc::clone(wake));
+    move |folder, answer| {
+        if heard.send((folder, answer)).is_ok() {
+            wake();
+        }
+    }
+}
+
+fn in_reach(folders: app_state::settings::Folders, answers: &crate::folder_answers::FolderAnswers) -> app_state::settings::Folders {
+    let reached = |folder: Option<PathBuf>| folder.filter(|folder| answers.in_reach(folder));
+    app_state::settings::Folders { game: reached(folders.game), user: reached(folders.user), recordings: folders.recordings }
+}
+
+fn run_where(pool: &mut Pool<Done>, apart: bool, task: impl FnOnce() -> Done + Send + 'static, failed: impl FnOnce(String) -> Done + Send + 'static) {
+    if !apart {
+        return pool.run(task, failed);
+    }
+    pool.run_apart("battleplan slow drive", move || {
+        Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).unwrap_or_else(|panic| failed(crate::pool::panic_text(panic.as_ref()))))
+    });
+}
+
 type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
 
 fn file_bytes(path: &Path) -> Option<u64> {
@@ -543,6 +568,7 @@ pub enum Done {
     Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
     SharedFolders(Box<shared_folders::Seen>),
+    FolderAnswered { folder: PathBuf, answer: crate::folder_answers::Answer },
     GameKeys { wanted: Arc<KeyFolders>, read: crate::input::GameKeybinds },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
@@ -1166,7 +1192,8 @@ pub struct Shell {
     lane: crate::lane::Lane<Done>,
     saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
-    folders_aside: std::sync::mpsc::Receiver<PathBuf>,
+    answers: crate::folder_answers::FolderAnswers,
+    answered: Answered,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
     cancelled_refreshes: Vec<std::thread::JoinHandle<()>>,
@@ -1482,8 +1509,8 @@ pub struct PreparedShell {
     startup_listing: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
     pipeline_cache_bytes: Option<Vec<u8>>,
-    unanswered: crate::unanswered::Unanswered,
-    folders_aside: std::sync::mpsc::Receiver<PathBuf>,
+    answers: crate::folder_answers::FolderAnswers,
+    answered: Answered,
 }
 
 impl Shell {
@@ -1595,6 +1622,21 @@ impl Shell {
 
     pub fn in_flight(&self) -> u64 {
         self.pool.in_flight() + self.saves.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn collect_answers(&mut self) {
+        self.held.extend(self.answered.1.try_iter().map(|(folder, answer)| Done::FolderAnswered { folder, answer }));
+    }
+
+    fn ask_folders(&mut self, again: bool) {
+        let used = self.app.folders();
+        let asked = self.app.asked_folders().cloned().unwrap_or_default();
+        let folders = [used.game, used.user, used.recordings, asked.game, asked.user, asked.recordings].into_iter().flatten();
+        self.answers.ask(folders, again, &answer_heard(&self.answered.0, &self.wake));
+    }
+
+    fn folders_in_reach(&self) -> app_state::settings::Folders {
+        in_reach(self.app.folders(), &self.answers)
     }
 
     fn collect_finished(&mut self) {
@@ -2328,7 +2370,7 @@ impl Shell {
             projection_scale: self.app.map().kept().projection_scale,
             options: self.app.map_options(),
             settings: self.map_settings(),
-            folders: self.app.folders(),
+            folders: self.folders_in_reach(),
             style: self.revision,
         };
         if self.map_still.as_ref().is_some_and(|held| held.reusable(&key)) {
@@ -2465,7 +2507,7 @@ impl Shell {
     }
 
     fn install_prewarmed_art(&mut self, reader: &Arc<Reader>) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         let Some(preloaded) = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set) else {
             if set.game.is_none() || set.user.is_none() {
@@ -2495,7 +2537,7 @@ impl Shell {
     }
 
     fn art_pass(&mut self, reader: &Arc<Reader>) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let has_folders = folders.game.is_some() && folders.user.is_some();
         if has_folders && self.art.loader().is_none() && self.prewarmed_art.is_none() && self.first_pictures_pending() {
             let since = match &self.art_held {
@@ -2718,7 +2760,7 @@ impl Shell {
     }
 
     fn follow_install(&mut self) {
-        let effective = self.app.folders();
+        let effective = self.folders_in_reach();
         let next_dirs = (
             effective.game.unwrap_or_default(),
             effective.user.unwrap_or_default(),
@@ -2729,10 +2771,11 @@ impl Shell {
     }
 
     fn first_picture_waits(&self) -> bool {
-        let answers = |path: &Path| !self.published.unanswered.holds_up(path);
-        let campaigns = self.app.campaigns();
-        self.opening.keys().any(|role| campaigns.slot(*role).and_then(|slot| slot.path()).is_none_or(|path| answers(path)))
-            || (campaigns.shown().is_none() && self.startup_listing && self.app.folders().recordings.is_none_or(|folder| answers(&folder)))
+        let answers = |path: &Path| !self.answers.holds_up(path);
+        let (campaigns, folders) = (self.app.campaigns(), self.app.folders());
+        let content = [&folders.game, &folders.user].into_iter().flatten().all(|folder| self.answers.in_reach(folder));
+        content && self.opening.keys().any(|role| campaigns.slot(*role).and_then(|slot| slot.path()).is_none_or(|path| answers(path)))
+            || (campaigns.shown().is_none() && self.startup_listing && folders.recordings.is_none_or(|folder| answers(&folder)))
     }
 
     fn await_startup_open_and_list(&mut self) {
@@ -3152,7 +3195,7 @@ impl Shell {
     }
 
     fn map_folders(&self) -> crate::map::Folders {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         crate::map::Folders { game: folders.game, user: folders.user }
     }
 
@@ -3177,13 +3220,14 @@ impl Shell {
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
             let failed = folder.clone();
-            self.pool.run(move || Done::Watching { result: if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) }, folder }, move |why| Done::Watching { result: Err(why), folder: failed });
+            let apart = self.answers.holds_up(&folder);
+            run_where(&mut self.pool, apart, move || Done::Watching { result: if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) }, folder }, move |why| Done::Watching { result: Err(why), folder: failed });
         }
     }
 
     fn follow_visual_mods(&mut self, refresh: bool) {
         let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Map(_))) || self.app.page() == Location::Map;
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
         let folders = crate::map_mods::Folders { game, user };
         if !refresh && !(shown && self.visual_mods.wants(&folders)) {
@@ -3205,7 +3249,7 @@ impl Shell {
     }
 
     fn follow_game_settings(&mut self) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let Some(user) = folders.user else { return };
         let asked = (user, folders.game);
         if self.game_settings.read.as_ref() == Some(&asked) || self.game_asked.as_ref() == Some(&asked) {
@@ -3258,7 +3302,7 @@ impl Shell {
         let scope = self.app.campaigns().shown_role().and_then(|role| {
             let slot = self.app.campaigns().slot(role)?;
             let selection = slot.selection()?;
-            let folders = self.app.folders();
+            let folders = self.folders_in_reach();
             Some(crate::details::aircraft::Scope {
                 role,
                 recording: selection.recording,
@@ -3362,7 +3406,7 @@ impl Shell {
     }
 
     fn keys_pass(&mut self) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
         let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.as_str());
         let map_sig = self.map.keys_signature();
@@ -6420,7 +6464,10 @@ impl Shell {
         self.lists += 1;
         let cache_dir = self.folders.data.clone();
         let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &self.folders.shared.default_recordings);
-        self.pool.run(
+        let apart = self.answers.holds_up(&folder);
+        run_where(
+            &mut self.pool,
+            apart,
             move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
             move |why| Done::Listed { token, born: None, result: Err(why) },
         );
@@ -6492,7 +6539,7 @@ impl Shell {
 
     pub(crate) fn export_profile(&self) -> crate::export::SessionProfile {
         let mut settings = self.app.settings().value().clone();
-        settings.folders = self.app.folders();
+        settings.folders = self.folders_in_reach();
         let campaigns = self.app.campaigns();
         let header = campaigns.shown_role().and_then(|role| {
             let shown = campaigns.slot(role)?.selection()?;
@@ -6529,7 +6576,7 @@ impl Shell {
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_plan::frame_plan::ValidationProfile::Gui,
-            folders: self.app.folders(),
+            folders: self.folders_in_reach(),
             map: self.map_settings(),
             backdrop: &self.backdrop_pixels,
             data: Some(&self.folders.data),
@@ -6655,7 +6702,7 @@ impl Shell {
     }
 
     fn export_art(&self, reader: &Arc<Reader>) -> impl FnOnce() -> Option<Arc<dyn crate::art::Loader>> + use<> {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let set = crate::art::Set { recording: reader.path(), game: folders.game, user: folders.user };
         let ready = self.art.loader_for(&set);
         let reader = Arc::clone(reader);
@@ -6883,7 +6930,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots).knowing(&self.answers)
     }
 
     fn cancel_opening(&mut self) {
@@ -7148,13 +7195,13 @@ impl Shell {
             let _ = tx_wait.send(RefreshSignal::Waiting);
             (wake_wait)();
         };
-        let published = Arc::clone(&self.published);
+        let (published, answers) = (Arc::clone(&self.published), self.answers.clone());
         let caller = self.agent_refresh.get(&path).cloned();
         let control = recorder_forms::recorded::OpenControl {
             cancel: Some(Arc::clone(&cancel)),
             progress: Some(progress),
             can_write_in: Some(Arc::new(move |folder| {
-                published.unanswered.settled(folder).is_ok() && published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
+                answers.may_change(folder).is_ok() && published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
             demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
@@ -7354,6 +7401,7 @@ impl Shell {
         let key = (self.app.changes(), self.readers_rev);
         if self.protected_key != Some(key) {
             self.protected_key = Some(key);
+            self.ask_folders(false);
             self.published.set(self.protection());
             let state = self.app.export().state();
             if self.export_need.as_ref().is_some_and(|probe| !probe.current(state)) {
@@ -7993,7 +8041,7 @@ impl Shell {
         if !any_game_window && !self.games.keeps_any() {
             return;
         }
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let folders = folders.game.zip(folders.user);
         self.games.keep(self.readers.values(), folders.as_ref().map(|(game, user)| (game.as_path(), user.as_path())));
         let reader = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role));
@@ -8036,7 +8084,7 @@ impl Shell {
         };
         let Some(kind) = self.games.kind(job.endpoint) else { return };
         let Some(role) = self.app.campaigns().shown_role() else { return };
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         if folders.game.is_none() || folders.user.is_none() {
             refuse(&mut self.games, GameWindowError::Setup(game::NO_FOLDERS.to_owned()));
             return;

@@ -320,6 +320,28 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             shell.redraw = true;
         }
         Done::Header { role, event } => shell.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+        Done::FolderAnswered { folder, answer } => {
+            use crate::folder_answers::{Answer, unanswered};
+            let about = About::Fact(format!("folder that doesn’t answer {}", folder.display()));
+            match answer {
+                Answer::Waiting => {}
+                Answer::HoldsOwnData => shell.step(AppEvent::FolderAside(folder), &mut queue).map_or((), drop),
+                Answer::Reached(_) => {
+                    queue.push_back(AppEvent::Notice(NoticeEvent::End(about)));
+                    shell.follow_install();
+                    if matches!(shell.app.map().state(), app_state::map::MapView::Failed { .. }) {
+                        queue.push_back(AppEvent::Map(shell.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry));
+                    }
+                    shell.redraw = true;
+                }
+                Answer::Unreached => {
+                    let used = shell.app.folders();
+                    if used.game.as_ref() == Some(&folder) || used.user.as_ref() == Some(&folder) {
+                        shell.post(about, format!("{} What BattlePlan reads from it stays missing. It is asked again when you open a campaign.", unanswered(&folder)), Dismissal::ByUser);
+                    }
+                }
+            }
+        }
         Done::Levels { role, content_gen, revision, levels } => {
             if shell.readers.get(&role).is_some_and(|reader| reader.content_generation() == content_gen) {
                 let _ = shell.step(AppEvent::Campaign(role, CampaignEvent::LevelsRead { revision, levels: Box::new(levels) }), &mut queue);
