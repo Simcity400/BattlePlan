@@ -1,10 +1,16 @@
 use crate::Notes;
+use crate::country::design;
 use crate::hour::{Held, recorded, text};
 use crate::ships::{Afloat, deck};
+use content_reader_defines::defines::{self, Defines};
+use content_reader_key_names::equipment::Database;
+use naval_loadout::planes;
 use naval_setup::SCALE;
 use naval_setup::setup::AirGroup;
+use recorded_content::RecordedStack;
 use replay_data::rows::{AIR_MENU_FIGHTER_FLAGS, Recorded, VariantDefinitionRow, VariantStatsRow, tables};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const STATS: [&str; 8] = [
     "naval_strike_attack",
@@ -38,6 +44,28 @@ fn stat(held: &Held<'_>, plane: &VariantDefinitionRow, index: u32) -> Option<i64
     state.stat_cache.iter().find(|entry| entry.index == index).map(|entry| entry.value)
 }
 
+struct Works {
+    stack: Arc<RecordedStack>,
+    parts: (Arc<Database>, Defines),
+}
+
+impl Works {
+    fn of(held: &Held<'_>) -> Option<Self> {
+        let stack = RecordedStack::of(&held.source.facts.definitions)?;
+        let layers = &stack.content.layers;
+        let read = || Ok::<_, std::io::Error>((Database::shared_complete(layers, defines::read)?, defines::read(layers)?));
+        let parts = engine_executable::executable_tables::scope(stack.tables, read).ok()?;
+        Some(Self { stack, parts })
+    }
+
+    fn build(&self, held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<AirGroup> {
+        let made = design(held, variant, notes)?;
+        let (database, defines) = &self.parts;
+        let build = || planes::group(database, defines, &made.name, &made.hull, &made.modules, &made.upgrades);
+        engine_executable::executable_tables::scope(self.stack.tables, build).ok()
+    }
+}
+
 pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Notes) -> BTreeMap<u32, Vec<AirGroup>> {
     let decks: BTreeSet<u64> = ships.iter().filter_map(|ship| deck(held, ship.id)).collect();
     let mut flown: BTreeMap<u32, Vec<AirGroup>> = BTreeMap::new();
@@ -45,6 +73,8 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Note
         return flown;
     }
     let indices = indices(held);
+    let works = Works::of(held);
+    let mut built: BTreeMap<u64, Option<AirGroup>> = BTreeMap::new();
     let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
     for wing in held.noted::<tables::AirWings>("air wings", notes) {
         let carrier = decks.contains(&wing.air_base);
@@ -64,9 +94,22 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Note
                 notes.add("Some air wings are left out because the recording does not hold their design.");
                 continue;
             };
-            let values = indices.map(|index| index.and_then(|index| stat(held, plane, index)));
+            let fighter = plane.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
+            let made = built.entry(plane.id).or_insert_with(|| works.as_ref()?.build(held, plane.id, notes)).as_ref();
+            let made = made.map(|made| {
+                let AirGroup { strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, .. } = made;
+                [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection].map(|value| *value)
+            });
+            let mut values = indices.map(|index| index.and_then(|index| stat(held, plane, index)));
+            for (at, value) in values.iter_mut().enumerate() {
+                let worked = made.map(|made| made[at]);
+                *value = if fighter { value.or(worked) } else { worked.or(*value) };
+            }
             if values.contains(&None) {
-                notes.add("The recording does not hold some planes' stats, so those stats are zero.");
+                notes.add("Some planes' stats are neither in the recording nor in these files, so those stats are zero.");
+            }
+            if made.is_some() && !fighter {
+                notes.add("Naval strike stats are worked out from each plane's modules, without its designer's improvements.");
             }
             let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection] =
                 values.map(Option::unwrap_or_default);
@@ -74,7 +117,7 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Note
             flown.entry(slot).or_default().push(AirGroup {
                 name: name.unwrap_or_else(|| "Unnamed air wing".into()),
                 planes: if flying.len() == 1 { wing.planes } else { i32::try_from(row.amount_raw / SCALE).unwrap_or(i32::MAX) },
-                fighter: plane.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0,
+                fighter,
                 carrier,
                 patrol: false,
                 surface_detection,
