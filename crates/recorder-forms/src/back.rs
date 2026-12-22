@@ -287,6 +287,10 @@ pub(crate) fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status
     })
 }
 
+fn standings_of(tables: &[(RecordedTable, Vec<usize>, bool)], now: &[Took<'_>]) -> Vec<Standing> {
+    tables.iter().zip(now).map(|((table, ..), read)| shown_standing(*table, read)).collect()
+}
+
 fn standing_at(registration: Registration, tables: &[(RecordedTable, Vec<usize>, bool)], now: &[Took<'_>]) -> Standing {
     standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).filter_map(|at| now.get(at).map(|read| (tables[at].0, read))))
 }
@@ -498,6 +502,7 @@ pub struct Followed {
     rows: Vec<Option<bool>>,
     steppable: bool,
     standing: Standing,
+    standings: Vec<Standing>,
 }
 
 fn has_rows(read: &Took<'_>) -> Option<bool> {
@@ -640,6 +645,7 @@ impl Followed {
         work.hours_fed += 1;
         self.hour = hour;
         self.standing = standing_at(self.registration, &tables, read);
+        self.standings = standings_of(&tables, read);
         self.rows = read.iter().map(has_rows).collect();
         Ok(())
     }
@@ -700,6 +706,7 @@ impl Followed {
                 rows: vec![None; tables],
                 steppable: true,
                 standing: Standing::Complete,
+                standings: Vec::new(),
             };
             followed.feed_direct(hour, read, work)?;
             work.built += 1;
@@ -727,6 +734,7 @@ impl Followed {
             rows: vec![None; tables],
             steppable: true,
             standing: Standing::Complete,
+            standings: Vec::new(),
         };
         followed.fill_hour_fed(hour, read, (true, fresh), work)?;
         if let Some(store) = &mut followed.store {
@@ -777,12 +785,11 @@ impl Followed {
     fn step_to(&mut self, hour: i32, read: &[Took<'_>], seed: bool, work: &mut Work) -> io::Result<bool> {
         if self.store.is_none() {
             let prev = self.hour;
-            let new_standing = standing_at(self.registration, self.driver.tables(), read);
             let unchanged = !seed
                 && hour > prev
                 && self.pure_snapshot()
                 && !self.driver.identities_changed(prev, hour)
-                && new_standing == self.standing
+                && standings_of(self.driver.tables(), read) == self.standings
                 && self.rows.len() == read.len()
                 && self.rows.iter().zip(read).all(|(had, took)| match (had, took) {
                     (Some(true), Ok(Read::Table(rowed))) => {
@@ -796,7 +803,6 @@ impl Followed {
                 });
             if unchanged {
                 self.hour = hour;
-                self.standing = new_standing;
                 work.stepped += 1;
                 return Ok(true);
             }
