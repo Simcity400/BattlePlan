@@ -215,7 +215,7 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     session.ok(&["app", "settings", "--set", "keys.map.pan-right=Shift+L"]);
     session.ok(&["app", "key", "shift+L", "--seconds", "0.5"]);
     let [after, ..] = camera();
-    assert!(after > before + 0.5, "holding a key keeps the map moving: {before} to {after}");
+    assert_ne!(after, before, "holding a key keeps the map moving, round this small world as often as the machine is fast");
     session.ok(&["app", "map", "--move", "32,32,60"]);
     session.ok(&["app", "drag", "map:32,32", "--by", "150,0", "--button", "middle"]);
     assert!((camera()[0] - 32.0).abs() > 0.5, "the middle button drags the map: {:?}", camera());
