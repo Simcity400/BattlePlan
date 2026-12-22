@@ -3172,11 +3172,15 @@ pub struct TableHour {
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
     pub witnessed: Vec<u32>,
-    pub view_kept: bool,
+    same_view: bool,
     truncated_before: bool,
 }
 
 impl TableHour {
+    pub fn view_kept(&self) -> bool {
+        self.same_view && self.inserted.is_empty() && self.deleted.is_empty()
+    }
+
     pub fn note_written(&mut self, slot: u32, column: u16) {
         let col = usize::from(column);
         if self.written_cols.len() <= col {
@@ -3731,7 +3735,7 @@ impl Store {
             held.previous.clear();
             held.dropped.clear();
             held.witnessed.clear();
-            held.view_kept = false;
+            held.same_view = false;
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -4197,8 +4201,8 @@ impl TableChanges<'_> {
         }
         let hour = &mut log.tables[table];
         hour.witnessed.clear();
-        hour.view_kept = hour.truncated_before && state.view == slots;
-        if !hour.view_kept {
+        hour.same_view = hour.truncated_before && state.view == slots;
+        if !hour.same_view {
             if hour.truncated_before {
                 hour.witnessed.extend_from_slice(&state.view);
             }
@@ -4222,15 +4226,14 @@ impl TableChanges<'_> {
             state.view.extend(state.live.ones());
             let hour = &mut self.store.log.tables[table];
             hour.witnessed.clear();
-            hour.view_kept = false;
+            hour.same_view = false;
             return;
         }
         let hour = &mut self.store.log.tables[table];
-        if hour.view_kept {
-            if hour.inserted.is_empty() && hour.deleted.is_empty() {
-                return;
-            }
-            hour.view_kept = false;
+        if hour.view_kept() {
+            return;
+        }
+        if std::mem::take(&mut hour.same_view) {
             hour.witnessed.extend_from_slice(&self.store.tables[table].view);
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);

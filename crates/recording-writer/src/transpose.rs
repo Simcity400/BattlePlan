@@ -492,7 +492,7 @@ impl Transposer {
             }
         }
         let truncated = matches!(view.status(), Status::Truncated { .. });
-        let read_as_before = !whole && if truncated { held.view_kept } else { place.read.is_empty() };
+        let read_as_before = !whole && if truncated { held.view_kept() } else { place.read.is_empty() };
         if !read_as_before {
             let ordinals = |slots: &[u32]| -> Vec<Ordinal> {
                 let mut ordinals: Vec<Ordinal> = slots.iter().filter_map(|&slot| place.get(slot)).collect();
