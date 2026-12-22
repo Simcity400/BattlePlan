@@ -1056,6 +1056,7 @@ fn launch_window(data: Option<&Path>, endpoint: &str, cancel: &AtomicBool) -> Re
         command.arg("--data").arg(data);
     }
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::entry::leave_driver_shaders_to(&mut command);
     detach(&mut command);
     private_std_handles();
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
@@ -1661,7 +1662,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
-    if request.command.name == "dev widgets" && let Ok(agent) = sessions::agent_dir() {
+    if matches!(request.command.name, "mcp" | "render" | "export" | "dev widgets") && let Ok(agent) = sessions::agent_dir() {
         crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
     }
     if request.command.name == "mcp" {

@@ -8,6 +8,7 @@ use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+static DRIVER_VARIABLES: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
@@ -55,7 +56,14 @@ pub(crate) fn keep_driver_shaders_in(cache: &std::path::Path) {
         if std::env::var_os(variable).is_none() {
             // SAFETY: every caller runs once, on the main thread of its process, before that process starts another thread or a graphics driver, so no other thread reads the environment while it is written.
             unsafe { std::env::set_var(variable, &driver_shaders) };
+            DRIVER_VARIABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(variable);
         }
+    }
+}
+
+pub(crate) fn leave_driver_shaders_to(child: &mut std::process::Command) {
+    for variable in DRIVER_VARIABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+        child.env_remove(variable);
     }
 }
 
