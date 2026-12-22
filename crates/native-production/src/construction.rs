@@ -356,7 +356,6 @@ impl Construction {
 
 impl Construction {
     fn settle_kept(&mut self) {
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
         self.held.settle();
         self.banked.settle();
@@ -453,18 +452,21 @@ impl Fold for Construction {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.settle_kept();
         taken
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         let taken = self.shown.take_changed(out);
+        tree::drop_removed(&mut self.keyed, &self.shown, out);
         self.settle_kept();
         taken
     }
 
     fn settle(&mut self) -> bool {
         let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.settle_kept();
         settled
     }

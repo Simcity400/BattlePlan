@@ -53,6 +53,8 @@ const TOO_LARGE: &str = "The sum is too large to show";
 
 pub(crate) type Id = (u32, u64, u64, u64);
 
+pub(crate) const VALUE_AT: usize = 6;
+
 pub(crate) fn known_text(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
 }
@@ -338,6 +340,12 @@ pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
     keyed.retain(|row| rows.contains(row));
 }
 
+pub(crate) fn drop_removed(keyed: &mut Keyed, shown: &Shown<Id>, changed: &dataset::Changed) {
+    if changed.reset || !changed.removed.is_empty() {
+        kept_to_shown(keyed, shown);
+    }
+}
+
 struct Branch {
     part: Arc<Part>,
     sum: Sum,
@@ -388,6 +396,27 @@ impl Tree {
             branch.sum.add(value);
             level = &mut branch.kids;
         }
+    }
+
+    pub(crate) fn shift(&mut self, path: &[u64], was: &Value, now: &Value) -> bool {
+        let mut level = &mut self.tops;
+        for code in path {
+            let Some(branch) = level.get_mut(code).filter(|branch| branch.sum.total.is_some()) else { return false };
+            if !branch.sum.shift(was, now) {
+                return false;
+            }
+            level = &mut branch.kids;
+        }
+        self.whole.shift(was, now)
+    }
+
+    pub(crate) fn value_at(&self, path: &[u64]) -> Option<Value> {
+        let (last, above) = path.split_last()?;
+        let mut level = &self.tops;
+        for code in above {
+            level = &level.get(code)?.kids;
+        }
+        level.get(last).map(|branch| branch.sum.value())
     }
 
     pub(crate) fn unpriced(&self) -> &'static str {
