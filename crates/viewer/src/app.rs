@@ -5330,7 +5330,9 @@ impl Viewer {
             .capture
             .as_ref()
             .and_then(|capture| capture.time)
-            .map_or_else(|| self.started.elapsed().as_secs_f64(), f64::from);
+            .map(f64::from)
+            .or_else(|| self.exported.is_some().then(|| ctx.input(|input| input.time)))
+            .unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let animation_time = presentation_time as f32;
         let ambient_time = self.ambient_time_at(presentation_time);
         let prepared = self.combat_prepared().map_err(|error| error.to_string())?;
