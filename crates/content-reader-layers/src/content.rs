@@ -3691,7 +3691,11 @@ impl ResolvedLayers {
             }
             *files.finalize().as_bytes()
         });
-        crate::saved::SavedIn::of(cache_dir, recorded, installed)
+        let saved = crate::saved::SavedIn::of(cache_dir, recorded, installed);
+        if let Some(recording) = own().find_map(|layer| layer.facts.as_ref()?.pack.recording()) {
+            saved.belongs_to(recording);
+        }
+        saved
     }
 
     pub fn loading(&self) -> Loading {

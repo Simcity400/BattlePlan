@@ -47,14 +47,20 @@ impl SavedIn {
         if key.of_recording { self.recorded_entry(namespace, &name) } else { self.entry(namespace, &name) }
     }
 
-    pub fn tidy_after_load(self, recording: PathBuf) {
+    pub fn belongs_to(&self, recording: &Path) {
+        let (saved, recording) = (self.clone(), recording.to_owned());
         run_on_writer(move || {
-            let _ = self.tidy(&recording);
+            let _ = saved.note(&recording);
         });
     }
 
-    fn tidy(&self, recording: &Path) -> io::Result<()> {
-        self.note(recording)?;
+    pub fn tidy_after_load(self) {
+        run_on_writer(move || {
+            let _ = self.tidy();
+        });
+    }
+
+    fn tidy(&self) -> io::Result<()> {
         let stacks = self.stack.parent().expect("a stack lies in the stacks' folder");
         let root = stacks.parent().expect("the stacks lie in the saved data's folder");
         if !self.installed.ends_with(NOT_INSTALLED) {

@@ -4,6 +4,10 @@ pub trait ReadAt {
     fn len(&self) -> io::Result<u64>;
 
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()>;
+
+    fn path(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 impl ReadAt for [u8] {

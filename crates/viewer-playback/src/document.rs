@@ -3811,7 +3811,7 @@ impl Document {
                 content.layers.end_load()?;
             }
             if let Some(saved) = content.layers.saved() {
-                saved.tidy_after_load(path.to_owned());
+                saved.tidy_after_load();
             }
             let content = Content {
                 scene: SceneContent {

@@ -766,7 +766,9 @@ fn campaigns_with_other_versions_of_a_mod_keep_their_saved_data_and_only_what_is
             built = true;
             Ok(String::from_utf8(layers.read(IDEAS)?.to_vec()).unwrap())
         });
-        content.layers.saved().unwrap().tidy_after_load(root.0.join(recording));
+        let saved = content.layers.saved().unwrap();
+        saved.belongs_to(&root.0.join(recording));
+        saved.tidy_after_load();
         (text.unwrap(), built)
     };
     let before = old.options.cache_dir.join("map-cache");
@@ -800,7 +802,7 @@ fn campaigns_with_other_versions_of_a_mod_keep_their_saved_data_and_only_what_is
     assert_eq!(old.kept("zz").len(), 2, "a newer format replaces the older one");
     let away = old.mount_from(&root.0.join("nowhere"));
     away.layers.cached_content("zz", "ideas", 2, |_| Ok(String::new())).unwrap();
-    away.layers.saved().unwrap().tidy_after_load(root.0.join("old.battleplan"));
+    away.layers.saved().unwrap().tidy_after_load();
     assert_eq!(old.kept("zz").len(), 3, "a reader without the game removes nothing");
     assert_eq!(loaded(&old, "old.battleplan", 2), (second.clone(), false));
     assert_eq!(old.kept("zz").len(), 3, "and keeps its own");
@@ -809,7 +811,7 @@ fn campaigns_with_other_versions_of_a_mod_keep_their_saved_data_and_only_what_is
     loaded(&new, "new.battleplan", 1);
     assert_eq!(new.kept("zz").len(), 1, "a stack goes with its last recording");
     if cfg!(windows) {
-        new.mount().layers.saved().unwrap().tidy_after_load(PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\new.battleplan"));
+        new.mount().layers.saved().unwrap().belongs_to(Path::new(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\new.battleplan"));
         std::fs::remove_file(root.0.join("new.battleplan")).unwrap();
         loaded(&old, "old.battleplan", 2);
         assert_eq!(new.kept("zz").len(), 2, "but not while one lies on a drive that is away");
@@ -946,6 +948,9 @@ fn a_campaign_that_stays_open_reads_the_files_updated_under_it() {
     let artwork = app_content::art::read_native(open.native.recorded(), &game.game_dir, &game.user_dir, &root.0.join("art"));
     let flag = |tag: &str| artwork.flag(&format!("flag-chain/1/{tag}"), [1, 1]).map(|image| image.rgba).map_err(|missing| missing.reason);
     assert_eq!(flag("ZZA"), Ok(vec![120, 60, 30, 255]), "the page shows one flag");
+    content_reader_layers::disk_cache::flush_async();
+    let owners: Vec<String> = std::fs::read_dir(root.0.join("art/map-cache/stacks")).unwrap().map(|stack| std::fs::read_to_string(stack.unwrap().path().join("recordings")).unwrap()).collect();
+    assert!(matches!(&owners[..], [one] if one.contains("flags.battleplan")), "a page alone ties what it saves to its recording: {owners:?}");
     updated(&game.game_dir.join("gfx/flags/ZZB.tga"), &|mut bytes| {
         let colour = bytes.len() - 4;
         bytes[colour..].copy_from_slice(&[200, 100, 50, 255]);

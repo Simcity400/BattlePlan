@@ -41,6 +41,10 @@ impl PackSource for SlicePackSource {
     fn release(&self) {
         self.0.release();
     }
+
+    fn recording(&self) -> Option<&std::path::Path> {
+        self.0.recording()
+    }
 }
 
 fn open_pack(slice: FactSlice) -> Result<Arc<Pack>, String> {
