@@ -365,6 +365,45 @@ fn a_dataset_shown_before_its_file_has_a_name_reads_the_same_when_more_arrive_an
 }
 
 #[test]
+fn a_recording_that_carries_analytics_still_answers_across_a_reload_when_more_are_attached() {
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::{OpenControl, Refreshed, rebuild_forms_file, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let _readers = common::recording_readers();
+    let root = Folder::new("carries-analytics");
+    let (plain, carrying) = (root.recordings().join("plain.battleplan"), root.recordings().join("carrying.battleplan"));
+    dashboard_base::test_fixtures::fixture_loads_with(&plain, b"carries-analytics", &[(0..13, 0), (10..15, 1)], &|_, _| {});
+    rebuild_forms_file(&plain, &carrying, &Default::default()).unwrap();
+    let cache = root.0.join("cache");
+    let open = |path: &Path| app_details::io::open_watched_immediate_in(path, &Default::default(), Some(&cache), || Ok(())).unwrap();
+    let (opened, reader) = open(&carrying);
+    let branch = opened.branches.iter().find(|branch| branch.main).unwrap().id;
+    let primary = open(&plain).1.native().reader().primary_file().unwrap();
+    let shards = Arc::new(Mutex::new(Vec::new()));
+    let made = Arc::clone(&shards);
+    let control = OpenControl {
+        wanted_groups: Some(recorder_forms::cache::groups_for_dataset("world.factories").into_iter().collect()),
+        cache_root: Some(cache.clone()),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| made.lock().unwrap().push(app_details::io::open_shard(&primary, &path, groups).unwrap()))),
+        ..OpenControl::default()
+    };
+    assert!(matches!(refresh(&plain, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+    let instance = recorder_forms::instances(catalogue::dataset("world.factories").unwrap().descriptor()).into_iter().next().unwrap();
+    let read = |reader: &app_details::io::Reader| {
+        let live = reader.native().live(branch).unwrap();
+        let answer = live.answer(&[Ask { instance: instance.clone(), at: live.at(14) }], &Generation::new(0)).remove(0);
+        answer.map(|answer| answer.state.table.rows().iter().map(|row| format!("{} {:?}", row.key.as_str(), row.cells)).collect::<Vec<_>>())
+    };
+    let before = read(&reader).expect("the recording's own analytics answer");
+    assert!(!before.is_empty());
+    let attached = app_details::io::attach_shards(&reader, &shards.lock().unwrap()).unwrap();
+    assert_eq!(read(&attached).expect("the branch is still known"), before);
+}
+
+#[test]
 fn a_dataset_whose_file_cannot_be_kept_is_still_shown_and_costs_no_other() {
     use recorder_forms::rebuild::Demand;
     use recorder_forms::recorded::{OpenControl, Refreshed, Views};

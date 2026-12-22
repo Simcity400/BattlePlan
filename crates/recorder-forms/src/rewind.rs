@@ -113,14 +113,18 @@ impl Readings {
         let mut tables: Vec<_> = self.0.iter().flat_map(|reading| reading.tables().iter().copied()).collect();
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        let tables: Vec<_> = tables.into_iter().map(recording::TableId::from).collect();
+        let asked: Vec<_> = tables.iter().copied().map(recording::TableId::from).collect();
         let frame = |dir: &RunDir, hour| -> Result<DecodedFrame, String> {
             let alone = Choices { parents: BTreeMap::from([(dir.run, None)]) };
             let line = reader.line(u64::from(dir.run.0), &alone).map_err(|why| why.to_string())?;
             let at = At { revision: reader.revision(), line: line.id, hour };
             let mut batch = reader.batch(&Generation::new(0));
-            let slot = batch.rows(&at, &tables);
-            Ok(batch.run(None).take(slot).map_err(|why| format!("{why:?}"))?.into_frame())
+            let slot = batch.rows(&at, &asked);
+            let rows = batch.run(None).take(slot).map_err(|why| format!("{why:?}"))?;
+            match tables.iter().find_map(|&table| Some((table, rows.failure(table)?))) {
+                Some((table, why)) => Err(format!("{table:?} could not be read at hour {hour}: {why}")),
+                None => Ok(rows.into_frame()),
+            }
         };
         let before = frame(parent, hour - 1)?;
         let earlier = frame(parent, hour)?;
