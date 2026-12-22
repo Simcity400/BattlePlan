@@ -12,6 +12,8 @@ Filter replacements and files through the presentation roots (art, interface, lo
 
 A mod whose `map/provinces.bmp` differs from the recording's was made for another map: its terrain, normals and placements cannot fit the recorded geometry, so refuse the whole mod by name rather than mount its art over the wrong world. A mod carrying the recording's own province map, or none, is mounted. A mod the recording already holds is compared too, so an installed copy updated to another map since the recording is refused like any other. Each mod left out gets one note, `Visual mod NAME (ID) is not shown: REASON.`, keyed by its id so two mods sharing a name are never confused, which Settings → Visual Mods shows against that mod and every export and `battleplan-cli` reply repeats; the map itself shows none.
 
+Which files a product reads can depend on what else is held or cached, so a product built again within a session is refused as changed only when a file both builds read has other bytes, or when a check of the files on disk fails. Reading more or fewer files is no change by itself.
+
 A recorded layer drops its file table once its stack is built, but keeps the paths, so a stack rebuilt over it (a visual mod's presentation stack) still lists the recording's art. A stack holding visual mods carries the rule's version in its context, so products cached under an older rule are rebuilt.
 
 Folder overlays follow Windows directory junctions and keep the canonical directories on the active walk. When a junction returns to an ancestor, refuse the overlay and name the mod and cycle in the mount warning. The game bounds that traversal. The refusal leaves the recorded stack available while the reader lacks a proven matching bound.
