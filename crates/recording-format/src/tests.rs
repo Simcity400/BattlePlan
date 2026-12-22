@@ -1228,101 +1228,91 @@ fn shard_writer_and_write_rebuilt_run_preserve_facts_fresh_forms_and_shared_lexi
 }
 
 #[test]
-fn frozen_columns_keys_idle_freeze_and_settle_before_forms_read_back_identically() {
-    for (tight, deferred) in [(false, false), (true, false), (true, true)] {
-        let rule = CloseRule { ceiling: 6, ..CloseRule::START };
-        let mut writer = FileWriter::create(Vec::new()).expect("in-memory file").with_rules(rules(rule));
-        writer.set_tight_memory(tight);
-        let form_id = writer.form(FormDecl::derived("burst.form".into(), FormKind::Points, Carry::Local, Seed::Run, false, 1));
-        let (rec_idx, form_idx) = {
-            let run = writer.begin_run(RUN, start(0)).expect("begin run");
-            let rec = run.declare(TableSpec::state(
-                STATE,
-                Refresh::Hourly,
-                false,
-                &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)],
-            ));
-            let form = run.declare(TableSpec::state(
-                TableId::Form(form_id),
-                Refresh::Hourly,
-                false,
-                &[(ColumnKind::Number, Class::Rare)],
-            ));
-            (rec, form)
-        };
+fn columns_and_keys_frozen_by_commits_read_back_identically_settled_before_forms() {
+    let rule = CloseRule { ceiling: 6, ..CloseRule::START };
+    let mut writer = FileWriter::create(Vec::new()).expect("in-memory file").with_rules(rules(rule));
+    let form_id = writer.form(FormDecl::derived("burst.form".into(), FormKind::Points, Carry::Local, Seed::Run, false, 1));
+    let (rec_idx, form_idx) = {
+        let run = writer.begin_run(RUN, start(0)).expect("begin run");
+        let rec = run.declare(TableSpec::state(
+            STATE,
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)],
+        ));
+        let form = run.declare(TableSpec::state(
+            TableId::Form(form_id),
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Rare)],
+        ));
+        (rec, form)
+    };
 
-        let key_count = 3000usize;
-        let keys: Vec<Key> = (0..key_count).map(|i| if i + 1 == key_count { (1u128 << 80) | (i as u128) } else { i as u128 + 1 }).collect();
+    let key_count = 3000usize;
+    let keys: Vec<Key> = (0..key_count).map(|i| if i + 1 == key_count { (1u128 << 80) | (i as u128) } else { i as u128 + 1 }).collect();
 
-        for hour in 0..=14 {
-            {
-                let run = writer.run(RUN).expect("open run");
-                let st = run.state(rec_idx).expect("recorded table");
-                st.standing(Standing::Complete);
-                if hour == 0 {
-                    for (i, &k) in keys.iter().enumerate() {
-                        let o = st.born(k);
-                        st.set(o, 0, Cell::number(i as i64));
-                        st.set(o, 1, Cell::number(1000 + i as i64));
-                    }
-                } else {
-                    st.set(0, 0, Cell::number(hour as i64 * 10));
-                    if hour == 11 {
-                        assert_eq!(st.current(1, 1), Some(Cell::number(1001)));
-                        st.set(1, 1, Cell::number(9999));
-                    }
+    for hour in 0..=14 {
+        {
+            let run = writer.run(RUN).expect("open run");
+            let st = run.state(rec_idx).expect("recorded table");
+            st.standing(Standing::Complete);
+            if hour == 0 {
+                for (i, &k) in keys.iter().enumerate() {
+                    let o = st.born(k);
+                    st.set(o, 0, Cell::number(i as i64));
+                    st.set(o, 1, Cell::number(1000 + i as i64));
                 }
-            }
-            writer.settle_written_before_forms(RUN, hour).expect("settle before forms");
-            {
-                let run = writer.run(RUN).expect("open run");
-                let ft = run.state(form_idx).expect("form table");
-                ft.standing(Standing::Complete);
-                if hour == 0 {
-                    let o = ft.born(42);
-                    ft.set(o, 0, Cell::number(77));
-                } else if hour == 10 {
-                    let o = ft.ordinal(42).expect("key 42 exists");
-                    ft.set(o, 0, Cell::number(88));
-                }
-            }
-            writer.end_hour(RUN, hour).expect("end hour");
-            if hour % 4 == 0 {
-                writer.freeze_idle(RUN, hour, 2).expect("freeze idle");
-            }
-            if hour % 5 == 0 {
-                if deferred {
-                    writer.trim_deferred(RUN).expect("trim deferred");
-                } else {
-                    writer.commit().expect("commit");
+            } else {
+                st.set(0, 0, Cell::number(hour as i64 * 10));
+                if hour == 11 {
+                    assert_eq!(st.current(1, 1), Some(Cell::number(1001)));
+                    st.set(1, 1, Cell::number(9999));
                 }
             }
         }
-        writer.finish_run(RUN).expect("finish run");
-
-        let file = open(writer.into_sink());
-        let dir = file.run_dir(RUN).expect("run dir");
-        let rt = table_at(&dir, STATE);
-        let ft = table_at(&dir, TableId::Form(form_id));
-        let read_keys = file.keys(&dir.tables[rt]).expect("keys");
-        assert_eq!(read_keys.keys(), keys.as_slice(), "u64->u128->frozen key list must round-trip identically (tight={tight}, deferred={deferred})");
-
-        for hour in [0, 5, 6, 10, 11, 14] {
-            let col0 = column_at(&file, &dir, rt, 1, hour).expect("col0").expect("present");
-            let col1 = column_at(&file, &dir, rt, 2, hour).expect("col1").expect("present");
-            let want0 = if hour == 0 { 0 } else { hour as i64 * 10 };
-            let want1 = if hour >= 11 { 9999 } else { 1001 };
-            assert_eq!(col0[0], OwnedCell::Number(want0), "col0[0] at hour {hour} (tight={tight}, deferred={deferred})");
-            assert_eq!(col0[key_count - 1], OwnedCell::Number((key_count - 1) as i64), "col0[last] at hour {hour} (tight={tight}, deferred={deferred})");
-            assert_eq!(col1[1], OwnedCell::Number(want1), "col1[1] at hour {hour} (tight={tight}, deferred={deferred})");
-            let fcol = column_at(&file, &dir, ft, 1, hour).expect("form col").expect("present");
-            assert_eq!(fcol, vec![OwnedCell::Number(if hour >= 10 { 88 } else { 77 })], "form col at hour {hour} (tight={tight}, deferred={deferred})");
+        writer.settle_written_before_forms(RUN, hour).expect("settle before forms");
+        {
+            let run = writer.run(RUN).expect("open run");
+            let ft = run.state(form_idx).expect("form table");
+            ft.standing(Standing::Complete);
+            if hour == 0 {
+                let o = ft.born(42);
+                ft.set(o, 0, Cell::number(77));
+            } else if hour == 10 {
+                let o = ft.ordinal(42).expect("key 42 exists");
+                ft.set(o, 0, Cell::number(88));
+            }
         }
+        writer.end_hour(RUN, hour).expect("end hour");
+        if hour % 5 == 0 {
+            writer.commit().expect("commit");
+        }
+    }
+    writer.finish_run(RUN).expect("finish run");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("run dir");
+    let rt = table_at(&dir, STATE);
+    let ft = table_at(&dir, TableId::Form(form_id));
+    let read_keys = file.keys(&dir.tables[rt]).expect("keys");
+    assert_eq!(read_keys.keys(), keys.as_slice(), "u64->u128->frozen key list must round-trip identically");
+
+    for hour in [0, 5, 6, 10, 11, 14] {
+        let col0 = column_at(&file, &dir, rt, 1, hour).expect("col0").expect("present");
+        let col1 = column_at(&file, &dir, rt, 2, hour).expect("col1").expect("present");
+        let want0 = if hour == 0 { 0 } else { hour as i64 * 10 };
+        let want1 = if hour >= 11 { 9999 } else { 1001 };
+        assert_eq!(col0[0], OwnedCell::Number(want0), "col0[0] at hour {hour}");
+        assert_eq!(col0[key_count - 1], OwnedCell::Number((key_count - 1) as i64), "col0[last] at hour {hour}");
+        assert_eq!(col1[1], OwnedCell::Number(want1), "col1[1] at hour {hour}");
+        let fcol = column_at(&file, &dir, ft, 1, hour).expect("form col").expect("present");
+        assert_eq!(fcol, vec![OwnedCell::Number(if hour >= 10 { 88 } else { 77 })], "form col at hour {hour}");
     }
 }
 
 #[test]
-fn trim_deferred_preserves_lexicon_blocks_across_multiple_trims() {
+fn every_commit_s_lexicon_block_is_kept() {
     let mut writer = FileWriter::create(Vec::new()).expect("create");
     let idx = {
         let run = writer.begin_run(RUN, start(0)).expect("begin");
@@ -1340,7 +1330,7 @@ fn trim_deferred_preserves_lexicon_blocks_across_multiple_trims() {
         }
         writer.end_hour(RUN, hour).expect("end hour");
         if hour % 2 == 1 {
-            writer.trim_deferred(RUN).expect("trim deferred");
+            writer.commit().expect("commit");
         }
     }
     writer.finish_run(RUN).expect("finish");
@@ -1361,7 +1351,6 @@ fn trim_deferred_preserves_lexicon_blocks_across_multiple_trims() {
 #[test]
 fn sparse_column_matches_dense_snapshots_and_round_trips() {
     let mut writer = FileWriter::create(Vec::new()).expect("create").with_rules(rules(CloseRule { ceiling: 4, ..CloseRule::START }));
-    writer.set_tight_memory(true);
     let idx = {
         let run = writer.begin_run(RUN, start(0)).expect("begin");
         run.declare(TableSpec::state(
@@ -1400,7 +1389,7 @@ fn sparse_column_matches_dense_snapshots_and_round_trips() {
         }
         writer.end_hour(RUN, hour).expect("end hour");
         if hour % 2 == 1 {
-            writer.trim_deferred(RUN).expect("trim deferred");
+            writer.commit().expect("commit");
         }
     }
     writer.finish_run(RUN).expect("finish");
