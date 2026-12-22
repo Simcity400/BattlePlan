@@ -202,6 +202,106 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
 
+struct Drawn<'a> {
+    constants: &'a str,
+    inputs: &'a str,
+    position: &'a str,
+    samplers: &'a str,
+    colour: &'a str,
+    techniques: &'a [&'a str],
+}
+
+impl Drawn<'_> {
+    fn shader(&self) -> String {
+        let Self { constants, inputs, position, samplers, colour, techniques } = self;
+        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
+        format!(
+            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
+             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
+             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
+        )
+    }
+}
+
+const LAND_COLOUR: [u8; 3] = [204, 51, 153];
+const WATER_COLOUR: [u8; 3] = [51, 204, 102];
+const LAND_ON_A_QUARTER_OF_THE_SCREEN: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.8f, 0.2f, 0.6f, 0.0f )",
+    techniques: &["terrain", "terrain_low_gfx", "underwater", "terrainunlit"],
+};
+const LAND_IN_ITS_PLACE: Drawn<'static> = Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_Shadow;\n\tfloat4 ZZ_Origin_Step;\n};\n\n",
+    inputs: "\tint4 vPosition : POSITION;\n\tint2 vHeight : TEXCOORD0;\n",
+    position: "mul( ZZ_ViewProjection, float4( ZZ_Origin_Step.x + v.vPosition.x * ZZ_Origin_Step.z, v.vHeight.x * 0.01f, ZZ_Origin_Step.y + v.vPosition.y * ZZ_Origin_Step.z, 1.0f ) )",
+    ..LAND_ON_A_QUARTER_OF_THE_SCREEN
+};
+const WATER_ON_ANOTHER_QUARTER: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint2 vPosition : POSITION;\n",
+    position: "float4( -float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.2f, 0.8f, 0.4f, 0.0f )",
+    techniques: &["water", "water_no_refractions", "water_low_gfx"],
+};
+const BORDERS_OFF_THE_SCREEN: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "float4( 2.0f + v.vPosition.x * 0.0f, 2.0f, 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
+    techniques: &["border"],
+};
+const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
+    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
+    techniques: &["RestoreBloom"],
+};
+
+#[test]
+fn land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours() {
+    for (name, land) in [("map-shader-no-constants", LAND_ON_A_QUARTER_OF_THE_SCREEN), ("map-shader-no-light-grid", LAND_IN_ITS_PLACE)] {
+        let session = Session::new(name);
+        let recording = session.folder.join("map.battleplan");
+        let shaders = [land.shader(), WATER_ON_ANOTHER_QUARTER.shader(), THE_SCENE_AS_IT_IS.shader(), BORDERS_OFF_THE_SCREEN.shader()];
+        let files = [("gfx/FX/pdxmap.shader", shaders[0].as_str()), ("gfx/FX/pdxwater.shader", shaders[1].as_str()), ("gfx/FX/restorescene.shader", shaders[2].as_str()), ("gfx/FX/border.shader", shaders[3].as_str())];
+        let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
+        session.open(&game, &recording);
+        session.loaded(0, &[]);
+        session.ok(&["app", "map", "--move", WHOLE_MAP, "--timeout", "120"]);
+        session.ok(&["app", "wait", "--pictured", "--timeout", "120"]);
+        let report = session.loaded(0, &[]);
+
+        let refused: Vec<&str> = report["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|warning| ["Map shader terrain:", "Map shader underwater:", "Map shader land borders:", "Map shader water:"].iter().any(|pass| warning.starts_with(pass)))
+            .collect();
+        assert!(refused.is_empty(), "{name}: land and water are drawn with what their shaders declare: {refused:#?}");
+
+        let shot = session.ok(&["app", "shot"]);
+        let picture = app_capture::Shot::read_png(Path::new(shot["path"].as_str().expect("a shot replies with its path"))).expect("the shot reads back");
+        for (what, colour) in [("land", LAND_COLOUR), ("water", WATER_COLOUR)] {
+            let shown = picture.rgba.chunks_exact(4).filter(|pixel| pixel.iter().zip(colour).all(|(&got, want)| got.abs_diff(want) <= 3)).count();
+            assert!(shown > 5_000, "{name}: the picture shows the {what} shader's own colour in {shown} pixels: {}", shot["path"]);
+        }
+
+        let (path, log) = session.log().expect("the session keeps a log");
+        for shader in ["gfx/FX/pdxmap.shader", "gfx/FX/pdxwater.shader"] {
+            let named = log.lines().filter(|line| line.contains(shader) && line.contains("runs as written")).count();
+            assert_eq!(named, 1, "{name}: {shader} is not the checked program, and {} names it once:\n{}", path.display(), session.log_tail());
+        }
+    }
+}
+
 fn counts(session: &Session) -> (u64, u64, u64, u64) {
     let reply = session.cli(&["app", "state", "--debug"]);
     assert!(reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
