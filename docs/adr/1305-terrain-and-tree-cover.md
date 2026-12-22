@@ -30,22 +30,22 @@ For recurring draws, retain bindings against persistent buffers and update the c
 
 The retained sea-bed target can be reused only when the compiled program's read constant bytes, sampled texture contents, block cover and destination match the last submitted pass. A texture with no described writer leaves the key unformed and causes a draw on every frame with a named reason. Commit the key after submission so a lost frame cannot certify the target. A skipped draw still counts as using its bindings, preventing an idle period from evicting the resources needed by the first changed frame.
 
-### Skip colour and mud work where its amount is zero
+### Skip country colours where their amount is zero
 
-The game's shaders work out both country-colour layers (nine texture reads each) and the mud for every land pixel, then multiply them by an amount that is zero over much of the map. When a shader is loaded, the viewer edits these functions to test the amount first. Four neighbouring pixels decide together, so the game's own texture reads keep their derivatives. The water shares the country-colour functions and gains too.
+The game's shaders work out both country-colour layers (nine texture reads each) for every pixel of land and water, then multiply them by an amount that is zero over much of the map. When the land and water programs are loaded, the viewer edits these functions to test the amount first. Both amounts are read before any branch, and every read inside one names its detail level, so no read needs derivatives where Vulkan leaves them undefined. The colour maps have one detail level, so naming it changes nothing.
 
-The edit must leave every pixel identical. Each function is recognised by a hash of its text, and the repository holds only the edit, never the game's text. A function that a mod or a later game version changed runs as written, and so does a shader whose edited form does not compile. The log names the function once, because a game update that turns the gain off is otherwise invisible.
+The edit belongs to one checked program and technique, not to a function. A program is recognised by the identity that covers its source, every include and the shader header. When a mod or a later game version changes any of them, even a constant or a sampler, the program runs as written. The log names it once, because a game update that turns the gain off is otherwise invisible. The repository holds only the edit, never the game's text. When a graphics card refuses the edited program, its pipeline or its bindings, the viewer goes back to the game's own program before any other fallback.
 
-On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 over the front of December 1941, the frame's GPU time fell from 33.6 to 29.5 ms, and with the whole world in view from 54.7 to 45.9 ms.
+On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 in December 1941, the frame's GPU time fell from 32.0 to 29.5 ms over the front and from 51.7 to 44.7 ms with the whole world in view.
 
 These were measured on the same GPU and rejected, so they need no second try without a new idea:
 
-- **The same test for snow.** It saves another 1.4 ms, but the driver then rounds the untouched snow code differently, and one or two pixels in 921,600 move by one step of 255. Testing around the texture reads alone is exact and saves nothing.
+- **The same test for mud and snow.** Both read textures behind the branch, where Vulkan leaves their derivatives undefined. With the gradients of the mud reads taken before it, 71 or more pixels in 921,600 move by one step of 255. Snow moves one or two pixels even without that, because the driver rounds the untouched code differently. Mud would save another 0.7 ms over the front and 1.8 ms with the whole world in view, snow 1.4 and 1.9 ms.
 - **Leaving the sea-bed shader early under land or in deep water.** No gain. The game's clip keeps ground up to 3 units above the water, and the shallow sea bed is lit everywhere.
 - **Skipping the day and night geometry while the night is off.** 1.2 to 1.5 ms slower.
 - **A depth sheet over covered sea bed.** From far out the sea bed lies only about seven depth steps under the water, less than the sheet's safety margin, so it hid nothing there.
 
-[Zero-amount edits](../../crates/viewer-gpu/src/zero_work.rs) · [Edited effects and their fallback](../../crates/shader-pipeline/src/library.rs)
+[Edits and the programs they were checked with](../../crates/viewer-gpu/src/zero_work.rs) · [Edited effects and their fallback](../../crates/shader-pipeline/src/library.rs)
 
 [Terrain cover](../../crates/viewer-terrain/src/terrain.rs) · [Coastal caps](../../crates/viewer-terrain/src/terrain_coast.rs) · [Terrain pipeline](../../crates/viewer-terrain/src/terrain_shader.rs)
 
