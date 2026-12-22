@@ -26,7 +26,6 @@ mod folder;
 pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
-pub(crate) use generation::changes_met;
 #[cfg(feature = "test-support")]
 pub use generation::take_for_an_unknown_drive;
 pub use generation::Generation;
@@ -824,6 +823,8 @@ pub struct ResolvedLayer {
     lookup: std::sync::Arc<LookupIndex>,
     hashes: std::sync::Arc<BTreeMap<LayerPath, [u8; 32]>>,
     archive_stamp: Option<generation::Stamp>,
+    #[cfg(windows)]
+    place: Option<Arc<Place>>,
     descriptor_hash: Option<DescriptorHash>,
     overlay: Option<Overlay>,
     pub display_name: Option<String>,
@@ -2092,6 +2093,8 @@ impl ResolvedLayer {
             facts: None,
             id,
             source,
+            #[cfg(windows)]
+            place: None,
             descriptor: None,
             replace_paths: Vec::new(),
             files: Default::default(),
@@ -2305,6 +2308,10 @@ impl ResolvedLayer {
                 graph.witnesses.directory(root)?;
             }
             *root = fs::canonicalize(&*root)?;
+            #[cfg(windows)]
+            {
+                self.place = Place::of_folder(root).map(Arc::new);
+            }
         }
         match &self.source {
             LayerSource::Folder(root) => {
@@ -2596,7 +2603,11 @@ impl ResolvedLayer {
         let Ok(text) = std::str::from_utf8(relative) else {
             return Ok(None);
         };
-        let opened = match (!absent).then(|| folder_file(root, text)) {
+        #[cfg(windows)]
+        let open = || folder_file(root, self.place.as_deref(), text);
+        #[cfg(not(windows))]
+        let open = || folder_file(root, text);
+        let opened = match (!absent).then(open) {
             None => None,
             Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
             Some(opened) => Some(opened?),
@@ -3144,7 +3155,7 @@ impl ResolvedLayers {
                 facts.pack.read_payload(file).map(|(bytes, _)| bytes)
             }
             (_, LayerSource::Folder(root)) => {
-                let (mut file, _) = folder_file(root, folder_text(relative)?)?;
+                let mut file = opened_file(root, folder_text(relative)?)?;
                 let mut bytes = Vec::new();
                 layer
                     .verify_listed(root, relative, &file)
@@ -3525,9 +3536,17 @@ impl ResolvedLayers {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn change(&self) -> Option<&str> {
-        let own = self.layers.iter().find_map(|layer| layer.change.get());
-        own.map(String::as_str).or_else(|| [&self.presentation, &self.presentation_defines].into_iter().flatten().find_map(|layers| layers.change()))
+    fn changes(&self) -> Vec<Arc<std::sync::OnceLock<String>>> {
+        let shown = [&self.presentation, &self.presentation_defines].into_iter().flatten().flat_map(|layers| layers.changes());
+        self.layers.iter().map(|layer| Arc::clone(&layer.change)).chain(shown).collect()
+    }
+
+    pub fn standing(&self) -> crate::disk_cache::Standing {
+        crate::disk_cache::Standing {
+            changes: self.changes(),
+            stale: Arc::clone(&self.generation.stale),
+            load: self.generation.open_load().map(|load| Arc::clone(&load.staged)),
+        }
     }
 
     pub fn validate_generation(&self) -> io::Result<()> {
@@ -3548,8 +3567,8 @@ impl ResolvedLayers {
         if load.as_ref().is_some_and(|load| load.as_it_stands) {
             return Ok(());
         }
-        if let Some(change) = self.change() {
-            return Err(invalid(change));
+        if let Some(change) = self.changes().iter().find_map(|change| change.get()) {
+            return Err(invalid(change.as_str()));
         }
         if !self.generation_is_current() {
             return Err(invalid("content generation needs to be refreshed"));
@@ -3562,13 +3581,21 @@ impl ResolvedLayers {
         Generation::attach(Arc::clone(&self.generation))
     }
 
+    pub fn end_load(&self) -> io::Result<()> {
+        let stands = self.admit_generation();
+        if let Some(load) = self.generation.current_load().filter(|load| !load.as_it_stands) {
+            crate::disk_cache::end_load(&load.staged, stands.is_ok());
+        }
+        stands
+    }
+
     pub fn enter_load(&self) -> Generation {
-        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::settled())))))
+        Generation::attach(Arc::new(self.generation.begin(listed::Load::settled())))
     }
 
     pub fn enter_load_as_it_stands(&self) -> Generation {
         self.save_nowhere();
-        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::as_it_stands())))))
+        Generation::attach(Arc::new(self.generation.begin(listed::Load::as_it_stands())))
     }
 
     fn save_nowhere(&self) {
@@ -5759,19 +5786,91 @@ impl ResolvedLayers {
 }
 
 #[cfg(windows)]
-fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
-    use std::{
-        ffi::OsString,
-        os::windows::{
-            ffi::OsStringExt,
-            io::{AsRawHandle, FromRawHandle},
-        },
+#[derive(Debug, PartialEq, Eq)]
+struct Place {
+    volume: u64,
+    name: Vec<u16>,
+}
+
+#[cfg(windows)]
+impl Place {
+    const SEPARATOR: u16 = b'\\' as u16;
+
+    fn of(file: &File) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx, VOLUME_NAME_NONE};
+
+        let mut identity = FILE_ID_INFO::default();
+        // SAFETY: the handle is borrowed from an open file, and the call fills one live local structure of the size it is told.
+        let known = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo, (&raw mut identity).cast(), size_of::<FILE_ID_INFO>() as u32)
+        };
+        (known != 0).then_some(())?;
+        Some(Self { volume: identity.VolumeSerialNumber, name: final_name(file, VOLUME_NAME_NONE).ok()? })
+    }
+
+    fn of_folder(root: &Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+
+        let folder = fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(root).ok()?;
+        let mut place = Self::of(&folder)?;
+        if place.name.last() == Some(&Self::SEPARATOR) {
+            place.name.pop();
+        }
+        Some(place)
+    }
+
+    fn below(&self, file: &File) -> Option<std::ffi::OsString> {
+        let found = Self::of(file)?;
+        let below = found.name.strip_prefix(&self.name[..])?.strip_prefix(&[Self::SEPARATOR])?;
+        (found.volume == self.volume).then(|| std::os::windows::ffi::OsStringExt::from_wide(below))
+    }
+}
+
+#[cfg(windows)]
+fn final_name(file: &File, volume: u32) -> io::Result<Vec<u16>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut name = vec![0; 260];
+    loop {
+        // SAFETY: the handle is borrowed from an open file, and the buffer is live, writable and as long as said.
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), name.len() as u32, volume) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < name.len() {
+            name.truncate(length);
+            return Ok(name);
+        }
+        name.resize(length + 1, 0);
+    }
+}
+
+#[cfg(windows)]
+fn folder_file(root: &Path, place: Option<&Place>, relative: &str) -> io::Result<(File, PathBuf)> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let file = opened_file(root, relative)?;
+    let real = match place.and_then(|place| place.below(&file)) {
+        Some(below) => root.join(below),
+        None => {
+            let name = final_name(&file, windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS)?;
+            PathBuf::from(std::ffi::OsString::from_wide(&name))
+        }
     };
+    Ok((file, real))
+}
+
+#[cfg(windows)]
+fn opened_file(root: &Path, relative: &str) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::{
         Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING,
+            FILE_SHARE_WRITE, OPEN_EXISTING,
         },
     };
 
@@ -5803,25 +5902,12 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
             },
         );
     }
-    let file = unsafe { File::from_raw_handle(handle) };
-    let mut name = vec![0; 260];
-    loop {
-        let length = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                name.as_mut_ptr(),
-                name.len() as u32,
-                0,
-            )
-        } as usize;
-        if length == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if length < name.len() {
-            return Ok((file, PathBuf::from(OsString::from_wide(&name[..length]))));
-        }
-        name.resize(length + 1, 0);
-    }
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+#[cfg(not(windows))]
+fn opened_file(root: &Path, relative: &str) -> io::Result<File> {
+    folder_file(root, relative).map(|(file, _)| file)
 }
 
 #[cfg(not(windows))]
