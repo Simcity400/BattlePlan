@@ -537,7 +537,7 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let working = Arc::clone(&shared);
         let handle = std::thread::Builder::new().name(format!("{} hover", family.name())).spawn(move || {
-            viewer_runtime::worker_priority::background_priority();
+            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
             run(&working);
         })?;
         drop(handle);
