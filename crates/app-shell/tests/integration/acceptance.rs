@@ -4859,6 +4859,23 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
 }
 
 #[test]
+fn a_saved_folder_found_to_hold_the_data_after_the_start_is_set_aside_then() {
+    app_shell::install();
+    let run = Run::new("set-aside-later");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    share_folders(&run, Some(&library), None);
+    let rest = || vec![frames(2), json!("settle"), frames(1)];
+    let end = run.play(script([rest(), vec![json!({ "snapshot": run.path("used.json") }), app(json!({ "FolderAside": library }))], rest()]), &[]);
+    let used = run.snapshot("used.json");
+    assert_eq!((&used["app"]["library"]["state"], &used["library"]["watching"]), (&json!("listed"), &json!(library)), "the folder is used until its check answers");
+    let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
+    assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*library.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "nothing more is read from it");
+    assert_eq!(shared(&run).recordings, Some(library), "the saved setting itself is left as it was");
+}
+
+#[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");

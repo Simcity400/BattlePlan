@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use playback_clock::Sample;
 
@@ -130,6 +130,7 @@ pub enum AppEvent {
     MapChoice(crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
     FoldersShared(Folders),
+    FolderAside(PathBuf),
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
@@ -177,6 +178,7 @@ pub enum AppEffect {
     Export(ExportEffect),
     Update(UpdateEffect),
     Input(InputEffect),
+    FollowInstall,
     RetryArt,
     Exit,
 }
@@ -186,7 +188,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) => true,
+            AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::FolderAside(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -219,7 +221,7 @@ impl AppEvent {
             AppEvent::ExportOf(_) | AppEvent::Export(_) | AppEvent::ExportWidget(..) | AppEvent::ExportToPage(_) | AppEvent::ExportPreset(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::FolderAside(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) | AppEvent::RecordingKey(_) => "input",
             AppEvent::GameKeys(_) => "game keys",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
@@ -307,6 +309,10 @@ impl PartialEq for Changes {
 }
 
 pub const FOLDER_REFUSED: &str = "folder setting";
+fn put_aside(what: &str, folder: &Path) -> Notice {
+    Notice::refusal("settings", format!("The saved {what} {} {SET_ASIDE} it was not changed.", folder.display()))
+}
+
 pub const SET_ASIDE: &str = "holds BattlePlan’s own data folder, so BattlePlan sets it aside for this session and uses nothing from it. Choose another folder in Settings:";
 
 type Shown = Option<(RecordingId, String, u64)>;
@@ -331,11 +337,7 @@ impl App {
         if !dropped.is_empty() {
             notices.push(Notice::refusal("settings", dropped.join(" ")));
         }
-        for (what, path) in start.set_aside.named() {
-            if let Some(path) = path {
-                notices.push(Notice::refusal("settings", format!("The saved {what} {} {SET_ASIDE} it was not changed.", path.display())));
-            }
-        }
+        notices.extend(start.set_aside.named().into_iter().filter_map(|(what, path)| Some(put_aside(what, path?))));
         let notes = match start.notes {
             Restored::Missing => Some(CampaignNotes::default()),
             saved => restore(saved, &mut notices),
@@ -1469,6 +1471,21 @@ impl App {
                     outcome => outcome,
                 }
             }
+            AppEvent::FolderAside(folder) => {
+                let previous = self.folders();
+                let holds = |saved: &Option<PathBuf>| saved.clone().filter(|saved| *saved == folder);
+                let saved = &self.settings.value().folders;
+                let aside = Folders { game: holds(&saved.game), user: holds(&saved.user), recordings: holds(&saved.recordings) };
+                for (what, path) in aside.named() {
+                    if let Some(path) = path {
+                        self.notices.step(NoticeEvent::Raise(put_aside(what, path)));
+                    }
+                }
+                self.set_aside = aside.over(&self.set_aside);
+                let mut effects = vec![AppEffect::FollowInstall];
+                self.follow_folders(&previous, &mut effects);
+                Outcome::Applied(effects)
+            }
             AppEvent::FoldersShared(shared) => {
                 let mut next = self.settings.value().clone();
                 let (shared, _) = shared.kept(self.paths);
@@ -2166,8 +2183,14 @@ impl App {
 
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {
         let now = self.settings.value().clone();
+        self.follow_folders(&self.session.over(&before.folders.without(&self.set_aside)), effects);
+        if now.channel != before.channel {
+            effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
+        }
+    }
+
+    fn follow_folders(&mut self, previous: &Folders, effects: &mut Vec<AppEffect>) {
         let folders = self.folders();
-        let previous = self.session.over(&before.folders.without(&self.set_aside));
         if folders.recordings != previous.recordings {
             let event = folders.recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
@@ -2177,9 +2200,6 @@ impl App {
         {
             let key = self.map_key();
             effects.extend(self.map.step(MapEvent::Retry).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
-        }
-        if now.channel != before.channel {
-            effects.extend(self.update.step(UpdateEvent::ChannelChanged).effects().into_iter().map(AppEffect::Update));
         }
     }
 

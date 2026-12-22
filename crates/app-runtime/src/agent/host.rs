@@ -394,7 +394,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let game = options.game.clone().or_else(|| saved.game.clone());
     let detected = if game.is_none() || user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
     let args = crate::args::Args { data: Some(data), headless: true, game: options.game.clone().or_else(|| saved.game.is_none().then_some(detected.game).flatten()), user: user.or(detected.user), ..crate::args::Args::default() };
-    let (folders, set_aside) = crate::entry::folders(&args, crate::entry::enter(chosen)?)?;
+    let (folders, set_aside) = crate::entry::folders(&args, crate::entry::enter(chosen)?, crate::entry::NetworkFolders::CheckedNow)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     let prepared_gpu = crate::gpu_startup::prepare_single_threaded(&folders.data);
     let woken = Woken::default();

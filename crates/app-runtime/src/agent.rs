@@ -125,7 +125,7 @@ fn content_cache_for(request: &Request) -> Option<PathBuf> {
     let (game, user) = content_reader_layers::install_dirs();
     protection.folders.extend([game, user]);
     let cache = cache_root_for(request)?.parent()?.to_owned();
-    crate::publish::data_inside(&cache, &protection).is_ok().then_some(cache)
+    crate::publish::holding(std::slice::from_ref(&cache), &protection).is_none().then_some(cache)
 }
 
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {

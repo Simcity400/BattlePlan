@@ -23,7 +23,7 @@ pub mod update_host;
 pub mod window;
 
 pub(crate) use app_base::{
-    access, args, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map_settings, missing, pool, popout, publish, style, table_choices, theme_file, watch,
+    access, args, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map_settings, missing, pool, popout, publish, style, table_choices, theme_file, unanswered, watch,
 };
 pub(crate) use app_content::{art, shield_flag};
 pub(crate) use app_details::{io, native, revision};

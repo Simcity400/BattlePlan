@@ -52,6 +52,7 @@ impl Protection {
 
 #[derive(Default)]
 pub struct Published {
+    pub unanswered: crate::unanswered::Unanswered,
     protection: RwLock<Protection>,
     failing: AtomicU32,
     unconfirming: AtomicU32,
@@ -60,6 +61,10 @@ pub struct Published {
 pub type Shared = Arc<Published>;
 
 impl Published {
+    pub fn after(unanswered: crate::unanswered::Unanswered) -> Shared {
+        Arc::new(Self { unanswered, ..Self::default() })
+    }
+
     pub fn set(&self, protection: Protection) {
         let mut held = self.protection.write().unwrap_or_else(PoisonError::into_inner);
         if *held != protection {
@@ -184,20 +189,42 @@ pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> 
     }
 }
 
-pub fn data_inside(data: &Path, protection: &Protection) -> Result<(), String> {
-    let resolved = match std::fs::canonicalize(data) {
-        Ok(found) => found,
-        Err(_) => nearest_existing(&data.join("_")).unwrap_or_else(|| data.to_owned()),
-    };
-    let folders: Vec<PathBuf> = protection.folders.iter().chain(&protection.recordings).cloned().collect();
-    if within(&resolved, &folders) {
-        return Err(format!("{DATA_INSIDE}: {} is inside one of them.", data.display()));
+pub fn named_within(path: &Path, folder: &Path) -> bool {
+    normalise(path).ok().zip(normalise(folder).ok()).is_some_and(|(path, folder)| lexical_within(&path, &folder))
+}
+
+pub struct Own {
+    roots: Vec<(PathBuf, Vec<Handle>)>,
+}
+
+impl Own {
+    pub fn of(roots: &[PathBuf]) -> Self {
+        let above = |root: &PathBuf| {
+            let resolved = std::fs::canonicalize(root).ok().or_else(|| nearest_existing(&root.join("_"))).unwrap_or_else(|| root.clone());
+            resolved.ancestors().filter_map(|ancestor| Handle::from_path(ancestor).ok()).collect()
+        };
+        Self { roots: roots.iter().map(|root| (root.clone(), above(root))).collect() }
     }
-    Ok(())
+
+    pub fn named_inside(&self, folder: &Path) -> Option<String> {
+        self.roots.iter().find(|(root, _)| named_within(root, folder)).map(|(root, _)| inside(root))
+    }
+
+    pub fn inside(&self, folder: &Path) -> Option<String> {
+        self.named_inside(folder).or_else(|| {
+            let folder = Handle::from_path(folder).ok()?;
+            self.roots.iter().find(|(_, above)| above.contains(&folder)).map(|(root, _)| inside(root))
+        })
+    }
+}
+
+fn inside(root: &Path) -> String {
+    format!("{DATA_INSIDE}: {} is inside one of them.", root.display())
 }
 
 pub fn holding(roots: &[PathBuf], protection: &Protection) -> Option<String> {
-    roots.iter().find_map(|root| data_inside(root, protection).err())
+    let own = Own::of(roots);
+    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.inside(folder))
 }
 
 pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {
