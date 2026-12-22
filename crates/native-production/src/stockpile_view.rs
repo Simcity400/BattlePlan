@@ -13,7 +13,7 @@ use crate::stockpile::{ABSENT, BALANCE, NEED, ORIGIN, PRODUCED, SHARE, SHARE_DEC
 use crate::type_names::TYPE_NAMES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, LABELS];
+const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[("rows", views::Param::Owned(COUNTRY.name))] }, LABELS];
 const BY_TYPE: &str = "Kept for the whole equipment type";
 const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }, Read { dataset: &TYPE_NAMES, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";

@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(Organisations::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(Organisations::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted), instance.rows().map(str::to_owned)), facts, DATASET.inputs),
 };
 
 const DETAILS_ABSENT: &str = "The organisation's size, funds and policy are not recorded at this hour";
@@ -407,10 +407,11 @@ pub struct Organisations {
     has_scripted: bool,
     last_day: Option<i32>,
     last_hour: Option<i32>,
+    only: Option<String>,
 }
 
 impl Organisations {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>, only: Option<String>) -> Self {
         Self {
             names,
             definitions,
@@ -427,6 +428,7 @@ impl Organisations {
             has_scripted: false,
             last_day: None,
             last_hour: None,
+            only,
         }
     }
 
@@ -462,6 +464,9 @@ impl Organisations {
                 unplaced.insert(org_id);
                 continue;
             };
+            if !holders.shows(country_slot, self.only.as_deref()) {
+                continue;
+            }
             let identity = organisation_identity(
                 &self.names,
                 &self.definitions,

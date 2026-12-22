@@ -33,8 +33,8 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
         .shown_when(When::one_of(SCOPE.name, &["all", "land"])),
 };
 
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
-const FIXED_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Fixed(SOURCE.default))] }];
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name)), ("rows", Param::Owned(COUNTRY.name))] }];
+const FIXED_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Fixed(SOURCE.default)), ("rows", Param::Owned(COUNTRY.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
 const EQUIPMENT: Look = Look::country("Equipment Losses", "Lost", CHOOSE, NONE).unit("IC");
