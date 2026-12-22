@@ -1,4 +1,4 @@
-use recording_format::{Field, OwnedCell, RecordingFile, RunDir, RunStart, scan};
+use recording_format::{Field, OwnedCell, RecordingFile, Refused, RunDir, RunStart, scan};
 use replay_columnar::store::Store;
 use replay_data::rows::{ClockRow, TableId};
 use replay_data::{BranchId, Hour};
@@ -80,23 +80,27 @@ pub fn store_counters(store: &Store) -> Option<Counters> {
 }
 
 pub fn run_counters(file: &RecordingFile, dir: &RunDir, hour: Hour) -> Option<Counters> {
+    read_counters(file, dir, hour).ok().flatten()
+}
+
+pub fn read_counters(file: &RecordingFile, dir: &RunDir, hour: Hour) -> Result<Option<Counters>, Refused> {
     let clock = recording_format::TableId::from(TableId::Clock);
-    let at = dir.tables.iter().position(|held| held.spec.table == clock)?;
+    let Some(at) = dir.tables.iter().position(|held| held.spec.table == clock) else { return Ok(None) };
     let spec = &dir.tables[at].spec;
-    let alive = scan::column_at(file, dir, at, spec.column(Field::Alive)?, hour).ok()??;
-    let ordinal = alive.iter().position(|cell| matches!(cell, OwnedCell::Number(_)))?;
+    let Some(alive) = spec.column(Field::Alive) else { return Ok(None) };
+    let Some(alive) = scan::column_at(file, dir, at, alive, hour)? else { return Ok(None) };
+    let Some(ordinal) = alive.iter().position(|cell| matches!(cell, OwnedCell::Number(_))) else { return Ok(None) };
     let mut held = [None; COUNTER_FIELDS.len()];
     for (counter, name) in held.iter_mut().zip(COUNTER_FIELDS) {
-        let field = Field::Value(u16::try_from(clock_column(name)?).ok()?);
-        let Some(column) = spec.column(field) else { continue };
-        let cells = scan::column_at(file, dir, at, column, hour).ok()??;
-        *counter = match cells.get(ordinal)? {
-            &OwnedCell::Number(value) if value != recording_format::cell::OPTIONAL_NONE => Some(value as u32),
-            OwnedCell::Bytes(_) => return None,
+        let Some(column) = clock_column(name).and_then(|column| u16::try_from(column).ok()).and_then(|column| spec.column(Field::Value(column))) else { continue };
+        let Some(cells) = scan::column_at(file, dir, at, column, hour)? else { return Ok(None) };
+        *counter = match cells.get(ordinal) {
+            Some(&OwnedCell::Number(value)) if value != recording_format::cell::OPTIONAL_NONE => Some(value as u32),
+            Some(OwnedCell::Bytes(_)) | None => return Ok(None),
             _ => None,
         };
     }
-    Some(held)
+    Ok(Some(held))
 }
 
 pub fn follows(before: &Counters, seen: &Counters) -> bool {
@@ -178,8 +182,12 @@ impl Rereading {
 }
 
 pub fn rereads(file: &RecordingFile, parent: &RunDir, child: &RunDir, join_hour: Hour) -> bool {
+    read_rereads(file, parent, child, join_hour).unwrap_or(false)
+}
+
+pub fn read_rereads(file: &RecordingFile, parent: &RunDir, child: &RunDir, join_hour: Hour) -> Result<bool, Refused> {
     let rereading = Rereading::of(parent, &child.start, join_hour);
-    rereading.possible() && rereading.confirmed(run_counters(file, parent, join_hour).as_ref(), run_counters(file, child, join_hour).as_ref())
+    Ok(rereading.possible() && rereading.confirmed(read_counters(file, parent, join_hour)?.as_ref(), read_counters(file, child, join_hour)?.as_ref()))
 }
 
 pub fn join_hour(start: &BranchStart, first_recorded: Hour) -> Hour {

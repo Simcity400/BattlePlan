@@ -562,7 +562,7 @@ pub fn carry_for(
         };
         let read = (join.hour - 1).min(parent_dir.through);
         let load_hour_follows = recording::links::rereads(file, parent_dir, child_dir, join.hour);
-        let verified = requested.verified(file, parent_dir, child_dir, join.hour).unwrap_or_default();
+        let verified = requested.verified(reader, file, parent_dir, child_dir, join.hour).unwrap_or_default();
         let take_load = fold.takes_up_load_hour() && (load_hour_follows || verified.covers(registration.descriptor().name));
         let (handed, seam, gaps) = if take_load {
             let first = child_dir.start.first;

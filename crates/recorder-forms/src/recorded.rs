@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,7 @@ pub struct OpenControl {
     pub replaced_in_place: Option<Arc<AtomicBool>>,
     pub wanted_groups: Option<BTreeSet<String>>,
     pub demand: Arc<Demand>,
+    pub lanes: Option<NonZeroUsize>,
     pub on_shard_ready: Option<ShardReadySink>,
     pub cache_root: Option<PathBuf>,
 }
@@ -78,11 +80,6 @@ pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting:
         }
         RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
     }
-}
-
-pub fn open_overlay(recorded: &Recorded, path: &Path, groups: &[String]) -> Option<Arc<RecordingSource>> {
-    let primary = recorded.reader().primary_file()?;
-    local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, groups)
 }
 
 pub fn attach_overlays(recorded: &Recorded, overlays: Vec<Arc<RecordingSource>>) -> Option<Viewed> {
@@ -193,11 +190,13 @@ enum RefreshOutcome {
     Kept(Views),
 }
 
-fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>, lacking: Option<Lacking>) -> CacheBuildOptions {
+fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>, lacking: Option<Lacking>, primary: Option<Arc<RecordingSource>>) -> CacheBuildOptions {
     CacheBuildOptions {
         wanted_groups,
         codec: Some(Codec::Lz4),
         demand: Arc::clone(&control.demand),
+        lanes: control.lanes,
+        primary,
         cancel: control.cancel.clone(),
         progress: control.progress.clone(),
         on_shard_ready: control.on_shard_ready.clone(),
@@ -246,7 +245,7 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
-    drop(opened);
+    let primary = opened.and_then(|opened| opened.reader().primary_file());
     let lacking = facts.definitions.lacking();
     let already = match lacking {
         None => complete,
@@ -255,7 +254,7 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
     if wanted.is_subset(&already) {
         return Ok(RefreshOutcome::Ready(lacking.into_iter().collect()));
     }
-    let options = cache_options_from(control, wanted, Some(already), lacking);
+    let options = cache_options_from(control, wanted, Some(already), lacking, primary);
     let result = rebuild::build_groups_to_cache(src, &facts, &options);
     src.clear_bundle_cache();
     recording_format::codec::release_encoder();

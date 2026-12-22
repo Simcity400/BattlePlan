@@ -4,7 +4,8 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use dataset::Facts;
@@ -536,33 +537,70 @@ struct HandoffPlan {
     remaining_children: HashMap<RunId, usize>,
 }
 
+#[derive(Default)]
+struct JoinChecks {
+    rereads: Option<bool>,
+    asked: crate::rewind::Readings,
+    verified: crate::rewind::Readings,
+}
+
 struct Handoffs<'a> {
     src: &'a RecordingFile,
     runs: &'a [RunDir],
-    rereads: Vec<OnceLock<bool>>,
+    primary: Option<Arc<recording::RecordingSource>>,
+    reader: Mutex<Option<recording::Reader>>,
+    joins: Vec<Mutex<JoinChecks>>,
 }
 
 impl<'a> Handoffs<'a> {
-    fn new(src: &'a RecordingFile, runs: &'a [RunDir]) -> Self {
-        Self { src, runs, rereads: runs.iter().map(|_| OnceLock::new()).collect() }
+    fn new(src: &'a RecordingFile, runs: &'a [RunDir], primary: Option<Arc<recording::RecordingSource>>) -> Self {
+        Self { src, runs, primary, reader: Mutex::default(), joins: runs.iter().map(|_| Mutex::default()).collect() }
     }
 
-    fn plan(&self, task: &BucketTask) -> HandoffPlan {
+    fn reader(&self) -> io::Result<recording::Reader> {
+        let mut held = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reader) = &*held {
+            return Ok(reader.clone());
+        }
+        let (limits, threads) = (recording::Limits::default(), recording::Threads::Inline);
+        let reader = match &self.primary {
+            Some(primary) => recording::Reader::open_with_overlays(Arc::clone(primary), Vec::new(), limits, threads),
+            None => recording::Reader::open_with(self.src.read_at(), limits, threads).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?,
+        };
+        Ok(held.insert(reader).clone())
+    }
+
+    fn check(&self, at: usize, parent: &RunDir, hour: Hour, requested: &crate::rewind::Readings) -> io::Result<(bool, crate::rewind::Readings)> {
+        let child = &self.runs[at];
+        let mut held = self.joins[at].lock().unwrap_or_else(PoisonError::into_inner);
+        let rereads = match held.rereads {
+            Some(rereads) => rereads,
+            None => *held.rereads.insert(recording::links::read_rereads(self.src, parent, child, hour).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?),
+        };
+        if !held.asked.holds_all(requested) {
+            let verified = requested.verified(&self.reader()?, self.src, parent, child, hour).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
+            held.asked.joined(requested);
+            held.verified.joined(&verified);
+        }
+        Ok((rereads, requested.both(&held.verified)))
+    }
+
+    fn plan(&self, task: &BucketTask, queue: &TaskQueue, cancel: Option<&AtomicBool>) -> io::Result<HandoffPlan> {
         let mut plan = HandoffPlan::default();
         if !task.forms.iter().any(|spec| crate::carried(spec.decl, spec.registration)) {
-            return plan;
+            return Ok(plan);
         }
         let mut requested = crate::rewind::Readings::default();
         for spec in &task.forms {
             requested.request(spec.registration.descriptor().name);
         }
         let dirs_by_id: HashMap<RunId, &RunDir> = self.runs.iter().map(|dir| (dir.run, dir)).collect();
-        for (dir, rereads) in self.runs.iter().zip(&self.rereads) {
+        for (at, dir) in self.runs.iter().enumerate() {
             let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
             let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
             let read = (join.hour - 1).min(parent_dir.through);
-            let load_hour_follows = *rereads.get_or_init(|| recording::links::rereads(self.src, parent_dir, dir, join.hour));
-            let verified = requested.verified(self.src, parent_dir, dir, join.hour).unwrap_or_default();
+            check_cancelled(cancel)?;
+            let (load_hour_follows, verified) = queue.shared_work(task, || self.check(at, parent_dir, join.hour, &requested))?;
             if read >= parent_dir.start.first {
                 let need = plan.capture_hours.entry(join.parent).or_default().entry(read).or_default();
                 need.regular_uses += 1;
@@ -588,7 +626,7 @@ impl<'a> Handoffs<'a> {
                 need.immediate = true;
             }
         }
-        plan
+        Ok(plan)
     }
 }
 
@@ -660,6 +698,8 @@ pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
 pub struct CacheBuildOptions {
     pub wanted_groups: BTreeSet<String>,
     pub demand: Arc<Demand>,
+    pub lanes: Option<NonZeroUsize>,
+    pub primary: Option<Arc<recording::RecordingSource>>,
     pub codec: Option<Codec>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<ProgressSink>,
@@ -758,13 +798,13 @@ pub fn build_groups_to_cache(
 
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
     let texts = TokenTexts { src, runs: &ordered_runs, held: Mutex::default() };
-    let handoffs = Handoffs::new(src, &ordered_runs);
+    let handoffs = Handoffs::new(src, &ordered_runs, options.primary.clone());
     let source_lexicons: Vec<Lexicon> = ordered_runs
         .iter()
         .map(|dir| src.lexicon(dir).map_err(io::Error::from))
         .collect::<io::Result<Vec<_>>>()?;
 
-    let queue = TaskQueue::new(buckets, shared_memory, Arc::clone(&options.demand), false);
+    let queue = TaskQueue::new(buckets, shared_memory, Arc::clone(&options.demand), options.lanes, false);
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
@@ -837,7 +877,8 @@ pub fn build_groups_to_cache(
                 err
             }
         };
-        let mut file = written.map_err(dropping(&tmp_path))?;
+        let file = written.and_then(FileSink::into_inner).map_err(dropping(&tmp_path))?;
+        recording_format::codec::release_thread_scratch();
         let settled = facts.definitions.lacking() == options.lacking
             && !facts.definitions.is_unsound()
             && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
@@ -852,8 +893,8 @@ pub fn build_groups_to_cache(
         if let Some(cb) = on_shard_ready {
             cb(tmp_path.clone(), names.clone());
         }
-        queue.release(task, None);
-        file.sync().map_err(dropping(&tmp_path))?;
+        queue.flushing(task);
+        file.sync_data().map_err(dropping(&tmp_path))?;
         drop(file);
         crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
         ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path);
@@ -937,7 +978,7 @@ fn rebuild_into_writer<S: Sink + Send>(
     let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
     let texts = TokenTexts { src, runs: &ordered_runs, held: Mutex::default() };
-    let handoffs = Handoffs::new(src, &ordered_runs);
+    let handoffs = Handoffs::new(src, &ordered_runs, None);
     let bucket_count = buckets.len();
     let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = ordered_runs
         .iter()
@@ -948,7 +989,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = TaskQueue::new(buckets, shared_memory, Arc::default(), true);
+    let queue = TaskQueue::new(buckets, shared_memory, Arc::default(), None, true);
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
@@ -2252,7 +2293,7 @@ fn run_bucket_all_runs<'a>(
     run_shards: &[Mutex<Vec<Option<FormShard>>>],
 ) -> io::Result<()> {
     let empty_capture = BTreeMap::new();
-    let HandoffPlan { capture_hours, child_plans, mut remaining_children } = handoffs.plan(task);
+    let HandoffPlan { capture_hours, child_plans, mut remaining_children } = handoffs.plan(task, cfg.queue, cfg.tracker.cancel_flag())?;
     let mut handed: HashMap<RunId, RunHandoff> = HashMap::new();
     for (run_idx, dir) in ordered_runs.iter().enumerate() {
         if run_idx > 0 {

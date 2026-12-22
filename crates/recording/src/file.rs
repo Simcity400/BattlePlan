@@ -640,21 +640,26 @@ impl File {
         Self::from_file(file)
     }
 
+    pub fn open_inline(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+        let file = RecordingFile::open(read).map_err(refused)?;
+        Self::from_file_inner(file, false, false)
+    }
+
     pub fn open_overlay(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
-        Self::from_file_inner(file, true)
+        Self::from_file_inner(file, true, false)
     }
 
     pub fn from_file(file: RecordingFile) -> Result<File, Refused> {
-        Self::from_file_inner(file, false)
+        Self::from_file_inner(file, false, true)
     }
 
-    fn from_file_inner(file: RecordingFile, overlay: bool) -> Result<File, Refused> {
+    fn from_file_inner(file: RecordingFile, overlay: bool, spread: bool) -> Result<File, Refused> {
         let held = file.revision();
         let revision = Revision { number: held.number, length: held.length, root: held.root };
         let forms = &file.root().forms;
         let listed_runs = file.runs();
-        let (mut runs, dirs, lexicon_lens) = if !overlay && listed_runs.len() >= 2 {
+        let (mut runs, dirs, lexicon_lens) = if spread && listed_runs.len() >= 2 {
             let file_ref = &file;
             let loaded: Result<Vec<(RunInfo, RunDir, u32)>, Refused> = std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(listed_runs.len());
@@ -697,7 +702,7 @@ impl File {
             (runs, dirs, lexicon_lens)
         };
         if !overlay {
-            if runs.len() >= 2 {
+            if spread && runs.len() >= 2 {
                 let file_ref = &file;
                 let runs_ref = &runs;
                 let dirs_ref = &dirs;

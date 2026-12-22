@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::io;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -49,6 +50,7 @@ struct Running {
 struct QueueState {
     pending: Vec<BucketTask>,
     running: Vec<Running>,
+    flushing: usize,
     alone: BTreeSet<String>,
     next_id: usize,
     error: Option<io::Error>,
@@ -84,15 +86,15 @@ pub(super) struct TaskQueue {
 }
 
 impl TaskQueue {
-    pub(super) fn new(pending: Vec<BucketTask>, shared_memory: u64, demand: Arc<Demand>, one_file: bool) -> Self {
+    pub(super) fn new(pending: Vec<BucketTask>, shared_memory: u64, demand: Arc<Demand>, lanes: Option<NonZeroUsize>, one_file: bool) -> Self {
         let next_id = pending.len();
         Self {
             demand,
-            lanes: job_priority::usable_processors(),
+            lanes: lanes.map_or_else(job_priority::usable_processors, NonZeroUsize::get),
             held_before: occupied_memory(),
             shared_memory,
             one_file,
-            state: Mutex::new(QueueState { pending, running: Vec::new(), alone: BTreeSet::new(), next_id, error: None }),
+            state: Mutex::new(QueueState { pending, running: Vec::new(), flushing: 0, alone: BTreeSet::new(), next_id, error: None }),
             aborted: AtomicBool::new(false),
         }
     }
@@ -127,18 +129,19 @@ impl TaskQueue {
 
     fn choose(&self, state: &mut QueueState) -> Option<BucketTask> {
         let wanted = self.demand.now();
-        let for_page = state.pending.iter().any(|task| state.awaited(task, &wanted))
-            || wanted.0.is_some() && state.running.iter().any(|running| running.task.forms.len() > 1 && state.awaited(&running.task, &wanted));
-        let at_work = state.running.iter().filter(|running| !for_page || state.awaited(&running.task, &wanted)).count();
-        if at_work >= self.lanes {
+        let has_page = wanted.0.is_some();
+        let batch_holds_wanted = |running: &Running| running.task.forms.len() > 1 && state.awaited(&running.task, &wanted);
+        let page_waits = has_page && (state.pending.iter().any(|task| state.awaited(task, &wanted)) || state.running.iter().any(batch_holds_wanted));
+        let at_work = state.running.iter().filter(|running| !page_waits || state.awaited(&running.task, &wanted) && !batch_holds_wanted(running)).count();
+        if at_work >= self.lanes || !page_waits && state.flushing >= self.lanes {
             return None;
         }
         let room = self.room(state);
-        let next = state.pending.iter().position(|task| (!for_page || state.awaited(task, &wanted)) && task.memory <= room);
+        let next = state.pending.iter().position(|task| (!page_waits || state.awaited(task, &wanted)) && task.memory <= room);
         match next {
-            Some(at) if for_page && wanted.0.is_some() && state.pending[at].forms.len() > 1 => Some(state.pending[at].split_off(|name| wanted.holds(name))),
+            Some(at) if page_waits && state.pending[at].forms.len() > 1 => Some(state.pending[at].split_off(|name| wanted.holds(name))),
             Some(at) => Some(state.pending.remove(at)),
-            None if for_page && wanted.0.is_some() => state.single_out_running(&wanted, room),
+            None if page_waits => state.single_out_running(&wanted, room),
             None => None,
         }
     }
@@ -164,9 +167,26 @@ impl TaskQueue {
         }
     }
 
-    pub(super) fn release(&self, task: &BucketTask, error: Option<io::Error>) {
+    pub(super) fn flushing(&self, task: &BucketTask) {
         let mut state = self.state();
         state.running.retain(|running| running.task.id != task.id);
+        state.flushing += 1;
+        self.demand.changed.notify_all();
+    }
+
+    pub(super) fn shared_work<T>(&self, task: &BucketTask, work: impl FnOnce() -> T) -> T {
+        let _ = job_priority::worker(false);
+        let made = work();
+        self.follow_demand(task);
+        made
+    }
+
+    fn release(&self, task: &BucketTask, error: Option<io::Error>) {
+        let mut state = self.state();
+        match state.running.iter().position(|running| running.task.id == task.id) {
+            Some(at) => _ = state.running.remove(at),
+            None => state.flushing -= 1,
+        }
         if let Some(error) = error {
             state.error.get_or_insert(error);
             if self.one_file {
