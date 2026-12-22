@@ -313,7 +313,7 @@ impl Focuses {
         let focus = |name| fold::column(TableId::Focus, name);
         Self {
             definitions: Arc::clone(&facts.definitions),
-            shown: Shown::compact(columns()),
+            shown: Shown::full(columns()),
             fields: [focus("current"), focus("continuous"), focus("progress"), focus("paused"), focus("completed_count"), fold::column(TableId::CompletedFocuses, "token")],
             rows: HashMap::new(),
             done: BTreeMap::new(),

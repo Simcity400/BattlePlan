@@ -1004,7 +1004,7 @@ fn complete(at: &Hour<'_>, index: usize) -> Result<(), widget_data::missing::Mis
 impl WarLabels {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(columns()),
+            shown: Shown::full(columns()),
             watch: Watch::default(),
             fields: Fields::new(),
             labeller: Labeller::new(facts),

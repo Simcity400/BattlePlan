@@ -203,7 +203,7 @@ fn rows_of(r: &mut WireReader<'_>) -> Result<Vec<(u64, u32)>, CodecError> {
 impl WarContributions {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             reader: Reader::default(),
             follow: Follow::default(),
             active_wars: Kept::new(),

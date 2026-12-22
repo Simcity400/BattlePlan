@@ -544,7 +544,7 @@ impl DivisionChoices {
         Self {
             definitions,
             levels: None,
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             active: Kept::new(),
             by_template: HashMap::new(),
             medals: Kept::new(),

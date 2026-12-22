@@ -441,7 +441,7 @@ impl LeaderCareerFold {
             names,
             definitions,
             lexicon: Lexicon::default(),
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             leaders: HashMap::new(),
             by_character: HashMap::new(),
             by_owner: HashMap::new(),
