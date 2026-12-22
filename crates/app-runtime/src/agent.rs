@@ -1661,6 +1661,9 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
+    if request.command.name == "dev widgets" && let Ok(agent) = sessions::agent_dir() {
+        crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
+    }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
         return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data) {

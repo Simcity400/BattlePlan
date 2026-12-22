@@ -120,6 +120,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
             return 2;
         }
     };
+    crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&options.agent));
     let folder = sessions::folder(&options.agent, &options.id);
     let mut held = sessions::hold(&folder);
     for _ in 0..20 {

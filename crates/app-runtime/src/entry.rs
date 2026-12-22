@@ -31,6 +31,32 @@ fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::s
     Ok((roots, set_aside))
 }
 
+fn test_shader_cache() -> Option<std::path::PathBuf> {
+    std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE").filter(|value| !value.is_empty()).map(std::path::PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn takes_new_files(folder: &std::path::Path) -> bool {
+    use std::io::Write;
+    let probe = folder.join(format!("probe-{}", std::process::id()));
+    let Ok(mut file) = std::fs::create_dir_all(folder).and_then(|()| std::fs::File::create_new(&probe)) else { return false };
+    let written = file.write_all(b"1").is_ok();
+    drop(file);
+    std::fs::remove_file(&probe).is_ok() && written
+}
+
+pub(crate) fn keep_driver_shaders_in(cache: &std::path::Path) {
+    let driver_shaders = test_shader_cache().as_deref().unwrap_or(cache).join("driver-shaders");
+    if !takes_new_files(&driver_shaders) {
+        return;
+    }
+    for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
+        if std::env::var_os(variable).is_none() {
+            // SAFETY: every caller runs once, on the main thread of its process, before that process starts another thread or a graphics driver, so no other thread reads the environment while it is written.
+            unsafe { std::env::set_var(variable, &driver_shaders) };
+        }
+    }
+}
+
 pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
     let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
     let (roots, set_aside) = disjoint(args, &chosen, &shared)?;
@@ -38,11 +64,7 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
         crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     }
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
-    let shader_cache = std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute());
-    if let Some(ref dir) = shader_cache {
+    if let Some(dir) = &test_shader_cache() {
         let shared = entered.clone().with_cache(dir);
         shader_pipeline::cache::persist_in(&shared);
     } else {
@@ -52,16 +74,6 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
-    let driver_shaders = shader_cache.as_deref().unwrap_or(&data).join("driver-shaders");
-    let writable = || std::fs::create_dir_all(&driver_shaders).and_then(|()| std::fs::write(driver_shaders.join("writable"), [])).is_ok();
-    if (cfg!(windows) || cfg!(target_os = "linux") && explicit_data) && writable() {
-        for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
-            if std::env::var_os(variable).is_none() {
-                // SAFETY: folders() runs on the main thread before the frame thread, the shared pool or the graphics driver exist, so no other thread reads the environment while it is written.
-                unsafe { std::env::set_var(variable, &driver_shaders) };
-            }
-        }
-    }
     let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
@@ -144,6 +156,9 @@ fn run(args: Args) -> Result<(), String> {
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
     let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    if cfg!(windows) || folders.explicit_data {
+        keep_driver_shaders_in(&folders.data);
+    }
     let prepared_gpu = dashboard_base::stamps::span("gpu: startup prep", || crate::gpu_startup::prepare_single_threaded(&folders.data));
     let mut overrides = overrides(&args, set_aside);
     if !args.headless && let Ok(data) = platform::data_dir() {
