@@ -345,7 +345,7 @@ impl Overlay {
         let c = m.kit.c;
         let transport = shown.transport;
         let playing = transport.is_some_and(|t| t.playing);
-        let label = if playing { crate::chrome::PAUSE } else { crate::chrome::PLAY };
+        let label = transport.map_or(crate::chrome::PLAY, crate::frame::Transport::play_label);
         if ghost(m, plate_id().with("play"), if playing { Icon::Pause } else { Icon::Play }, label, false, transport.is_some_and(|t| t.can_play)).clicked() {
             app(acts, AppEvent::Playback(PlaybackEvent::Toggle));
         }

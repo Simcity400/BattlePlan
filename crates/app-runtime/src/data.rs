@@ -1449,7 +1449,7 @@ impl Unopened {
 
     fn refused(refused: Option<&recording_format::Refused>) -> Self {
         match refused {
-            Some(recording_format::Refused::DevelopmentBuild) => Unopened::DevelopmentBuild,
+            Some(recording_format::Refused::DevelopmentBuild | recording_format::Refused::OlderFormat { .. }) => Unopened::DevelopmentBuild,
             Some(recording_format::Refused::NewerFormat { .. }) => Unopened::NewerFormat,
             _ => Unopened::Unreadable,
         }

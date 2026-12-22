@@ -557,7 +557,7 @@ const RECORDER_ERRORS: [(&str, Class, &str); 2] = [
 const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.notFound", Class::Usage, "no file is at that path"),
     ("recording.notARecording", Class::Usage, "the file is not a .battleplan recording"),
-    ("recording.olderFormat", Class::Failed, "the recording was made by a development build of BattlePlan"),
+    ("recording.olderFormat", Class::Failed, "the recording is in an older format this BattlePlan does not open"),
     ("recording.newerFormat", Class::Failed, "the recording was written by a newer BattlePlan"),
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
