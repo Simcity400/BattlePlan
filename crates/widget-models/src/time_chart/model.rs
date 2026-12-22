@@ -821,7 +821,7 @@ impl Model for TimeChartModel {
 
     fn check(&self) -> Result<(), widget_data::model::Refusal> {
         months_fit(self.spec(), self.markers.len()).map_err(BuildError::refusal)?;
-        invariants(&self.looks, &self.markers, &self.gaps, &self.marker_gaps, &self.series, &self.spec().format, true, &[]).map_err(BuildError::refusal)?;
+        invariants(&self.looks, &self.markers, &self.gaps, &self.marker_gaps, &self.series, &self.spec().format, true, std::iter::empty()).map_err(BuildError::refusal)?;
         facts_fit(&self.series, &self.facts, &self.spec().facts).map_err(BuildError::refusal)?;
         held_hours(&self.series, &self.spec().partly).map_err(BuildError::refusal)
     }
@@ -875,13 +875,13 @@ impl Model for TimeChartModel {
             return next.check();
         }
         if *format == Format::Share && self.spec().format != Format::Share {
-            shares(&self.series, &[], true).map_err(BuildError::refusal)?;
+            shares(&self.series, std::iter::empty(), true).map_err(BuildError::refusal)?;
         }
         let pending: Vec<(RowKey, i32, Value)> = d.series.appended.iter().map(|(k, pts)| (k, pts)).chain(d.series.replaced.iter().map(|(k, _, pts)| (k, pts))).flat_map(|(k, pts)| pts.iter().filter_map(move |(h, r)| Some((k.clone(), *h, added(r)?)))).collect();
         if *format == Format::Share {
-            shares(&self.series, &pending, false).map_err(BuildError::refusal)?;
+            shares(&self.series, lent(&pending), false).map_err(BuildError::refusal)?;
         }
-        outside(&bands, &pending).map_err(BuildError::refusal)?;
+        outside(&bands, lent(&pending)).map_err(BuildError::refusal)?;
         hourly_in_held(&self.spec().partly, &pending).map_err(BuildError::refusal)
     }
 
@@ -999,9 +999,9 @@ fn shareable(v: &Value) -> bool {
     v.measured().is_none_or(|m| !m.is_negative() && m <= Fixed::integer(1))
 }
 
-fn shares(series: &Series, pending: &[(RowKey, i32, Value)], whole: bool) -> Result<(), BuildError> {
-    if let Some((key, hour, _)) = pending.iter().find(|p| !shareable(&p.2)) {
-        return Err(BuildError::OutsideShare { key: key.clone(), hour: *hour });
+fn shares<'a>(series: &Series, mut pending: impl Iterator<Item = Pending<'a>>, whole: bool) -> Result<(), BuildError> {
+    if let Some((key, hour, _)) = pending.find(|p| !shareable(p.2)) {
+        return Err(BuildError::OutsideShare { key: key.clone(), hour });
     }
     for line in series.lines().iter().filter(|_| whole) {
         let h = &line.history;
@@ -1085,11 +1085,17 @@ fn ordered(earlier: Option<Band>, next: Band) -> Result<(), BuildError> {
     }
 }
 
-fn outside(bands: &[Band], pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
-    for (key, h, _) in pending.iter().filter(|p| p.2.measured().is_some()) {
-        let at = bands.partition_point(|b| b.0 <= *h);
-        if at.checked_sub(1).and_then(|i| bands.get(i)).is_some_and(|b| b.1.is_none_or(|l| *h <= l)) {
-            return Err(BuildError::ReadingInGap { key: key.clone(), hour: *h });
+type Pending<'a> = (&'a RowKey, i32, &'a Value);
+
+fn lent(readings: &[(RowKey, i32, Value)]) -> impl Iterator<Item = Pending<'_>> + Clone {
+    readings.iter().map(|(key, hour, value)| (key, *hour, value))
+}
+
+fn outside<'a>(bands: &[Band], pending: impl Iterator<Item = Pending<'a>>) -> Result<(), BuildError> {
+    for (key, h, _) in pending.filter(|p| p.2.measured().is_some()) {
+        let at = bands.partition_point(|b| b.0 <= h);
+        if at.checked_sub(1).and_then(|i| bands.get(i)).is_some_and(|b| b.1.is_none_or(|l| h <= l)) {
+            return Err(BuildError::ReadingInGap { key: key.clone(), hour: h });
         }
     }
     Ok(())
@@ -1165,7 +1171,7 @@ fn stepped_bands_in(gaps: &Log, base: i32, d: &LogDelta, track: bool) -> Result<
 }
 
 #[expect(clippy::too_many_arguments, reason = "validating a time chart model inspects every table and log alongside the pending readings")]
-pub fn invariants(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, series: &Series, format: &Format, whole: bool, pending: &[(RowKey, i32, Value)]) -> Result<(), BuildError> {
+fn invariants<'a>(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, series: &Series, format: &Format, whole: bool, pending: impl Iterator<Item = Pending<'a>> + Clone) -> Result<(), BuildError> {
     if !same_columns(looks.columns(), LOOK_KEYS) || looks.rows().iter().any(|r| r.cells.len() != LOOK_KEYS.len()) {
         return Err(BuildError::Schema("looks"));
     }
@@ -1179,7 +1185,7 @@ pub fn invariants(looks: &Table, markers: &Log, gaps: &Log, marker_gaps: &Log, s
         return Err(BuildError::Schema("marker_gaps"));
     }
     if *format == Format::Share {
-        shares(series, pending, whole)?;
+        shares(series, pending.clone(), whole)?;
     }
     let mut bands: Vec<Band> = Vec::with_capacity(gaps.len());
     for r in gaps.rows() {
@@ -1648,7 +1654,8 @@ impl TimeChartBuilder {
             marker_gaps.append(marker_gap_key(*first), cells).map_err(|_| BuildError::DuplicateKey(marker_gap_key(*first)))?;
         }
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
-        let mut given: Vec<(RowKey, i32, Value)> = Vec::new();
+        let given = self.lines.iter().flat_map(|(key, readings)| readings.iter().map(move |(hour, value)| (key, *hour, value)));
+        invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &series, &self.spec.format, false, given)?;
         let mut windows = self.windows;
         for (at, (key, readings)) in self.lines.into_iter().enumerate() {
             let window = windows.remove(&at);
@@ -1661,17 +1668,13 @@ impl TimeChartBuilder {
             if let Some(w) = readings.windows(1 + 1).find(|w| w[0].0 == w[1].0) {
                 return Err(BuildError::TwoReadingsAtOneHour { key, hour: w[0].0 });
             }
-            given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
             all.extend(readings.into_iter().map(|(h, v)| (h, at, v)));
         }
-        invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, false, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
         for (h, li, v) in &all {
             series.record(*li, *h, v).map_err(BuildError::Series)?;
         }
         series.finish();
-        invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &series, &self.spec.format, true, &[])?;
-        held_hours(&series, &self.spec.partly)?;
         let mut facts = Series::new(self.origin, self.hour).map_err(BuildError::Series)?;
         let mut stamped: Vec<(i32, usize, Value)> = Vec::new();
         for (key, mut readings) in self.facts {
@@ -1842,9 +1845,9 @@ impl ChartStep<'_> {
             stepped_bands_in(&model.marker_gaps, model.hour(), &self.marker_gaps, false).map_err(|e| e.unwrap_or(BuildError::Schema("marker_gaps")))?;
         }
         if model.spec().format == Format::Share {
-            shares(&model.series, &self.readings, false)?;
+            shares(&model.series, lent(&self.readings), false)?;
         }
-        outside(&bands, &self.readings)?;
+        outside(&bands, lent(&self.readings))?;
         hourly_in_held(&model.spec().partly, &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {
