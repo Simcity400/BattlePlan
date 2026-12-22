@@ -162,10 +162,10 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(std::fs::read(&recording).unwrap(), bytes, "stopping leaves the recording as it was");
 
     let mut groups = recorder_forms::cache::all_group_names().into_iter();
-    let mut derive = |opened: Option<&Recorded>| {
+    let mut derive = |opened: Option<std::sync::Arc<Recorded>>| {
         let control = OpenControl { wanted_groups: Some(groups.by_ref().take(1).collect()), cache_root: Some(root.0.join("open-cache")), ..OpenControl::default() };
         match recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, opened).unwrap() {
-            Refreshed::Updated { viewed, .. } => viewed.recorded,
+            Refreshed::Updated { viewed, .. } => std::sync::Arc::new(viewed.recorded),
             Refreshed::Kept(views) => panic!("the open campaign's analytics were not derived: {views:?}"),
         }
     };
@@ -188,7 +188,7 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(watch(), watched);
     let reopened = open.reader().reopen_with(std::sync::Arc::new(std::fs::File::open(&recording).unwrap()), Threads::Global).unwrap();
     assert_eq!(reopened.overlay_files().len(), 1, "a campaign that was open keeps the analytics it had");
-    assert_eq!(derive(Some(&open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");
+    assert_eq!(derive(Some(open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");
 
     let actual = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
     assert!(recovery::valued(&expected) >= LEAST_VALUED);

@@ -744,9 +744,10 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 enum RefreshSignal {
     Waiting,
     Progress(recorder_forms::rebuild::RebuildProgress),
-    ShardReady { reader: Arc<Reader>, groups: Vec<String> },
     Done(Box<std::io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>>>),
 }
+
+type Attached = Arc<Mutex<Option<(Arc<Reader>, std::collections::BTreeSet<String>)>>>;
 
 enum RefreshWork {
     Queued(Box<dyn FnOnce() + Send>),
@@ -763,6 +764,7 @@ struct AnalyticsRefresh {
     work: RefreshWork,
     demand: Arc<recorder_forms::rebuild::Demand>,
     wanted_at: u64,
+    attached: Attached,
 }
 
 fn join_refresh_handles(
@@ -6924,8 +6926,10 @@ impl Shell {
         let content_changed = self.content_changed.contains(&role);
         let demand = Arc::new(if content_changed { recorder_forms::rebuild::Demand::default() } else { recorder_forms::rebuild::Demand::of(self.priority_groups_for(role)) });
         let wanted_at = self.app.changes();
-        let reader = Arc::clone(reader);
-        let live_reader = Mutex::new(Arc::clone(&reader));
+        let live_reader = Arc::new(Mutex::new(Arc::clone(reader)));
+        let refreshed_reader = Arc::clone(&live_reader);
+        let attached = Attached::default();
+        let attached_shards = Arc::clone(&attached);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -6935,7 +6939,6 @@ impl Shell {
             (wake_progress)();
         });
         let wake_shard = Arc::clone(&self.wake);
-        let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
         let (going_shard, going_rows) = (going.clone(), going.clone());
@@ -6952,13 +6955,16 @@ impl Shell {
             {
                 alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
             }
+            drop(base);
             opened_shards.lock().unwrap_or_else(PoisonError::into_inner).push(shard);
             let mut live = live_reader.lock().unwrap_or_else(PoisonError::into_inner);
             let shards = std::mem::take(&mut *opened_shards.lock().unwrap_or_else(PoisonError::into_inner));
             if let Some(next) = io::attach_shards(&live, &shards).map(Arc::new) {
-                let groups = shards.iter().flat_map(|shard| shard.groups()).cloned().collect();
                 *live = Arc::clone(&next);
-                let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
+                let mut attached = attached_shards.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut groups = attached.take().map(|(_, groups)| groups).unwrap_or_default();
+                groups.extend(shards.iter().flat_map(|shard| shard.groups()).cloned());
+                *attached = Some((next, groups));
                 (wake_shard)();
             }
         });
@@ -6983,7 +6989,7 @@ impl Shell {
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
+            let result = io::refresh_analytics(&path, &refreshed_reader, &joins, &control, content_changed, on_waiting);
             if content_changed && let Ok(Ok((_, reader))) = &result && let Some(folder) = reader.native().results_folder() {
                 let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
                 reader.native().keep_rows(folder, &by_rows, &going_rows);
@@ -6992,7 +6998,7 @@ impl Shell {
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), demand, wanted_at });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), demand, wanted_at, attached });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
@@ -7521,8 +7527,6 @@ impl Shell {
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
-            let mut latest_reader: Option<Arc<Reader>> = None;
-            let mut ready_groups = std::collections::BTreeSet::new();
             let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
             let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
@@ -7537,17 +7541,13 @@ impl Shell {
                         entry.waiting = false;
                         changed = true;
                     }
-                    RefreshSignal::ShardReady { reader, groups } => {
-                        latest_reader = Some(reader);
-                        ready_groups.extend(groups);
-                    }
                     RefreshSignal::Done(result) => {
                         done = Some(*result);
                         break;
                     }
                 }
             }
-            if let Some(reader) = latest_reader
+            if let Some((reader, ready_groups)) = entry.attached.lock().unwrap_or_else(PoisonError::into_inner).take()
                 && !matches!(done, Some(Ok(Ok(_))))
             {
                 ready_shards.push((role, entry.from_revision.clone(), reader, ready_groups));

@@ -255,14 +255,14 @@ impl Native {
     }
 
     pub fn refresh_analytics(
-        &self,
+        opened: Arc<Recorded>,
         path: &Path,
         campaign: RecordingId,
         joins: &Joins,
         control: &OpenControl,
         on_waiting: impl Fn(),
     ) -> Result<Result<(Opened, bool), Views>, std::io::Error> {
-        match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
+        match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(opened))? {
             Refreshed::Updated { viewed, replaced_in_place } => match Self::from_viewed(path, campaign, joins, *viewed, control.cache_root.as_deref()) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
                 Err(why) => Ok(Err(Views::NotUpdated(why))),
@@ -355,7 +355,7 @@ impl Native {
         self.recorded.reader()
     }
 
-    pub fn recorded(&self) -> &Recorded {
+    pub fn recorded(&self) -> &Arc<Recorded> {
         &self.recorded
     }
 

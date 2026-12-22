@@ -423,7 +423,8 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     with(&game, &mut || {
         let (branch, opened) = page.take().unwrap();
         let control = OpenControl { cache_root: Some(used.clone()), ..OpenControl::default() };
-        let refreshed = refresh_analytics(&recording, &opened, &Default::default(), &control, true, || {}).unwrap();
+        let opened = Arc::new(opened);
+        let refreshed = refresh_analytics(&recording, &Mutex::new(Arc::clone(&opened)), &Default::default(), &control, true, || {}).unwrap();
         let Ok((_, page)) = refreshed else { panic!("the analytics are worked out again") };
         page.native().keep_rows(page.native().results_folder().unwrap(), &by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
         assert_eq!(page.content_generation(), opened.content_generation() + 1, "it is another content");

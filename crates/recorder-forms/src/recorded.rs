@@ -68,7 +68,7 @@ pub fn open(path: &Path, threads: Threads, control: &OpenControl) -> io::Result<
     open_saved(path, threads, views, control.cache_root.as_deref(), &lacking)
 }
 
-pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting: impl Fn(), opened: Option<&Recorded>) -> io::Result<Refreshed> {
+pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting: impl Fn(), opened: Option<Arc<Recorded>>) -> io::Result<Refreshed> {
     check_cancelled(control.cancel.as_deref())?;
     let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
     match refresh_locked(path, control, opened)? {
@@ -213,14 +213,14 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
     refresh_locked(path, control, None)
 }
 
-fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>) -> io::Result<RefreshOutcome> {
+fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorded>>) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
     let source = match Original::open(path) {
         Ok(src) => src,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
     let src = &source.file;
-    if let Some(opened) = opened
+    if let Some(opened) = &opened
         && !holds_what(opened, src)
     {
         return Ok(RefreshOutcome::Kept(Views::NotUpdated(CHANGED_WHILE_UPDATING.to_owned())));
@@ -242,10 +242,11 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         Ok(false) => {}
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     }
-    let facts = match facts_for_rebuild(src, opened) {
+    let facts = match facts_for_rebuild(src, opened.as_deref()) {
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
+    drop(opened);
     let lacking = facts.definitions.lacking();
     let already = match lacking {
         None => complete,

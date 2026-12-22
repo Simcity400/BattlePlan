@@ -2615,6 +2615,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
             json!({ "snapshot": run.path("library-menu.json") }),
             json!({ "press": "second" }),
         ],
+        vec![json!("settle")],
         pictured(run.path("library.json")),
     ]);
     run.play(steps, &["--library", &lib]);
@@ -2627,7 +2628,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     let factories = widget(&chosen, COMPARED);
     assert_eq!(factories["campaign"], 1, "and the widget reads it: {factories:#}");
     assert_eq!(factories["body"], "picture", "the assigned recording supplies the chart: {factories:#}");
-    assert_eq!(chosen["resources"]["recordingReaders"], 2);
+    assert_eq!(chosen["resources"]["recordingReaders"], 2, "with nothing left to derive, each open campaign has one reader");
 }
 
 #[test]

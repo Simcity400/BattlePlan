@@ -431,16 +431,22 @@ fn reopen_by(path: &Path, open: impl Fn(RecordingId) -> Result<(Recording, Reade
 
 pub fn refresh_analytics(
     path: &Path,
-    reader: &Reader,
+    live: &Mutex<Arc<Reader>>,
     joins: &app_state::session::Joins,
     control: &recorder_forms::recorded::OpenControl,
     content_changed: bool,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
-    match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
+    let latest = || Arc::clone(&live.lock().unwrap_or_else(PoisonError::into_inner));
+    let (id, opened) = {
+        let reader = latest();
+        (reader.id.clone(), Arc::clone(reader.native().recorded()))
+    };
+    match crate::native::Native::refresh_analytics(opened, path, id, joins, control, on_waiting)? {
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
+            let reader = latest();
             let kept = Reader {
                 content_generation: AtomicU64::new(reader.content_generation() + u64::from(content_changed)),
                 countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
