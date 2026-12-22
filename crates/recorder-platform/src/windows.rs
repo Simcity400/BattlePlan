@@ -16,12 +16,10 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         System::{
-            Diagnostics::{
-                Debug::{ReadProcessMemory, WriteProcessMemory},
-                ToolHelp::*,
-            },
+            Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
             LibraryLoader::*,
             Memory::*,
+            ProcessStatus::GetMappedFileNameW,
             Threading::*,
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
             WindowsProgramming::{SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION},
@@ -59,9 +57,6 @@ impl Drop for Handle {
 
 pub fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
-}
-fn text(value: &[u16]) -> OsString {
-    OsString::from_wide(&value[..value.iter().position(|&v| v == 0).unwrap_or(value.len())])
 }
 
 pub fn game_processes() -> Result<Vec<GameProcess>, String> {
@@ -273,71 +268,6 @@ pub struct Module {
     pub base: usize,
     pub path: PathBuf,
 }
-const MODULE_SNAPSHOT_WAIT: Duration = Duration::from_millis(100);
-const MODULE_SNAPSHOT_RETRY: Duration = Duration::from_millis(1);
-
-fn module_snapshot<T>(
-    deadline: Instant,
-    mut create: impl FnMut() -> io::Result<T>,
-    mut now: impl FnMut() -> Instant,
-    mut sleep: impl FnMut(Duration),
-) -> io::Result<T> {
-    loop {
-        if now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "module snapshot remained unstable",
-            ));
-        }
-        match create() {
-            Ok(snapshot) => return Ok(snapshot),
-            Err(error) if error.raw_os_error() == Some(ERROR_BAD_LENGTH as i32) => {}
-            Err(error) => return Err(error),
-        }
-        let remaining = deadline.saturating_duration_since(now());
-        if !remaining.is_zero() {
-            sleep(remaining.min(MODULE_SNAPSHOT_RETRY));
-        }
-    }
-}
-
-pub fn modules(pid: u32) -> Result<Vec<Module>, String> {
-    modules_until(pid, Instant::now() + MODULE_SNAPSHOT_WAIT)
-}
-
-pub(crate) fn modules_until(pid: u32, deadline: Instant) -> Result<Vec<Module>, String> {
-    let snapshot = module_snapshot(
-        deadline.min(Instant::now() + MODULE_SNAPSHOT_WAIT),
-        || {
-            let raw =
-                unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
-            if raw == INVALID_HANDLE_VALUE {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(Handle(raw))
-            }
-        },
-        Instant::now,
-        std::thread::sleep,
-    )
-    .map_err(|error| error.to_string())?;
-    let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
-    let mut found = unsafe { Module32FirstW(snapshot.0, &raw mut entry) };
-    let mut result = Vec::new();
-    while found != 0 {
-        result.push(Module {
-            base: entry.modBaseAddr as usize,
-            path: PathBuf::from(text(&entry.szExePath)),
-        });
-        found = unsafe { Module32NextW(snapshot.0, &raw mut entry) };
-    }
-    if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
-        return Err(io::Error::last_os_error().to_string());
-    }
-    Ok(result)
-}
-
 pub struct Process {
     pub handle: Handle,
     pub pid: u32,
@@ -394,18 +324,102 @@ impl Process {
         }
     }
 
-    pub(crate) fn has_module(&self, path: &Path) -> Result<bool, String> {
-        self.has_module_until(path, Instant::now() + MODULE_SNAPSHOT_WAIT)
+    pub fn image_base(&self) -> Result<usize, String> {
+        const IMAGE_BASE_ADDRESS: usize = 0x10;
+        let mut information: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let status = unsafe {
+            NtQueryInformationProcess(
+                self.handle.0,
+                ProcessBasicInformation,
+                ptr::from_mut(&mut information).cast(),
+                size_of::<PROCESS_BASIC_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(format!("the game's own module could not be located (status {status:#x})"));
+        }
+        let (mut base, mut read) = (0_usize, 0);
+        if unsafe {
+            ReadProcessMemory(
+                self.handle.0,
+                (information.PebBaseAddress as usize + IMAGE_BASE_ADDRESS) as *const c_void,
+                ptr::from_mut(&mut base).cast(),
+                size_of::<usize>(),
+                &raw mut read,
+            )
+        } == 0
+            || read != size_of::<usize>()
+        {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(base)
     }
 
-    pub fn has_module_until(&self, path: &Path, deadline: Instant) -> Result<bool, String> {
+    fn region(&self, address: usize) -> Result<Option<MEMORY_BASIC_INFORMATION>, String> {
+        let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe {
+            VirtualQueryEx(
+                self.handle.0,
+                address as *const c_void,
+                &raw mut region,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        } != 0
+        {
+            return Ok(Some(region));
+        }
+        match unsafe { GetLastError() } {
+            ERROR_INVALID_PARAMETER => Ok(None),
+            error => Err(io::Error::from_raw_os_error(error as i32).to_string()),
+        }
+    }
+
+    fn mapped_file(&self, base: usize) -> Option<PathBuf> {
+        let mut name = vec![0; 32768];
+        let len = unsafe {
+            GetMappedFileNameW(
+                self.handle.0,
+                base as *const c_void,
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        } as usize;
+        (len != 0).then(|| {
+            let mut path = OsString::from(r"\\?\GLOBALROOT");
+            path.push(OsString::from_wide(&name[..len]));
+            PathBuf::from(path)
+        })
+    }
+
+    pub fn images(&self) -> Result<Vec<Module>, String> {
+        let mut found: Vec<Module> = Vec::new();
+        let mut address = 0;
+        while let Some(region) = self.region(address)? {
+            let base = region.AllocationBase as usize;
+            if region.Type == MEM_IMAGE
+                && found.last().is_none_or(|image| image.base != base)
+                && let Some(path) = self.mapped_file(base)
+            {
+                found.push(Module { base, path });
+            }
+            address = region.BaseAddress as usize + region.RegionSize;
+        }
+        Ok(found)
+    }
+
+    pub fn has_module(&self, path: &Path) -> Result<bool, String> {
         let expected = path.canonicalize().map_err(|e| e.to_string())?;
-        Ok(modules_until(self.pid, deadline)?.iter().any(|m| {
-            m.path.canonicalize().is_ok_and(|p| {
-                p.as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
-            })
+        let same = |left: &OsStr, right: &OsStr| {
+            left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy())
+        };
+        let name = expected.file_name().ok_or("the module's path names no file")?;
+        Ok(self.images()?.iter().any(|image| {
+            image.path.file_name().is_some_and(|mapped| same(mapped, name))
+                && image
+                    .path
+                    .canonicalize()
+                    .is_ok_and(|mapped| same(mapped.as_os_str(), expected.as_os_str()))
         }))
     }
 
@@ -466,7 +480,8 @@ impl Process {
                 .file_name()
                 .ok_or("loader owner has no name")?
                 .to_string_lossy();
-            let remote_owner = modules(self.pid)?
+            let remote_owner = self
+                .images()?
                 .into_iter()
                 .find(|m| {
                     m.path

@@ -50,6 +50,7 @@ pub struct Snapshot {
     pub started_at: Option<u64>,
     pub stopping: bool,
     pub problem: Option<Notice>,
+    pub trying: bool,
     pub automatic: bool,
     pub session: Option<String>,
     pub flag: Option<FlagImage>,

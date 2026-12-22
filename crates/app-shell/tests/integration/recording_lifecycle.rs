@@ -657,3 +657,56 @@ fn dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seek
         }
     }
 }
+
+#[test]
+fn the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause() {
+    use recorder_platform::windows::Process;
+    use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::LoadLibraryW};
+    const STAND_IN: &str = "BATTLEPLAN_LOADS_AND_FREES_MODULES";
+    if std::env::var_os(STAND_IN).is_some() {
+        let names = ["winhttp.dll", "dbghelp.dll", "msi.dll", "wininet.dll"].map(|name| name.encode_utf16().chain([0]).collect::<Vec<_>>());
+        println!("loading");
+        loop {
+            let loaded = names.each_ref().map(|name| unsafe { LoadLibraryW(name.as_ptr()) });
+            for module in loaded {
+                unsafe { FreeLibrary(module) };
+            }
+        }
+    }
+    struct StandIn(std::process::Child);
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let executable = std::env::current_exe().unwrap();
+    let mut stand_in = StandIn(
+        std::process::Command::new(&executable)
+            .args(["--exact", "recording_lifecycle::the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause", "--nocapture"])
+            .env(STAND_IN, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut said = std::io::BufReader::new(stand_in.0.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("loading") {
+        line.clear();
+        assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "the stand-in ended before it loaded anything");
+    }
+    let process = Process::open(stand_in.0.id(), false).unwrap();
+    let base = process.image_base().unwrap();
+    let folder = Folder::new("modules");
+    let absent = folder.0.join("collector.dll");
+    std::fs::write(&absent, b"never loaded").unwrap();
+    let mut counts = std::collections::BTreeSet::new();
+    for asked in 0..500 {
+        assert_eq!(process.has_module(&executable), Ok(true), "after {asked} answers");
+        assert_eq!(process.has_module(&absent), Ok(false), "after {asked} answers");
+        let images = process.images().unwrap();
+        assert!(images.iter().any(|image| image.base == base && image.path.file_name() == executable.file_name()), "after {asked} answers");
+        counts.insert(images.len());
+    }
+    assert!(counts.len() > 1, "the stand-in's modules never changed while they were read, which proves nothing");
+}

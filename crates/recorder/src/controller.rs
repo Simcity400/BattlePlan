@@ -4,7 +4,10 @@ use crate::{
 };
 use replay_data::scope::CaptureMode;
 use replay_recording::identity::IdentityCodec;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 pub use recorder_platform::games::{
     Discovery, GameProcess, ProcessState, SeveralGames, choose_game,
@@ -85,7 +88,7 @@ impl Probe {
     }
 
     fn read(process: Process) -> Result<Self, String> {
-        let base = crate::game_sites::module_base(&process, process.pid)?;
+        let base = process.image_base()?;
         crate::game_sites::locate(&process.path, base)?
             .layouts()
             .map_err(|withheld| format!("{PROBE_WITHHELD}: {withheld}"))?;
@@ -218,13 +221,65 @@ pub enum Trouble {
     NotStarted,
 }
 
+pub fn tries_again(error: &str, started: bool) -> bool {
+    !started && matches!(trouble(error, started), Trouble::NotStarted | Trouble::AnotherRecorder)
+}
+
+pub struct Backoff {
+    longest: Duration,
+    wait: Duration,
+    at: Option<Instant>,
+}
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(5);
+
+    pub const fn up_to(longest: Duration) -> Self {
+        Self {
+            longest,
+            wait: Duration::ZERO,
+            at: None,
+        }
+    }
+
+    pub const fn attaching() -> Self {
+        Self::up_to(Duration::from_secs(30))
+    }
+
+    pub fn due(&self) -> bool {
+        self.at.is_some_and(|at| Instant::now() >= at)
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.at.is_some()
+    }
+
+    pub fn take_due(&mut self) -> bool {
+        let due = self.due();
+        if due {
+            self.at = None;
+        }
+        due
+    }
+
+    pub fn again(&mut self) -> Duration {
+        self.wait = (self.wait * 2).clamp(Self::FIRST, self.longest);
+        self.at = Some(Instant::now() + self.wait);
+        self.wait
+    }
+
+    pub fn rest(&mut self) {
+        *self = Self::up_to(self.longest);
+    }
+}
+
 pub fn trouble(error: &str, started: bool) -> Trouble {
     if error.contains("withheld: the game build is unrecognised") {
         Trouble::UnknownBuild
     } else if error == COLLECTOR_LOADED || error == GAME_CLAIMED {
         Trouble::AnotherRecorder
     } else if error.starts_with("recording completion is partial")
-        || error.contains("spool retained")
+        || started && error.contains("spool retained")
     {
         Trouble::Unfinished
     } else if error.contains("Paradox user folder") || error.contains("Paradox user directory") {

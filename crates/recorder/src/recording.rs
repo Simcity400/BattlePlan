@@ -1641,16 +1641,17 @@ fn recorder_alive(pid: u32, start_time: u64) -> bool {
     })
 }
 
-fn loaded_collectors(pid: u32) -> Result<Vec<PathBuf>, String> {
-    Ok(windows::modules(pid)?
+fn loaded_collectors(process: &Process) -> Result<Vec<PathBuf>, String> {
+    Ok(process
+        .images()?
         .into_iter()
-        .filter(|module| {
-            module
+        .filter(|image| {
+            image
                 .path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("collector.dll"))
         })
-        .map(|module| module.path)
+        .map(|image| image.path.canonicalize().unwrap_or(image.path))
         .collect())
 }
 
@@ -1770,8 +1771,7 @@ fn orphan_unloaded(process: &Process, orphan: &Orphan) -> Result<CollectorPresen
         let finished = done
             .as_ref()
             .is_some_and(|done| done.handle.signaled().unwrap_or(false));
-        let gone =
-            collector_present(process, &dll, Instant::now() + UNLOAD_POLL).ok() == Some(false);
+        let gone = collector_present(process, &dll).ok() == Some(false);
         if finished || gone || process.handle.signaled()? {
             break;
         }
@@ -1819,6 +1819,7 @@ fn record(options: Options) -> Result<(), String> {
         println!("Waiting for hoi4.exe. To stop an active recording, run battleplan-cli dev detach --out \"{}\".", options.output.display());
     }
     let mut several_named = None;
+    let mut attempts = crate::controller::Backoff::attaching();
     loop {
         if CONSOLE.quitting() {
             return Ok(());
@@ -1846,13 +1847,39 @@ fn record(options: Options) -> Result<(), String> {
         let Some(control) = CONSOLE.next_capture() else {
             return Ok(());
         };
-        let outcome = capture(process, &cli_capture(&options, &user), control, &|stage| {
-            if let Stage::Unloading(observation) = stage {
+        let started = std::cell::Cell::new(false);
+        let outcome = capture(process, &cli_capture(&options, &user), control, &|stage| match stage {
+            Stage::Recording { .. } => started.set(true),
+            Stage::Unloading(observation) => {
                 if let Err(error) = observation.finish() {
                     eprintln!("Collector warning: {error}");
                 }
             }
-        })?;
+            _ => {}
+        });
+        let outcome = match outcome {
+            Err(error) if crate::controller::tries_again(&error, started.get()) => {
+                eprintln!(
+                    "Nothing is being recorded yet: {error}. Trying again in {} s while the game runs.",
+                    attempts.again().as_secs()
+                );
+                while !attempts.take_due() {
+                    if CONSOLE.quitting() {
+                        return Err(error);
+                    }
+                    if !windows::game_present(game.pid, game.start_time)? {
+                        if options.once {
+                            return Err(error);
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                continue;
+            }
+            outcome => outcome?,
+        };
+        attempts.rest();
         if outcome.detach_requested || options.once || CONSOLE.quitting() {
             return Ok(());
         }
@@ -2181,7 +2208,7 @@ pub(crate) fn capture(
         output,
         pid,
         process.start_time,
-        || loaded_collectors(pid),
+        || loaded_collectors(&process),
         &build,
         recorder_alive,
     )?;
@@ -2219,7 +2246,7 @@ pub(crate) fn capture(
             end_orphan(output, &orphan, &reason, || {
                 orphan_unloaded(&process, &orphan)
             })?;
-            require_collector_absent(Some(!loaded_collectors(pid)?.is_empty()))?;
+            require_collector_absent(Some(!loaded_collectors(&process)?.is_empty()))?;
             None
         }
     };
@@ -2297,7 +2324,7 @@ pub(crate) fn capture(
             )
         }
         None => {
-            let base = crate::game_sites::module_base(&process, pid)?;
+            let base = process.image_base()?;
             let readable = crate::game_sites::locate(&process.path, base)?
                 .layouts()
                 .map_err(|withheld| withheld.to_string())
@@ -2310,7 +2337,7 @@ pub(crate) fn capture(
                 println!(
                     "The loaded campaign can’t be read on this build ({withheld}); connecting now."
                 );
-            } else if !wait_for_loaded_campaign(&process, pid, control)? {
+            } else if !wait_for_loaded_campaign(&process, control)? {
                 return Ok(CaptureOutcome {
                     detach_requested: true,
                     ..CaptureOutcome::default()
@@ -4078,12 +4105,8 @@ const COLLECTOR_PROGRESS: &str = "progress";
 const READY_STALL: Duration = Duration::from_secs(180);
 const LOAD_POLL: Duration = Duration::from_millis(100);
 
-fn wait_for_loaded_campaign(
-    process: &Process,
-    pid: u32,
-    control: &Control,
-) -> Result<bool, String> {
-    let base = crate::game_sites::module_base(process, pid)?;
+fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool, String> {
+    let base = process.image_base()?;
     crate::game_sites::locate(&process.path, base)?;
     let memory = ProcessMemory(&process.handle);
     let mut announced = false;
@@ -4423,11 +4446,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn collector_present(process: &Process, dll: &Path, deadline: Instant) -> Result<bool, String> {
+fn collector_present(process: &Process, dll: &Path) -> Result<bool, String> {
     if process.handle.signaled()? {
         return Ok(false);
     }
-    match process.has_module_until(dll, deadline) {
+    match process.has_module(dll) {
         Ok(present) => Ok(present),
         Err(_) if process.handle.signaled()? => Ok(false),
         Err(error) => Err(error),
@@ -4448,19 +4471,16 @@ impl CollectorPresence {
     }
     fn wait(process: Option<&Process>, dll: &Path) -> Self {
         wait_collector_absence(
-            |deadline| Self::observe_until(process, dll, deadline),
+            || Self::observe(process, dll),
             Instant::now,
             std::thread::sleep,
         )
     }
     fn observe(process: Option<&Process>, dll: &Path) -> Self {
-        Self::observe_until(process, dll, Instant::now() + UNLOAD_POLL)
-    }
-    fn observe_until(process: Option<&Process>, dll: &Path, deadline: Instant) -> Self {
         let Some(process) = process else {
             return Self::exited();
         };
-        let collector_loaded = collector_present(process, dll, deadline).ok();
+        let collector_loaded = collector_present(process, dll).ok();
         if process.handle.signaled().unwrap_or(false) {
             Self::exited()
         } else {
@@ -4476,7 +4496,7 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(10);
 const UNLOAD_POLL: Duration = Duration::from_millis(100);
 
 fn wait_collector_absence(
-    mut refresh: impl FnMut(Instant) -> CollectorPresence,
+    mut refresh: impl FnMut() -> CollectorPresence,
     mut now: impl FnMut() -> Instant,
     mut sleep: impl FnMut(Duration),
 ) -> CollectorPresence {
@@ -4489,7 +4509,7 @@ fn wait_collector_absence(
         if now() >= deadline {
             return presence;
         }
-        presence = refresh(deadline);
+        presence = refresh();
         if presence.process_exited || presence.collector_loaded == Some(false) {
             return presence;
         }
@@ -4712,13 +4732,11 @@ impl UnloadObservation {
             CollectorPresence::exited()
         } else {
             wait_collector_absence(
-                |deadline| match Process::open(self.pid, false) {
+                || match Process::open(self.pid, false) {
                     Ok(process) if process.start_time != self.process_start => {
                         CollectorPresence::exited()
                     }
-                    Ok(process) => {
-                        CollectorPresence::observe_until(Some(&process), &self.dll, deadline)
-                    }
+                    Ok(process) => CollectorPresence::observe(Some(&process), &self.dll),
                     Err(_)
                         if windows::game_present(self.pid, self.process_start)
                             .is_ok_and(|present| !present) =>
@@ -4851,11 +4869,7 @@ fn ensure_finalizable(directory: &Path) -> Result<(Option<Process>, SessionStart
     let done = Event::open(done)
         .and_then(|event| event.handle.signaled())
         .unwrap_or(false);
-    let collector_loaded = match collector_present(
-        &process,
-        &directory.join("bin/collector.dll"),
-        Instant::now() + UNLOAD_POLL,
-    ) {
+    let collector_loaded = match collector_present(&process, &directory.join("bin/collector.dll")) {
         Ok(loaded) => Some(loaded),
         Err(_) if done => None,
         Err(error) => return Err(error),
@@ -5187,7 +5201,12 @@ fn end_session(
         "warnings":terminal.warnings,"recorder_restart":restart,
     });
     note_restarts(directory, &mut completed);
+    let nothing_recorded = completed["nothing_recorded"] == true;
+    let collector_gone = presence.collector_loaded == Some(false);
     publish_completion(directory, &target, completed, presence)?;
+    if nothing_recorded && collector_gone {
+        let _ = fs::remove_file(directory.join("bin/collector.dll"));
+    }
     let _ = fs::remove_file(directory.join(WAITING_FILE));
     remove_active(&output.join("active.json"), directory)?;
     Ok(Abandoned::Settled)
