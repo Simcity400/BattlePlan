@@ -56,7 +56,8 @@ fn added(f: &Form<'_>, offer: &Offer) -> Option<(Board, PlacementId)> {
     match offer {
         Offer::Held(id) => Some((held.showing(size, *id), *id)),
         Offer::New(view) => {
-            let placement = f.app.pages().catalogue().placement(view, held.fresh(), None)?;
+            let mut placement = f.app.pages().catalogue().placement(view, held.fresh(), None)?;
+            placement.cell = app_state::layout::first_free(&held.placements(size), placement.cell.w, placement.cell.h);
             Some(held.with(size, Tile::of(placement, None)))
         }
     }

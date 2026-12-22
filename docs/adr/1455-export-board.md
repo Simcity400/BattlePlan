@@ -16,7 +16,7 @@ The export menu pointed at a page. A page export drew the page at screen size an
 
 **One timeline.** The export draws and drives its timeline with the app's own (`frame::track`): the same ticks down to single hours, zoom, overview strip, gaps and save loads, with trim handles and camera framings added. A long campaign has to be as easy to pinpoint in here as on the page. The preview draws the exact hour asked for, even when the video's speed steps over it; the video's own frames are unchanged.
 
-**What was chosen is kept.** The settings hold the last export of each map, page and widget, and named presets. Dates and camera framings come back only for the recording they were made on. A still map camera is always the view the map shows when the export opens. A tile that was not changed is not stored: it follows its page. An entry this version cannot read is dropped on its own and never costs the other settings.
+**What was chosen is kept.** The settings hold the last export of each map, page and widget, and named presets. Dates and camera framings come back only for the recording they were made on. A still map camera is always the view the map shows when the export opens. A tile that was not changed follows its page. An entry this version cannot read is dropped on its own and never costs the other settings.
 
 ## Consequences
 

@@ -43,7 +43,11 @@ pub struct Exports {
 
 pub fn lenient<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Exports, D::Error> {
     let held = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(held).unwrap_or_default())
+    Ok(Exports { last: readable(&held["last"]), presets: readable(&held["presets"]) })
+}
+
+fn readable<T: serde::de::DeserializeOwned>(entries: &serde_json::Value) -> Vec<T> {
+    entries.as_array().into_iter().flatten().filter_map(|entry| T::deserialize(entry).ok()).collect()
 }
 
 fn within(config: ExportConfig, look: ExportConfig, extent: Extent, same: bool) -> ExportConfig {
@@ -96,7 +100,7 @@ impl Exports {
         if job.framed.drill.is_some() {
             return self.clone();
         }
-        let look = Look { config: job.config, board: job.framed.board.kept(false), camera: (*job.framed.camera).clone() };
+        let look = Look { config: job.config, board: job.framed.board.kept(job.size()), camera: (*job.framed.camera).clone() };
         let kept = Kept { target: job.target.clone(), heard: Heard { recording: job.recording.clone(), branch: job.branch }, look };
         let mut next = self.clone();
         next.last.retain(|held| held.target != kept.target);
@@ -109,7 +113,7 @@ impl Exports {
         if name.is_empty() {
             return Err(Refusal::new(NAME_A_PRESET));
         }
-        let look = Look { config: job.config, board: job.framed.board.kept(true), camera: CameraSpec { framings: Vec::new(), ..(*job.framed.camera).clone() } };
+        let look = Look { config: job.config, board: job.framed.board.kept(job.size()), camera: CameraSpec { framings: Vec::new(), ..(*job.framed.camera).clone() } };
         let preset = Preset { name: name.to_owned(), look };
         let mut next = self.clone();
         match next.presets.iter_mut().find(|held| held.name == preset.name) {

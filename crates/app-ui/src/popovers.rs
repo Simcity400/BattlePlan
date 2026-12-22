@@ -412,7 +412,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
             Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held, spot.sibling.as_ref()), (&folded(spot, placement, entry), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
             Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
-            Popover::Time => time(m, app, placement, entry, acts, &set),
+            Popover::Time => time(m, app, placement, entry, None, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
             Popover::Measure => measure_menu(m, placement, acts, &set),
         }
@@ -1230,7 +1230,7 @@ fn offer_shown(catalogue: &app_state::layout::Catalogue, placement: &Placement, 
     }
 }
 
-pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, chooser: &CountryChooser<'_>, facts: Option<&app_base::ui_types::TileFacts>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, hour: i32, chooser: &CountryChooser<'_>, facts: Option<&app_base::ui_types::TileFacts>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let catalogue = app.pages().catalogue();
     let Some(entry) = catalogue.view(&placement.view) else {
         m.note(&app_state::layout::not_installed(&placement.view.kind));
@@ -1267,7 +1267,7 @@ pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, 
             Popover::Measure if rows => header_rows_menu(s, placement, chooser, acts, set),
             Popover::Measure => measure_menu(s, placement, acts, set),
             Popover::View => view_menu(s, placement, drawn, acts, set),
-            Popover::Time => time(s, app, placement, entry, acts, set),
+            Popover::Time => time(s, app, placement, entry, Some(hour), acts, set),
             Popover::Settings => {}
         });
     }
@@ -2224,14 +2224,14 @@ fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool
     None
 }
 
-fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, hour: Option<i32>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::calendar::{self, CalendarBounds, End, Picked, validate_hour};
 
     let c = m.kit.c;
     let ctx = m.ctx();
     let read = app.read_by(placement.reads);
     let bounds = read.map(|(branch, _)| CalendarBounds::from_branch(branch));
-    let sample_hour = read.and_then(|(_, now)| now);
+    let sample_hour = hour.or_else(|| read.and_then(|(_, now)| now));
     let refused_key = Id::new(("time popover refused", placement.id.0));
     let mut refused = if m.scope.just_opened { None } else { ctx.data(|data| data.get_temp::<String>(refused_key)) };
 

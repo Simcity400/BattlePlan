@@ -465,7 +465,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.exporting = None;
             }
             match result {
-                Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&finished.path), output: finished.path, warnings: finished.warnings })),
+                Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&finished.path), output: finished.path, warnings: finished.warnings, size: Some(finished.size) })),
                 Err((why, held)) => {
                     let partial = held.as_ref().map(|held| held.through());
                     shell.export_held = held.map(|held| (token, held));
@@ -474,7 +474,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
         }
         Done::ExportPartial { token, result } => match result {
-            Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&saved.path), output: saved.path, warnings: saved.warning.into_iter().collect() })),
+            Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&saved.path), output: saved.path, warnings: saved.warning.into_iter().collect(), size: None })),
             Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
         },
         Done::ExportProbed(note) => shell.export_encoder = Some(note),

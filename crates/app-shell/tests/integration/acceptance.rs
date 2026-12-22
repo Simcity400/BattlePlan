@@ -544,6 +544,37 @@ fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_le
 }
 
 #[test]
+fn an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_settings() {
+    app_shell::install();
+    let run = Run::unscaled("export-kept");
+    let recording = native_recording(&run, "campaign");
+    pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
+    let page = || app(json!({ "ExportOf": { "Page": fixture::PAGE } }));
+    let snapshot = |name: &str| json!({ "snapshot": run.path(name) });
+    let larger = json!({ "press": format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE) });
+    let preset = |event: &str| app(json!({ "ExportPreset": { event: "Mine" } }));
+    let tile = |shot: &Value| shot["accessibility"].as_array().unwrap().iter().rfind(|node| node["label"] == "Factories" && node["role"] == "Button").and_then(rect).expect("the widget is a tile of the preview");
+    let at = tile(&run.play(script([opened(&recording), vec![frames(2), page(), frames(20), snapshot("opened.json")]]), &[]));
+    run.play(
+        script([
+            vec![frames(2), page(), frames(20), json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(10)],
+            vec![json!({ "key": { "name": "ArrowRight", "shift": true } }), frames(20), snapshot("resized.json")],
+            vec![app(json!({ "Export": "Dismiss" })), frames(10), page(), frames(20), snapshot("reopened.json"), json!({ "press": "Factories Settings" }), frames(20)],
+            vec![larger.clone(), frames(10), preset("Save"), frames(5), larger, frames(10), snapshot("larger.json"), preset("Use"), frames(20), snapshot("preset.json")],
+        ]),
+        &["--recording", &recording],
+    );
+    let across = |name: &str| {
+        let at = tile(&run.snapshot(name));
+        at[2] - at[0]
+    };
+    let zoom = |name: &str| run.snapshot(name)["exportPreview"]["widgets"][0]["zoom"].clone();
+    assert!((across("resized.json") - across("opened.json")).abs() > 1.0, "Shift and an arrow resizes the chosen widget");
+    assert!((across("reopened.json") - across("resized.json")).abs() < 1.0, "an export that was only resized reopens as it was left");
+    assert_eq!((zoom("larger.json"), zoom("preset.json")), (json!(102), json!(101)), "a preset brings back the widget as it was saved");
+}
+
+#[test]
 fn the_export_timeline_zooms_in_to_single_hours_and_trims_at_the_date_it_shows() {
     app_shell::install();
     let run = Run::unscaled("export-timeline");

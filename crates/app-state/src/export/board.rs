@@ -602,9 +602,10 @@ impl Board {
         next
     }
 
-    pub fn kept(&self, whole: bool) -> Board {
-        let used = |tile: &Tile| if whole { self.shown.as_ref().is_some_and(|ids| ids.contains(&tile.id())) } else { tile.edited() || self.shown.as_ref().is_some_and(|ids| ids.contains(&tile.id())) };
-        Board { tiles: self.tiles.iter().filter(|tile| used(tile)).cloned().collect(), ..self.clone() }
+    pub fn kept(&self, size: [u32; 2]) -> Board {
+        let shown = self.shown(size);
+        let placed = |id: PlacementId| self.hand.values().flatten().any(|(held, _)| *held == id);
+        Board { tiles: self.tiles.iter().filter(|tile| tile.edited() || shown.contains(&tile.id()) || placed(tile.id())).cloned().collect(), ..self.clone() }
     }
 
     pub fn over(&self, opened: &Board) -> Board {
@@ -615,9 +616,10 @@ impl Board {
             if let Some(index) = own {
                 let id = tiles[index].id();
                 names.insert(tile.id(), id);
-                if tile.edited() {
-                    tiles[index].placement = Placement { id, cell: tiles[index].placement.cell, ..tile.placement.clone() };
-                }
+                tiles[index].placement = if tile.edited() { Placement { id, cell: tiles[index].placement.cell, ..tile.placement.clone() } } else { tiles[index].opened.clone() };
+                continue;
+            }
+            if self.shown.as_ref().is_none_or(|ids| !ids.contains(&tile.id())) {
                 continue;
             }
             let id = PlacementId(tiles.iter().map(|held| held.id().0).max().unwrap_or(0).max(tile.id().0) + 1);

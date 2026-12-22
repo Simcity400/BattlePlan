@@ -200,7 +200,7 @@ fn tracked(m: &mut Menu<'_>, f: &Form<'_>, line: Timeline, zoom: &mut Zoom, resp
     }
     acts.extend(to.map(|hour| export(ExportEvent::Seek(hour))));
 
-    if config.output.moving() {
+    if config.output.moving() && job.extent.first < job.extent.last {
         for end in [false, true] {
             trimming(m, f, (&line, geometry, tl), zoom, response.id, end, acts);
         }

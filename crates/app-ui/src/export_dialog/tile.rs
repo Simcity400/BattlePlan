@@ -48,7 +48,7 @@ pub(super) fn panel(m: &mut Menu<'_>, f: &Form<'_>, tile: &Tile, acts: &mut Vec<
     let facts = f.shown.facts.iter().copied().find(|facts| facts.placement == id);
     group(m, None, |m| {
         let pad = m.kit.menu.pad_y;
-        m.boxed(Style { padding: build::pad(0.0, pad), ..build::column(0.0) }, |m| crate::popovers::tile_settings(m, f.app, placement, &chooser, facts, acts, &set));
+        m.boxed(Style { padding: build::pad(0.0, pad), ..build::column(0.0) }, |m| crate::popovers::tile_settings(m, f.app, placement, f.job.preview_hour(), &chooser, facts, acts, &set));
     });
     foot(m, f, tile, acts);
 }

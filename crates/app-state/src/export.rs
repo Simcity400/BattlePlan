@@ -847,7 +847,7 @@ pub enum Exporting {
     Idle,
     Configuring { job: Job, preview: Preview, picking: Option<Token> },
     Running { job: Job, token: Token, progress: Progress },
-    Done { job: Job, output: PathBuf, warnings: Vec<String>, bytes: Option<u64> },
+    Done { job: Job, output: PathBuf, warnings: Vec<String>, bytes: Option<u64>, size: Option<[u32; 2]> },
     Failed { job: Job, why: String, partial: Option<i32>, token: Token },
     Saving { job: Job, token: Token },
     Cancelled { job: Job },
@@ -929,7 +929,7 @@ pub enum ExportEvent {
     Start,
     Picked { token: Token, path: Option<PathBuf> },
     Progress { token: Token, progress: Progress },
-    Finished { token: Token, output: PathBuf, warnings: Vec<String>, bytes: Option<u64> },
+    Finished { token: Token, output: PathBuf, warnings: Vec<String>, bytes: Option<u64>, size: Option<[u32; 2]> },
     NotFinished { token: Token, why: String, partial: Option<i32> },
     Cancel,
     Retry,
@@ -1430,8 +1430,8 @@ impl Export {
                 *progress = next;
                 Outcome::none()
             }
-            (Exporting::Running { job, .. } | Exporting::Saving { job, .. }, ExportEvent::Finished { output, warnings, bytes, .. }) => {
-                self.state = Exporting::Done { job: job.clone(), output, warnings, bytes };
+            (Exporting::Running { job, .. } | Exporting::Saving { job, .. }, ExportEvent::Finished { output, warnings, bytes, size, .. }) => {
+                self.state = Exporting::Done { job: job.clone(), output, warnings, bytes, size };
                 Outcome::none()
             }
             (Exporting::Running { job, token, .. } | Exporting::Saving { job, token }, ExportEvent::NotFinished { why, partial, .. }) => {

@@ -97,7 +97,11 @@ fn facts(m: &mut Menu<'_>, f: &Form<'_>, state: &Exporting) {
             }
         }
         fact(m, &mut first, FORMAT, format(job));
-        fact(m, &mut first, FRAME, &format!("{} × {}", job.config.width, job.config.height));
+        let [width, height] = match state {
+            Exporting::Done { size: Some(size), .. } => *size,
+            _ => job.size(),
+        };
+        fact(m, &mut first, FRAME, &format!("{width} × {height}"));
         if job.config.output.moving() {
             if let Some((_, seconds)) = f.shown.counts {
                 fact(m, &mut first, LENGTH, &clock(seconds));
