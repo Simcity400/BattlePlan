@@ -159,7 +159,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
 }
 
 pub fn holds_unrecorded(text: &str) -> bool {
-    text.contains('\u{2039}') && parts(text).iter().any(|part| matches!(part, Part::Unrecorded(_)))
+    !text.is_ascii() && text.contains('\u{2039}') && parts(text).iter().any(|part| matches!(part, Part::Unrecorded(_)))
 }
 
 pub fn cuts(text: &str) -> Vec<usize> {

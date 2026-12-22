@@ -20,6 +20,7 @@ use skrifa::{MetadataProvider, Tag};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use foldhash::HashMap;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, RwLock};
 
 thread_local! {
@@ -156,6 +157,15 @@ struct Numerals {
 }
 
 impl Numerals {
+    fn width(&self, text: &str, size: f32) -> Option<f32> {
+        let mut pen = 0.0f32;
+        for c in text.chars() {
+            let (_, adv) = self.held(c).filter(|_| tabular_safe(c))??;
+            pen += adv * size;
+        }
+        Some(pen)
+    }
+
     fn held(&self, c: char) -> Option<Option<(GlyphId, f32)>> {
         match c {
             c if c.is_ascii() => self.ascii[c as usize],
@@ -442,9 +452,10 @@ impl TextSystem {
         {
             let inner = self.read();
             let first = inner.fonts.first_cached(style.family, style.weight);
+            let numerals = first.and_then(|first| inner.numerals_for(style, first));
             for text in texts {
                 let whole = normalize_text(text);
-                let sum = first.and_then(|first| inner.numeral_width_cached(&whole, style, first)).inspect(|_| composed += 1);
+                let sum = numerals.and_then(|numerals| numerals.width(&whole, style.size)).inspect(|_| composed += 1);
                 match sum.or_else(|| inner.lookup_cached(&whole, style, None, first?, |s| s.width).inspect(|_| cached += 1)) {
                     Some(width) => widest = widest.max(width),
                     None => unmet.push(text),
@@ -577,17 +588,12 @@ impl Inner {
     fn cache_hash(text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> (u64, [u32; 4], u32) {
         let first_bits = first.map_or(u32::MAX, u32::from);
         let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
-        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(style.tabular);
-        for &b in text.as_bytes() {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-        }
-        for v in bits {
-            hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
-        }
-        if first.is_some() {
-            hash = (hash ^ u64::from(first_bits)).wrapping_mul(0x0100_0000_01b3);
-        }
-        (hash, bits, first_bits)
+        let mut hasher = foldhash::fast::FixedState::default().build_hasher();
+        hasher.write(text.as_bytes());
+        hasher.write_u64(u64::from(bits[0]) << 32 | u64::from(bits[1]));
+        hasher.write_u64(u64::from(bits[2]) << 32 | u64::from(bits[3]));
+        hasher.write_u64(u64::from(first_bits) << 1 | u64::from(style.tabular));
+        (hasher.finish(), bits, first_bits)
     }
 
     fn lookup_cached<R>(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>, read: impl FnOnce(&ShapedText) -> R) -> Option<R> {
@@ -922,18 +928,12 @@ impl Inner {
     }
 
     fn numeral_width_cached(&self, text: &str, style: &Style, first: Option<u16>) -> Option<f32> {
-        let table = self.numerals_for(style, first)?;
-        let mut pen = 0.0f32;
-        for c in text.chars() {
-            let (_, adv) = table.held(c).filter(|_| tabular_safe(c))??;
-            pen += adv * style.size;
-        }
-        Some(pen)
+        self.numerals_for(style, first)?.width(text, style.size)
     }
 
     fn compose_cached(&self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> Option<ShapedText> {
         let table = self.numerals_for(style, first)?;
-        let width = self.numeral_width_cached(text, style, first)?;
+        let width = table.width(text, style.size)?;
         if max_width.is_some_and(|m| width > m + 0.01) {
             return None;
         }
