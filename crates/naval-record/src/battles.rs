@@ -3,12 +3,13 @@ use crate::hour::{self, Held};
 use crate::ships::{Afloat, nations};
 use crate::{NavalBattleKey, Notes, Read, Source, commander, conditions};
 use naval_setup::setup::{Attacker, Conditions, Setup, Side};
-use recording::{At, Generation, HourRows, TableId};
+use recording::{At, Generation, HourRows, Refusal, TableId};
 use replay_data::rows::{
-    NavalBattleRow, NavalCombatParticipantRow, NavalResultObservationRow, Recorded, TableId as Table, TableSchema, tables,
+    NavalBattleRow, NavalCombatParticipantRow, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, TableSchema, tables,
 };
 use replay_frame::frame::Tables;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 const ON_THE_WAY: u32 = 4;
 const ESCAPED: u32 = 16;
@@ -17,6 +18,7 @@ const SUNK: u32 = 32;
 const COURSE: [Table; 5] =
     [Table::CountryLinks, Table::Countries, Table::NavalBattles, Table::NavalCombats, Table::NavalCombatParticipants];
 const RESULT: [Table; 1] = [Table::NavalResultObservations];
+const JOINING: [Table; 2] = [Table::NavalCombatParticipants, Table::NavalCombatShips];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BattleChoice {
@@ -162,33 +164,92 @@ pub fn battles(source: &Source<'_>) -> Read<Vec<BattleChoice>> {
     notes.with(choices)
 }
 
-fn fighting(held: &Held<'_>, combat: u64, at: usize, notes: &mut Notes) -> Side {
+fn spans(source: &Source<'_>, table: Table, hours: RangeInclusive<i32>) -> Result<BTreeMap<u128, Vec<(i32, i32)>>, Refusal> {
+    let generation = Generation::new(0);
+    let mut batch = source.reader.batch(&generation);
+    let asked = batch.lifetimes(source.line, TableId::from(table), hours);
+    let mut spans: BTreeMap<u128, Vec<(i32, i32)>> = BTreeMap::new();
+    for (key, lived) in batch.run(None).take(asked)?.stretches.into_iter().flat_map(|lived| lived.keys) {
+        spans.entry(key).or_default().extend(lived);
+    }
+    Ok(spans)
+}
+
+fn last_hour(source: &Source<'_>, combat: u64, hour: i32) -> Result<i32, Refusal> {
+    let recorded = source.line.stretches.last().map_or(hour, |stretch| stretch.last);
+    let mut fought = spans(source, Table::NavalBattles, hour..=recorded)?.remove(&u128::from(combat)).unwrap_or_default();
+    fought.sort_unstable();
+    Ok(fought.into_iter().fold(hour, |last, (from, to)| if from <= last.saturating_add(1) { last.max(to) } else { last }))
+}
+
+struct Member {
+    row: NavalCombatParticipantRow,
+    joins: i32,
+    waits: Option<i32>,
+}
+
+impl Member {
+    fn of(row: &NavalCombatParticipantRow, joins: i32, ships: &[NavalCombatShipRow]) -> Self {
+        let waits = if row.state == ON_THE_WAY {
+            let place = (row.combat, row.side, row.battle_slot);
+            ships.iter().find(|ship| (ship.combat, ship.side, ship.battle_slot) == place).map(|ship| ship.arrival_hours)
+        } else {
+            Some(0)
+        };
+        Self { row: row.clone(), joins, waits }
+    }
+}
+
+fn joining(source: &Source<'_>, combat: u64, hour: i32) -> Result<Vec<Member>, Refusal> {
+    let last = last_hour(source, combat, hour)?;
+    let mut hours: BTreeMap<i32, BTreeSet<u128>> = BTreeMap::new();
+    for (key, lived) in spans(source, Table::NavalCombatParticipants, hour..=last)? {
+        let first = lived.iter().map(|&(from, _)| from).min().filter(|&from| from > hour);
+        if let Some(first) = first {
+            hours.entry(first).or_default().insert(key);
+        }
+    }
+    let read = source.reader.spread(hours.into_iter().collect(), |(first, keys)| {
+        let generation = Generation::new(0);
+        let mut batch = source.reader.batch(&generation);
+        let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour: first }, &JOINING.map(TableId::from));
+        let read = batch.run(None).take(asked)?;
+        let members = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|member| member.combat == combat && keys.contains(&member.key()));
+        Ok::<_, Refusal>(members.map(|member| Member::of(member, first - hour, rows::<tables::NavalCombatShips>(&read))).collect::<Vec<_>>())
+    });
+    read.into_iter().collect::<Result<Vec<_>, _>>().map(|joined| joined.into_iter().flatten().collect())
+}
+
+fn fighting(held: &Held<'_>, combat: u64, at: usize, later: &[Member], notes: &mut Notes) -> Side {
     let side = u8::try_from(at).unwrap_or(0);
     let details = held.row::<tables::NavalCombatDetails>(u128::from(combat)).map(|row| &row.sides[at]);
     if details.is_none() {
         notes.add("The recording does not hold this battle's admirals or land-based planes at this hour.");
     }
-    let members = held.rows::<tables::NavalCombatShips>();
-    let crew = held.noted::<tables::NavalCombatParticipants>("who fought in this battle", notes);
-    let crew = crew.iter().filter(|member| member.combat == combat && member.side == side && member.state & (SUNK | ESCAPED) == 0);
+    let present = held.noted::<tables::NavalCombatParticipants>("who fought in this battle", notes).iter().filter(|row| row.combat == combat);
+    let present: Vec<Member> = present.map(|row| Member::of(row, 0, held.rows::<tables::NavalCombatShips>())).collect();
+    let crew = present.iter().chain(later).filter(|member| member.row.side == side && member.row.state & (SUNK | ESCAPED) == 0);
     let (mut ships, mut convoys, mut owners) = (Vec::new(), 0, BTreeSet::new());
     for member in crew {
-        if member.ship == 0 {
+        if member.row.ship == 0 {
             convoys += 1;
-            owners.extend(held.slot(member.owner));
+            owners.extend(held.slot(member.row.owner));
+            if member.joins > 0 {
+                notes.add("Some convoys joined this battle later, but a setup holds one convoy group, so they are there from the start.");
+            }
             continue;
         }
-        let Some(mut ship) = held.row::<tables::Ships>(u128::from(member.ship)).and_then(|row| Afloat::of(held, row, notes)) else {
+        if ships.iter().any(|ship: &Afloat| ship.id == member.row.ship) {
+            continue;
+        }
+        let Some(mut ship) = held.row::<tables::Ships>(u128::from(member.row.ship)).and_then(|row| Afloat::of(held, row, notes)) else {
             notes.add("Some ships in this battle are left out because the recording does not hold them at this hour.");
             continue;
         };
-        if member.state == ON_THE_WAY {
-            let row = members.iter().find(|row| row.combat == combat && row.side == side && row.battle_slot == member.battle_slot);
-            match row {
-                Some(row) => ship.arrives = row.arrival_hours,
-                None => notes.add("The recording does not hold when some ships arrive, so they start in the battle."),
-            }
+        if member.waits.is_none() {
+            notes.add("The recording does not hold how long some ships took to line up, so they join at once.");
         }
+        ship.arrives = member.joins + member.waits.unwrap_or(0);
         ships.push(ship);
     }
     let planes = details.map(|side| side.planes.as_slice()).unwrap_or_default();
@@ -226,7 +287,11 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Read<Setup
         return notes.with(Setup::default());
     };
     let conditions = Conditions { attacker: Attacker::Own, ..conditions::read(&held, combat, row.province, &mut notes) };
-    let sides = [0, 1].map(|at| fighting(&held, combat, at, &mut notes));
+    let later = joining(source, combat, hour).unwrap_or_else(|refusal| {
+        notes.add(format!("Ships that joined this battle later are left out. {}", hour::unread(&refusal)));
+        Vec::new()
+    });
+    let sides = [0, 1].map(|at| fighting(&held, combat, at, &later, &mut notes));
     unmeasured(&mut notes);
     notes.with(Setup { name: place(source, Some(row.province)), sides, conditions, edits: Vec::new() })
 }

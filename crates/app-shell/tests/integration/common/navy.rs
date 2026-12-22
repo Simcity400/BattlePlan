@@ -5,11 +5,11 @@ use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_data::rows::{
-    AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CampaignRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
+    AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow,
     NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
-    WeatherRegionRow,
+    WeatherRegionRow, WingEquipmentRow,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
 use replay_recording::identity::Verification;
@@ -30,6 +30,9 @@ pub const TWIN_GUN: &str = "zz_twin_gun";
 pub const BATTLE_FROM: i32 = 5;
 pub const BATTLE_TO: i32 = 14;
 pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
+pub const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
+pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
+pub const RAID_CONVOYS: u32 = 4;
 
 const HOURS: i32 = 24;
 const CAMPAIGN: &str = "7b3f6e20-8d4c-4f9b-a012-4e5f6a7b8c3d";
@@ -37,8 +40,14 @@ const EXECUTABLE: &[u8] = b"synthetic navy executable";
 const LANGUAGES: &str = "\u{feff}l_english:\n l_english: \"English\"\n";
 const SEA: u32 = 4;
 const COMBAT: u64 = 90;
+const SEEN_AFTER: i32 = 3;
+const LINES_UP: i32 = 2;
+const RAID: u64 = 91;
+const RAID_FROM: i32 = 16;
+const RAID_TO: i32 = 21;
 const FULL: i64 = SCALE;
 const ENGAGED: u32 = 1;
+const ON_THE_WAY: u32 = 4;
 const HIGH_RISK: i32 = 3;
 
 const COUNTRIES: [NamedCountry; 2] = [
@@ -128,6 +137,12 @@ const NAVY: &[(&str, &str)] = &[
     ("DEPTH_CHARGES_HIT_CHANCE_MULT", "1.23"),
     ("DEPTH_CHARGES_HIT_PROFILE", "93"),
     ("EXPERIENCE_LOSS_FACTOR", "0.87"),
+    ("NAVY_MAX_XP", "80"),
+    ("UNIT_EXPERIENCE_PER_COMBAT_HOUR", "11"),
+    ("UNIT_EXPERIENCE_SCALE", "1.1"),
+    ("EXPERIENCE_FACTOR_NON_CARRIER_GAIN", "0.043"),
+    ("EXPERIENCE_FACTOR_CARRIER_GAIN", "0.083"),
+    ("EXPERIENCE_FACTOR_CONVOY_ATTACK", "0.053"),
     ("MANPOWER_LOSS_RATIO_ON_STR_LOSS", "0.43"),
     ("MIN_MANPOWER_RATIO_TO_DROP", "0.23"),
     ("SUBMARINE_BASE_STEALTH_VALUE", "83"),
@@ -302,6 +317,7 @@ const AIR: &[(&str, &str)] = &[
     ("NAVAL_STRIKE_DAMAGE_TO_STR", "1.23"),
     ("NAVAL_STRIKE_DAMAGE_TO_ORG", "1.63"),
     ("NAVAL_STRIKE_CARRIER_MULTIPLIER", "4.3"),
+    ("AIR_AGILITY_TO_NAVAL_STRIKE_AGILITY", "0.023"),
     ("CARRIER_PLANES_AMOUNT_FOR_POSITIONING", "83"),
     ("CARRIER_HOURS_DELAY_AFTER_EACH_COMBAT", "3"),
     ("HOURS_DELAY_AFTER_EACH_COMBAT", "5"),
@@ -673,7 +689,7 @@ ship_experience_malus_min = { naval_damage_factor = -0.17 }
 carrier_experience_bonus_max = { carrier_traffic = 0.07 }
 carrier_experience_malus_min = { carrier_traffic = -0.07 }
 weather_rain_light = { naval_detection = -0.07 }
-weather_rain_heavy = { naval_detection = -0.17 }
+weather_rain_heavy = { naval_detection = -0.17 naval_strike = -0.7 }
 weather_snow = { naval_detection = -0.13 }
 weather_blizzard = { naval_detection = -0.33 }
 weather_sandstorm = { naval_detection = -0.27 }
@@ -904,8 +920,9 @@ fn record(game: &synthetic_game::Built, recording: &Path) {
 }
 
 const TRAINED: &str = "naval_damage_factor";
-const TOKENS: [&str; 11] = [
+const TOKENS: [&str; 13] = [
     "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED,
+    "zz_deck_hull_1", "zz_kite_1",
 ];
 const FIRST_TOKEN: u32 = 10;
 
@@ -917,7 +934,11 @@ fn token(name: &str) -> u32 {
 const ANVIL: u64 = 41;
 const PICKET: u64 = 42;
 const BARE_PICKET: u64 = 43;
+const PERCH: u64 = 44;
+const KITE: u64 = 45;
 const OFFICIAL: u32 = 61;
+const CLERK: u32 = 62;
+const MADE_UP: &str = "type: 73, id: 2447army_chief";
 const TRAINED_AT: u32 = 3;
 
 struct Afloat {
@@ -934,6 +955,12 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 24, side: 1, variant: ANVIL, name: "Bex Wedge" },
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
+const LATE: u64 = 23;
+const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: "Bex Roost" };
+const RAIDERS: u64 = 13;
+const DECK: u64 = 51;
+const WINGS: [u64; 3] = [71, 72, 73];
+const WING_PLANES: i32 = 10;
 
 fn frame(hour: i32) -> DecodedFrame {
     let mut frame = named_frame(hour, &COUNTRIES);
@@ -970,43 +997,68 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         TableRows::LexicalTokens(TOKENS.iter().map(|name| LexicalTokenRow { token: token(name), literal: name.as_bytes().to_vec() }).collect()),
         TableRows::TechnologyDefinitions(vec![TechnologyDefinitionRow { technology_handle: 5, database_index: 1, year: 1934, max_level: 1, id: b"zz_shipwrights".to_vec(), ..Default::default() }]),
         TableRows::ResearchTechnologies([own, rival].map(|country| ResearchTechnologyRow { country, technology_handle: 5, database_index: 1, level: 1, researched: 1, ..Default::default() }).to_vec()),
-        TableRows::HiredAdvisors(vec![HiredAdvisorRow { country: own, character: OFFICIAL, idea: HARBOUR_MASTER.as_bytes().to_vec(), slot: b"navy_chief".to_vec(), ..Default::default() }]),
-        TableRows::AdvisorRoles(vec![AdvisorRoleRow {
-            character: OFFICIAL,
-            country: own,
-            idea: HARBOUR_MASTER.as_bytes().to_vec(),
-            slot: b"navy_chief".to_vec(),
-            modifier_cache: Recorded::Value(Some(AdvisorModifierCache { entries: vec![CachedModifier { definition: TRAINED_AT, value: SCALE / 4 }] })),
-            ..Default::default()
-        }]),
+        TableRows::HiredAdvisors(
+            [(OFFICIAL, HARBOUR_MASTER, "navy_chief"), (CLERK, MADE_UP, "army_chief")]
+                .map(|(character, idea, slot)| HiredAdvisorRow { country: own, character, idea: idea.as_bytes().to_vec(), slot: slot.as_bytes().to_vec(), ..Default::default() })
+                .to_vec(),
+        ),
+        TableRows::AdvisorRoles(
+            [(OFFICIAL, HARBOUR_MASTER, "navy_chief", vec![CachedModifier { definition: TRAINED_AT, value: SCALE / 4 }]), (CLERK, MADE_UP, "army_chief", Vec::new())]
+                .map(|(character, idea, slot, entries)| AdvisorRoleRow {
+                    character,
+                    country: own,
+                    idea: idea.as_bytes().to_vec(),
+                    slot: slot.as_bytes().to_vec(),
+                    modifier_cache: Recorded::Value(Some(AdvisorModifierCache { entries })),
+                    ..Default::default()
+                })
+                .to_vec(),
+        ),
         TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: TRAINED_AT, token: token(TRAINED), ..Default::default() }]),
         TableRows::DynamicModifiers(vec![DynamicModifierRow { country: own, enabled: 1, token: SEA_SPIRIT.as_bytes().to_vec(), values: vec![SCALE / 5], ..Default::default() }]),
         TableRows::Fleets([0, 1].map(|side: u8| FleetRow { id: 7 + u64::from(side), owner: owner(side), name: Recorded::Value(Some(b"Zed Line".to_vec())), ..Default::default() }).to_vec()),
-        TableRows::TaskForces([0, 1].map(|side: u8| TaskForceRow { id: force(side), fleet: 7 + u64::from(side), roster_owner: owner(side), logical_owner: owner(side), province: SEA, ..Default::default() }).to_vec()),
+        TableRows::TaskForces(
+            [(force(0), 0), (force(1), 1), (RAIDERS, 1)]
+                .map(|(id, side): (u64, u8)| TaskForceRow { id, fleet: 7 + u64::from(side), roster_owner: owner(side), logical_owner: owner(side), province: SEA, ..Default::default() })
+                .to_vec(),
+        ),
         TableRows::TaskForceCounterInputs(
-            [(0, "Zed Van"), (1, "Bex Van")]
-                .map(|(side, name): (u8, &str)| TaskForceCounterInputRow { task_force: force(side), engagement_rule: HIGH_RISK, received_supply_ratio: FULL, name: Recorded::Value(Some(name.as_bytes().to_vec())), ..Default::default() })
+            [(force(0), "Zed Van"), (force(1), "Bex Van"), (RAIDERS, "Bex Rovers")]
+                .map(|(task_force, name)| TaskForceCounterInputRow { task_force, engagement_rule: HIGH_RISK, received_supply_ratio: FULL, name: Recorded::Value(Some(name.as_bytes().to_vec())), ..Default::default() })
                 .to_vec(),
         ),
         TableRows::Ships(
             FLEET
                 .iter()
-                .map(|held| ShipRow { id: held.ship, task_force: force(held.side), strength: FULL, organisation: FULL, experience: SCALE / 5, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
+                .map(|held| (held, force(held.side)))
+                .chain([(&RAIDER, RAIDERS)])
+                .map(|(held, task_force)| ShipRow { id: held.ship, task_force, strength: FULL, organisation: FULL, experience: 20 * SCALE, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
                 .collect(),
         ),
         TableRows::ShipModels(
             FLEET
                 .iter()
-                .map(|held| ShipModelRow {
+                .map(|held| (held, 0))
+                .chain([(&RAIDER, DECK)])
+                .map(|(held, carrier_air_base)| ShipModelRow {
                     ship: held.ship,
                     variant: held.variant,
-                    counter: Some(ShipCounterInputs { definition_valid: 1, maximum_strength: FULL, maximum_organisation: FULL, ..Default::default() }),
+                    counter: Some(ShipCounterInputs { definition_valid: 1, maximum_strength: FULL, maximum_organisation: FULL, carrier_air_base, ..Default::default() }),
                     ..Default::default()
                 })
                 .collect(),
         ),
+        TableRows::AirBases(vec![AirBaseRow { id: DECK, host: RAIDER.ship, capacity: 36, ..Default::default() }]),
+        TableRows::AirWings(WINGS.map(|id| AirWingRow { id, owner: rival, air_base: DECK, planes: WING_PLANES, ..Default::default() }).to_vec()),
+        TableRows::WingEquipment(WINGS.map(|wing| WingEquipmentRow { wing, ordinal: 0, variant: KITE, amount_raw: i64::from(WING_PLANES) * SCALE }).to_vec()),
         TableRows::VariantDefinitions(
-            [(ANVIL, "zz_battle_hull_1", "Anvil"), (PICKET, "zz_picket_hull_1", "Picket"), (BARE_PICKET, "zz_picket_hull_1", "Picket")]
+            [
+                (ANVIL, "zz_battle_hull_1", "Anvil"),
+                (PICKET, "zz_picket_hull_1", "Picket"),
+                (BARE_PICKET, "zz_picket_hull_1", "Picket"),
+                (PERCH, "zz_deck_hull_1", "Perch"),
+                (KITE, "zz_kite_1", "Kite"),
+            ]
                 .map(|(id, hull, name)| VariantDefinitionRow { id, equipment_token: token(hull), creator_link: own, origin_link: own, display_name: name.as_bytes().to_vec(), ..Default::default() })
                 .to_vec(),
         ),
@@ -1020,23 +1072,48 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 (PICKET, 2, "zz_engine_slot", "zz_boilers"),
                 (BARE_PICKET, 0, "zz_main_slot", "zz_quick_gun"),
                 (BARE_PICKET, 1, "zz_engine_slot", "zz_boilers"),
+                (PERCH, 0, "zz_engine_slot", "zz_boilers"),
             ]
             .map(|(variant, source_ordinal, slot, module)| VariantModuleRow { variant, source_ordinal, slot: token(slot), definition_token: token(module), definition_active: 1 })
             .to_vec(),
         ),
     ];
+    if (RAID_FROM..=RAID_TO).contains(&hour) {
+        let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
+        let convoys = (0..RAID_CONVOYS).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
+        rows.extend([
+            TableRows::NavalCombats(vec![NavalCombatRow { id: RAID, province: SEA, ..Default::default() }]),
+            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: RAID, province: SEA, duration: hour - RAID_FROM, custom_sea_error: 1, ..Default::default() }]),
+            TableRows::NavalCombatParticipants(std::iter::once(raider).chain(convoys).collect()),
+            TableRows::NavalCombatShips(vec![NavalCombatShipRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED, variant: PERCH, ..Default::default() }]),
+        ]);
+    }
     if (BATTLE_FROM..=BATTLE_TO).contains(&hour) {
         let slot = |held: &Afloat| u32::try_from(FLEET.iter().filter(|other| other.side == held.side && other.ship < held.ship).count()).expect("a few ships");
+        let since = hour - BATTLE_FROM;
+        let fighting: Vec<&Afloat> = FLEET.iter().filter(|held| held.ship != LATE || since >= SEEN_AFTER).collect();
+        let waits = |held: &Afloat| if held.ship == LATE { (JOINS_AFTER - since).max(0) } else { 0 };
+        let state = |held: &Afloat| if waits(held) > 0 { ON_THE_WAY } else { ENGAGED };
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: COMBAT, province: SEA, ..Default::default() }]),
             TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: COMBAT, province: SEA, duration: hour - BATTLE_FROM, custom_sea_error: 1, ..Default::default() }]),
             TableRows::NavalCombatParticipants(
-                FLEET.iter().map(|held| NavalCombatParticipantRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: ENGAGED }).collect(),
+                fighting.iter().map(|held| NavalCombatParticipantRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: state(held) }).collect(),
             ),
             TableRows::NavalCombatShips(
-                FLEET
+                fighting
                     .iter()
-                    .map(|held| NavalCombatShipRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: ENGAGED, variant: held.variant, ..Default::default() })
+                    .map(|held| NavalCombatShipRow {
+                        combat: COMBAT,
+                        side: held.side,
+                        battle_slot: slot(held),
+                        ship: held.ship,
+                        owner: owner(held.side),
+                        state: state(held),
+                        arrival_hours: waits(held),
+                        variant: held.variant,
+                        ..Default::default()
+                    })
                     .collect(),
             ),
         ]);

@@ -10,7 +10,7 @@ use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, r
 use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
 use dashboard_base::world::country_flags::ShieldStyle;
-use content_reader_layers::content::{GatherOptions, ResolvedContent, facts::Pack};
+use content_reader_layers::content::{GatherOptions, ResolvedContent, executable, facts::Pack};
 use engine_executable::executable_tables::{self, Tables};
 use playback_reader::Campaign;
 use dataset::art::EquipmentIcon;
@@ -435,7 +435,7 @@ pub fn read_installed(game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader>
         Err(error) => (String::new(), Err(unread_art(error))),
     };
     let language = language.strip_prefix("l_").unwrap_or(&language).to_owned();
-    installed(executable_tables::installed(game).ok(), played, language, Ok(Vec::new()), options(game, user, cache))
+    installed(executable::installed(game, cache).ok(), played, language, Ok(Vec::new()), options(game, user, cache))
 }
 
 impl Art {

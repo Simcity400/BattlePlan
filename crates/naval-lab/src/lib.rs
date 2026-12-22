@@ -11,7 +11,7 @@ mod wings;
 mod wording;
 
 use content_reader_layers::ResolvedLayers;
-use content_reader_layers::content::{GatherOptions, gather};
+use content_reader_layers::content::{GatherOptions, executable, gather};
 use engine_executable::executable_tables::{self, Tables};
 use naval_loadout::content::Content;
 use std::io;
@@ -36,7 +36,7 @@ impl Lab {
             dlc_order: None,
         };
         let layers = gather(&options)?.layers;
-        Self::of(layers.clone(), Some(layers), executable_tables::installed(game)?)
+        Self::of(layers.clone(), Some(layers), executable::installed(game, cache)?)
     }
 
     pub fn of(layers: ResolvedLayers, starts: Option<ResolvedLayers>, tables: Tables) -> io::Result<Self> {

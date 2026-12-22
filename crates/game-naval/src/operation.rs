@@ -109,7 +109,11 @@ impl Operation {
         let (side, force) = who;
         let station = &self.waters[side].stations[force];
         let waits = encounter::line_up(rules, &hunt.sides[side].forces[force], hour, dice);
-        let ships = station.ships.clone().zip(waits).collect();
+        self.joins(rules, muster, who, hour, station.ships.clone().zip(waits).collect());
+    }
+
+    fn joins(&self, rules: &Rules, muster: &mut Muster, (side, force): (usize, usize), hour: i32, ships: Vec<(usize, i32)>) {
+        let station = &self.waters[side].stations[force];
         muster.arrivals.push(Arrival { hour, side, ships });
         if station.mission == Mission::ConvoyEscort && hour < 2 && muster.escort[side] == 0 {
             let (own, rival) = (self.waters[side].dominance, self.waters[1 - side].dominance);
@@ -130,7 +134,11 @@ impl Operation {
             muster.attacker = attacker.unwrap_or_else(|| usize::from(dice.roll() < SCALE / 2));
             for side in 0..2 {
                 for (force, station) in self.waters[side].stations.iter().enumerate() {
-                    self.arrives(rules, hunt, &mut muster, (side, force), station.hours_away.max(0), dice);
+                    if station.hours_away > 0 {
+                        self.joins(rules, &mut muster, (side, force), station.hours_away, station.ships.clone().map(|ship| (ship, 0)).collect());
+                    } else {
+                        self.arrives(rules, hunt, &mut muster, (side, force), 0, dice);
+                    }
                 }
                 self.sails(&mut muster, side, usize::MAX);
             }
