@@ -11,6 +11,8 @@ pub use recording_index::{ALL_CHUNKS, CHUNK, ChunkRange, chunks_of};
 
 const BATCH: usize = 4 * CHUNK;
 
+type FastMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
+
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
 const PLANE: u8 = 1;
@@ -418,7 +420,7 @@ fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
 fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], vals: &[(&[u8], usize)]) {
     let total_raw: usize = vals.iter().map(|&(s, _)| s.len()).sum();
     if vals.len() >= 4 && total_raw >= 32 {
-        let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(vals.len());
+        let mut seen: FastMap<&[u8], u32> = FastMap::with_capacity_and_hasher(vals.len(), Default::default());
         let mut unique: Vec<&[u8]> = Vec::with_capacity(vals.len());
         let mut dict_expanded = 0usize;
         for &(slice, _) in vals {
@@ -4431,11 +4433,45 @@ impl Deltas {
 
 impl FromIterator<i64> for Deltas {
     fn from_iter<I: IntoIterator<Item = i64>>(deltas: I) -> Self {
-        let deltas = deltas.into_iter();
-        let mut held = Self { near: Vec::with_capacity(deltas.size_hint().0), far: Vec::new() };
-        deltas.for_each(|delta| held.push(delta));
-        held
+        let mut far = Vec::new();
+        let near = deltas
+            .into_iter()
+            .map(|delta| match i32::try_from(delta) {
+                Ok(near) if near != FAR => near,
+                _ => {
+                    far.push(delta);
+                    FAR
+                }
+            })
+            .collect();
+        Self { near, far }
     }
+}
+
+fn in_key_order<T: Copy>(keys: &[Ordinal], events: Vec<T>) -> Vec<T> {
+    if keys.is_sorted() {
+        return events;
+    }
+    let most = keys.iter().copied().max().unwrap_or(0) as usize;
+    if most > keys.len().saturating_mul(4).max(4096) {
+        let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+        order.sort_by_key(|&at| keys[at as usize]);
+        return order.into_iter().map(|at| events[at as usize]).collect();
+    }
+    let mut next = vec![0_u32; most + 2];
+    for &key in keys {
+        next[key as usize + 1] += 1;
+    }
+    for at in 1..next.len() {
+        next[at] += next[at - 1];
+    }
+    let mut ordered = events.clone();
+    for (&key, event) in keys.iter().zip(events) {
+        let at = &mut next[key as usize];
+        ordered[*at as usize] = event;
+        *at += 1;
+    }
+    ordered
 }
 
 #[derive(Clone, Debug)]
@@ -5055,7 +5091,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        events
+        in_key_order(&self.keys, events)
     }
 
     fn encode_key_major_bytes(&self, snapshot: Option<(&[u8], usize)>, out: &mut Out) -> bool {
@@ -5112,7 +5148,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        flat.sort_by_key(|&(ord, hour, ..)| (ord, hour));
+        let flat = in_key_order(&self.keys, flat);
 
         let mut key_spans: Vec<(Ordinal, usize, usize)> = Vec::new();
         let mut pos = 0usize;
@@ -5144,7 +5180,7 @@ impl ChangeRun {
 
         let mut sub_codec = BYTES_KM_FBM;
         let mut vdict_sorted: Vec<Vec<u8>> = Vec::new();
-        let mut vdict_index: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut vdict_index: FastMap<Vec<u8>, u32> = FastMap::default();
         let mut sparse_scratch = SparseScratch::new();
         let mut sparse_cache = Out::new();
         let mut sparse_spans: Vec<(u32, u32)> = Vec::new();
@@ -5159,7 +5195,7 @@ impl ChangeRun {
             let mut fbm_bytes = 0usize;
             let mut sparse_est_bytes = 0usize;
             let mut vdict_alive = true;
-            let mut vdict_set: HashMap<Vec<u8>, ()> = HashMap::new();
+            let mut vdict_set: FastMap<Vec<u8>, ()> = FastMap::default();
             let mut vdict_raw_bytes = 0usize;
             let mut cur_buf = Vec::new();
             let mut next_buf = Vec::new();
@@ -5538,7 +5574,7 @@ impl ChangeRun {
         let d1_size = Out::zigzag_varint_size(&deltas);
         if kind == ColumnKind::Number && !deltas.is_empty() {
             let mut d2_nums = Vec::with_capacity(deltas.len());
-            let mut prev: HashMap<Ordinal, i64> = HashMap::new();
+            let mut prev: FastMap<Ordinal, i64> = FastMap::default();
             let mut numbers = self.numbers.iter();
             for i in 0..self.keys.len() {
                 let st = self.state(i);
@@ -5589,7 +5625,7 @@ impl ChangeRun {
         let value_edits = self.marked.as_ref().map_or(self.keys.len(), |states| states.iter().filter(|&&s| s == VALUE).count());
         if value_edits >= 4 {
             let mut reader = Bytes::new(&self.edits.bytes);
-            let mut dict_map: HashMap<&[u8], u64> = HashMap::new();
+            let mut dict_map: FastMap<&[u8], u64> = FastMap::default();
             let mut dict: Vec<&[u8]> = Vec::new();
             let mut ids = Vec::with_capacity(value_edits);
             let mut fronts = Vec::with_capacity(value_edits);
@@ -6154,8 +6190,8 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
     let mut parsed = Run::default();
     parsed.parse(raw, kind, PartHead { start, after, through, count }, None)?;
     let groups = parsed.groups.iter().map(|&(hour, held)| (hour, held as u32)).collect();
-    let keys = parsed.ordinals.clone();
-    let marked = parsed.planed.then(|| parsed.states.clone());
+    let keys = std::mem::take(&mut parsed.ordinals);
+    let marked = parsed.planed.then(|| std::mem::take(&mut parsed.states));
     let numbers = parsed.numbers.iter().copied().collect();
     let edits = match parsed.bytes_mode {
         BytesEditMode::Inline => Out { bytes: std::mem::take(&mut parsed.edits) },
