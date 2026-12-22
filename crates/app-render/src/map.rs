@@ -232,6 +232,7 @@ impl MapView {
     pub fn focus(&mut self, province: u32) -> bool {
         match self.held.as_mut() {
             Some(held) => {
+                held.map.focus_province(None);
                 held.map.focus_province(Some(province));
                 true
             }
@@ -249,6 +250,14 @@ impl MapView {
 
     pub fn mode_shown(&self) -> Option<String> {
         self.held.as_ref()?.map.mode_shown()
+    }
+
+    pub fn has_province(&self, id: u32) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.has_province(id))
+    }
+
+    pub fn card(&self) -> Option<(Vec<String>, bool)> {
+        self.held.as_ref()?.map.card()
     }
 
     pub fn report_ready(&self) -> bool {
@@ -556,6 +565,11 @@ impl MapView {
 
     pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
         self.held.as_ref().map(|held| (&held.settings, held.host))
+    }
+
+    pub fn drawn_from(&self) -> Option<Place> {
+        let drawn = self.held.as_ref()?.map.drawn_from()?;
+        Some(Place { x: drawn.x, z: drawn.z, height: drawn.height })
     }
 
     pub fn camera(&self) -> Option<Place> {

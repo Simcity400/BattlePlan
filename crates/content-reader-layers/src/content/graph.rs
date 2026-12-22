@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -145,7 +145,7 @@ pub(super) struct Node {
     id: Digest,
     key: Key,
     result: Mutex<Option<Arc<Entry>>>,
-    confirmed: OnceLock<Digest>,
+    accepted: Mutex<Option<Arc<Metadata>>>,
     refresh: Mutex<()>,
     builds: AtomicU64,
     building: AtomicBool,
@@ -572,7 +572,7 @@ impl Graph {
                 id: key.digest(),
                 key,
                 result: Mutex::new(None),
-                confirmed: OnceLock::new(),
+                accepted: Mutex::new(None),
                 refresh: Mutex::new(()),
                 builds: AtomicU64::new(0),
                 building: AtomicBool::new(false),
@@ -589,7 +589,7 @@ impl Graph {
                     id: key.digest(),
                     key,
                     result: Mutex::new(None),
-                    confirmed: OnceLock::new(),
+                    accepted: Mutex::new(None),
                     refresh: Mutex::new(()),
                     builds: AtomicU64::new(0),
                     building: AtomicBool::new(false),
@@ -626,17 +626,8 @@ impl Graph {
                     None => {
                         let replacement = self.construct(&node, build);
                         let product = replacement.view().expect("new product holds its value");
-                        if product.successful()
-                            && *node.confirmed.get_or_init(|| product.content) != product.content
-                        {
-                            self.stale.store(true, Ordering::Release);
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!(
-                                    "content product changed within its generation: {} (schema {})",
-                                    node.key.parser, node.key.schema
-                                ),
-                            ));
+                        if product.successful() {
+                            self.confirm(&node, &product)?;
                         }
                         *node
                             .result
@@ -673,7 +664,7 @@ impl Graph {
                     id: key.digest(),
                     key,
                     result: Mutex::new(None),
-                    confirmed: OnceLock::new(),
+                    accepted: Mutex::new(None),
                     refresh: Mutex::new(()),
                     builds: AtomicU64::new(0),
                     building: AtomicBool::new(false),
@@ -714,18 +705,8 @@ impl Graph {
                             .value::<T>()
                             .is_ok_and(|value| shareable(&value, &product.reads));
                         if share {
-                            if self.is_scoped()
-                                && *node.confirmed.get_or_init(|| product.content)
-                                    != product.content
-                            {
-                                self.stale.store(true, Ordering::Release);
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidData,
-                                    format!(
-                                        "content product changed within its generation: {} (schema {})",
-                                        node.key.parser, node.key.schema
-                                    ),
-                                ));
+                            if self.is_scoped() {
+                                self.confirm(&node, &product)?;
                             }
                             *node
                                 .result
@@ -750,6 +731,44 @@ impl Graph {
         Ok((product, built))
     }
 
+    fn confirm(&self, node: &Node, rebuilt: &Product) -> io::Result<()> {
+        let mut accepted = node.accepted.lock().unwrap_or_else(|error| error.into_inner());
+        let stands = accepted.as_ref().is_none_or(|before| {
+            before.content == rebuilt.content
+                || (!read_otherwise(&before.reads, &rebuilt.reads) && self.validate(true).is_ok())
+        });
+        if stands {
+            *accepted = Some(Arc::clone(&rebuilt.metadata));
+            return Ok(());
+        }
+        self.stale.store(true, Ordering::Release);
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "content product changed within its generation: {} (schema {})",
+                node.key.parser, node.key.schema
+            ),
+        ))
+    }
+
+    pub(super) fn validate(&self, force: bool) -> io::Result<()> {
+        let result = self.changes.validate(force || self.has_unwatched_roots(), || {
+            self.witnesses.validate()?;
+            let inventories: Vec<_> = self
+                .inventories
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect();
+            inventories.iter().try_for_each(|inventory| inventory.validate())
+        });
+        if result.is_err() {
+            self.stale.store(true, Ordering::Release);
+        }
+        result
+    }
+
     fn construct<T: Send + Sync + 'static>(
         &self,
         node: &Arc<Node>,
@@ -765,24 +784,12 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
-        let mut hash = Sha256::new();
-        hash.update(content_digest(&node.key, &reads));
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        for dependency in node
-            .dependencies
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-        {
-            if let Some(content) = state.by_id.get(dependency).and_then(|node| node.content()) {
-                hash.update(content);
-            }
-        }
+        let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {
             request: node.request(),
             reads,
             diagnostics,
-            content: hash.finalize().into(),
+            content,
         });
         let product = Arc::new(Product {
             metadata: Arc::clone(&metadata),
@@ -936,6 +943,22 @@ impl Graph {
             products: self.counts(),
         }
     }
+}
+
+fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
+    fn found(read: &ContentRead) -> Option<((&[u8], Option<usize>, bool), Digest)> {
+        let (probed, found) = match &read.outcome {
+            ReadOutcome::Bytes { digest, .. } => (false, *digest),
+            ReadOutcome::Probe(present) => (true, [u8::from(*present); 32]),
+            ReadOutcome::Error { .. } => return None,
+        };
+        Some(((read.path.as_slice(), read.layer, probed), found))
+    }
+    let before: BTreeMap<_, _> = before.iter().filter_map(found).collect();
+    after
+        .iter()
+        .filter_map(found)
+        .any(|(file, found)| before.get(&file).is_some_and(|before| *before != found))
 }
 
 fn content_digest(key: &Key, reads: &[ContentRead]) -> Digest {

@@ -1282,6 +1282,8 @@ pub struct ProjectHistoryStream {
     links: HashMap<u32, u32>,
     rows: BTreeMap<(u32, u32), RawProject>,
     placed: BTreeMap<u64, (u64, i64)>,
+    unread: BTreeSet<(u32, u32)>,
+    read: BTreeSet<u32>,
 }
 
 impl Default for ProjectHistoryStream {
@@ -1296,6 +1298,8 @@ impl Default for ProjectHistoryStream {
             links: HashMap::new(),
             rows: BTreeMap::new(),
             placed: BTreeMap::new(),
+            unread: BTreeSet::new(),
+            read: BTreeSet::new(),
         }
     }
 }
@@ -1322,41 +1326,62 @@ impl ProjectHistoryStream {
         slices.number(self.slice_col, slot).and_then(|v| i32::try_from(v).ok())
     }
 
+    fn is_read(&self, slices: &In<'_>, hour: i32, owner: u32) -> bool {
+        self.slice_hour(slices, owner).is_some_and(|read| read <= hour)
+    }
+
     fn dark(&mut self, dark: Dark) {
         self.links.clear();
         self.rows.clear();
         self.placed.clear();
+        self.unread.clear();
+        self.read.clear();
         self.out.dark(dark);
     }
 
-    fn place(&mut self, slices: &In<'_>, hour: i32, was_dark: bool) {
-        let mut next: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
-        for row in self.rows.values() {
-            if !self.slice_hour(slices, row.owner).is_some_and(|h| h <= hour) {
-                continue;
-            }
-            let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
-            if !matches!(phase, ProjectPhase::Running | ProjectPhase::Paused) {
-                continue;
-            }
-            let Some(&slot) = self.links.get(&row.owner) else { continue };
-            if !self.holding.held(slot) {
-                continue;
-            }
-            let Some(key) = reading_key(row.owner, row.local) else { continue };
-            let lane = project_stream_lane(slot, row.local);
-            next.insert(project_stream_key(row.owner, row.local), (lane, i64::from(row.definition_id)));
-            let reading = Reading { progress: progress_value(row.phase, row.not_completed, row.prototype_progress), paused: phase == ProjectPhase::Paused };
-            next.insert(key, (lane, reading.pack()));
+    fn shown(row: &RawProject) -> Option<(i64, i64)> {
+        let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
+        if !matches!(phase, ProjectPhase::Running | ProjectPhase::Paused) {
+            return None;
         }
-        for &gone in self.placed.keys().filter(|k| !next.contains_key(k)) {
-            self.out.absent(gone);
+        let reading = Reading { progress: progress_value(row.phase, row.not_completed, row.prototype_progress), paused: phase == ProjectPhase::Paused };
+        Some((i64::from(row.definition_id), reading.pack()))
+    }
+
+    fn placement(&self, row: &RawProject) -> Option<(u64, i64, i64)> {
+        let (project, reading) = Self::shown(row)?;
+        let slot = self.links.get(&row.owner).copied().filter(|&slot| self.holding.held(slot))?;
+        Some((project_stream_lane(slot, row.local), project, reading))
+    }
+
+    fn place(&mut self, slices: &In<'_>, hour: i32, was_dark: bool, id: (u32, u32)) {
+        let key = project_stream_key(id.0, id.1);
+        let Some(reading_key) = reading_key(id.0, id.1) else { return };
+        let row = self.rows.get(&id).copied();
+        let read = self.is_read(slices, hour, id.0);
+        if read {
+            self.read.insert(id.0);
+        } else {
+            self.read.remove(&id.0);
         }
-        for (&key, &(lane, id)) in &next {
-            let began = !was_dark && self.placed.get(&key) != Some(&(lane, id));
-            self.out.present(key, lane, id, began);
+        if row.is_some() && !read {
+            self.unread.insert(id);
+        } else {
+            self.unread.remove(&id);
         }
-        self.placed = next;
+        let Some((lane, project, reading)) = row.filter(|_| read).and_then(|row| self.placement(&row)) else {
+            for key in [key, reading_key] {
+                if self.placed.remove(&key).is_some() {
+                    self.out.absent(key);
+                }
+            }
+            return;
+        };
+        for (key, now) in [(key, (lane, project)), (reading_key, (lane, reading))] {
+            if self.placed.insert(key, now) != Some(now) || was_dark {
+                self.out.present(key, now.0, now.1, !was_dark);
+            }
+        }
     }
 }
 
@@ -1389,12 +1414,13 @@ impl Stream for ProjectHistoryStream {
         let holders_changed = self.holding.version() != self.seen_holding;
         self.seen_holding = self.holding.version();
 
-        let slices_changed = slices.whole
-            || slices.moved
-            || (!slices.quiet()
-                && (slices.deleted().iter().any(|&(_, key)| (key >> 32) as u32 == PROJECTS_TABLE)
-                    || slices.touched().into_iter().any(|(_, key)| (key >> 32) as u32 == PROJECTS_TABLE)));
-        let mut changed = was_dark || holders_changed || slices_changed;
+        let mut all = was_dark || holders_changed || slices.whole || slices.moved;
+        let mut moved: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let read: BTreeSet<u32> = if all || slices.quiet() {
+            BTreeSet::new()
+        } else {
+            slices.touched().into_iter().chain(slices.deleted().iter().copied()).filter(|&(_, key)| (key >> 32) as u32 == PROJECTS_TABLE).map(|(_, key)| key as u32).filter(|owner| self.is_read(&slices, at.hour, *owner) != self.read.contains(owner)).collect()
+        };
         if listing || links.whole {
             let mut next = HashMap::new();
             for (slot, key) in links.rows() {
@@ -1404,17 +1430,17 @@ impl Stream for ProjectHistoryStream {
             }
             if next != self.links {
                 self.links = next;
-                changed = true;
+                all = true;
             }
         } else if !links.quiet() {
             for &(_, key) in links.deleted() {
-                changed |= self.links.remove(&(key as u32)).is_some();
+                all |= self.links.remove(&(key as u32)).is_some();
             }
             for (slot, key) in links.touched() {
                 let k = key as u32;
                 match links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
-                    Some(canon) => changed |= self.links.insert(k, canon) != Some(canon),
-                    None => changed |= self.links.remove(&k).is_some(),
+                    Some(canon) => all |= self.links.insert(k, canon) != Some(canon),
+                    None => all |= self.links.remove(&k).is_some(),
                 }
             }
         }
@@ -1426,21 +1452,38 @@ impl Stream for ProjectHistoryStream {
                 next.insert((row.owner, row.local), row);
             }
             if next != self.rows {
+                moved.extend(self.rows.keys());
                 self.rows = next;
-                changed = true;
+                all = true;
             }
         } else if !projects.quiet() {
             for &(_, key) in projects.deleted() {
-                changed |= self.rows.remove(&((key >> 32) as u32, key as u32)).is_some();
+                let id = ((key >> 32) as u32, key as u32);
+                if self.rows.remove(&id).is_some() {
+                    moved.insert(id);
+                }
             }
             for (slot, key) in projects.touched() {
                 let row = self.read_project(&projects, slot, key);
-                changed |= self.rows.insert((row.owner, row.local), row) != Some(row);
+                let id = (row.owner, row.local);
+                if self.rows.insert(id, row).is_none_or(|was| Self::shown(&was) != Self::shown(&row)) {
+                    moved.insert(id);
+                }
             }
         }
 
-        if changed {
-            self.place(&slices, at.hour, was_dark);
+        if !all && moved.is_empty() && read.is_empty() {
+            return;
+        }
+        if all {
+            moved.extend(self.rows.keys());
+            moved.extend(self.placed.keys().filter(|&&key| !is_reading(key)).map(|&key| ((key >> 32) as u32, key as u32)));
+        } else {
+            moved.extend(read.into_iter().flat_map(|owner| self.rows.range((owner, 0)..=(owner, u32::MAX)).map(|(&id, _)| id)));
+            moved.extend(&self.unread);
+        }
+        for id in moved {
+            self.place(&slices, at.hour, was_dark, id);
         }
     }
 

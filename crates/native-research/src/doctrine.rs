@@ -96,7 +96,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), instance.rows().map(str::to_owned)), facts, DATASET.inputs),
 };
 
 pub static DOCTRINE_FOLDERS_DATASET: Dataset = Dataset {
@@ -217,10 +217,11 @@ pub struct Doctrine {
     used_tokens: HashSet<u32>,
     refused: bool,
     seen_holders: u64,
+    only: Option<String>,
 }
 
 impl Doctrine {
-    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, only: Option<String>) -> Self {
         Self {
             names,
             definitions,
@@ -235,6 +236,7 @@ impl Doctrine {
             used_tokens: HashSet::new(),
             refused: false,
             seen_holders: u64::MAX,
+            only,
         }
     }
 
@@ -371,6 +373,9 @@ impl Doctrine {
             return;
         };
         self.unplaced_slots.remove(&slot);
+        if !holders.shows(slot, self.only.as_deref()) {
+            return;
+        }
         let mut keys = Vec::new();
         for folder in folders {
             self.used_tokens.insert(folder.folder_token);

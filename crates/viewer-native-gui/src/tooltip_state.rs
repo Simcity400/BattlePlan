@@ -124,6 +124,10 @@ impl HoverState {
         }
     }
 
+    pub fn whole(&self) -> bool {
+        self.visible && !self.delayed_pending
+    }
+
     pub fn shown(
         &mut self,
         hit: Option<TooltipHit<'_>>,

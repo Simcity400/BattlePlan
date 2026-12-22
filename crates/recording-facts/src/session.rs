@@ -53,6 +53,12 @@ fn assemble(content: &Result<Arc<Recorded>, Arc<str>>, identities: Identities) -
     }
 }
 
+pub fn content_told(facts: &Facts) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    facts.definitions.digest(&mut hash);
+    *hash.finalize().as_bytes()
+}
+
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
     facts_from_slice(pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes))), identity, withheld)
 }

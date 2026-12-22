@@ -17,6 +17,7 @@ app-content.workspace = true
 app-capture.workspace = true
 app-details.workspace = true
 app-state.workspace = true
+arboard = { version = "3.6.1", default-features = false }
 catalogue.workspace = true
 content-reader-layers.workspace = true
 dashboard-base.workspace = true

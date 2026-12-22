@@ -499,6 +499,15 @@ opt-level = 1
 [profile.dev.package.scene-text]
 opt-level = 1
 
+[profile.dev.package.scene-style]
+opt-level = 1
+
+[profile.dev.package.recording-index]
+opt-level = 1
+
+[profile.dev.package.recording-query]
+opt-level = 1
+
 [profile.dev.package.content-reader-image]
 opt-level = 1
 

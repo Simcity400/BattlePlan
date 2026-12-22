@@ -115,7 +115,7 @@ fn label(item: Item) -> &'static str {
         Item::OpenBattlePlan => "Open BattlePlan",
         Item::Start => "Start Recording",
         Item::Save => "Save",
-        Item::Discard => "Discard\u{2026}",
+        Item::Discard => "Discard",
         Item::Quit => "Quit",
     }
 }

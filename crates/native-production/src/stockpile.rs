@@ -99,7 +99,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::Hour,
     series: true,
-    open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), instance.rows().map(str::to_owned)), facts, DATASET.inputs),
 };
 
 const NEED_BOUND_RAW: i64 = 0x53e2_d620_fb40;
@@ -232,6 +232,7 @@ pub struct Stockpile {
     refused: bool,
     series_dark: bool,
     classified: Option<Convoys>,
+    only: Option<String>,
 }
 
 #[derive(Clone)]
@@ -261,7 +262,7 @@ impl Classified {
 type Convoys = Result<Classified, Arc<str>>;
 
 impl Stockpile {
-    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>, only: Option<String>) -> Self {
         Self {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             definitions,
@@ -272,6 +273,7 @@ impl Stockpile {
             refused: true,
             series_dark: true,
             classified: None,
+            only,
         }
     }
 
@@ -381,7 +383,7 @@ impl Stockpile {
         let tokens = convoys.as_ref().map_or(&[][..], Classified::convoys);
         for (row, key) in countries.rows() {
             let Ok(slot) = self.designs.slot(at, key as u32) else { continue };
-            if holders.country(slot).is_none() {
+            if holders.country(slot).is_none() || !holders.shows(slot, self.only.as_deref()) {
                 continue;
             }
             let types = by_country.entry(slot).or_default();
@@ -463,6 +465,7 @@ impl Stockpile {
 
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
+        let only = self.only.as_deref();
         let (archetypes, lexical, links, stock, lines, logistics) =
             (at.input(ARCHETYPES), at.input(LEXICAL), at.input(LINKS), at.input(STOCK), at.input(PROD_LINES), at.input(LOGISTICS));
         let stock_refusal = (!stock.complete()).then(|| stock.refusal());
@@ -504,6 +507,9 @@ impl Stockpile {
                     unplaced.insert(country_slot);
                     continue;
                 }
+                if !holders.shows(country_slot, only) {
+                    continue;
+                }
                 let token = archetype_of(variant);
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
                 entry.has_stock = true;
@@ -530,6 +536,9 @@ impl Stockpile {
                 };
                 if holders.country(country_slot).is_none() {
                     unplaced.insert(country_slot);
+                    continue;
+                }
+                if !holders.shows(country_slot, only) {
                     continue;
                 }
                 let variant = lines.number(self.fields.line_variant, slot_row).unwrap_or(0) as u64;
@@ -564,6 +573,9 @@ impl Stockpile {
                 };
                 if holders.country(country_slot).is_none() {
                     unplaced.insert(country_slot);
+                    continue;
+                }
+                if !holders.shows(country_slot, only) {
                     continue;
                 }
                 player_slots.insert(country_slot);

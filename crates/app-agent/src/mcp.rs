@@ -22,7 +22,7 @@ const SERVER: &str = "io.modelcontextprotocol/serverInfo";
 const NOTE_EVERY: Duration = Duration::from_millis(100);
 const LIST_KEPT_MS: u64 = 3_600_000;
 
-const BRIEF: [(&str, &str); 18] = [
+const BRIEF: [(&str, &str); 17] = [
     ("overwrite", "replace out if it exists"),
     ("session", "window, or a headless session id"),
     ("recording", "a .battleplan path"),
@@ -37,7 +37,6 @@ const BRIEF: [(&str, &str); 18] = [
     ("role", "only nodes of this role"),
     ("within", "only inside the node with this name"),
     ("timeout", "seconds to wait"),
-    ("noSettle", "reply at once"),
     ("state", "add the app's state"),
     ("ui", "add the UI nodes"),
     ("shot", "add a screenshot path"),
@@ -62,6 +61,7 @@ fn input_schema(command: &Command) -> Value {
         object.remove("required");
     }
     if let Some(properties) = schema["properties"].as_object_mut() {
+        properties.remove("noSettle");
         for (name, property) in properties.iter_mut() {
             let own = match command.name {
                 "render" | "export" | "app shot" => name == "target",
@@ -145,21 +145,17 @@ pub trait Executor: Send + Sync {
 }
 
 pub fn offered(groups: &[String]) -> Vec<&'static Command> {
-    registry::shown().filter(|command| if groups.is_empty() { command.group != registry::Group::Dev } else { groups.iter().any(|group| group == command.group.name()) }).collect()
+    registry::shown().filter(|command| if groups.is_empty() { !matches!(command.group, registry::Group::Dev | registry::Group::Simulator) && !command.housekeeping() } else { groups.iter().any(|group| group == command.group.name()) }).collect()
 }
 
 pub fn tool(command: &Command) -> Value {
-    let destructive = command.effect == Effect::WritesFile || command.name == "record stop";
-    let hints = match command.effect {
-        Effect::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
-        _ => json!({ "destructiveHint": destructive, "openWorldHint": false }),
-    };
+    let read = command.effect == Effect::Read;
+    let destructive = matches!(command.effect, Effect::WritesFile) || command.name == "record stop";
     json!({
         "name": command.tool(),
-        "title": command.name,
         "description": in_tool_words(&format!("{} {}", command.summary, effect(command))),
         "inputSchema": input_schema(command),
-        "annotations": hints,
+        "annotations": { "readOnlyHint": read, "destructiveHint": destructive, "openWorldHint": false },
     })
 }
 
@@ -287,6 +283,9 @@ impl<W: Write + Send + 'static> Server<W> {
         let name = params["name"].as_str().unwrap_or_default();
         let offered = offered(&self.groups);
         let Some(command) = offered.iter().copied().find(|command| command.tool() == name) else {
+            if let Some(held_back) = registry::shown().find(|command| command.tool() == name) {
+                return Err(Refused::Protocol(format!("{name} is not offered by this server. Starting it with --groups and the group {} among those named adds it.", held_back.group.name())));
+            }
             let names: Vec<String> = offered.iter().map(|command| command.tool()).collect();
             let nearest = request::nearest(name, names.iter().map(String::as_str));
             return Err(Refused::Protocol(format!("No tool is named {name:?}. {}", request::suggest(&nearest, "", "tools/list lists them."))));

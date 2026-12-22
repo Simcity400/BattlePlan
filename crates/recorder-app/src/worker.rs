@@ -33,7 +33,7 @@ pub fn recordings_changed(host: &Host) {
     host.send(AppEvent::Recordings);
 }
 
-fn settings_used(host: &Host) {
+pub(crate) fn settings_used(host: &Host) {
     host.send(AppEvent::Settings);
 }
 

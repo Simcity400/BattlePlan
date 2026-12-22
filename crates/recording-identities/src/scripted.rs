@@ -12,7 +12,7 @@ use engine_executable::executable_tables;
 use recording::{Line, Reader, TableId, TableMaskChanges};
 use recording_facts::{Localised, Scripting, refused};
 use replay_data::rows::{TableId as Recorded, full_mask};
-use replay_frame::frame::DecodedFrame;
+use replay_frame::frame::{DecodedFrame, TableView};
 
 const CACHE_CAP: usize = 1024;
 const FRAME_CACHE_BYTES: usize = 1 << 20;
@@ -98,91 +98,46 @@ fn table_full_mask(table: Recorded) -> u64 {
     full_mask(table.schema().len())
 }
 
-fn stale_table_masks(loaded: &[(Recorded, u64)], inputs: Option<&Inputs>) -> Vec<(Recorded, u64)> {
-    let mut stale: Vec<(Recorded, u64)> = Vec::new();
-    let mut check_read = |read: &TableRead| {
-        if let Some(&(_, valid)) = loaded.iter().find(|&&(table, _)| table == read.table) {
-            let missing = read.fields & !valid;
-            if missing != 0 {
-                if let Some((_, mask)) = stale.iter_mut().find(|(table, _)| *table == read.table) {
-                    *mask |= missing;
-                } else {
-                    stale.push((read.table, missing));
-                }
-            }
-        }
-    };
-    let all_partial = || -> Vec<(Recorded, u64)> {
-        loaded
-            .iter()
-            .filter_map(|&(table, valid)| {
-                let full = table_full_mask(table);
-                (valid != full).then_some((table, full))
-            })
-            .collect()
-    };
-    let Some(inputs) = inputs else {
-        return all_partial();
-    };
-    if let Some(footprint) = inputs.footprint() {
-        for read in footprint {
-            check_read(read);
-            if let Some(owner) = read.owner_read() {
-                check_read(&owner);
-            }
-        }
-        return stale;
-    }
-    for key in inputs.keys() {
-        if matches!(key, Key::Text(TextQuery::DateProperty(_))) {
-            continue;
-        }
-        match key.dependence() {
-            Some(reads) => {
-                for read in &reads {
-                    check_read(read);
-                    if let Some(owner) = read.owner_read() {
-                        check_read(&owner);
-                    }
-                }
-            }
-            None => return all_partial(),
-        }
-    }
-    stale
-}
-
-fn record_seen_read(seen: &mut Vec<(Recorded, u64)>, read: &TableRead) {
-    if let Some((_, mask)) = seen.iter_mut().find(|(held, _)| *held == read.table) {
-        *mask |= read.fields;
+fn add_columns(columns: &mut Vec<(Recorded, u64)>, table: Recorded, fields: u64) {
+    if let Some((_, mask)) = columns.iter_mut().find(|(held, _)| *held == table) {
+        *mask |= fields;
     } else {
-        seen.push((read.table, read.fields));
+        columns.push((table, fields));
     }
 }
 
-fn record_seen_inputs(seen: &mut Vec<(Recorded, u64)>, inputs: &Inputs) {
+fn note_columns_read(inputs: &Inputs, columns: &mut Vec<(Recorded, u64)>) -> bool {
+    let mut note = |read: &TableRead| {
+        add_columns(columns, read.table, read.fields);
+        if let Some(owner) = read.owner_read() {
+            add_columns(columns, owner.table, owner.fields);
+        }
+    };
     if let Some(footprint) = inputs.footprint() {
-        for read in footprint {
-            record_seen_read(seen, read);
-            if let Some(owner) = read.owner_read() {
-                record_seen_read(seen, &owner);
-            }
-        }
-        return;
+        footprint.iter().for_each(note);
+        return true;
     }
-    for key in inputs.keys() {
-        if matches!(key, Key::Text(TextQuery::DateProperty(_))) {
-            continue;
-        }
-        if let Some(reads) = key.dependence() {
-            for read in &reads {
-                record_seen_read(seen, read);
-                if let Some(owner) = read.owner_read() {
-                    record_seen_read(seen, &owner);
-                }
-            }
+    let mut known = true;
+    for key in inputs.keys().filter(|key| !matches!(key, Key::Text(TextQuery::DateProperty(_)))) {
+        match key.dependence() {
+            Some(reads) => reads.iter().for_each(&mut note),
+            None => known = false,
         }
     }
+    known
+}
+
+fn tables_to_reload(held: &HeldFrame, own: &[(Recorded, u64)], known: bool) -> Vec<(Recorded, u64)> {
+    held.loaded
+        .iter()
+        .filter_map(|&(table, loaded)| {
+            let full = table_full_mask(table);
+            let read = if known { own.iter().find(|(read, _)| *read == table)?.1 & full } else { full };
+            let refused = matches!(*held.frame.tables[table.index()], TableView::Unavailable { .. });
+            let wanted = if refused { read } else { loaded | read };
+            (wanted != loaded).then_some((table, wanted))
+        })
+        .collect()
 }
 
 struct HeldFrame {
@@ -402,11 +357,10 @@ fn load_tables_masked(reader: &Reader, line: &Line, hour: i32, needed: &[(Record
     for &(table, want) in needed {
         let full = table_full_mask(table);
         let existing = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
-        let want_clamped = if want == 0 { full } else { want & full };
-        if (want_clamped & !existing) == 0 && held.loaded.iter().any(|&(held_table, _)| held_table == table) {
+        let target = (existing | want) & full;
+        if target == existing && held.loaded.iter().any(|&(held_table, _)| held_table == table) {
             continue;
         }
-        let target = (existing | want_clamped) & full;
         if let Some((_, m)) = to_load.iter_mut().find(|(t, _)| *t == table) {
             *m |= target;
         } else {
@@ -455,6 +409,8 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
         }
     }
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
+    let mut own = Vec::new();
+    let mut known = true;
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
         let seen_snapshot = &held.seen_fields;
@@ -486,15 +442,12 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
         }
         match expanded {
             Ok((result, inputs)) => {
-                let stale = stale_table_masks(&held.loaded, inputs.as_ref());
-                if !stale.is_empty() {
-                    let mut reload: Vec<(Recorded, u64)> = Vec::with_capacity(stale.len());
-                    for (table, missing) in stale {
-                        let prev = held.loaded.iter().find(|&&(held_table, _)| held_table == table).map_or(0, |&(_, m)| m);
-                        let want = (prev | missing) & table_full_mask(table);
+                known &= inputs.as_ref().is_some_and(|inputs| note_columns_read(inputs, &mut own));
+                let reload = tables_to_reload(held, &own, known);
+                if !reload.is_empty() {
+                    for &(table, _) in &reload {
                         held.loaded.retain(|&(held_table, _)| held_table != table);
                         scoped::evict(&mut held.frame, table);
-                        reload.push((table, want));
                     }
                     if let Err(error) = load_tables_masked(reader, line, held.hour, &reload, held) {
                         return Err(scoped::not_evaluated(key, &error.to_string()));
@@ -502,7 +455,9 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
                     continue;
                 }
                 if let Some(inputs) = inputs {
-                    record_seen_inputs(&mut held.seen_fields, &inputs);
+                    for &(table, fields) in &own {
+                        add_columns(&mut held.seen_fields, table, fields);
+                    }
                     if let Some(learned) = learned {
                         let mut guard = learned.lock().unwrap_or_else(PoisonError::into_inner);
                         for &(table, mask) in &held.seen_fields {
