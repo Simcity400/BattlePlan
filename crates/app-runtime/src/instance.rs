@@ -10,6 +10,7 @@ pub use app_agent::channel::Call as Control;
 
 pub const ACKNOWLEDGE_WITHIN: Duration = Duration::from_secs(10);
 pub const NOT_ACKNOWLEDGED: &str = "The BattlePlan already running on this data folder didn’t say it took the recording, so nothing was opened";
+pub const NOT_SEEN_OPEN: &str = "The BattlePlan already running on this data folder took the recording, but didn’t say it opened";
 pub const CLOSING: &str = "The BattlePlan already running on this data folder is closing, so it can’t take the recording; open it again once it has closed";
 pub const GONE: &str = "The BattlePlan that was running on this data folder closed before it took the recording; open it again";
 pub const TOO_LONG: &str = "The path handed to the running BattlePlan is longer than any path the system allows";
@@ -233,11 +234,11 @@ pub fn ask_window(name: String, asked: serde_json::Value, deadline: Instant) -> 
         let reply = channel::ask_cancellable(&name, &asked, remaining(deadline), &progress, &cancelled);
         let _ = told.send(Told::Done(reply));
     });
-    let mut accepted = false;
+    let opens_within = crate::agent::open_reply_within();
+    let mut opens = None;
     loop {
-        let heard = if accepted { hears.recv().ok() } else { hears.recv_timeout(remaining(deadline)).ok() };
-        match heard {
-            Some(Told::Taken) => accepted = true,
+        match hears.recv_timeout(remaining(opens.unwrap_or(deadline))).ok() {
+            Some(Told::Taken) => opens = Some(Instant::now() + opens_within),
             Some(Told::Done(Ok(reply))) => {
                 return match app_agent::Reply::from_envelope(&reply).map(|reply| reply.result) {
                     Some(Ok(_)) => Handed::Took,
@@ -250,7 +251,7 @@ pub fn ask_window(name: String, asked: serde_json::Value, deadline: Instant) -> 
             Some(Told::Done(Err(error))) => return unclear(&error),
             None => {
                 cancel.store(true, Ordering::Release);
-                return unanswered();
+                return if opens.is_some() { Handed::Refused(format!("{NOT_SEEN_OPEN} within {} seconds", opens_within.as_secs())) } else { unanswered() };
             }
         }
     }
