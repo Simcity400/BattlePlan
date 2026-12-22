@@ -263,6 +263,13 @@ pub fn piece(ui: &egui::Ui, piece: Piece, now: Now) {
 pub struct Split {
     pub statics: Vec<Vec<ClippedShape>>,
     pub pieces: Vec<(Piece, Rect, Vec<Shape>)>,
+    pub base: (usize, usize),
+}
+
+pub fn base_shapes(ctx: &egui::Context) -> usize {
+    let mut layers = vec![egui::LayerId::background()];
+    layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| layer.order == egui::Order::Background && *layer != egui::LayerId::background()).collect::<Vec<_>>()));
+    ctx.graphics(|graphics| layers.iter().filter_map(|layer| graphics.get(*layer)).map(|list| list.all_entries().len()).sum())
 }
 
 pub fn has_animated(ctx: &egui::Context) -> bool {
@@ -277,14 +284,20 @@ pub fn take_animated(ctx: &egui::Context) -> bool {
         .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))
 }
 
-pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>) -> Result<Split, Vec<ClippedShape>> {
+pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>, base: usize) -> Result<Split, (Vec<ClippedShape>, usize)> {
     let pass = ctx.cumulative_pass_nr().saturating_sub(1);
     let recorded = ctx.data_mut(|data| data.remove_temp::<Recorded>(recorded_id())).filter(|recorded| recorded.pass == pass).unwrap_or_default();
     let mut statics = vec![Vec::new()];
     let mut pieces: Vec<(Piece, Rect, Vec<Shape>)> = Vec::new();
     let mut sound = recorded.pieces.iter().all(|(_, _, bare)| *bare);
+    let total = shapes.len();
+    let mut cut = None;
     let mut shapes = shapes.into_iter();
-    while let Some(shape) = shapes.next() {
+    loop {
+        if cut.is_none() && total - shapes.len() >= base {
+            cut = Some((pieces.len(), statics.last().map_or(0, Vec::len)));
+        }
+        let Some(shape) = shapes.next() else { break };
         let next = pieces.len();
         if matches!(shape.shape, Shape::Noop) && shape.clip_rect == marker(next) && next < recorded.pieces.len() {
             let (piece, count, _) = &recorded.pieces[next];
@@ -299,17 +312,22 @@ pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>) -> Result<Split, Ve
             last.push(shape);
         }
     }
+    let base = cut.unwrap_or_default();
     if sound && pieces.len() == recorded.pieces.len() {
-        Ok(Split { statics, pieces })
+        Ok(Split { statics, pieces, base })
     } else {
         let mut all: Vec<ClippedShape> = Vec::new();
+        let mut before = 0;
         for (at, part) in statics.into_iter().enumerate() {
+            if at == base.0 {
+                before = all.len() + base.1;
+            }
             all.extend(part);
             if let Some((_, clip, shapes)) = pieces.get(at) {
                 all.extend(shapes.iter().cloned().map(|shape| ClippedShape { clip_rect: *clip, shape }));
             }
         }
-        Err(all)
+        Err((all, before))
     }
 }
 
@@ -593,6 +611,8 @@ pub fn glyphs(shapes: &[Shape]) -> impl Iterator<Item = Glyph> + '_ {
 pub struct Kept {
     pub inputs: Inputs,
     pub primitives: Vec<ClippedPrimitive>,
+    pub base: usize,
+    pub base_pieces: usize,
     pub pieces: Vec<KeptPiece>,
     pub nodes: HashMap<egui::Id, Node>,
     pub region: Option<Node>,
@@ -616,6 +636,9 @@ impl Kept {
         let range = self.pieces[at].range.clone();
         let grown = primitives.len() as isize - range.len() as isize;
         self.primitives.splice(range.clone(), primitives);
+        if at < self.base_pieces {
+            self.base = (self.base as isize + grown) as usize;
+        }
         let end = (range.end as isize + grown) as usize;
         self.pieces[at].range = range.start..end;
         self.pieces[at].shapes = shapes;

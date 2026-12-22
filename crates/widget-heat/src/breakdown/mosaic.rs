@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use scene_marks::{Corners, Key, Point, Rect};
 use widget_core::ctx::Ctx;
@@ -285,7 +285,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         l.picture = marks;
         return l;
     }
-    let mut anchors = HashMap::new();
+    let mut anchors = HashMap::default();
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
     let detail_h = crate::breakdown::detail::heights(c, &details, content.height(), !has_parts);

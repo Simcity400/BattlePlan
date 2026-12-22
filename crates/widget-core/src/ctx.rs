@@ -26,12 +26,21 @@ pub fn collected_key(into: &str, option: &str, key: &str) -> String {
 }
 
 pub fn word_ends(text: &str) -> Vec<usize> {
-    let lettered = |end: usize| text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_alphabetic));
-    ends(text).into_iter().filter(|&end| lettered(end)).collect()
+    let mut ends: Vec<usize> = each_end(text).filter(|&end| lettered(text, end)).collect();
+    ends.dedup();
+    ends
+}
+
+fn lettered(text: &str, end: usize) -> bool {
+    text[..end].split(|c: char| c.is_whitespace() || c == '-').any(|w| w.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_alphabetic))
 }
 
 pub fn first_end(text: &str) -> Option<usize> {
-    ends(text).first().copied()
+    each_end(text).next()
+}
+
+pub fn first_word(text: &str) -> &str {
+    each_end(text).find(|&end| lettered(text, end)).map_or(text, |end| &text[..end])
 }
 
 fn push_word_ends(text: &str, out: &mut Vec<usize>) {
@@ -93,11 +102,27 @@ pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
         .collect()
 }
 
-fn ends(text: &str) -> Vec<usize> {
+fn each_end(text: &str) -> impl Iterator<Item = usize> {
     let kept = |end: usize| text[..end].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '\u{2026}' | '\u{b7}' | '-' | '\u{2013}' | '\u{2014}' | '/' | '&' | '+' | '(')).len();
-    let mut ends: Vec<usize> = text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(|(i, _)| kept(i)).filter(|&end| end > 0).collect();
-    ends.dedup();
-    ends
+    text.char_indices().filter(|&(_, c)| c.is_whitespace() || c == '-').map(move |(i, _)| kept(i)).filter(|&end| end > 0)
+}
+
+#[derive(Default)]
+pub struct Texts {
+    said: String,
+    ends: Vec<usize>,
+}
+
+impl Texts {
+    pub fn push(&mut self, parts: &[&str]) {
+        self.said.extend(parts.iter().copied());
+        self.ends.push(self.said.len());
+    }
+
+    pub fn each(&self) -> impl Iterator<Item = &str> {
+        let mut from = 0;
+        self.ends.iter().map(move |&end| &self.said[std::mem::replace(&mut from, end)..end])
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -199,6 +224,14 @@ impl<'a> Ctx<'a> {
 
     pub fn least_widths<'t>(&self, names: &[&'t str], role: TypeRole) -> Vec<f32> {
         names.iter().zip(unique_ends(names.iter().copied())).map(|(name, end)| self.least_width(name, end, role)).collect()
+    }
+
+    pub fn least_widest(&self, names: &[String], role: TypeRole) -> f32 {
+        let mut least = Texts::default();
+        for (name, end) in names.iter().zip(unique_ends(names.iter().map(String::as_str))) {
+            least.push(&if end >= name.len() { [name, ""] } else { [&name[..end], "\u{2026}"] });
+        }
+        self.text.widest(least.each(), &self.ty(role))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
@@ -440,6 +473,21 @@ impl<'a> Measure<'a> {
             .sum()
     }
 
+    pub fn widest<'t>(&self, texts: impl IntoIterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        let mut pilled: Vec<&str> = Vec::new();
+        let widest = self.inner.widest(
+            &mut texts.into_iter().filter(|&text| {
+                let held = holds_unrecorded(text);
+                if held {
+                    pilled.push(text);
+                }
+                !held
+            }),
+            style,
+        );
+        pilled.into_iter().map(|text| self.width(text, style)).fold(widest, f32::max)
+    }
+
     fn lay(&self, text: &str, style: &TypeStyle) -> ShapedText {
         let mut out = ShapedText::default();
         let mut pen = 0.0f32;
@@ -485,6 +533,10 @@ impl TextMeasure for Pilled {
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
         Measure { inner: &*self.0, look: self.1 }.width(text, style)
     }
+
+    fn widest<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        Measure { inner: &*self.0, look: self.1 }.widest(texts, style)
+    }
 }
 
 impl TextMeasure for Measure<'_> {
@@ -494,6 +546,10 @@ impl TextMeasure for Measure<'_> {
 
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
         Measure::width(self, text, style)
+    }
+
+    fn widest<'t>(&self, texts: &mut dyn Iterator<Item = &'t str>, style: &TypeStyle) -> f32 {
+        Measure::widest(self, texts, style)
     }
 }
 

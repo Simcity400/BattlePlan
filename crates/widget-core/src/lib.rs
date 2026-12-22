@@ -27,7 +27,7 @@ pub use widget_data::{
     HeldOption, Look, Model, NoArt, NumberError, NumberFormat, OptionHold, Overflow, Paint,
     Percent, Ratio, Reason, Refusal, RowKey, Scalars, Scale, Share, Shown, Spec, Subject, Table,
     Text, TextValue, TipRow, TipValue, Tone, Tooltip, Valid, Value, ValueKind, body, date, decide,
-    drill, fact, fixed, format, format_value, hold, legend_at, missing, model,
+    drill, fact, fixed, format, format_value, hash, hold, legend_at, missing, model,
     series, tooltip, value,
 };
 

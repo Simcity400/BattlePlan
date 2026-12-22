@@ -1,9 +1,9 @@
 
 use super::inputs::{self, LocalSubunit, TemplateFacts};
+use recorder_derive_framework::maps::{HashMap, HashSet};
 use recorder_derive_framework::forces::Owners;
 use recorder_derive_framework::framework::Hour;
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
-use std::collections::{HashMap, HashSet};
 
 type Override = Result<Vec<(u32, i64)>, String>;
 
@@ -51,7 +51,7 @@ fn spells(tokens: &mut HashMap<String, Option<u32>>, names: &HashSet<String>, fo
 }
 
 fn clone_of(slot: u32, token: u32, requirements: Vec<(u32, i64)>) -> Override {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     match requirements.iter().find(|(archetype, _)| *archetype == 0 || !seen.insert(*archetype)) {
         Some((0, _)) => Err(format!("local sub-unit {slot}:{token} names the null archetype")),
         Some((archetype, _)) => Err(format!("local sub-unit {slot}:{token} repeats archetype {archetype}")),
@@ -61,7 +61,7 @@ fn clone_of(slot: u32, token: u32, requirements: Vec<(u32, i64)>) -> Override {
 
 impl Rules {
     pub fn spell(&mut self, hour: &Hour<'_>, needs: Result<&SubUnitNeeds, &str>) -> bool {
-        let mut tokens = HashMap::new();
+        let mut tokens = HashMap::default();
         if let Ok(needs) = needs {
             let names = names(needs);
             if !names.is_empty() {
@@ -95,7 +95,7 @@ impl Rules {
         let moved = if error != self.local_error {
             Moved::All
         } else {
-            let mut moved = HashSet::new();
+            let mut moved = HashSet::default();
             for (clone, held) in &self.local {
                 if local.get(clone) != Some(held) {
                     moved.insert(*clone);
@@ -109,13 +109,13 @@ impl Rules {
     }
 
     fn whole(rows: Vec<LocalSubunit>, owners: &Owners) -> (HashMap<(u32, u32), (u32, Override)>, Option<String>) {
-        let mut local = HashMap::new();
+        let mut local = HashMap::default();
         for (country, token, requirements) in rows {
             let Some(slot) = owners.slot(country) else {
-                return (HashMap::new(), Some(format!("local sub-unit country {country} has no link")));
+                return (HashMap::default(), Some(format!("local sub-unit country {country} has no link")));
             };
             if local.insert((slot, token), (country, clone_of(slot, token, requirements))).is_some() {
-                return (HashMap::new(), Some(format!("duplicate local sub-unit {slot}:{token}")));
+                return (HashMap::default(), Some(format!("duplicate local sub-unit {slot}:{token}")));
             }
         }
         (local, None)
@@ -126,7 +126,7 @@ impl Rules {
         if self.local_error.is_some() {
             return whole(self);
         }
-        let mut moved = HashSet::new();
+        let mut moved = HashSet::default();
         for &(country, token) in gone {
             let Some(slot) = owners.slot(country) else { return whole(self) };
             if self.local.get(&(slot, token)).is_some_and(|(held, _)| *held == country) {

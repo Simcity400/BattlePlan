@@ -213,7 +213,7 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
         _ => None,
     };
     let mut out: Vec<Listed> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = widget_data::hash::HashSet::default();
     for row in 0..t.len() {
         let Some(key) = key_at(choices, state, row) else { continue };
         if !seen.insert(key) {

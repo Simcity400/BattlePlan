@@ -9,7 +9,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, Tone as CellTone, Who};
+use super::model::{Band, FigureCell, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, Tone as CellTone, Who};
 pub use crate::heat::matrix_facts::name_of;
 
 pub const RANK: &str = "Rank";
@@ -342,7 +342,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         }
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,
         TableCell::Figure(f) => {
-            let f: &'a Figure = f;
+            let f: &'a FigureCell = f;
             tips = &f.tips;
             let format = f.format.as_ref().unwrap_or(format);
             let mut value = Item::figure(Field::Value, f.tip_label.as_deref().unwrap_or(label), &f.value, format).worded(word);

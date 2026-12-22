@@ -1,4 +1,5 @@
 
+use recorder_derive_framework::maps::{HashMap, HashSet};
 use recorder_derive_framework::framework::{
     Hour, columns,
     definitions::{Define, Form},
@@ -15,10 +16,7 @@ use replay_data::{
         SunkShipsRow, TableId,
     },
 };
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-};
+use std::io;
 
 pub(super) fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -94,7 +92,7 @@ pub(super) fn combat_dropped(cells: &[Kept]) -> (Option<i32>, Option<i64>) {
 }
 
 pub(super) fn combat_before(hour: &Hour<'_>) -> HashMap<u32, Option<i64>> {
-    let mut before = HashMap::new();
+    let mut before = HashMap::default();
     for (slot, column, value) in hour.previous(TableId::CombatLogEquipment) {
         if usize::from(*column) == COMBAT_AMOUNT[0] {
             before.entry(*slot).or_insert(match value.value() {
@@ -128,7 +126,7 @@ pub(super) fn freed_lines(hour: &Hour<'_>, live: &TableView<'_>, dropped: &Table
     let changes = hour.changes(TableId::CombatLogMonths);
     let every = whole || changes.status_changed;
     let touched: HashSet<u128> = if every {
-        HashSet::new()
+        HashSet::default()
     } else {
         let deleted = changes.deleted.iter().map(|&(_, key)| array_of_month(key));
         let dated = changes.written_col(MONTH_DATE[0]).iter().filter_map(|&slot| months.key(slot)).map(array_of_month);
@@ -144,7 +142,7 @@ pub(super) fn freed_lines(hour: &Hour<'_>, live: &TableView<'_>, dropped: &Table
         return Vec::new();
     }
     let looked = |array: u128| every || touched.contains(&array);
-    let mut oldest: HashMap<u128, u16> = HashMap::new();
+    let mut oldest: HashMap<u128, u16> = HashMap::default();
     if observed {
         let arrays: HashSet<u128> = gone.iter().map(|&key| array_of_line(key)).collect();
         for slot in months.rows() {

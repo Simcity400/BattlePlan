@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Raw, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scripted, Shape, Shown};
 use replay_data::rows::{Recorded, TableId, VariantDesignState};
@@ -287,7 +287,7 @@ pub(crate) fn hash_mix(h1: &mut u64, h2: &mut u64, v: u64) {
     *h2 = h2.wrapping_mul(0x9e3779b97f4a7c15) ^ v.rotate_right(13);
 }
 
-fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
+pub(crate) fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
     hash_mix(h1, h2, bytes.len() as u64);
     let mut chunks = bytes.chunks_exact(8);
     for chunk in &mut chunks {
@@ -298,6 +298,20 @@ fn hash_bytes_128(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
         let mut tail = [0u8; 8];
         tail[..rem.len()].copy_from_slice(rem);
         hash_mix(h1, h2, u64::from_le_bytes(tail));
+    }
+}
+
+pub(crate) fn hash_raw(h1: &mut u64, h2: &mut u64, raw: Raw<'_>) {
+    match raw {
+        Raw::Nothing => hash_mix(h1, h2, 0xdead_beef_cafe_babe),
+        Raw::Number(n) => {
+            hash_mix(h1, h2, 1);
+            hash_mix(h1, h2, n as u64);
+        }
+        Raw::Bytes(bytes) => {
+            hash_mix(h1, h2, 2);
+            hash_bytes_128(h1, h2, bytes);
+        }
     }
 }
 
@@ -383,7 +397,7 @@ pub struct EquipmentDesigns {
     variant_owner: HashMap<u64, u32>,
     row_sigs: HashMap<u64, (u32, u128), KeyHash>,
     last_org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash>,
-    last_stats_complete: bool,
+    last_stats_refusal: Option<String>,
     last_customised_err: Option<String>,
     unplaced: BTreeSet<u64>,
     scripted_variants: BTreeSet<u64>,
@@ -416,7 +430,7 @@ impl EquipmentDesigns {
             variant_owner: HashMap::new(),
             row_sigs: HashMap::with_hasher(KeyHash),
             last_org_cache: HashMap::with_hasher(KeyHash),
-            last_stats_complete: false,
+            last_stats_refusal: None,
             last_customised_err: None,
             unplaced: BTreeSet::new(),
             scripted_variants: BTreeSet::new(),
@@ -565,9 +579,10 @@ impl EquipmentDesigns {
             (_, false) => Some(upgrades.refusal().to_string()),
         };
         let stats_complete = stats.complete();
+        let refusal = (!stats_complete).then(|| stats.refusal().to_string());
         let can_diff = !self.row_sigs.is_empty()
             && dirty_design_slots.is_some()
-            && stats_complete == self.last_stats_complete
+            && refusal == self.last_stats_refusal
             && next_customised_err == self.last_customised_err
             && lexical.complete()
             && extra.complete();
@@ -666,15 +681,7 @@ impl EquipmentDesigns {
             let (mut h1, mut h2) = ((csig >> 64) as u64, csig as u64);
             hash_mix(&mut h1, &mut h2, origin_slot.map_or(u64::MAX, u64::from));
             for &col in &variant_fields {
-                if let Some(n) = definitions.number(col, slot_row) {
-                    hash_mix(&mut h1, &mut h2, 11);
-                    hash_mix(&mut h1, &mut h2, n as u64);
-                } else if let Some(b) = definitions.text(col, slot_row) {
-                    hash_mix(&mut h1, &mut h2, 12);
-                    hash_bytes_128(&mut h1, &mut h2, b);
-                } else {
-                    hash_mix(&mut h1, &mut h2, 13);
-                }
+                hash_raw(&mut h1, &mut h2, definitions.raw(col, slot_row));
             }
             let tok = definitions.number(equipment_col, slot_row).unwrap_or(0) as u32;
             let tsig = token_sigs.get(&tok).copied().unwrap_or(0);
@@ -683,13 +690,7 @@ impl EquipmentDesigns {
             let key = u128::from(variant);
             if let Some(es) = extra.find(key) {
                 hash_opt_i64(&mut h1, &mut h2, extra.number(obsolete_col, es));
-                match extra.text(design_col, es) {
-                    Some(b) => {
-                        hash_mix(&mut h1, &mut h2, 21);
-                        hash_bytes_128(&mut h1, &mut h2, b);
-                    }
-                    None => hash_mix(&mut h1, &mut h2, 22),
-                }
+                hash_raw(&mut h1, &mut h2, extra.raw(design_col, es));
             } else {
                 hash_mix(&mut h1, &mut h2, 23);
             }
@@ -1080,7 +1081,7 @@ impl EquipmentDesigns {
                 }
                 self.row_sigs = new_sigs;
                 self.last_org_cache = org_cache;
-                self.last_stats_complete = stats_complete;
+                self.last_stats_refusal = refusal;
                 self.last_customised_err = self.customised_err.clone();
                 self.update_population(holders);
                 self.last_hour = Some(at.hour);
@@ -1365,7 +1366,7 @@ impl EquipmentDesigns {
             rows
         };
         self.last_org_cache = org_cache;
-        self.last_stats_complete = stats_complete;
+        self.last_stats_refusal = refusal;
         self.last_customised_err = self.customised_err.clone();
         self.shown.clear();
         self.shown.set_sorted(rows);

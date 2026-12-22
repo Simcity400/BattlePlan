@@ -759,7 +759,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     if pinned(&printed, l.tip_rows, wanted, 0).is_empty() {
         return Some(tip);
     }
-    let natural: std::collections::HashMap<&RowKey, usize> = said.iter().enumerate().map(|(at, (key, _))| (*key, at)).collect();
+    let natural: widget_core::hash::HashMap<&RowKey, usize> = said.iter().enumerate().map(|(at, (key, _))| (*key, at)).collect();
     let mut shown = tip;
     for more in 0..=printed.len() {
         let placed = pinned(&printed, l.tip_rows, wanted, more);

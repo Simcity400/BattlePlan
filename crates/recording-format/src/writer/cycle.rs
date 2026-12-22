@@ -2359,9 +2359,8 @@ impl<S: Sink> FileWriter<S> {
         }
         let open = self.open_refs();
         let rev = self.publish(open)?;
-        let tight = self.tight_memory;
         for run in &mut self.runs {
-            run.sync_disk(false, tight);
+            run.sync_disk(false);
         }
         Ok(Some(rev))
     }
@@ -2766,12 +2765,11 @@ impl<S: Sink> FileWriter<S> {
         self.sink.sync()?;
         self.sink.set_len(end)?;
         self.sink.sync()?;
-        let tight = self.tight_memory;
         for ((run, dir), directory) in self.runs.iter_mut().zip(runs).zip(directories) {
             run.dir = dir;
             run.directory = Some(directory);
             run.last_page = None;
-            run.sync_disk(true, tight);
+            run.sync_disk(true);
         }
         self.facts = facts;
         self.named = named;

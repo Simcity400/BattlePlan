@@ -51504,7 +51504,7 @@
             {
               "notApplicable": 0
             },
-            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:synthetic_stat_33\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
+            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:naval_speed\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
           ]
         ],
         "shownDate": null,
@@ -51564,7 +51564,7 @@
             {
               "notApplicable": 0
             },
-            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:synthetic_stat_33\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
+            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:naval_speed\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
           ]
         ],
         "shownDate": null,
@@ -51624,7 +51624,7 @@
             {
               "notApplicable": 0
             },
-            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:synthetic_stat_33\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
+            "K:max_strength\nK:max_organisation\nK:defense\nK:breakthrough\nK:soft_attack\nK:hard_attack\nK:lg_attack\nK:air_attack\nK:hardness\nK:armor_value\nK:ap_attack\nK:maximum_speed\nK:hg_attack\nK:torpedo_attack\nK:sub_attack\nK:air_agility\nK:air_defence\nK:supply_consumption\nK:synthetic_stat_18\nK:synthetic_stat_19\nK:synthetic_stat_20\nK:synthetic_stat_21\nK:synthetic_stat_22\nK:synthetic_stat_23\nK:synthetic_stat_24\nK:synthetic_stat_25\nK:synthetic_stat_26\nK:synthetic_stat_27\nK:synthetic_stat_28\nK:synthetic_stat_29\nK:synthetic_stat_30\nK:synthetic_stat_31\nK:synthetic_stat_32\nK:naval_speed\nK:synthetic_stat_34\nK:synthetic_stat_35\nK:synthetic_stat_36\nK:synthetic_stat_37\nK:synthetic_stat_38\nK:synthetic_stat_39\nK:synthetic_stat_40\nK:synthetic_stat_41\nK:synthetic_stat_42\nK:synthetic_stat_43\nK:synthetic_stat_44\nK:synthetic_stat_45\nK:synthetic_stat_46\nK:synthetic_stat_47\nK:synthetic_stat_48\nK:synthetic_stat_49\nK:synthetic_stat_50\nK:synthetic_stat_51\nK:synthetic_stat_52\nK:synthetic_stat_53\nK:synthetic_stat_54\nK:synthetic_stat_55\nK:synthetic_stat_56\nK:synthetic_stat_57\nK:synthetic_stat_58\nK:synthetic_stat_59\nK:synthetic_stat_60\nK:synthetic_stat_61\nK:synthetic_stat_62\nK:synthetic_stat_63\nK:synthetic_stat_64\nK:reliability\nK:reliability_factor\nK:synthetic_stat_67\nK:synthetic_stat_68\nK:synthetic_stat_69\nK:synthetic_stat_70\nK:synthetic_stat_71\nK:carrier_size\nK:synthetic_stat_73\nK:synthetic_stat_74\nK:synthetic_stat_75\nK:synthetic_stat_76\nK:build_cost_ic"
           ]
         ],
         "shownDate": null,
@@ -59120,7 +59120,7 @@
             0
           ],
           [
-            "equipment/synthetic_stat_33",
+            "equipment/naval_speed",
             "STAT_SYNTHETIC",
             "FE_MISC_STATS",
             306033,
@@ -60101,7 +60101,7 @@
             0
           ],
           [
-            "equipment/synthetic_stat_33",
+            "equipment/naval_speed",
             "STAT_SYNTHETIC",
             "FE_MISC_STATS",
             306033,
@@ -61082,7 +61082,7 @@
             0
           ],
           [
-            "equipment/synthetic_stat_33",
+            "equipment/naval_speed",
             "STAT_SYNTHETIC",
             "FE_MISC_STATS",
             306033,

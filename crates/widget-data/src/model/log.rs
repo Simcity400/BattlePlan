@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use crate::hash::{HashMap, HashSet, HashSetExt};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ pub struct Log<C = Cell> {
 
 impl<C> Default for Log<C> {
     fn default() -> Self {
-        Self { columns: Arc::from([]), rows: VecDeque::new(), index: HashMap::new(), dropped: 0, limit: None }
+        Self { columns: Arc::default(), rows: VecDeque::new(), index: HashMap::default(), dropped: 0, limit: None }
     }
 }
 

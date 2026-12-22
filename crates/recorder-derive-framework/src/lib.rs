@@ -2,6 +2,7 @@ pub mod deployed;
 pub mod forces;
 pub mod framework;
 pub mod holders;
+pub mod maps;
 pub mod producers;
 #[cfg(feature = "test-support")]
 pub mod testing;

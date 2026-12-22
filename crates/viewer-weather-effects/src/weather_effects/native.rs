@@ -8,7 +8,7 @@ use content_reader_mesh::{mesh::Transform, particles::RenderDescriptor};
 use content_reader_gui::pdxshader::program::Stage;
 use shader_pipeline::{binding, gpu, library::Effect};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::{Arc, Mutex},
 };
@@ -163,7 +163,7 @@ impl EntitySimulations {
         &mut self,
         entities: &BTreeMap<String, (f32, Vec<Emitter>)>,
         events: &[viewer_models::entity_animation::Event],
-    ) -> io::Result<()> {
+    ) -> BTreeSet<usize> {
         let reset_span = viewer_gpu::profiling::span("entity_reset");
         for runtimes in self.0.values_mut() {
             for runtime in runtimes.values_mut() {
@@ -172,8 +172,8 @@ impl EntitySimulations {
         }
         drop(reset_span);
         let register_span = viewer_gpu::profiling::span("entity_register");
-        let mut failure = None;
-        'events: for (at, event) in events.iter().enumerate() {
+        let mut repeated = BTreeSet::new();
+        for (at, event) in events.iter().enumerate() {
             let Some(name) = &event.definition.particle else {
                 continue;
             };
@@ -201,11 +201,8 @@ impl EntitySimulations {
                         seen: None,
                     });
                 if runtime.seen.is_some() {
-                    failure = Some(io::Error::other(format!(
-                        "Map shader particles: 1 refused actor {name}: duplicate presentation identity {:?}",
-                        event.key
-                    )));
-                    break 'events;
+                    repeated.insert(at);
+                    break;
                 }
                 runtime.seen = Some(at);
             }
@@ -272,9 +269,6 @@ impl EntitySimulations {
             add("entity effects", "advanced", advanced);
             add("entity effects", "advanced_particles", advanced_particles);
         }
-        if let Some(error) = failure {
-            return Err(error);
-        }
         let _retire_span = viewer_gpu::profiling::span("entity_retire");
         let alive = |runtime: &EntityRuntime| {
             runtime.seen.is_some()
@@ -290,7 +284,7 @@ impl EntitySimulations {
             runtimes.retain(|(key, _), runtime| runtime.seen.is_some() && held.contains(key));
             !runtimes.is_empty()
         });
-        Ok(())
+        repeated
     }
 
 
@@ -837,6 +831,7 @@ impl Renderer {
         view: usize,
         inputs: Inputs<'_>,
         packets: &[DrawPacket],
+        refused: &mut BTreeSet<String>,
     ) -> io::Result<()> {
         let _profile = viewer_gpu::profiling::thread_span("weather_prepare_lower");
         let mut planned_uploads = std::mem::take(&mut self.packing);
@@ -943,17 +938,21 @@ impl Renderer {
                 continue;
             }
             let trail = if packet.descriptor.trail {
-                let vertices = particle_shader::trail::vertices(
+                match particle_shader::trail::vertices(
                     &packet.instances,
                     eye,
                     packet.constants.scale[1],
                     packet.descriptor.billboard,
-                )?;
-                if vertices.is_empty() {
-                    index += 1;
-                    continue;
+                ) {
+                    Ok(vertices) if !vertices.is_empty() => Some(vertices),
+                    shown => {
+                        if let Err(error) = shown {
+                            refused.insert(format!("Map shader particles: a {} trail is not drawn: {error}", packet.descriptor.shader));
+                        }
+                        index += 1;
+                        continue;
+                    }
                 }
-                Some(vertices)
             } else {
                 None
             };

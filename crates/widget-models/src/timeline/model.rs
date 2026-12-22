@@ -1,4 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use widget_data::hash::{HashMap, HashMapExt};
 use std::fmt;
 use std::sync::Arc;
 
