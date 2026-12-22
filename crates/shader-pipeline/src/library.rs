@@ -2,7 +2,7 @@ use super::{Compiled, cache};
 use content_reader_layers::content::diagnostics::{Diagnostics as ContentDiagnostics, Observed, Once as OnceLock};
 use content_reader_layers::ResolvedLayers;
 use content_reader_image::native::Decode;
-use content_reader_gui::pdxshader::program::{self, Program};
+use content_reader_gui::pdxshader::program::{self, Program, Technique};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -31,15 +31,24 @@ pub fn with_recorded_selection<T, E: std::fmt::Display>(
     selection: &Selection,
     mut build: impl FnMut(&Selection) -> Result<T, E>,
 ) -> Result<T, E> {
-    build(selection).or_else(|error| match selection.fall_back(&error.to_string()) {
-        Some(recorded) => build(&recorded),
-        None => Err(error),
-    })
+    let mut fallen: Option<Selection> = None;
+    loop {
+        let selection = fallen.as_ref().unwrap_or(selection);
+        match build(selection) {
+            Ok(built) => return Ok(built),
+            Err(error) => match selection.fall_back(&error.to_string()) {
+                Some(next) => fallen = Some(next),
+                None => return Err(error),
+            },
+        }
+    }
 }
 
 pub struct Effect {
     pub(crate) id: uuid::Uuid,
     pub source: Arc<Program>,
+    edits: Edits,
+    written: OnceLock<Arc<Effect>>,
     pub defines: Vec<String>,
     globals: usize,
     compiled: Vec<OnceLock<Result<Arc<Compiled>, String>>>,
@@ -74,7 +83,11 @@ fn refusal(shown: &Effect, base: &Effect) -> Option<String> {
         else {
             return Some(format!("its technique {} is missing", technique.name));
         };
-        if let Err(why) = shown.compiled(own) {
+        let compiled = shown.compiled(own).or_else(|why| match shown.as_written(&why) {
+            Some(written) => written.compiled(own),
+            None => Err(why),
+        });
+        if let Err(why) = compiled {
             return Some(format!(
                 "its technique {} does not compile: {why}",
                 technique.name
@@ -88,10 +101,13 @@ pub fn with_recorded<T>(
     effect: &Arc<Effect>,
     mut build: impl FnMut(&Arc<Effect>) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    build(effect).or_else(|error| match effect.fall_back(&error.to_string()) {
-        Some(recorded) => build(&recorded),
-        None => Err(error),
-    })
+    let mut effect = Arc::clone(effect);
+    loop {
+        match build(&effect) {
+            Ok(built) => return Ok(built),
+            Err(error) => effect = effect.fall_back(&error.to_string()).ok_or(error)?,
+        }
+    }
 }
 impl std::fmt::Debug for Effect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -108,10 +124,10 @@ impl PartialEq for Effect {
 }
 impl Effect {
     pub fn new(source: Arc<Program>, defines: Vec<String>, cache: Arc<cache::Cache>) -> Arc<Self> {
-        Self::with_globals(source, Vec::new(), defines, cache, None)
+        Self::with_globals((source, Edits::default()), Vec::new(), defines, cache, None)
     }
     pub(crate) fn with_globals(
-        source: Arc<Program>,
+        (source, edits): (Arc<Program>, Edits),
         globals: Vec<String>,
         caller: Vec<String>,
         cache: Arc<cache::Cache>,
@@ -126,6 +142,8 @@ impl Effect {
                 .map(|_| Default::default())
                 .collect(),
             source,
+            edits,
+            written: OnceLock::new(),
             globals: globals.len(),
             defines: globals.into_iter().chain(caller).collect(),
             cache,
@@ -134,7 +152,25 @@ impl Effect {
         })
     }
 
+    fn as_written(&self, why: &str) -> Option<Arc<Effect>> {
+        (!self.edits.is_empty()).then(|| {
+            Arc::clone(self.written.get_or_init(|| {
+                eprintln!("shader {}: its edited form does not run, so it runs as written: {why}", self.source.effect);
+                Self::with_globals(
+                    (self.source.clone(), Edits::default()),
+                    self.defines[..self.globals].to_vec(),
+                    self.caller().to_vec(),
+                    self.cache.clone(),
+                    self.recorded.clone(),
+                )
+            }))
+        })
+    }
+
     pub fn fall_back(&self, why: &str) -> Option<Arc<Effect>> {
+        if let Some(written) = self.as_written(why) {
+            return Some(written);
+        }
         let recorded = self.recorded.as_ref()?;
         (recorded.note)(format!("shader {} ({why})", self.source.effect));
         Some(recorded.effect.clone())
@@ -152,6 +188,8 @@ impl Effect {
                 .map(|_| Default::default())
                 .collect(),
             source,
+            edits: Edits::default(),
+            written: OnceLock::new(),
             defines,
             globals: 0,
             compiled: programs.into_iter().map(OnceLock::from).collect(),
@@ -178,7 +216,7 @@ impl Effect {
                     let globals = self.defines[..self.globals].to_vec();
                     let Some(recorded) = &self.recorded else {
                         return Self::with_globals(
-                            self.source.clone(),
+                            (self.source.clone(), self.edits.clone()),
                             globals,
                             caller,
                             self.cache.clone(),
@@ -187,7 +225,7 @@ impl Effect {
                     };
                     let base = recorded.effect.variant(caller.clone());
                     let shown = Self::with_globals(
-                        self.source.clone(),
+                        (self.source.clone(), self.edits.clone()),
                         globals,
                         caller,
                         self.cache.clone(),
@@ -221,8 +259,7 @@ impl Effect {
         let result = slot
             .get_or_init(|| {
                 super::gpu::stats::build();
-                self.cache
-                    .get(&self.source, &self.source.techniques[index], &self.defines)
+                self.compile(index)
             })
             .clone();
         if let Err(reason) = &result {
@@ -230,6 +267,11 @@ impl Effect {
         }
         result
     }
+    fn compile(&self, index: usize) -> Result<Arc<Compiled>, String> {
+        let program = self.edits.get(&index).unwrap_or(&self.source);
+        self.cache.get(program, &program.techniques[index], &self.defines)
+    }
+
     pub fn compiled_now(&self, index: usize) -> Option<Result<Arc<Compiled>, String>> {
         self.compiled.get(index)?.peek().cloned()
     }
@@ -287,8 +329,7 @@ impl Effect {
         for (index, slot) in self.compiled.iter().enumerate() {
             slot.get_or_init(|| {
                 super::gpu::stats::build();
-                self.cache
-                    .get(&self.source, &self.source.techniques[index], &self.defines)
+                self.compile(index)
             });
         }
     }
@@ -368,8 +409,12 @@ fn next_power_of_two(side: f32) -> f32 {
 
 type Variant = (Vec<u8>, Vec<String>);
 
+type Edits = Arc<BTreeMap<usize, Arc<Program>>>;
+pub type Edit = fn(&Program, &Technique) -> Option<Program>;
+
 pub struct Library {
     layers: Arc<ResolvedLayers>,
+    edit: Option<Edit>,
     globals: Vec<String>,
     pub cache: Arc<cache::Cache>,
     sources: BTreeMap<Vec<u8>, Observed<Result<Arc<Program>, String>>>,
@@ -386,6 +431,7 @@ impl Library {
     pub fn with_cache(layers: Arc<ResolvedLayers>, cache: Arc<cache::Cache>) -> Self {
         Self {
             layers,
+            edit: None,
             globals: Vec::new(),
             cache,
             sources: BTreeMap::new(),
@@ -398,6 +444,11 @@ impl Library {
     }
     pub fn with_globals(mut self, globals: Vec<String>) -> Self {
         self.globals = globals;
+        self
+    }
+
+    pub fn with_edit(mut self, edit: Edit) -> Self {
+        self.edit = Some(edit);
         self
     }
 
@@ -428,8 +479,13 @@ impl Library {
             .get_or_insert_with(|| self.layers.without_overlays().map(Arc::new))
             .clone();
         let effect = |source: Arc<Program>, recorded: Option<Recorded>| {
+            let edits = self.edit.into_iter().flat_map(|edit| {
+                let source = &source;
+                source.techniques.iter().enumerate().filter_map(move |(index, technique)| Some((index, Arc::new(edit(source, technique)?))))
+            });
+            let edits = Arc::new(edits.collect());
             Effect::with_globals(
-                source,
+                (source, edits),
                 self.globals.clone(),
                 defines.to_vec(),
                 self.cache.clone(),
