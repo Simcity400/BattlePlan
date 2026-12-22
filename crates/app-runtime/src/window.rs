@@ -273,6 +273,7 @@ enum Back {
     PopOutPlatform(Box<egui::PlatformOutput>),
     Window(FullScreen, crate::chrome::WindowAsk),
     Show,
+    Hide,
     OverlayPixels(crate::overlay_window::Pixels),
 }
 
@@ -518,6 +519,12 @@ impl ApplicationHandler<Back> for Main {
             Back::Show => {
                 if let Some(window) = &self.window {
                     window.set_visible(true);
+                }
+            }
+            Back::Hide => {
+                self.overlay = None;
+                for window in self.window.iter().chain(self.popout.as_ref().map(|(window, _)| window)) {
+                    window.set_visible(false);
                 }
             }
             Back::OverlayPixels(pixels) => {
@@ -1105,6 +1112,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     }
     };
     let turned = turns();
+    let _ = proxy.send_event(Back::Hide);
     drop(agents);
     let ended = shell.end(pending.app, pending.events);
     shell.shutdown();
