@@ -16,6 +16,7 @@ mod recordings;
 mod snapshot;
 mod startup;
 mod targets;
+mod tightening;
 mod tray;
 mod updates;
 mod view;

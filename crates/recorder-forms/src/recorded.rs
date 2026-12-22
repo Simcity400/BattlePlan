@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,10 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use recording_format::{RecordingFile, Revision};
 use replay::campaign::file;
+use replay::campaign::refresh_lock::{self, check_cancelled};
+use replay::campaign::tighten::Original;
 use replay::campaign::recorded::{Recorded, Threads, Which};
 use replay_data::codec::invalid_static;
 
-use crate::rebuild::{self, CacheBuildOptions, ProgressSink, RebuildOptions, RebuildReport, ShardReadySink, check_cancelled, is_cancelled};
+use crate::rebuild::{self, CacheBuildOptions, ProgressSink, RebuildOptions, RebuildReport, ShardReadySink, is_cancelled};
 use crate::{cache, local_cache};
 
 const DAMAGED_SAVE: &str = "The recording has a damaged revision. Its saved analytics were left in place.";
@@ -179,41 +180,6 @@ fn rebuild_temporary(src: &RecordingFile, folder: &Path, options: &RebuildOption
     }
 }
 
-struct RefreshSource {
-    original: same_file::Handle,
-    file: RecordingFile,
-}
-
-impl RefreshSource {
-    fn open(path: &Path) -> io::Result<Self> {
-        let read = file::reading(path)?;
-        let original = same_file::Handle::from_file(read.try_clone()?)?;
-        let file = RecordingFile::open(Arc::new(read))?;
-        Ok(Self { original, file })
-    }
-
-    fn still_recording(&self, path: &Path) -> io::Result<bool> {
-        if !self.file.root().open.is_empty() || file::saved_revision(&self.file)? != Some(self.file.revision()) {
-            return Ok(true);
-        }
-        if std::fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
-            return Ok(false);
-        }
-        match file::open_for_writing(File::options().read(true), path) {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => Ok(true),
-            Err(_) => Ok(false),
-        }
-    }
-
-    fn still_same(&self, path: &Path) -> bool {
-        let Ok(read) = file::reading(path) else { return false };
-        let Ok(now) = same_file::Handle::from_file(read) else { return false };
-        let Ok(meta) = now.as_file().metadata() else { return false };
-        now == self.original && meta.len() == self.file.revision().length && self.file.still_holds()
-    }
-}
-
 enum RefreshOutcome {
     Unchanged,
     Kept(Views),
@@ -239,7 +205,7 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
 
 fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
-    let source = match RefreshSource::open(path) {
+    let source = match Original::open(path) {
         Ok(src) => src,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
@@ -289,259 +255,3 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
     }
 }
 
-mod refresh_lock {
-    use std::collections::HashSet;
-    use std::io;
-    use std::marker::PhantomData;
-    use std::path::Path;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
-    use std::time::Duration;
-
-    use crate::rebuild::check_cancelled;
-
-    static ACTIVE: LazyLock<(Mutex<HashSet<String>>, Condvar)> = LazyLock::new(|| (Mutex::new(HashSet::new()), Condvar::new()));
-
-    fn fnv1a_128(bytes: &[u8]) -> u128 {
-        const OFFSET: u128 = 0x6c62272e07bb0142_62b821756295c58d;
-        const PRIME: u128 = 0x0000000001000000_000000000000013b;
-        let mut hash = OFFSET;
-        for &byte in bytes {
-            hash ^= u128::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-        hash
-    }
-
-    fn key_of(path: &Path) -> String {
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let text = canonical.to_string_lossy();
-        let normalised = if cfg!(windows) { text.to_lowercase() } else { text.into_owned() };
-        format!("{:032x}", fnv1a_128(normalised.as_bytes()))
-    }
-
-    pub(super) struct Guard {
-        key: String,
-        #[cfg(windows)]
-        os: windows::OsGuard,
-        #[cfg(not(windows))]
-        _os: std::fs::File,
-        _not_send: PhantomData<*mut ()>,
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            #[cfg(windows)]
-            self.os.release();
-            let (lock, cv) = &*ACTIVE;
-            lock.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
-            cv.notify_all();
-        }
-    }
-
-    pub(super) fn is_active(path: &Path) -> bool {
-        let key = key_of(path);
-        let (lock, _) = &*ACTIVE;
-        if lock.lock().unwrap_or_else(PoisonError::into_inner).contains(&key) {
-            return true;
-        }
-        #[cfg(windows)]
-        {
-            windows::is_locked(&key)
-        }
-        #[cfg(not(windows))]
-        {
-            unix::is_locked(&key)
-        }
-    }
-
-    pub(super) fn acquire(path: &Path, cancel: Option<&AtomicBool>, on_waiting: impl Fn()) -> io::Result<Guard> {
-        let key = key_of(path);
-        let mut notified = false;
-        let mut notify = || {
-            if !notified {
-                notified = true;
-                on_waiting();
-            }
-        };
-
-        let (lock, cv) = &*ACTIVE;
-        loop {
-            check_cancelled(cancel)?;
-            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if active.insert(key.clone()) {
-                drop(active);
-                break;
-            }
-            notify();
-            let _ = cv.wait_timeout(active, Duration::from_millis(50));
-        }
-
-        let release_local = || {
-            let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            active.remove(&key);
-            cv.notify_all();
-        };
-
-        #[cfg(windows)]
-        let os = match windows::acquire(&key, cancel, &mut notify) {
-            Ok(guard) => guard,
-            Err(err) => {
-                release_local();
-                return Err(err);
-            }
-        };
-
-        #[cfg(not(windows))]
-        let _os = match unix::acquire(&key, cancel, &mut notify) {
-            Ok(file) => file,
-            Err(err) => {
-                release_local();
-                return Err(err);
-            }
-        };
-
-        Ok(Guard {
-            key,
-            #[cfg(windows)]
-            os,
-            #[cfg(not(windows))]
-            _os,
-            _not_send: PhantomData,
-        })
-    }
-
-    #[cfg(windows)]
-    mod windows {
-        use std::io;
-        use std::sync::atomic::AtomicBool;
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-        use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-        use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject};
-
-        use crate::rebuild::check_cancelled;
-
-        pub(super) struct OsGuard {
-            handle: HANDLE,
-            released: bool,
-        }
-
-        impl OsGuard {
-            pub(super) fn release(&mut self) {
-                if !self.released && !self.handle.is_null() {
-                    self.released = true;
-                    // SAFETY: `self.handle` is a valid mutex handle owned and held by this thread.
-                    unsafe {
-                        ReleaseMutex(self.handle);
-                        CloseHandle(self.handle);
-                    }
-                }
-            }
-        }
-
-        impl Drop for OsGuard {
-            fn drop(&mut self) {
-                self.release();
-            }
-        }
-
-        fn mutex_name(key: &str) -> Vec<u16> {
-            format!("Local\\BattlePlan.Refresh.{key}").encode_utf16().chain([0]).collect()
-        }
-
-        pub(super) fn is_locked(key: &str) -> bool {
-            let name = mutex_name(key);
-            // SAFETY: `name` is a NUL-terminated UTF-16 string; the returned handle is closed below when non-null.
-            let handle = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
-            if handle.is_null() {
-                return false;
-            }
-            // SAFETY: `handle` is a valid mutex handle opened with `SYNCHRONIZE`; zero-timeout wait only probes ownership.
-            let wait = unsafe { WaitForSingleObject(handle, 0) };
-            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-                // SAFETY: this thread acquired the mutex above and immediately releases and closes it.
-                unsafe {
-                    ReleaseMutex(handle);
-                    CloseHandle(handle);
-                }
-                false
-            } else {
-                // SAFETY: `handle` is not owned by this thread and is closed here.
-                unsafe { CloseHandle(handle) };
-                wait == WAIT_TIMEOUT
-            }
-        }
-
-        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<OsGuard> {
-            let name = mutex_name(key);
-            // SAFETY: `name` is a NUL-terminated UTF-16 string; `bInitialOwner` is 0 so ownership is acquired via wait below.
-            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `handle` is a valid mutex handle created above.
-            let first = unsafe { WaitForSingleObject(handle, 0) };
-            if first == WAIT_OBJECT_0 || first == WAIT_ABANDONED {
-                return Ok(OsGuard { handle, released: false });
-            }
-            notify();
-            loop {
-                if let Err(err) = check_cancelled(cancel) {
-                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
-                    unsafe { CloseHandle(handle) };
-                    return Err(err);
-                }
-                // SAFETY: `handle` is a valid mutex handle created above.
-                let wait = unsafe { WaitForSingleObject(handle, 50) };
-                if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-                    return Ok(OsGuard { handle, released: false });
-                }
-                if wait != WAIT_TIMEOUT {
-                    let err = io::Error::last_os_error();
-                    // SAFETY: this thread does not own the mutex and closes the handle before returning.
-                    unsafe { CloseHandle(handle) };
-                    return Err(err);
-                }
-            }
-        }
-    }
-
-    #[cfg(not(windows))]
-    mod unix {
-        use std::fs::{File, OpenOptions};
-        use std::io;
-        use std::path::PathBuf;
-        use std::sync::atomic::AtomicBool;
-        use std::time::Duration;
-
-        use crate::rebuild::check_cancelled;
-
-        fn lock_path(key: &str) -> PathBuf {
-            std::env::temp_dir().join(format!("battleplan-refresh-{key}.lock"))
-        }
-
-        pub(super) fn is_locked(key: &str) -> bool {
-            let path = lock_path(key);
-            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
-                return false;
-            };
-            matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
-        }
-
-        pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<File> {
-            let path = lock_path(key);
-            let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
-            loop {
-                check_cancelled(cancel)?;
-                match file.try_lock() {
-                    Ok(()) => return Ok(file),
-                    Err(std::fs::TryLockError::WouldBlock) => {
-                        notify();
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(std::fs::TryLockError::Error(err)) => return Err(err),
-                }
-            }
-        }
-    }
-}

@@ -118,7 +118,7 @@ impl Default for Settled {
 }
 
 impl Settled {
-    fn encode(&self) -> Vec<u8> {
+    pub(super) fn encode(&self) -> Vec<u8> {
         let mut out = Out::new();
         out.varint(self.settled);
         out.varint(self.pieces);
@@ -372,7 +372,7 @@ fn visit_extents(dir: &RunDir, include_years: bool, mut each: impl FnMut(&Extent
     }
 }
 
-fn each_extent(dir: &mut RunDir, mut each: impl FnMut(&mut Extent)) {
+pub(crate) fn each_extent(dir: &mut RunDir, mut each: impl FnMut(&mut Extent)) {
     for extent in &mut dir.lexicon {
         each(extent);
     }
@@ -399,7 +399,7 @@ fn each_extent(dir: &mut RunDir, mut each: impl FnMut(&mut Extent)) {
     }
 }
 
-fn page_extents(page: &mut YearPage, mut each: impl FnMut(&mut Extent)) {
+pub(super) fn page_extents(page: &mut YearPage, mut each: impl FnMut(&mut Extent)) {
     for entry in &mut page.epochs {
         for part in &mut entry.parts {
             each(&mut part.extent);
@@ -628,7 +628,7 @@ fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spen
                 spent.encoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
             }
             let (new_codec, stored) = codec.compress_settled(raw);
-            if stored.len() < extent.stored as usize {
+            if stored.len() < extent.stored as usize || extent.codec == Codec::ZstdOn {
                 Ok(Item::Data { stored, raw: extent.raw, codec: new_codec })
             } else {
                 let mut orig = vec![0; extent.stored as usize];
@@ -909,6 +909,10 @@ impl Laying<'_, '_> {
     }
 
     fn work(&mut self, role: Role, work: Work) -> Extent {
+        let work = match work {
+            Work::Copy(extent) if extent.codec == Codec::ZstdOn => Work::Recompress(extent),
+            work => work,
+        };
         match work {
             Work::Copy(extent) => {
                 let key = (extent, role as u8);
@@ -1870,52 +1874,6 @@ impl Laying<'_, '_> {
     }
 }
 
-
-pub fn layout_background(input: &RecordingFile, from: u64, how: &Layout<'_>, spare: impl Fn() -> bool) -> io::Result<Image> {
-    let mut image = layout(input, from, how)?;
-    if how.codec != Codec::Zstd || !spare() {
-        return Ok(image);
-    }
-    let Some(mut compressor) = crate::codec::background_settled_compressor() else { return Ok(image) };
-    let mut raw = Vec::new();
-    for at in 0..image.items.len() {
-        if image.roles[at] != Role::Final {
-            continue;
-        }
-        let (size, previous) = match &image.items[at] {
-            Some(Item::Data { raw, stored, codec: Codec::Zstd }) => (*raw, stored.len()),
-            Some(Item::Copy(extent)) if extent.codec == Codec::Zstd => (extent.raw, extent.stored as usize),
-            _ => continue,
-        };
-        if !(256..=1 << crate::codec::SETTLED_WINDOW_LOG).contains(&size) || previous >= size as usize {
-            continue;
-        }
-        if !spare() {
-            break;
-        }
-        match &image.items[at] {
-            Some(Item::Data { stored, .. }) => Codec::Zstd.decompress_into(stored, size as usize, &mut raw)?,
-            Some(Item::Copy(extent)) => extent.read_into(&**input.reader(), input.revision().length, &mut raw)?,
-            _ => continue,
-        }
-        if let Some(spent) = how.spent {
-            spent.decoded.fetch_add(u64::from(size), Ordering::Relaxed);
-            spent.encoded.fetch_add(u64::from(size), Ordering::Relaxed);
-        }
-        let mut stored = Vec::with_capacity(previous);
-        if compressor.compress_append(&raw, &mut stored).is_err() || stored.len() >= previous {
-            continue;
-        }
-        if matches!(image.items[at], Some(Item::Data { .. })) {
-            image.ram_bytes -= previous as u64;
-        }
-        image.store_item(at, Item::Data { raw: size, stored, codec: Codec::Zstd })?;
-    }
-    if let Some(spent) = how.spent {
-        spent.held.fetch_max(image.bytes(), Ordering::Relaxed);
-    }
-    Ok(image)
-}
 
 pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<Image> {
     layout_with(input, from, how, false)

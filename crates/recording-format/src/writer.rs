@@ -219,6 +219,7 @@ fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wante
 
 pub mod cycle;
 mod resume;
+pub mod tighten;
 
 pub const LOG_BLOCK_ROWS: usize = 16_384;
 
@@ -6106,11 +6107,22 @@ impl<S: Sink> FileWriter<S> {
     }
 
     fn copy_extent_buf(&mut self, src: &crate::file::RecordingFile, extent: &Extent, buf: &mut Vec<u8>) -> io::Result<Extent> {
+        if extent.codec == Codec::ZstdOn {
+            return self.write_whole(extent.read_from(&**src.reader(), src.revision().length)?);
+        }
         buf.resize(extent.stored as usize, 0);
         extent.read_stored(&**src.reader(), src.revision().length, buf)?;
         let offset = self.sink.len();
         self.sink.append(buf)?;
         Ok(Extent { offset, stored: extent.stored, raw: extent.raw, codec: extent.codec, check: extent.check })
+    }
+
+    fn write_whole(&mut self, raw: Vec<u8>) -> io::Result<Extent> {
+        let size = raw.len() as u32;
+        let (codec, stored) = Codec::Zstd.compress_settled(raw);
+        let offset = self.sink.len();
+        self.sink.append(&stored)?;
+        Ok(Extent { offset, stored: stored.len() as u32, raw: size, codec, check: check(&stored) })
     }
 
     pub fn copy_extent_raw(&mut self, src: &crate::file::RecordingFile, extent: &Extent) -> io::Result<Extent> {
@@ -6276,6 +6288,25 @@ impl<S: Sink> FileWriter<S> {
         shards: Vec<FormShard>,
         extra_lexicon: Option<Vec<u8>>,
     ) -> io::Result<()> {
+        self.append_run(src, src_dir, keep_form, shards, extra_lexicon, None)
+    }
+
+    pub fn append_tightened_run(&mut self, src: &crate::file::RecordingFile, src_dir: &RunDir, tightener: &mut tighten::Tightener<'_>) -> io::Result<()> {
+        for decl in &src.root().forms {
+            self.form(decl.clone());
+        }
+        self.append_run(src, src_dir, |_| true, Vec::new(), None, Some(tightener))
+    }
+
+    fn append_run(
+        &mut self,
+        src: &crate::file::RecordingFile,
+        src_dir: &RunDir,
+        keep_form: impl Fn(&FormDecl) -> bool,
+        shards: Vec<FormShard>,
+        extra_lexicon: Option<Vec<u8>>,
+        mut tightener: Option<&mut tighten::Tightener<'_>>,
+    ) -> io::Result<()> {
         enum CopyTarget {
             Lexicon(usize),
             KeyBlock(usize, usize),
@@ -6432,7 +6463,7 @@ impl<S: Sink> FileWriter<S> {
                 buf.resize((win_end - win_start) as usize, 0);
                 reader.read_at(win_start, &mut buf)?;
                 let mut last_src: Option<(Extent, Extent)> = None;
-                for (ext, target) in &jobs[i..j] {
+                for (at, (ext, target)) in (i..j).zip(&jobs[i..j]) {
                     let copied = match last_src {
                         Some((prev_ext, prev_copied)) if prev_ext == *ext => prev_copied,
                         _ => {
@@ -6441,9 +6472,27 @@ impl<S: Sink> FileWriter<S> {
                             if check(slice) != ext.check {
                                 return Err(io::Error::from(crate::refused::Refused::damaged("an extent", format!("at {} differs from its check", ext.offset))));
                             }
-                            let offset = self.sink.len();
-                            self.sink.append(slice)?;
-                            let c = Extent { offset, stored: ext.stored, raw: ext.raw, codec: ext.codec, check: ext.check };
+                            let c = if let Some(tightener) = tightener.as_deref_mut() {
+                                let shared = jobs[at..].iter().take_while(|(held, _)| held == ext);
+                                let column = |tidx: usize, col: usize, entry: &EpochEntry, part: usize| {
+                                    (part == 0 && entry.first == src_dir.start.first).then(|| tighten::Held::Column(tables[tidx].spec.table, tables[tidx].spec.columns[col].field))
+                                };
+                                let opening = shared.filter_map(|(_, target)| match *target {
+                                    CopyTarget::Lexicon(idx) => Some(tighten::Held::Lexicon(idx)),
+                                    CopyTarget::KeyBlock(tidx, idx) => Some(tighten::Held::Keys(tables[tidx].spec.table, idx)),
+                                    CopyTarget::YearEpochPart(pidx, eidx, part) => column(kept_pages[pidx].0, kept_pages[pidx].1, &kept_pages[pidx].3.epochs[eidx], part),
+                                    CopyTarget::RecentPart(tidx, cidx, eidx, part) => column(tidx, cidx, &tables[tidx].columns[cidx].recent[eidx], part),
+                                    CopyTarget::LogBlock(..) | CopyTarget::Amend(..) => None,
+                                });
+                                let opening = opening.collect();
+                                tightener.place(&mut self.sink, src, ext, slice, opening)?
+                            } else if ext.codec == Codec::ZstdOn {
+                                self.write_whole(ext.read_from(&**reader, committed)?)?
+                            } else {
+                                let offset = self.sink.len();
+                                self.sink.append(slice)?;
+                                Extent { offset, ..*ext }
+                            };
                             last_src = Some((*ext, c));
                             c
                         }

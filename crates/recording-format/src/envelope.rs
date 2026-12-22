@@ -75,6 +75,27 @@ impl SectionKind {
     }
 }
 
+pub(crate) const BASE_BYTES: usize = 8 + 8 + 1 + 8;
+
+pub(crate) fn name_base(base: &Extent) -> [u8; BASE_BYTES] {
+    let mut out = [0; BASE_BYTES];
+    out[..8].copy_from_slice(&base.offset.to_le_bytes());
+    out[8..16].copy_from_slice(&(u64::from(base.stored) | u64::from(base.raw) << 32).to_le_bytes());
+    out[16] = base.codec.tag();
+    out[17..].copy_from_slice(&base.check.to_le_bytes());
+    out
+}
+
+fn named_base(extent: &Extent, stored: &[u8]) -> Result<Extent, Refused> {
+    let mut bytes = Bytes::new(stored);
+    let (offset, sizes) = (bytes.u64()?, bytes.u64()?);
+    let base = Extent { offset, stored: sizes as u32, raw: (sizes >> 32) as u32, codec: Codec::from_tag(bytes.u8()?)?, check: bytes.u64()? };
+    if base.codec == Codec::ZstdOn || base.end() > extent.offset || base.raw as usize > crate::codec::BASE_MAX {
+        return Err(Refused::damaged("a section", "builds on one it can't"));
+    }
+    Ok(base)
+}
+
 thread_local! {
     static STORED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -84,6 +105,7 @@ pub trait ReadExtent {
     fn read_from_checked<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool) -> Result<Vec<u8>, Refused>;
     fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused>;
     fn read_into_checked<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool, out: &mut Vec<u8>) -> Result<(), Refused>;
+    fn read_on<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool, stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused>;
     fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused>;
     fn read_stored_checked<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool, stored: &mut [u8]) -> Result<(), Refused>;
 }
@@ -96,6 +118,11 @@ impl ReadExtent for Extent {
     fn read_from_checked<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool) -> Result<Vec<u8>, Refused> {
         let mut stored = vec![0; self.stored as usize];
         self.read_stored_checked(file, committed, skip_check, &mut stored)?;
+        if self.codec == Codec::ZstdOn {
+            let mut out = Vec::new();
+            self.read_on(file, committed, skip_check, &stored, &mut out)?;
+            return Ok(out);
+        }
         self.codec.decompress(stored, self.raw as usize)
     }
 
@@ -109,6 +136,11 @@ impl ReadExtent for Extent {
             out.resize(self.stored as usize, 0);
             self.read_stored_checked(file, committed, skip_check, out)?;
             return if out.len() == self.raw as usize { Ok(()) } else { Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {}", out.len(), self.raw))) };
+        }
+        if self.codec == Codec::ZstdOn {
+            let mut stored = vec![0; self.stored as usize];
+            self.read_stored_checked(file, committed, skip_check, &mut stored)?;
+            return self.read_on(file, committed, skip_check, &stored, out);
         }
         let read = STORED.try_with(|held| {
             let mut stored = held.try_borrow_mut().ok()?;
@@ -124,6 +156,11 @@ impl ReadExtent for Extent {
                 self.codec.decompress_into(&stored, self.raw as usize, out)
             }
         }
+    }
+
+    fn read_on<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool, stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+        let base = named_base(self, stored)?.read_from_checked(file, committed, skip_check)?;
+        crate::codec::decompress_on(&base, &stored[BASE_BYTES..], self.raw as usize, out)
     }
 
     fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {

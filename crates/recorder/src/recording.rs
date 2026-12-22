@@ -387,10 +387,6 @@ impl replay_live::Pace for IdlePace {
         self.promoted.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
     }
 
-    fn spare(&self) -> bool {
-        !self.promoted() && !job_priority::is_packing_foreground()
-    }
-
     fn wait(&self, urgent: &AtomicBool) -> bool {
         if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
             let _ = job_priority::worker(false);

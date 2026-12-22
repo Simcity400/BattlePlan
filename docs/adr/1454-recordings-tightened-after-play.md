@@ -1,0 +1,27 @@
+# 1454. Recordings are tightened after play
+
+## Context
+
+A recording is compressed while the game runs, so its compression has to be cheap. Two costs of that were never recovered:
+
+- The background compaction recompressed settled sections at zstd level 19 when it saw spare time, but only those up to 256 KiB, and only until the recorder's next commit. On the 65,107-hour Spain campaign the larger sections hold 159.5 MB of 264 MB, and none of them was ever recompressed.
+- Every branch opens with a full snapshot of nearly the state its parent had. The Spain campaign has eight, and stores the same names, characters and keys once for each.
+
+A 10x smaller file was the goal. It is out of reach without recording less: the format already spends 3.6 bits per recorded change, xz over the raw sections saves 20%, and a context-mixing model that predicts every value from the rest of the recording reaches 1.9x while needing minutes to unpack.
+
+## Decision
+
+**The live recording does no level 19 work.** The background compaction keeps its cheap levels, and the game keeps the processor time.
+
+**A finished recording is rewritten once, after the game closes** (`replay::campaign::tighten`). The recorder app starts one pass when no game has run for a minute, on one thread below normal priority. It asks whether to go on before every 128 KiB block, and gives up when a game starts or the app quits. A pass covers every saved recording, newest first, so recordings made earlier shrink too.
+
+**A section may build on the one that held the same thing when an earlier branch opened** (`Codec::ZstdOn`, format 8). Its stored bytes name the base section, then hold a zstd frame that uses the base as its prefix. A base always stands alone, lies earlier in the file and is at most 4 MiB, so reading such a section costs one more read. It is only used where it saves a quarter. A base must never move, so only tightening writes these sections, and whatever copies or moves one writes it out whole.
+
+**The original is replaced only when the new file is proved the same.** Each section is decompressed and compared before it is kept. The finished file is then opened and compared with the original: every run's directory and sections, the facts, the session records and the state a later session continues from. The swap is a rename under the recorder's writer lock and the analytics refresh lock, after checking that the path still names the file that was read. Any failure leaves the original.
+
+**A tightened recording keeps its identity.** It records the digest of the recording it was made from, and the analytics cache is keyed by that, so nothing is derived again. The mark names the revision it was written in: recording more into the file makes it an ordinary recording, to be tightened again. It is also marked settled, so a later session does not lay it out again during play.
+
+## Consequences
+
+- Formats 6 and 7 still open. An older BattlePlan refuses a tightened recording by name as a newer format.
+- Tightening needs free space for a second copy of the recording while it runs.

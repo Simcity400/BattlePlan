@@ -91,7 +91,7 @@ fn is_hex_fingerprint(name: &str) -> bool {
 }
 
 pub fn recording_fingerprint(file: &RecordingFile) -> String {
-    hex_digest(file.revision().root)
+    hex_digest(file.identity())
 }
 
 pub fn recording_dir_in(root: &Path, file: &RecordingFile) -> PathBuf {
@@ -230,7 +230,7 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
     let Ok(Some(bound)) = overlay.named(PRIMARY_SECTION) else {
         return false;
     };
-    if bound.as_slice() != primary.revision().root.as_slice() {
+    if bound != primary.identity() {
         return false;
     }
     let p_runs = primary.runs();

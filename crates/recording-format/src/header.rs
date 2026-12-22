@@ -4,7 +4,7 @@ pub const MAGIC: &[u8; 8] = b"BPRECORD";
 
 pub const MIN_FORMAT: u32 = 6;
 
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 
 pub const HEADER_BYTES: usize = 12;
 

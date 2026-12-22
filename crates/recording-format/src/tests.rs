@@ -1491,36 +1491,140 @@ fn sparse_fate_records_births_and_deaths_past_16k_keys() {
     }
 }
 
-#[test]
-fn background_compaction_only_recompresses_settled_sections_with_time_to_spare() {
-    use crate::writer::cycle::{Layout, Spent, layout_background};
-    use std::sync::atomic::Ordering;
+fn finished_recording(salt: u64) -> RecordingFile {
+    let mut writer = FileWriter::create(Vec::new()).expect("create").with_rules(rules(CloseRule { r: 1 << 20, floor: 1 << 20, ceiling: 1 << 20 }));
+    writer.fact("static", 1, b"facts").expect("fact");
+    writer.named("kept", b"beside the runs").expect("named");
+    for name in ["declared", "in this order"] {
+        writer.form(FormDecl { name: name.to_owned(), kind: FormKind::Totals, carry: Carry::None, seed: Seed::Run, carry_table: false, version: 3, derived: false });
+    }
+    let mut noise = salt;
+    for run in [RunId(0), RunId(1)] {
+        let table = writer.begin_run(run, start(0)).expect("begin").declare(TableSpec::state(
+            STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Hourly), (ColumnKind::Bytes, Class::Rare)],
+        ));
+        for hour in 0..120 {
+            let state = writer.run(run).expect("run").state(table).expect("state");
+            state.standing(Standing::Complete);
+            for key in 0..2048_u32 {
+                if hour == 0 {
+                    state.born(key_of(key as usize));
+                    state.set(key, 2, Cell::bytes(&blake3::hash(&key.to_le_bytes()).as_bytes()[..24]));
+                }
+                noise = noise.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                state.set(key, 0, Cell::number(i64::from(key) * 1000 + (noise >> 58) as i64));
+                if noise >> 62 == 0 {
+                    state.set(key, 1, Cell::bytes(&(noise >> 44).to_le_bytes()));
+                }
+            }
+            writer.end_hour(run, hour).expect("end hour");
+        }
+        writer.finish_run(run).expect("finish");
+    }
+    open(writer.sink().clone())
+}
 
-    let payload: Vec<u8> = (0..8192_u32).flat_map(|n| (n % 1777).to_le_bytes()).collect();
-    for available in [false, true] {
-        let mut writer = FileWriter::create(Vec::new()).expect("create");
-        writer.fact("static", 1, &payload).expect("fact");
-        writer.named("active", &payload).expect("mutable section");
-        writer.commit().expect("commit");
-        let input = open(writer.sink().clone());
-        let original = input.facts()[0].extent.stored;
-        let mutable = input.root().named[0].1.stored;
-        let spent = Spent::default();
-        let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: Some(&spent) };
-        let image = layout_background(&input, 0, &how, || available).expect("layout");
-        assert!(spent.held.load(Ordering::Relaxed) >= image.bytes());
-        writer.install(image).expect("install").expect("installed");
-        let result = open(writer.sink().clone());
-        assert_eq!(result.fact("static").expect("read fact"), Some((1, payload.clone())));
-        assert_eq!(result.named("active").expect("read named"), Some(payload.clone()));
-        assert_eq!(result.root().named[0].1.stored, mutable);
-        let stored = result.facts()[0].extent.stored;
-        if available {
-            assert!(stored < original);
-        } else {
-            assert_eq!(stored, original);
+fn tightened(src: &RecordingFile, go: &mut dyn FnMut() -> bool) -> std::io::Result<Vec<u8>> {
+    let mut writer = FileWriter::create(Vec::new())?;
+    writer.copy_facts(src)?;
+    writer.copy_named_raw(src, "kept", &src.root().named.iter().find(|(name, _)| name == "kept").expect("kept").1)?;
+    let mut tightener = crate::writer::tighten::Tightener::new(go)?;
+    for run in src.runs() {
+        writer.append_tightened_run(src, &src.run_dir(run.run)?, &mut tightener)?;
+    }
+    writer.mark_tight(&src.identity())?;
+    writer.finish_rebuilt()?;
+    Ok(writer.into_sink())
+}
+
+#[test]
+fn tightening_shrinks_large_sections_and_keeps_every_byte_recorded() {
+    let src = finished_recording(1);
+    let large = src.runs().iter().flat_map(|run| src.run_dir(run.run).expect("dir").tables).flat_map(|table| table.columns).flat_map(|column| column.recent).any(|entry| entry.parts[0].extent.raw > 256 << 10);
+    assert!(large, "the test covers sections past the window");
+
+    let bytes = tightened(&src, &mut || true).expect("tighten");
+    let tight = open(bytes.clone());
+    assert!(tight.revision().length < src.revision().length, "{} is no smaller than {}", tight.revision().length, src.revision().length);
+    src.holds_the_same(&tight, &mut || true).expect("the same recording");
+    assert_eq!(tight.fact("static").expect("fact"), src.fact("static").expect("fact"));
+    assert_eq!(tight.named("kept").expect("named"), src.named("kept").expect("named"));
+    assert!(tight.is_tight() && !src.is_tight());
+    assert_eq!(tight.identity(), src.identity(), "caches made for the original still belong to it");
+
+    let other = finished_recording(2);
+    assert!(src.holds_the_same(&other, &mut || true).is_err(), "a different recording is told apart");
+
+    let mut writer = FileWriter::resume(bytes, &tight, Codec::Zstd, CloseRules::START).expect("resume");
+    writer.named("later", b"recorded since").expect("named");
+    writer.commit().expect("commit");
+    let later = open(writer.sink().clone());
+    assert!(!later.is_tight(), "recording more makes it worth tightening again");
+    assert_eq!(later.identity(), later.revision().root);
+}
+
+#[test]
+fn a_tightened_branch_builds_on_the_state_its_parent_opened_with() {
+    use crate::writer::cycle::{Layout, layout_settled};
+
+    let src = finished_recording(1);
+    let bytes = tightened(&src, &mut || true).expect("tighten");
+    let tight = open(bytes.clone());
+    let built_on = |file: &RecordingFile, run: RunId| {
+        let mut held = 0;
+        crate::writer::cycle::each_extent(&mut file.run_dir(run).expect("dir"), |extent| held += usize::from(extent.codec == Codec::ZstdOn));
+        held
+    };
+    assert_eq!(built_on(&tight, RunId(0)), 0, "the first run has nothing to build on");
+    assert!(built_on(&tight, RunId(1)) > 0, "the second run opened with the same names");
+
+    let mut copy = FileWriter::create(Vec::new()).expect("create");
+    copy.copy_facts(&tight).expect("facts");
+    for decl in &tight.root().forms {
+        copy.form(decl.clone());
+    }
+    for run in tight.runs() {
+        copy.append_rebuilt_run(&tight, &tight.run_dir(run.run).expect("dir"), |_| true, Vec::new(), None).expect("copy");
+    }
+    copy.finish_rebuilt().expect("publish");
+    let copy = open(copy.into_sink());
+    assert_eq!(built_on(&copy, RunId(1)), 0, "a copy in another file stands alone");
+    tight.holds_the_same(&copy, &mut || true).expect("the same recording");
+
+    let mut moved = FileWriter::resume(bytes, &tight, Codec::Zstd, CloseRules::START).expect("resume");
+    assert_eq!(moved.settled().expect("settled").from(false), moved.settled().expect("settled").from(true));
+    assert!(moved.settled().expect("settled").from(false) > tight.revision().length / 2, "a later session leaves the tightened part where it is");
+    let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None };
+    let image = layout_settled(&tight, 0, &how).expect("layout");
+    moved.install(image).expect("install").expect("installed");
+    moved.settle(&[], 0).expect("settle");
+    let moved = open(moved.sink().clone());
+    assert_eq!(built_on(&moved, RunId(1)), 0, "a section that moves is written out whole");
+    let cells = |file: &RecordingFile, run: RunId, field: u16, hour: Hour| {
+        let dir = file.run_dir(run).expect("dir");
+        let table = table_at(&dir, STATE);
+        column_at(file, &dir, table, column_of(&dir, table, Field::Value(field)), hour).expect("read").expect("an epoch holds the hour")
+    };
+    for run in [RunId(0), RunId(1)] {
+        for hour in [0, 60, 119] {
+            for field in 0..3 {
+                assert_eq!(cells(&moved, run, field, hour), cells(&src, run, field, hour), "run {} field {field} hour {hour}", run.0);
+            }
         }
     }
+}
+
+#[test]
+fn tightening_stops_as_soon_as_it_is_told_to() {
+    let src = finished_recording(1);
+    let mut asked = 0;
+    tightened(&src, &mut || { asked += 1; true }).expect("tighten");
+    let whole = asked;
+    let mut left = 3;
+    let error = tightened(&src, &mut || { left -= 1; left > 0 }).expect_err("stopped");
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(left, 0, "nothing is asked again after the answer to stop");
+    assert!(whole > 2 * src.runs().len(), "a large section asks more than once");
 }
 
 #[test]
@@ -2869,7 +2973,7 @@ fn seek_bundle_epochs_and_unmarked_hour_delta_and_parallel_bytes_match_column_at
 }
 
 #[test]
-fn format_6_and_7_roundtrip() {
+fn every_format_since_6_opens() {
     let mut writer = FileWriter::create(Vec::new()).expect("create");
     let t_log = TableId::Recorded(610);
     let idx = {
@@ -2899,14 +3003,12 @@ fn format_6_and_7_roundtrip() {
     }
     writer.finish_run(RUN).expect("finish");
     let bytes = writer.into_sink();
-    let file7 = RecordingFile::open(Arc::new(bytes.clone())).expect("format 7 opens");
-    assert_eq!(file7.format(), 7);
-    let mut bytes6 = bytes;
-    bytes6[8..12].copy_from_slice(&6u32.to_le_bytes());
-    let file6 = RecordingFile::open(Arc::new(bytes6)).expect("format 6 opens");
-    assert_eq!(file6.format(), 6);
-
-    for file in [&file7, &file6] {
+    assert_eq!(open(bytes.clone()).format(), FORMAT);
+    for format in crate::header::MIN_FORMAT..=FORMAT {
+        let mut bytes = bytes.clone();
+        bytes[8..12].copy_from_slice(&format.to_le_bytes());
+        let file = open(bytes);
+        assert_eq!(file.format(), format);
         let dir = file.run_dir(RUN).expect("dir");
         let ti = table_at(&dir, t_log);
         let block = &dir.tables[ti].log_blocks[0];

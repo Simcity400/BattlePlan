@@ -142,6 +142,38 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 }
 
 #[test]
+fn a_recording_tightened_after_play_answers_as_it_did_before() {
+    use replay::campaign::tighten::{Outcome, tighten};
+
+    app_shell::install();
+    let root = Folder::new("tightened");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let datasets = recovery::datasets(&root.0);
+    let expected = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
+    let bytes = std::fs::read(&recording).unwrap();
+
+    let stopped = tighten(&recording, &mut || false).expect_err("a game that starts stops the work");
+    assert_eq!(stopped.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(std::fs::read(&recording).unwrap(), bytes, "stopping leaves the recording as it was");
+
+    let outcome = tighten(&recording, &mut || true).unwrap_or_else(|why| panic!("the recording could not be tightened: {why}"));
+    let Outcome::Done { before, after } = outcome else { panic!("a finished recording is tightened, not {outcome:?}") };
+    assert_eq!(before, bytes.len() as u64);
+    assert_eq!(after, std::fs::metadata(&recording).unwrap().len());
+    assert!(after < before + 256, "a recording too short to shrink gains only its marks: {before} to {after} bytes");
+    assert_eq!(tighten(&recording, &mut || true).unwrap(), Outcome::Already);
+    let beside: Vec<_> = std::fs::read_dir(root.recordings()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(beside.len(), 1, "nothing is left beside the recording: {beside:?}");
+
+    let actual = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
+    assert!(recovery::valued(&expected) >= LEAST_VALUED);
+    let differ = recovery::differences(&expected, &actual, &root.0.join("answers"));
+    assert!(differ.is_empty(), "the tightened recording does not answer as it did before. {differ}");
+}
+
+#[test]
 fn packed_log_blocks_from_one_table_keep_distinct_cached_rows() {
     use recording::{RecordingSource, source::Source};
     use recording_format::writer::{LOG_BLOCK_ROWS, cycle};

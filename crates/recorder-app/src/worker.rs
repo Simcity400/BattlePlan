@@ -7,6 +7,7 @@ use crate::{
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Snapshot},
     words,
     targets, tray,
+    tightening::Tightening,
 };
 use recorder::controller::{
     self, CaptureOutcome, Control, Discovery, GameProcess, LoadedCampaign, Omission, Probe,
@@ -945,6 +946,7 @@ impl Recorder {
         let mut ended_abandoned = false;
         let mut abandoned_retry = AbandonedRetry::default();
         let mut present = Present::default();
+        let mut tightening = Tightening::default();
         loop {
             {
                 let inner = self.lock();
@@ -957,6 +959,7 @@ impl Recorder {
                 }
             }
             if self.lock().exiting() {
+                tightening.stop();
                 self.update(app, |_| {});
                 return;
             }
@@ -994,6 +997,10 @@ impl Recorder {
                     handover = None;
                     game = None;
                 }
+            }
+            match &listed {
+                Ok((Discovery::None, _)) => tightening.game_closed(app, &shelves.root()),
+                _ => tightening.stop(),
             }
             match listed.map(|(choice, _)| choice) {
                 Err(error) => self.idle(
