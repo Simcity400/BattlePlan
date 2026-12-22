@@ -52,11 +52,11 @@ impl Bench {
         self.session.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
-    fn refusal(&self, args: &[String]) -> (Option<i32>, String, String) {
-        let (output, reply) = self.session.cli(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    fn refusal(&self, args: &[String]) -> (String, String, String) {
+        let reply = self.session.cli(&args.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(reply["ok"], false, "{args:?} is refused: {reply:#}");
         let text = |key: &str| reply["error"][key].as_str().unwrap_or_default().to_owned();
-        (output.status.code(), text("code"), text("message"))
+        (text("class"), text("code"), text("message"))
     }
 
     fn run(&self, name: &str, battle: &Value) -> Value {
@@ -378,15 +378,15 @@ fn codes_carry_a_battle_a_fleet_and_a_design_and_a_bad_code_says_why_it_is_refus
     let middle = code.len() / 2;
     let swapped = if &code[middle..=middle] == "A" { "B" } else { "A" };
     let damaged = format!("{}{swapped}{}", &code[..middle], &code[middle + 1..]);
-    let (status, refused, message) = bench.refusal(&["simulator".into(), "setup".into(), damaged]);
-    assert_eq!((status, refused.as_str()), (Some(2), "simulator.setup"));
+    let (class, refused, message) = bench.refusal(&["simulator".into(), "setup".into(), damaged]);
+    assert_eq!((class.as_str(), refused.as_str()), ("usage", "simulator.setup"));
     assert!(message.contains("missing or changed"), "{message}");
 
     let mut lost = versus(&[(BATTLESHIP, 1)], &[(DESTROYER, 3)]);
     lost["sides"][0]["nations"][0]["designs"][BATTLESHIP]["modules"]["zz_main_slot"] = json!("zz_vanished_gun");
     let code = bench.code(&bench.file("lost", &lost))["code"].as_str().unwrap().to_owned();
-    let (status, refused, message) = bench.refusal(&bench.args("run", &[&code]));
-    assert_eq!((status, refused.as_str()), (Some(2), "simulator.missing"));
+    let (class, refused, message) = bench.refusal(&bench.args("run", &[&code]));
+    assert_eq!((class.as_str(), refused.as_str()), ("usage", "simulator.missing"));
     assert!(message.contains("zz_vanished_gun"), "{message}");
 
     let mut lost = versus(&[(BATTLESHIP, 1)], &[(DESTROYER, 3)]);
@@ -405,9 +405,9 @@ fn codes_carry_a_battle_a_fleet_and_a_design_and_a_bad_code_says_why_it_is_refus
 fn a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use() {
     let bench = Bench::new("sim-refused");
     let refuse = |args: &[&str], wanted: &str| {
-        let (status, code, message) = bench.refusal(&args.iter().chain(&["--data", &*bench.profile]).map(|arg| (*arg).to_owned()).collect::<Vec<_>>());
+        let (_, code, message) = bench.refusal(&args.iter().chain(&["--data", &*bench.profile]).map(|arg| (*arg).to_owned()).collect::<Vec<_>>());
         assert_eq!(code, wanted, "{args:?}: {message}");
-        assert!(status.is_some_and(|status| status != 0) && !message.is_empty(), "{args:?} fails and says why");
+        assert!(!message.is_empty(), "{args:?} says why");
     };
     let recording = bench.world.recording.to_string_lossy();
     let even = bench.file("even", &versus(&[(DESTROYER, 1)], &[(DESTROYER, 1)]));
@@ -424,8 +424,8 @@ fn a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use() {
     refuse(&["simulator", "search", &even, "--change", "weather"], "args.invalid");
     refuse(&["simulator", "catalogue"], "simulator.unread");
     let unset = bench.session.folder.join("unset").to_string_lossy().into_owned();
-    let (status, code, _) = bench.refusal(&["simulator", "catalogue", "--data", &unset].map(str::to_owned));
-    assert_eq!((status, code.as_str()), (Some(4), "simulator.noGame"));
+    let (class, code, _) = bench.refusal(&["simulator", "catalogue", "--data", &unset].map(str::to_owned));
+    assert_eq!((class.as_str(), code.as_str()), ("unavailable", "simulator.noGame"));
 }
 
 struct Page<'a> {
