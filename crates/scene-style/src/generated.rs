@@ -1042,7 +1042,7 @@ impl Grid {
 pub(crate) const GRID: Grid = Grid { row: 26.0, gap: 6.0, least: 300.0 };
 
 pub const CONTROL_DENSITY: Density = Density::Normal;
-pub(crate) const CONTROL_DENSITY_SCALE: f32 = 1.0;
+pub const CONTROL_DENSITY_SCALE: f32 = 1.0;
 
 pub(crate) fn control_density() -> f32 {
     crate::live::get().map_or(CONTROL_DENSITY_SCALE, |live| live.control_density)
@@ -1296,7 +1296,7 @@ impl FocusRing {
     }
 }
 
-pub(crate) const SHADOW_LAYERS: usize = 2;
+pub const SHADOW_LAYERS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElevationRole {
@@ -1705,7 +1705,7 @@ pub(crate) const MOTIONS: Motions = Motions {
 pub(crate) const SPRING_OMEGA_SETTLE: f32 = 5.8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum FollowerRole {
+pub enum FollowerRole {
     RankFollower,
     RankCue,
     AxisFollower,
@@ -1713,6 +1713,7 @@ pub(crate) enum FollowerRole {
 }
 
 impl FollowerRole {
+    pub const COUNT: usize = 4;
     pub const ALL: [Self; 4] = [Self::RankFollower, Self::RankCue, Self::AxisFollower, Self::BarFollower];
     pub const fn name(self) -> &'static str {
         match self {
@@ -1806,7 +1807,7 @@ pub(crate) const CORNERS_SETTING: CornersSetting = CornersSetting { reference: 1
 pub const ROUND: f32 = 999.0;
 pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Widen, MotionRole::Split, MotionRole::Axis, MotionRole::Slide, MotionRole::Fold] };
 
-pub(crate) const BUILT_IN_THEMES: [BuiltInTheme; 15] = [
+pub const BUILT_IN_THEMES: [BuiltInTheme; 15] = [
     BuiltInTheme { id: "battleplan", name: "BattlePlan", mood: "Built In", kind: ThemeKind::BuiltIn,
         halves: [ThemeHalf { inputs: DARK_INPUTS, colours: &[], series: &[] },
             ThemeHalf { inputs: LIGHT_INPUTS, colours: &[], series: &[] }],
