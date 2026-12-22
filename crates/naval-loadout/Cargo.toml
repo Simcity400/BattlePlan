@@ -1,0 +1,30 @@
+[package]
+name = "naval-loadout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+content-reader-defines.workspace = true
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-map.workspace = true
+content-reader-military.workspace = true
+content-reader-parser.workspace = true
+content-reader-politics.workspace = true
+content-reader-script.workspace = true
+engine-executable.workspace = true
+game-base.workspace = true
+game-naval.workspace = true
+naval-setup.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

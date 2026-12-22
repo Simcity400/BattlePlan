@@ -1,4 +1,5 @@
 use engine_executable::modifier_keys as keys;
+use viewer_native_gui::naval_window::picture_names;
 use content_reader_localisation::localisation::Argument;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{
@@ -1842,24 +1843,6 @@ pub(super) fn weather_suffix(weather: &WeatherRegionRow) -> &'static str {
         ""
     }
 }
-pub(super) fn picture_names(terrain: Option<&str>, night: bool, weather: &str, ongoing: bool) -> Vec<String> {
-    let time = if night { "night" } else { "day" };
-    let prefix = if ongoing {
-        "GFX_terrain_ongoing_sea_battle_"
-    } else {
-        "GFX_terrain_"
-    };
-    let mut names = Vec::new();
-    for terrain in terrain.into_iter().chain(std::iter::once("water")) {
-        let stem = format!("{prefix}{terrain}");
-        if !weather.is_empty() {
-            names.push(format!("{stem}_{time}_{weather}"));
-        }
-        names.push(format!("{stem}_{time}"));
-    }
-    names
-}
-
 #[expect(clippy::too_many_arguments, reason = "the weather, the weapon context, the terrain and its definitions, the text resources and the dropped list")]
 fn terrain_hover(
     weather: &WeatherRegionRow,

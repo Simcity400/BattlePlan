@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 use crate::agent_cli::{Dir, cli, crash, declared, dir, ok, state_only};
 use crate::common;
 
-const SOURCES: [&str; 6] = [
+const SOURCES: [&str; 7] = [
     include_str!("agent_contract.rs"),
     include_str!("agent_cli.rs"),
     include_str!("acceptance.rs"),
     include_str!("common/map.rs"),
     include_str!("unrecognised_build.rs"),
     include_str!("datasets_sweep.rs"),
+    include_str!("naval_simulator.rs"),
 ];
 
 const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 24] = [

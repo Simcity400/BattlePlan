@@ -197,6 +197,7 @@ pub struct Writes {
     pub settings: Write,
     pub layouts: Write,
     pub notes: Write,
+    pub simulator: Write,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -246,6 +247,7 @@ pub enum Request {
     Settings,
     Folders,
     Notes,
+    Simulator,
     Export,
     Update,
     Files,
@@ -295,6 +297,7 @@ impl App {
         each(self.layouts(), Request::Layouts, &mut awaiting);
         each(self.settings(), Request::Settings, &mut awaiting);
         each(self.notes(), Request::Notes, &mut awaiting);
+        each(self.simulator().shelf(), Request::Simulator, &mut awaiting);
         each(self.export(), Request::Export, &mut awaiting);
         each(self.update(), Request::Update, &mut awaiting);
         each(self.files(), Request::Files, &mut awaiting);
@@ -434,7 +437,7 @@ impl App {
             notices: self.notices().shown().to_vec(),
             settings: SettingsView { folders: (&self.settings().value().folders).into(), session: self.session().into(), appearance: self.settings().value().appearance.clone(), map: self.settings().value().map.clone() },
             unsaved,
-            writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()) },
+            writes: Writes { settings: write(self.settings()), layouts: write(self.layouts()), notes: write(self.notes()), simulator: write(self.simulator().shelf()) },
             export,
             update: Update { state: self.update().kind(), version, why },
             leaving: Leaving { state: self.leaving().kind(), prompt: self.prompt().map(|prompt| Prompt { title: prompt.title, detail: prompt.detail }) },

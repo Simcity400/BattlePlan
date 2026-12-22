@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+naval-setup.workspace = true
 playback-clock.workspace = true
 scene-style.workspace = true
 serde = { workspace = true, features = ["derive"] }

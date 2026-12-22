@@ -503,6 +503,7 @@ impl Builder<'_> {
         let mut map = self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, side.map_current, true);
         map.style.size = tall((self.widget_header_height - self.hairline()).max(c.nav_parent_height));
         kids.push(map);
+        kids.push(self.nav(Ctl::Simulator, &side.icons.simulator, crate::chrome::NAVAL_SIMULATOR, side.simulator_current, true));
         kids.push(self.side_rule(0.0));
 
         let mut pages_content = 0.0;

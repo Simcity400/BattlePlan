@@ -1228,6 +1228,1385 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "hour": {
+            "description": "read the recording at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "recording": {
+            "description": "read this recording's mods, fleets and battles instead of the installed game's",
+            "type": "string"
+          },
+          "setup": {
+            "description": "a BPN1 code, a JSON file, a fleet, `FLEET vs FLEET` (yours first; a fleet is TAG:YEAR, a ready-made enemy or a code) or `battle N` of the recording",
+            "type": "string"
+          }
+        },
+        "required": [
+          "setup"
+        ],
+        "type": "object"
+      },
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "unavailable",
+          "code": "simulator.noGame",
+          "meaning": "no game folder is set"
+        },
+        {
+          "class": "failed",
+          "code": "simulator.unread",
+          "meaning": "the game's ships could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded fleets and battles could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.setup",
+          "meaning": "the code or file could not be read, or holds something else"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.navy",
+          "meaning": "the country or start year has no navy to read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.battle",
+          "meaning": "the recording holds no such battle"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "simulator",
+        "setup",
+        "battle.json"
+      ],
+      "name": "simulator setup",
+      "notes": "TAG:YEAR is a country's navy at a start of the game, such as GER:1936. `simulator catalogue` lists the ready-made enemies and a recording's battles.",
+      "positional": [
+        "setup"
+      ],
+      "result": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "held": {}
+        },
+        "required": [
+          "held",
+          "code"
+        ],
+        "type": "object"
+      },
+      "summary": "Makes a naval battle to simulate, as JSON to edit and a code to share.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "battles": {
+            "description": "at most this many",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "full": {
+            "description": "add each hour, every battle's losses and the settings used",
+            "type": "boolean"
+          },
+          "hour": {
+            "description": "read the recording at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "recording": {
+            "description": "read this recording's mods, fleets and battles instead of the installed game's",
+            "type": "string"
+          },
+          "setup": {
+            "description": "as simulator_setup takes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "setup"
+        ],
+        "type": "object"
+      },
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "unavailable",
+          "code": "simulator.noGame",
+          "meaning": "no game folder is set"
+        },
+        {
+          "class": "failed",
+          "code": "simulator.unread",
+          "meaning": "the game's ships could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded fleets and battles could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.setup",
+          "meaning": "the code or file could not be read, or holds something else"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.navy",
+          "meaning": "the country or start year has no navy to read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.battle",
+          "meaning": "the recording holds no such battle"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.missing",
+          "meaning": "the game and its mods don't have some of what the battle uses"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "simulator",
+        "run",
+        "battle.json"
+      ],
+      "name": "simulator run",
+      "notes": "Side 0 is yours. Without --battles it fights until the result is steady.",
+      "positional": [
+        "setup"
+      ],
+      "result": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "report": {
+            "properties": {
+              "battles": {
+                "type": "integer"
+              },
+              "draws": {
+                "type": "number"
+              },
+              "finished": {
+                "type": "boolean"
+              },
+              "hours": {
+                "items": {},
+                "type": "array"
+              },
+              "losses": {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "margin": {
+                "type": "number"
+              },
+              "meanHours": {
+                "type": "number"
+              },
+              "meeting": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "attacked": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "declined": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      "meanHours": {
+                        "type": "number"
+                      },
+                      "met": {
+                        "type": "number"
+                      },
+                      "spotting": {
+                        "items": {
+                          "items": {
+                            "items": {},
+                            "type": "array"
+                          },
+                          "type": "array"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "met",
+                      "meanHours",
+                      "attacked",
+                      "declined",
+                      "spotting"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "problems": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reasons": {
+                "items": {},
+                "type": "array"
+              },
+              "settings": {
+                "items": {
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "section": {
+                      "type": "string"
+                    },
+                    "values": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "section",
+                    "key",
+                    "values"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "sides": {
+                "items": {
+                  "properties": {
+                    "classes": {
+                      "items": {
+                        "properties": {
+                          "cost": {
+                            "type": "number"
+                          },
+                          "count": {
+                            "type": "integer"
+                          },
+                          "dealt": {
+                            "items": {
+                              "type": "number"
+                            },
+                            "type": "array"
+                          },
+                          "design": {
+                            "type": "integer"
+                          },
+                          "meanSunk": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "nation": {
+                            "type": "integer"
+                          },
+                          "received": {
+                            "items": {
+                              "type": "number"
+                            },
+                            "type": "array"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "sprite": {
+                            "type": "string"
+                          },
+                          "stats": {
+                            "items": {
+                              "properties": {
+                                "designed": {
+                                  "type": "integer"
+                                },
+                                "edited": {
+                                  "type": "boolean"
+                                },
+                                "key": {
+                                  "type": "string"
+                                },
+                                "value": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "value",
+                                "designed",
+                                "edited"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "terms": {
+                            "items": {
+                              "properties": {
+                                "edited": {
+                                  "type": "boolean"
+                                },
+                                "key": {
+                                  "type": "string"
+                                },
+                                "sources": {
+                                  "items": {
+                                    "items": {},
+                                    "type": "array"
+                                  },
+                                  "type": "array"
+                                },
+                                "value": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "value",
+                                "sources",
+                                "edited"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "nation",
+                          "design",
+                          "name",
+                          "sprite",
+                          "role",
+                          "count",
+                          "cost",
+                          "meanSunk",
+                          "dealt",
+                          "received",
+                          "stats",
+                          "terms"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "command": {
+                      "items": {
+                        "properties": {
+                          "edited": {
+                            "type": "boolean"
+                          },
+                          "key": {
+                            "type": "string"
+                          },
+                          "sources": {
+                            "items": {
+                              "items": {},
+                              "type": "array"
+                            },
+                            "type": "array"
+                          },
+                          "value": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "value",
+                          "sources",
+                          "edited"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "convoy": {
+                      "type": "string"
+                    },
+                    "cost": {
+                      "type": "number"
+                    },
+                    "dealt": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "firstPositioning": {
+                      "type": "number"
+                    },
+                    "leastScreening": {
+                      "type": "number"
+                    },
+                    "lostRange": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "meanConvoysSunk": {
+                      "type": "number"
+                    },
+                    "meanLost": {
+                      "type": "number"
+                    },
+                    "meanPlanesLost": {
+                      "type": "number"
+                    },
+                    "meanSunk": {
+                      "type": "number"
+                    },
+                    "positioning": {
+                      "items": {
+                        "items": {},
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "wings": {
+                      "items": {
+                        "properties": {
+                          "icons": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "icons"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "meanLost",
+                    "lostRange",
+                    "meanPlanesLost",
+                    "meanSunk",
+                    "meanConvoysSunk",
+                    "classes",
+                    "dealt",
+                    "command",
+                    "positioning",
+                    "leastScreening",
+                    "firstPositioning",
+                    "wings",
+                    "convoy"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "sinkings": {
+                "items": {
+                  "properties": {
+                    "by": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "cause": {
+                      "type": "string"
+                    },
+                    "class": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "hour": {
+                      "type": "integer"
+                    },
+                    "ship": {
+                      "type": "string"
+                    },
+                    "side": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "hour",
+                    "side",
+                    "ship",
+                    "class",
+                    "cause",
+                    "by"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "wins": {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "battles",
+              "wins",
+              "draws",
+              "margin",
+              "meanHours",
+              "meeting",
+              "sides",
+              "sinkings",
+              "reasons",
+              "problems",
+              "finished"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "report",
+          "code"
+        ],
+        "type": "object"
+      },
+      "summary": "Fights a naval battle many times with the game's maths: win chance, losses and why.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "against": {
+            "description": "more ready-made enemies to test against",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "change": {
+            "description": "what it may change (default numbers, designs, orders)",
+            "items": {
+              "enum": [
+                "numbers",
+                "designs",
+                "orders",
+                "doctrine",
+                "research",
+                "admiral",
+                "spirits"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fleets": {
+            "description": "how many to try (default 500)",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "goal": {
+            "description": "default trade: production sunk per production lost",
+            "enum": [
+              "trade",
+              "win-chance",
+              "fewest-losses",
+              "capitals-sunk",
+              "convoys-sunk",
+              "cheapest-win"
+            ],
+            "type": "string"
+          },
+          "hour": {
+            "description": "read the recording at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "most": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "limits: production, experience, year, admiral",
+            "type": "object"
+          },
+          "recording": {
+            "description": "read this recording's mods, fleets and battles instead of the installed game's",
+            "type": "string"
+          },
+          "setup": {
+            "description": "as simulator_setup takes",
+            "type": "string"
+          },
+          "side": {
+            "description": "the side to improve",
+            "enum": [
+              "own",
+              "enemy"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "setup"
+        ],
+        "type": "object"
+      },
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "unavailable",
+          "code": "simulator.noGame",
+          "meaning": "no game folder is set"
+        },
+        {
+          "class": "failed",
+          "code": "simulator.unread",
+          "meaning": "the game's ships could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded fleets and battles could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.setup",
+          "meaning": "the code or file could not be read, or holds something else"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.navy",
+          "meaning": "the country or start year has no navy to read"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.battle",
+          "meaning": "the recording holds no such battle"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.missing",
+          "meaning": "the game and its mods don't have some of what the battle uses"
+        },
+        {
+          "class": "usage",
+          "code": "simulator.noShips",
+          "meaning": "the side to improve has no ships that can fight"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "simulator",
+        "search",
+        "battle.json",
+        "--goal",
+        "win-chance"
+      ],
+      "name": "simulator search",
+      "notes": "--most production=20000 caps what the fleet costs (default what it costs now), experience the navy experience spent, year the research and admiral the admiral's level.",
+      "positional": [
+        "setup"
+      ],
+      "result": {
+        "properties": {
+          "battles": {
+            "type": "integer"
+          },
+          "best": {
+            "items": {
+              "properties": {
+                "against": {
+                  "items": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "changes": {
+                  "items": {
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "what": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "what",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "experience": {
+                  "type": "integer"
+                },
+                "score": {
+                  "properties": {
+                    "capitalsSunk": {
+                      "type": "number"
+                    },
+                    "convoysSunk": {
+                      "type": "number"
+                    },
+                    "cost": {
+                      "type": "number"
+                    },
+                    "enemyLost": {
+                      "type": "number"
+                    },
+                    "lost": {
+                      "type": "number"
+                    },
+                    "win": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "lost",
+                    "enemyLost",
+                    "win",
+                    "capitalsSunk",
+                    "convoysSunk"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "score",
+                "against",
+                "changes",
+                "experience",
+                "code"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tried": {
+            "type": "integer"
+          },
+          "yours": {
+            "properties": {
+              "capitalsSunk": {
+                "type": "number"
+              },
+              "convoysSunk": {
+                "type": "number"
+              },
+              "cost": {
+                "type": "number"
+              },
+              "enemyLost": {
+                "type": "number"
+              },
+              "lost": {
+                "type": "number"
+              },
+              "win": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "cost",
+              "lost",
+              "enemyLost",
+              "win",
+              "capitalsSunk",
+              "convoysSunk"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "tried",
+          "battles",
+          "yours",
+          "best"
+        ],
+        "type": "object"
+      },
+      "summary": "Finds the best fleet for a goal by changing yours within limits and fighting each one.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "only these lists (all of them is large)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hour": {
+            "description": "read the recording at this game hour or date (YEAR.MONTH.DAY[.HOUR])",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "recording": {
+            "description": "read this recording's mods, fleets and battles instead of the installed game's",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "effect": "read",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "unavailable",
+          "code": "simulator.noGame",
+          "meaning": "no game folder is set"
+        },
+        {
+          "class": "failed",
+          "code": "simulator.unread",
+          "meaning": "the game's ships could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "data.unreadable",
+          "meaning": "the recorded fleets and battles could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history read"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "simulator",
+        "catalogue",
+        "--fields",
+        "hulls,modules"
+      ],
+      "name": "simulator catalogue",
+      "notes": "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`.",
+      "positional": [],
+      "result": {
+        "properties": {
+          "bonuses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "content": {
+            "type": "string"
+          },
+          "countries": {
+            "items": {},
+            "type": "array"
+          },
+          "designers": {
+            "items": {},
+            "type": "array"
+          },
+          "enemies": {
+            "items": {},
+            "type": "array"
+          },
+          "grandDoctrines": {
+            "items": {},
+            "type": "array"
+          },
+          "hulls": {
+            "items": {},
+            "type": "array"
+          },
+          "labels": {},
+          "modules": {},
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parts": {
+            "items": {},
+            "type": "array"
+          },
+          "planes": {
+            "items": {},
+            "type": "array"
+          },
+          "recorded": {
+            "properties": {
+              "battles": {
+                "items": {
+                  "properties": {
+                    "convoys": {
+                      "type": "boolean"
+                    },
+                    "endHour": {
+                      "type": "integer"
+                    },
+                    "region": {
+                      "type": "string"
+                    },
+                    "ships": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "sides": {
+                      "items": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "startHour": {
+                      "type": "integer"
+                    },
+                    "sunk": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "startHour",
+                    "endHour",
+                    "region",
+                    "sides",
+                    "ships",
+                    "sunk",
+                    "convoys"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "branch": {
+                "type": "integer"
+              },
+              "fleets": {
+                "items": {
+                  "properties": {
+                    "country": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "integer"
+                    },
+                    "mission": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "region": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "ships": {
+                      "type": "integer"
+                    },
+                    "tag": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "tag",
+                    "country",
+                    "name",
+                    "mission",
+                    "ships",
+                    "region"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "hour": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "branch",
+              "hour",
+              "fleets",
+              "battles"
+            ],
+            "type": "object"
+          },
+          "spirits": {
+            "items": {},
+            "type": "array"
+          },
+          "subdoctrines": {
+            "items": {},
+            "type": "array"
+          },
+          "technologies": {
+            "items": {},
+            "type": "array"
+          },
+          "terrains": {
+            "items": {},
+            "type": "array"
+          },
+          "tracks": {
+            "items": {},
+            "type": "array"
+          },
+          "traits": {
+            "items": {},
+            "type": "array"
+          },
+          "upgrades": {},
+          "years": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "summary": "Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
           "after": {
             "description": "the next cursor of a cut reply, for the following page",
             "type": "string"

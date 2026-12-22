@@ -12,6 +12,7 @@ pub mod native_resources;
 pub mod native_shader;
 pub mod native_text;
 pub mod native_windows;
+pub mod naval_window;
 pub mod overlay_count;
 pub mod sprites;
 pub mod text;

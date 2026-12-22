@@ -8,6 +8,7 @@ use std::{
 use viewer_native_gui::{
     gui_resources as gui_windows,
     native_gui::{self, Layout, Part, Pointer, Region, Resources, SpriteKind, SpriteSetter, lifecycle::{Instance, Tick}, pointer::{self, Input, Played, PointerState, Step}},
+    naval_window::{self, NavalLayout},
     native_windows::NativeWindows,
 };
 
@@ -65,7 +66,7 @@ struct ScrollAction {
 }
 
 pub(crate) struct Row<'a> {
-    pub(crate) naval_layout: Option<super::binding::NavalLayout>,
+    pub(crate) naval_layout: Option<NavalLayout>,
     pub(crate) key: String,
     pub(crate) template: &'a str,
     pub(crate) values: &'a Values,
@@ -116,70 +117,6 @@ fn count(refused: &mut BTreeMap<String, usize>, path: &str, why: impl std::fmt::
     *refused
         .entry(format!("Combat GUI {path}: {why}"))
         .or_default() += 1;
-}
-
-fn naval_rectangles(
-    grid: &Element,
-    parent: [i32; 2],
-    viewport: [i32; 2],
-    entries: &[(&Element, [i32; 2])],
-) -> Result<Vec<([i32; 2], [i32; 2])>, String> {
-    let mut height = 0_i32;
-    let slots = entries
-        .iter()
-        .map(|&(template, size)| {
-            let frame = native_gui::container_frame(template, Some(viewport))?;
-            let slot = [size[0].wrapping_sub(frame.size[0]) / 2, height];
-            height = height.wrapping_add(size[1]).wrapping_add(frame.size[1]);
-            Ok((template, slot))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let placed = native_gui::finalize_grid_positions(grid, parent, viewport, slots, None)
-        .map_err(|why| why.to_string())?;
-    Ok(placed
-        .items
-        .into_iter()
-        .zip(entries.iter().map(|(_, size)| *size))
-        .collect())
-}
-
-fn naval_label_offset(
-    root: &Element,
-    width: i32,
-    layout: super::binding::NavalLayout,
-) -> Option<(&Element, i32)> {
-    use super::binding::NavalLayout;
-    let right_control = root.path_named("desc_right")?;
-    let right = right_control.text_box()?;
-    let text_width = if right.max_width == 0 {
-        200
-    } else {
-        right.max_width as i32
-    };
-    match layout {
-        NavalLayout::AirLeft => {
-            let left_control = root.path_named("desc_left")?;
-            let left = left_control.text_box()?;
-            Some((
-                left_control,
-                width
-                    .wrapping_sub(right.position[0])
-                    .wrapping_sub(left.position[0]),
-            ))
-        }
-        NavalLayout::AirRight => {
-            let left = root.path_named("desc_left")?.text_box()?;
-            Some((
-                right_control,
-                left.position[0]
-                    .wrapping_sub(text_width)
-                    .wrapping_sub(right.position[0]),
-            ))
-        }
-        NavalLayout::Ship | NavalLayout::Sunk => {
-            Some((right_control, width.wrapping_sub(text_width)))
-        }
-    }
 }
 
 pub(crate) fn template<'a>(windows: &'a NativeWindows, name: &str) -> Result<&'a Element, String> {
@@ -282,118 +219,17 @@ impl Retained {
         root: &Element,
         values: &Values,
         size: Option<[f32; 2]>,
-        naval_layout: Option<super::binding::NavalLayout>,
+        naval_layout: Option<NavalLayout>,
         resources: &impl CombatResources,
         refused: &mut BTreeMap<String, usize>,
     ) -> Option<[i32; 2]> {
         self.bound_art = Some(resources.art_version());
         self.prepared_generation = None;
         apply(&mut self.instance, root, values, resources, refused);
-        let mut size = size?.map(truncate_f32);
-        if ["escape_icon_left", "escape_icon_right"]
-            .iter()
-            .any(|key| values.get(*key).is_some_and(|widget| !widget.hidden))
-        {
-            if let Some(bar) = root.path_named("escape_progress") {
-                match self.instance.drawable_extent(root, bar, resources) {
-                    Ok(Some(extent)) => size[1] = size[1].wrapping_add(extent[1]),
-                    Ok(None) => count(
-                        refused,
-                        &root.path,
-                        "escaping entry has no escape-bar drawable extent",
-                    ),
-                    Err(why) => gui_windows::count_refused(refused, &root.path, &why),
-                }
-            } else {
-                count(
-                    refused,
-                    &root.path,
-                    "escaping entry has no native escape_progress control",
-                );
-            }
-        }
-        if let Err(why) = self.instance.set_size(root, root, size, resources) {
-            gui_windows::count_refused(refused, &root.path, &why);
-        }
-        let constructed = native_gui::container_frame(root, Some(self.instance.viewport()));
-        let runtime = self.instance.content_size(root, root);
-        match (constructed, runtime) {
-            (Ok(constructed), Ok(runtime)) => {
-                if let Some(layout) = naval_layout
-                    && let Some((control, offset)) = naval_label_offset(root, runtime[0], layout)
-                    && let Ok(bound) = self.instance.control(root, control)
-                {
-                    bound.offset = Some([offset, 0]);
-                }
-                for key in [
-                    "bar_str",
-                    "bar_org",
-                    "icon_hidden",
-                    "pride",
-                    "escape_progress",
-                    "escape_icon_left",
-                    "escape_icon_right",
-                ] {
-                    let Some(control) = root.path_named(key) else {
-                        continue;
-                    };
-                    let Some(icon) = control.icon() else { continue };
-                    let from =
-                        native_gui::control_anchor(icon.orientation, constructed.content_size);
-                    if let Some(naval_layout) = naval_layout {
-                        if key == "pride" && naval_layout == super::binding::NavalLayout::Sunk {
-                            continue;
-                        }
-                        if values.get(key).is_some_and(|widget| widget.hidden) {
-                            continue;
-                        }
-                        let centered = if key.starts_with("escape_icon_") {
-                            root.path_named("escape_progress").and_then(|bar| {
-                                let icon = bar.icon()?;
-                                self.instance
-                                    .drawable_extent(root, bar, resources)
-                                    .ok()
-                                    .flatten()
-                                    .map(|extent| {
-                                        runtime[0] / 2 - extent[0] / 2
-                                            + truncate_f32(icon.position[0])
-                                    })
-                            })
-                        } else {
-                            self.instance
-                                .drawable_extent(root, control, resources)
-                                .ok()
-                                .flatten()
-                                .map(|extent| runtime[0] / 2 - extent[0] / 2)
-                        };
-                        if let Some(x) = centered {
-                            if let Ok(bound) = self.instance.control(root, control) {
-                                bound.offset = Some([x.wrapping_sub(from[0]), 0]);
-                            }
-                        } else {
-                            count(
-                                refused,
-                                &control.path,
-                                "naval entry control has no drawable extent for centering",
-                            );
-                        }
-                        continue;
-                    }
-                    let to = native_gui::control_anchor(icon.orientation, runtime);
-                    match self.instance.control(root, control) {
-                        Ok(bound) => {
-                            let offset = bound.offset.unwrap_or([0; 2]);
-                            bound.offset = Some([0, 1].map(|axis| {
-                                offset[axis].wrapping_add(to[axis].wrapping_sub(from[axis]))
-                            }));
-                        }
-                        Err(why) => count(refused, &control.path, why),
-                    }
-                }
-            }
-            (Err(why), _) | (_, Err(why)) => count(refused, &root.path, why),
-        }
-        Some(size)
+        let (size, layout) = (size?.map(truncate_f32), naval_layout?);
+        let escaping = ["escape_icon_left", "escape_icon_right"].iter().any(|key| values.get(*key).is_some_and(|widget| !widget.hidden));
+        let hidden = |key: &str| values.get(key).is_some_and(|widget| widget.hidden);
+        Some(naval_window::fit(&mut self.instance, root, layout, size, escaping, &hidden, resources, &mut |path, why| count(refused, path, why)))
     }
 
     #[expect(clippy::too_many_arguments, reason = "the window's root, values and groups, its resources, the frame's clock and input, and the refusals it fills")]
@@ -535,7 +371,7 @@ impl Retained {
                                         .zip(&rectangles)
                                         .map(|((_, _, template), (_, size))| (*template, *size))
                                         .collect();
-                                    match naval_rectangles(
+                                    match naval_window::rectangles(
                                         grid,
                                         holder.content,
                                         self.instance.viewport(),

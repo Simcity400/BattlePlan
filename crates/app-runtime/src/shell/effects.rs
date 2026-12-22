@@ -242,6 +242,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.pool.run(move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document),
+        AppEffect::Simulator(effect) => shell.simulate(effect, queue),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),
         AppEffect::Update(effect) => shell.updates.handle(effect, shell.app.settings()),
         AppEffect::Input(InputEffect::Deliver { to, .. }) => {

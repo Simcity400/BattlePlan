@@ -30,6 +30,7 @@ fn app() -> App {
         pages: app_state::notice::Restored::Missing,
         settings: app_state::notice::Restored::Read(app_state::settings::Settings::default()),
         notes: app_state::notice::Restored::Missing,
+        simulator: app_state::notice::Restored::Missing,
         updates_off: None,
         content_ready: true,
         launch: None,

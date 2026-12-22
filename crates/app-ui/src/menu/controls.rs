@@ -179,6 +179,15 @@ impl Menu<'_> {
     }
 
     pub fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
+        self.typed(id, value, steps, label, unit, availability, true)
+    }
+
+    pub fn stepper(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
+        self.typed(id, value, steps, label, unit, availability, false)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one number control: its value, range, name, unit, availability and whether it slides")]
+    fn typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>, slides: bool) -> Response {
         let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
         let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
         let before = *value;
@@ -187,11 +196,17 @@ impl Menu<'_> {
         if self.icon_button(id.with("less"), Icon::Minus, &format!("{DECREASE} {label}"), false, held(*value > low)).clicked() {
             *value = snap(*value - step);
         }
-        let mut response = self.range_sized(id, value, steps, label, availability, false, false);
-        if self.icon_button(id.with("more"), Icon::Plus, &format!("{INCREASE} {label}"), false, held(*value < high)).clicked() {
-            *value = snap(*value + step);
+        let slider = slides.then(|| self.range_sized(id, value, steps, label, availability, false, false));
+        let more = |m: &mut Self, value: &mut f64| {
+            if m.icon_button(id.with("more"), Icon::Plus, &format!("{INCREASE} {label}"), false, held(*value < high)).clicked() {
+                *value = snap(*value + step);
+            }
+        };
+        if slides {
+            more(self, value);
         }
-        let typed = |v: f64| format!("{}", snap(v));
+        let entered = |v: f64| if slides { snap(v) } else { v.clamp(low, high) };
+        let typed = |v: f64| format!("{}", entered(v));
         let field_id = id.with("typed");
         let ctx = self.ctx();
         let mut text = ctx.data(|data| data.get_temp::<String>(field_id)).unwrap_or_else(|| typed(*value));
@@ -206,11 +221,15 @@ impl Menu<'_> {
         }
         let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         if field.lost_focus() && !escaped && open
-            && let Ok(entered) = text.trim().trim_end_matches(unit).trim().parse::<f64>()
-            && entered.is_finite()
+            && let Ok(wanted) = text.trim().trim_end_matches(unit).trim().parse::<f64>()
+            && wanted.is_finite()
         {
-            *value = snap(entered);
+            *value = entered(wanted);
         }
+        if !slides {
+            more(self, value);
+        }
+        let mut response = slider.unwrap_or(field);
         if (*value - before).abs() > f64::EPSILON {
             response.mark_changed();
         }

@@ -693,11 +693,12 @@ pub struct Documents {
     pub settings: PathBuf,
     pub layouts: PathBuf,
     pub notes: PathBuf,
+    pub simulator: PathBuf,
 }
 
 impl Documents {
     pub fn under(config: &Path) -> Self {
-        Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json") }
+        Self { settings: config.join("settings.json"), layouts: config.join("pages.json"), notes: config.join("campaign-notes.json"), simulator: config.join("naval-simulator.json") }
     }
 }
 

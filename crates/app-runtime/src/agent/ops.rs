@@ -407,6 +407,10 @@ impl Operator<'_> {
 
     pub(super) fn pictured(&self) -> (bool, Vec<Value>) {
         let shell = self.frames.view();
+        if shell.app.page() == Location::Simulator {
+            let waiting: Vec<Value> = shell.simulator_waits().into_iter().map(|reason| json!({ "widget": 0, "title": "Simulator", "reason": reason })).collect();
+            return (waiting.is_empty(), waiting);
+        }
         if shell.app.campaigns().shown().is_none() {
             return (true, Vec::new());
         }
@@ -721,6 +725,7 @@ impl Operator<'_> {
         let location = match app.location() {
             Location::Map => "map",
             Location::Analytics => "analytics",
+            Location::Simulator => "simulator",
             Location::Settings(_) => "settings",
         };
         let section = match app.location() {
@@ -1101,6 +1106,7 @@ impl Operator<'_> {
                 let events = match place {
                     "map" => vec![AppEvent::Go(Location::Map)],
                     "analytics" => vec![AppEvent::Go(Location::Analytics)],
+                    "simulator" => vec![AppEvent::Go(Location::Simulator)],
                     other => match (other.strip_prefix("page:"), other.strip_prefix("settings")) {
                         (Some(page), _) => {
                             let pages = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["pages"].clone();

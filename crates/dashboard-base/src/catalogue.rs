@@ -52,15 +52,7 @@ pub fn installed<'a>(
     Ok(assembled(content, Presentation::default(), localisation, sprites, verification, Vec::new(), recorded_language, &settings(options)))
 }
 
-pub fn installed_art<'a>(
-    content: Arc<ResolvedContent>,
-    recording: &replay_recording::identity::Identity,
-    sessions: impl IntoIterator<Item = &'a replay_recording::identity::Identity>,
-    options: &ContentOptions,
-) -> io::Result<Catalogue> {
-    let mut verification = Vec::new();
-    content::check_identities(recording, sessions, options.allow_unverified, &mut verification)?;
-    let recorded_language = content::language_of(recording);
+pub fn installed_art(content: Arc<ResolvedContent>, recorded_language: String, verification: Vec<String>, options: &ContentOptions) -> io::Result<Catalogue> {
     let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read)?;
     content.layers.release_caches();
     Ok(assembled(content, Presentation::default(), Arc::new(localisation::Localisation::default()), sprites, verification, Vec::new(), recorded_language, &settings(options)))

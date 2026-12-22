@@ -20,6 +20,7 @@ pub use layout::{Kind, Laid, Placed, lay_out};
 pub enum Ctl {
     Campaign,
     Map,
+    Simulator,
     Analytics,
     AddPage,
     Page(usize),
@@ -164,6 +165,7 @@ pub struct Side {
     pub campaign: Option<CampaignChip>,
     pub tint_at: Option<f32>,
     pub map_current: bool,
+    pub simulator_current: bool,
     pub analytics_open: bool,
     pub pages: Vec<PageRow>,
     pub archive: bool,
@@ -176,6 +178,7 @@ pub struct Side {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SideIcons {
     pub map: crate::icon_style::Drawn,
+    pub simulator: crate::icon_style::Drawn,
     pub analytics: crate::icon_style::Drawn,
     pub library: crate::icon_style::Drawn,
 }
@@ -183,7 +186,7 @@ pub struct SideIcons {
 impl Default for SideIcons {
     fn default() -> Self {
         let plain = |icon| crate::icon_style::Drawn::Glyph(icon, None);
-        Self { map: plain(Icon::Map), analytics: plain(Icon::Grid), library: plain(Icon::Folder) }
+        Self { map: plain(Icon::Map), simulator: plain(Icon::Ship), analytics: plain(Icon::Grid), library: plain(Icon::Folder) }
     }
 }
 
@@ -207,6 +210,7 @@ impl Side {
             && self.campaign == other.campaign
             && self.tint_at.is_some() == other.tint_at.is_some()
             && self.map_current == other.map_current
+            && self.simulator_current == other.simulator_current
             && self.analytics_open == other.analytics_open
             && self.pages == other.pages
             && self.archive == other.archive

@@ -474,6 +474,7 @@ impl Inputs {
             maximised: _,
             full_screen: _,
             agent,
+            stage: _,
         } = shown;
         let live_map_motion = app.page() == app_state::app::Location::Map
             && matches!(shown.map, Some(app_state::map::MapView::Ready { .. }))

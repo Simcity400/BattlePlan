@@ -4231,16 +4231,17 @@ fn play_at_the_end_of_a_campaign_starts_it_over() {
 }
 
 #[test]
-fn the_page_shortcuts_walk_the_map_and_every_page_and_wrap() {
+fn the_page_shortcuts_walk_the_map_the_simulator_and_every_page_and_wrap() {
     app_shell::install();
     let run = Run::new("page-shortcuts");
     let recording = run.recording("campaign");
     let turn = |key: &str, name: &str| vec![json!({ "key": { "name": key, "ctrl": true } }), frames(2), json!({ "snapshot": run.path(name) })];
-    let steps = script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2)], turn("PageDown", "first.json"), turn("PageUp", "map.json"), turn("PageUp", "last.json"), turn("PageDown", "wrapped.json")]);
+    let steps = script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2)], turn("PageDown", "simulator.json"), turn("PageDown", "first.json"), turn("PageUp", "back.json"), turn("PageUp", "map.json"), turn("PageUp", "last.json"), turn("PageDown", "wrapped.json")]);
     run.play(steps, &[]);
     let at = |name: &str| { let app = run.snapshot(name)["app"].clone(); (app["location"].as_str().unwrap_or_default().to_owned(), app["page"]["id"].as_str().unwrap_or_default().to_owned()) };
     let pages = app_shell::catalogue::build().pages;
     let (first, last) = (pages.first().unwrap().id.0.clone(), pages.last().unwrap().id.0.clone());
+    assert_eq!([at("simulator.json").0, at("back.json").0], ["Simulator", "Simulator"]);
     assert_eq!(at("first.json"), ("Analytics".to_owned(), first));
     assert_eq!(at("map.json").0, "Map");
     assert_eq!(at("last.json"), ("Analytics".to_owned(), last));
@@ -4604,7 +4605,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
         location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None,
         side: Some(frame::Side {
             width: sidebar, range: app_shell::chrome::sidebar_widths(1.0), shown: 1.0, float: frame::Float::Docked, campaign: None, tint_at: None,
-            map_current: true, analytics_open: false, pages: Vec::new(), archive: false, library: Default::default(), sole: None, settings_current: false, icons: Default::default(),
+            map_current: true, simulator_current: false, analytics_open: false, pages: Vec::new(), archive: false, library: Default::default(), sole: None, settings_current: false, icons: Default::default(),
         }),
         bar: frame::Bar {
             sidebar_shown: true, breadcrumb: None, country: None, transport: Some(transport), history: None, page_actions: frame::PageActions::None,

@@ -196,6 +196,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 Doc::Settings => AppEvent::SettingsWrite(saved(token, result)),
                 Doc::Layouts => AppEvent::LayoutsWrite(saved(token, result)),
                 Doc::Notes => AppEvent::NotesWrite(saved(token, result)),
+                Doc::Simulator => AppEvent::Simulator(app_state::simulator::SimulatorEvent::Write(saved(token, result))),
             };
             shell.step(event, &mut queue);
             if doc == Doc::Settings {
@@ -360,6 +361,12 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         }
         Done::GameComposed(reply) => {
             if shell.games.composed(reply) {
+                shell.redraw = true;
+            }
+        }
+        Done::Staged(reply) => {
+            let (device, queue, format) = (shell.gpu.map.device.clone(), shell.gpu.map.queue.clone(), shell.gpu.format);
+            if shell.stage.arrived(*reply, &device, &queue, format) {
                 shell.redraw = true;
             }
         }

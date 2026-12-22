@@ -24,6 +24,7 @@ fn test_app(updates_off: Option<String>) -> App {
         session: app_state::settings::Folders::default(),
         set_aside: app_state::settings::Folders::default(),
         notes: Restored::Missing,
+        simulator: Restored::Missing,
         updates_off,
         content_ready: true,
         launch: None,

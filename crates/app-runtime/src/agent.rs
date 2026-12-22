@@ -1,5 +1,6 @@
 pub mod host;
 pub mod ops;
+pub mod simulator;
 pub mod widgets;
 pub mod window;
 
@@ -131,6 +132,10 @@ fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),
+        "simulator catalogue" => simulator::catalogue(request),
+        "simulator run" => simulator::run(request),
+        "simulator search" => simulator::search(request),
+        "simulator setup" => simulator::setup(request),
         "recording info" | "recording branches" => return recording_details(request).unwrap_or_else(Reply::failed),
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),

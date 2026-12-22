@@ -79,6 +79,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     }
     shell.hover_reads_pass();
     shell.games_pass();
+    shell.stage_pass();
     shell.leaders_pass();
     shell.reader_windows_pass();
     let lend = if shell.details_shown() { shell.battles.lend(shell.app.details()) } else { None };
@@ -215,13 +216,14 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
                 shell.paint_frame(0.0);
             }
         }
+        shell.paint_page(shell.size, shell.pixels_per_point);
         shell.paint_menus(FullScreen::Main, shell.size, shell.pixels_per_point);
     });
     shell.usage_pass();
     shell.dashboard.raise_previews(&mut shell.renderer);
     if let Some(target) = target {
         let map_clip = shell.map_clip();
-        dashboard_base::stamps::first_span("first paint: draw", || shell.draw(target, map_clip, analytics));
+        dashboard_base::stamps::first_span("first paint: draw", || shell.draw(target, map_clip, analytics || location == Location::Simulator));
     }
     shell.restyle();
     shell.passes.end(Pass::Draw);

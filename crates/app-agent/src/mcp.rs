@@ -149,14 +149,17 @@ pub fn offered(groups: &[String]) -> Vec<&'static Command> {
 }
 
 pub fn tool(command: &Command) -> Value {
-    let read = command.effect == Effect::Read;
-    let destructive = matches!(command.effect, Effect::WritesFile) || command.name == "record stop";
+    let destructive = command.effect == Effect::WritesFile || command.name == "record stop";
+    let hints = match command.effect {
+        Effect::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
+        _ => json!({ "destructiveHint": destructive, "openWorldHint": false }),
+    };
     json!({
         "name": command.tool(),
         "title": command.name,
         "description": in_tool_words(&format!("{} {}", command.summary, effect(command))),
         "inputSchema": input_schema(command),
-        "annotations": { "readOnlyHint": read, "destructiveHint": destructive, "idempotentHint": read, "openWorldHint": false },
+        "annotations": hints,
     })
 }
 

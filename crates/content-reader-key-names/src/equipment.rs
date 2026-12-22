@@ -566,6 +566,8 @@ pub struct Equipment {
     pub manpower: Option<design::Amount>,
     #[serde(default)]
     pub naval_dominance_factor: Option<design::Amount>,
+    #[serde(default)]
+    pub offensive_weapons: Option<bool>,
     pub resources: design::ResourcePool,
     pub off_sheet: Vec<Vec<u8>>,
     pub duplicate: bool,
@@ -632,6 +634,7 @@ impl Equipment {
             unread_multipliers: Vec::new(),
             manpower: None,
             naval_dominance_factor: None,
+            offensive_weapons: None,
             resources: Vec::new(),
             off_sheet: Vec::new(),
             duplicate: false,
@@ -1024,6 +1027,7 @@ impl Database {
                 equipment.unread_multipliers.clear();
                 equipment.manpower = None;
                 equipment.naval_dominance_factor = None;
+                equipment.offensive_weapons = None;
                 equipment.resources.clear();
                 equipment.off_sheet.clear();
                 at
@@ -1259,6 +1263,9 @@ impl Database {
                 }
                 b"manpower" if stat_index(&keyword).is_none() => {
                     self.equipment[at].manpower = Some(design::number(field));
+                }
+                b"offensive_weapons" => {
+                    self.equipment[at].offensive_weapons = field.value.scalar().map(|text| text.eq_ignore_ascii_case(b"yes"));
                 }
                 b"naval_dominance_factor" => {
                     self.equipment[at].naval_dominance_factor = Some(design::number(field));
@@ -1684,6 +1691,26 @@ impl Database {
             self.modules.iter().map(|(token, _, mask)| (token, *mask)),
             &Token::c_str(name.as_ref()),
         )
+    }
+
+    pub fn selected(&self, groups: &Groups, name: &[u8], at: usize) -> Result<bool, String> {
+        let equipment = &self.equipment[at];
+        let archetype = equipment.archetype;
+        if let Some(named) = self.get(name)
+            && (named == at || Some(named) == archetype || archetype.map(|archetype| self.equipment[archetype].family) == Some(named))
+        {
+            return Ok(true);
+        }
+        if let Some(mask) = category_mask(name).filter(|&mask| mask != 0)
+            && self.category(equipment) & mask == mask
+        {
+            return Ok(true);
+        }
+        Ok(groups.group(name)?.is_some() && self.group_admits(&groups.expand(&[name])?, at))
+    }
+
+    pub fn limited_to(&self, groups: &Groups, limits: &[Vec<u8>], at: usize) -> Result<bool, String> {
+        Ok(limits.is_empty() || self.group_admits(&groups.expand(limits)?, at))
     }
 
     pub fn group_admits(&self, members: &[Vec<u8>], at: usize) -> bool {

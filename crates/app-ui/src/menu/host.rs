@@ -157,6 +157,7 @@ pub(crate) fn hover_backdrop(ctx: &egui::Context, kit: &Kit, response: &egui::Re
         elevation: Some(kit.c.tooltip_elevation),
         scrim: None,
         layer: response.layer_id,
+        page: false,
     });
 }
 
@@ -381,6 +382,7 @@ pub struct Surface<'a> {
     pub scrim: bool,
     pub radius: Option<RadiusRole>,
     pub material: scene_style::FloatingSurface,
+    pub page: bool,
     pub elevation: Option<scene_style::ElevationRole>,
 }
 
@@ -409,6 +411,7 @@ pub fn notice<R>(ctx: &egui::Context, kit: &Kit, id: Id, bounds: egui::Rect, anc
         scrim: false,
         radius: Some(c.overlay_radius),
         material: scene_style::FloatingSurface::Menu,
+        page: false,
         elevation: None,
     };
     let place = |size| anchor.align_size_within_rect(size, bounds).min;
@@ -418,6 +421,28 @@ pub fn notice<R>(ctx: &egui::Context, kit: &Kit, id: Id, bounds: egui::Rect, anc
     });
     kit_ui::record_active_popover(ctx, id, false);
     hosted
+}
+
+pub fn page<R>(ctx: &egui::Context, kit: &Kit, id: Id, area: egui::Rect, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
+    let shape = Surface {
+        id,
+        label: "",
+        order: egui::Order::Background,
+        padding: Vec2::ZERO,
+        width: Some(area.width()),
+        min_width: area.width(),
+        max_height: Some(area.height()),
+        interactable: true,
+        scrim: false,
+        radius: None,
+        material: scene_style::FloatingSurface::Menu,
+        page: true,
+        elevation: None,
+    };
+    let fresh = last_laid(ctx, id).is_none();
+    surface(ctx, kit, &shape, PopoverScope::opened(fresh, false), 1.0, |_| area.min, |m| {
+        m.boxed(Style { size: Size { width: auto(), height: length(area.height()) }, ..super::build::column(0.0) }, add)
+    })
 }
 
 pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl Fn(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
@@ -478,9 +503,9 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));
-    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, surface: surface.material, elevation: surface.elevation, scrim, layer });
+    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, surface: surface.material, elevation: surface.elevation, scrim, layer, page: surface.page });
     let overlay = if surface.scrim { kit_ui::Overlay::Modal } else { kit_ui::Overlay::Popover };
-    kit_ui::record_active(ctx, surface.id, surface.interactable.then_some(overlay));
+    kit_ui::record_active(ctx, surface.id, (surface.interactable && !surface.page).then_some(overlay));
     Hosted { inner, rect, scope, layer, laid, origin }
 }
 
@@ -549,6 +574,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         scrim: false,
         radius: Some(c.overlay_radius),
         material: scene_style::FloatingSurface::Menu,
+        page: false,
         elevation: None,
     };
     let place = |estimated: Vec2| {

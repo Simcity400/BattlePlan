@@ -170,6 +170,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             })
         }
         Ctl::Map => Named::button(crate::chrome::CAMPAIGN_MAP).with(|n| n.selected = side.map(|side| side.map_current)),
+        Ctl::Simulator => Named::button(crate::chrome::NAVAL_SIMULATOR).with(|n| n.selected = side.map(|side| side.simulator_current)),
         Ctl::Analytics => Named::button(crate::chrome::ANALYTICS).with(|n| n.expanded = side.map(|side| side.analytics_open)),
         Ctl::AddPage => Named::button(crate::arrange::ADD_PAGE),
         Ctl::Page(at) => match side.and_then(|side| side.pages.get(at)) {
@@ -736,6 +737,7 @@ fn side_icon_menu_id() -> egui::Id {
 fn side_icon_asked(ctx: &egui::Context, ctl: Ctl, response: &egui::Response) {
     let (key, label) = match ctl {
         Ctl::Map => (crate::icon_style::MAP, crate::chrome::CAMPAIGN_MAP),
+        Ctl::Simulator => (crate::icon_style::SIMULATOR, crate::chrome::NAVAL_SIMULATOR),
         Ctl::Analytics => (crate::icon_style::ANALYTICS, crate::chrome::ANALYTICS),
         Ctl::Archive => (crate::icon_style::LIBRARY, crate::chrome::LIBRARY),
         _ => return,
@@ -1146,14 +1148,14 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 }
             }
         }
-        Ctl::Map if clicked => {
+        Ctl::Map | Ctl::Simulator if clicked => {
             ctx.memory_mut(|memory| {
                 if let Some(id) = memory.focused() {
                     memory.surrender_focus(id);
                 }
             });
             set_sidebar_over(&ctx, false);
-            app(acts, AppEvent::Go(Location::Map));
+            app(acts, AppEvent::Go(if ctl == Ctl::Simulator { Location::Simulator } else { Location::Map }));
         }
         Ctl::Analytics if clicked => {
             let open = analytics_open(&ctx);

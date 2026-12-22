@@ -13,6 +13,11 @@ bench = false
 
 [dependencies]
 app-agent.workspace = true
+engine-executable.workspace = true
+game-base.workspace = true
+naval-lab.workspace = true
+naval-record.workspace = true
+naval-setup.workspace = true
 app-base.workspace = true
 app-content.workspace = true
 app-capture.workspace = true

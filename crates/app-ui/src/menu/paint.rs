@@ -316,7 +316,7 @@ impl Painter<'_> {
             crate::spotlight::Paint { cx: self.cx, c: self.c, s: self.s, screen }.draw(&mut out.b, overlay);
         }
         for (n, sheet) in sheets.iter().enumerate() {
-            if skip.contains(&sheet.id) {
+            if skip.contains(&sheet.id) || sheet.page {
                 continue;
             }
             let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin };
@@ -329,11 +329,22 @@ impl Painter<'_> {
         (build, picture.wants.art)
     }
 
+    pub fn build_page(&self, sheets: &[Sheet]) -> Option<(Build, Vec<(Arc<str>, ArtSize)>)> {
+        let sheet = sheets.iter().find(|sheet| sheet.page)?;
+        let mut out: Out<()> = Out::new();
+        self.sheet(&mut out, 0, &Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin }, sheet);
+        let (build, picture) = out.finish();
+        Some((build, picture.wants.art))
+    }
+
     fn sheet(&self, out: &mut Out<()>, n: usize, at: &Sheeted<'_>, sheet: &Sheet) {
         let c = self.c;
         for (k, placed) in sheet.laid.items.iter().enumerate() {
             let key = Key::of(("menu", n, k));
             let rect = at.r(placed.rect);
+            if k == 0 && sheet.page {
+                continue;
+            }
             if k == 0 {
                 let radius = sheet.radius.map_or(0.0, |role| at.radius(role));
                 chrome_controls::scene::floating_surface(&mut out.b, &at.kit(), key, rect, sheet.surface, radius, sheet.elevation);

@@ -8,6 +8,7 @@ pub const EQUIPMENT_PATH_PREFIX: &str = "equipment/1/path/";
 pub const EQUIPMENT_UNRESOLVED_PREFIX: &str = "equipment/1/unresolved/";
 pub const UNIT_PREFIX: &str = "unit/1/";
 pub const SPRITE_PREFIX: &str = "sprite/1/";
+pub const FIRST_SPRITE_PREFIX: &str = "first-sprite/1/";
 pub const PORTRAIT_PREFIX: &str = "portrait/1/";
 pub const RESOURCE_PREFIX: &str = "resource/1/";
 pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
@@ -40,6 +41,7 @@ pub enum Handle<'a> {
     Equipment(EquipmentIcon<'a>),
     Unit(&'a str),
     Sprite { name: &'a str, frame: u32 },
+    FirstSprite(Vec<&'a str>),
     Portrait { kind: u32, identity: &'a str },
     Resource { token: &'a str, ordinal: u32 },
     TextIcon(&'a str),
@@ -121,6 +123,26 @@ pub fn sprite_frame(name: &str, frame: u32, short: impl Into<Arc<str>>) -> Art {
     Art::new(format!("{SPRITE_PREFIX}{frame}/{name}"), short)
 }
 
+pub fn first_sprite(names: &[String], short: impl Into<Arc<str>>) -> Art {
+    Art::new(format!("{FIRST_SPRITE_PREFIX}{}", names.join(";")), short)
+}
+
+pub fn hull(hull: &str, technology: Option<&str>, tag: Option<&str>, capital: bool, short: impl Into<Arc<str>>) -> Art {
+    let suffixes: &[&str] = if capital { &["_capital_medium", "_medium"] } else { &["_medium"] };
+    let names: Vec<String> = [Some(hull), technology]
+        .into_iter()
+        .flatten()
+        .flat_map(|name| suffixes.iter().flat_map(move |suffix| tag.map(|tag| format!("GFX_{tag}_{name}{suffix}")).into_iter().chain([format!("GFX_{name}{suffix}")])))
+        .collect();
+    first_sprite(&names, short)
+}
+
+pub fn module(module: &str, gfx: Option<&str>, short: impl Into<Arc<str>>) -> Art {
+    let spelt = |name: &str| if name.starts_with("GFX_") { vec![name.to_owned()] } else { vec![format!("GFX_EMI_{name}"), format!("GFX_SMI_{name}")] };
+    let names: Vec<String> = [Some(module), gfx].into_iter().flatten().flat_map(spelt).collect();
+    first_sprite(&names, short)
+}
+
 pub fn portrait(kind: u32, identity: &str, short: impl Into<Arc<str>>) -> Art {
     Art::new(format!("{PORTRAIT_PREFIX}{kind}/{identity}"), short)
 }
@@ -158,7 +180,7 @@ pub fn placeholders(handle: &str) -> Vec<&str> {
         Ok(Handle::Portrait { .. }) => (Some(PORTRAIT_UNKNOWN), None),
         Ok(Handle::Unit(_) | Handle::Template { .. }) => (Some(UNIT_UNKNOWN), None),
         Ok(Handle::Sprite { name, .. }) => (None, Some(name)),
-        Ok(Handle::Equipment(_) | Handle::Resource { .. } | Handle::TextIcon(_)) => (None, None),
+        Ok(Handle::Equipment(_) | Handle::FirstSprite(_) | Handle::Resource { .. } | Handle::TextIcon(_)) => (None, None),
     };
     stand_in.or(kind).into_iter().chain([FALLBACK]).filter(|sprite| Some(*sprite) != drawn).collect()
 }
@@ -195,6 +217,9 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
         let (frame, name) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid sprite art handle"))?;
         let frame = frame.parse::<u32>().map_err(|_| format!("{handle:?} names no valid sprite frame"))?;
         return Ok(Handle::Sprite { name: non_empty(handle, "sprite", name)?, frame });
+    }
+    if let Some(rest) = handle.strip_prefix(FIRST_SPRITE_PREFIX) {
+        return rest.split(';').map(|name| non_empty(handle, "sprite", name)).collect::<Result<_, _>>().map(Handle::FirstSprite);
     }
     if let Some(rest) = handle.strip_prefix(PORTRAIT_PREFIX) {
         let (kind, identity) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid portrait art handle"))?;

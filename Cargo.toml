@@ -86,6 +86,10 @@ dashboard-contract = { path = "crates/dashboard-contract" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }
+naval-lab = { path = "crates/naval-lab" }
+naval-loadout = { path = "crates/naval-loadout" }
+naval-record = { path = "crates/naval-record" }
+naval-setup = { path = "crates/naval-setup" }
 native-air = { path = "crates/native-air" }
 native-naval = { path = "crates/native-naval" }
 native-economy = { path = "crates/native-economy" }
@@ -334,6 +338,7 @@ game-base = { path = "crates/game-base" }
 game-fuel = { path = "crates/game-fuel" }
 game-land = { path = "crates/game-land" }
 game-model = { path = "crates/game-model" }
+game-naval = { path = "crates/game-naval" }
 game-values = { path = "crates/game-values" }
 unheld = { path = "crates/unheld" }
 widget-bars = { path = "crates/widget-bars" }
@@ -477,6 +482,9 @@ debug = 0
 lto = "off"
 
 [profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.game-naval]
 opt-level = 1
 
 [profile.dev.package.recording-format]
