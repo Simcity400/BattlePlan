@@ -18,7 +18,12 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static OWN_FOLDERS: extern "C" fn() = take_folders_of_the_tests;
 
 extern "C" fn take_folders_of_the_tests() {
-    let shared = std::env::temp_dir().join("battleplan-test-user");
+    let temp = std::env::temp_dir();
+    let shared = std::path::absolute(&temp).unwrap_or(temp).join("battleplan-test-user");
+    for name in ["BATTLEPLAN_AGENT_DIR", "BATTLEPLAN_CACHE", "BATTLEPLAN_FORM_CACHE", "BATTLEPLAN_TEST_SHADER_CACHE"] {
+        // SAFETY: this runs before main, so no other thread of this program reads or writes the environment.
+        unsafe { std::env::remove_var(name) };
+    }
     for (name, folder) in platform::redirect(&shared, &shared) {
         // SAFETY: this runs before main, so no other thread of this program reads or writes the environment.
         unsafe { std::env::set_var(name, folder) };

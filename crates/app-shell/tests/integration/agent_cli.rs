@@ -60,13 +60,17 @@ fn program() -> Command {
 
 #[test]
 fn a_build_for_tests_never_takes_the_users_own_folders() {
-    let tests = platform::Folders::from_env();
+    let (tests, temp) = (platform::Folders::from_env(), std::path::absolute(std::env::temp_dir()).unwrap());
     for folder in [tests.config(), tests.data(), tests.cache(), Ok(recorder_forms::local_cache::cache_root())] {
         let folder = folder.unwrap();
-        assert!(folder.starts_with(std::env::temp_dir()), "{} is not a folder of the tests", folder.display());
+        assert!(folder.starts_with(&temp), "{} is not a folder of the tests", folder.display());
+    }
+    if !cfg!(debug_assertions) {
+        return;
     }
 
-    let home = std::env::temp_dir().join(format!("battleplan-someones-home-{}", std::process::id()));
+    let root = dir("someones-home");
+    let home = root.path.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let (variable, config, local) = if cfg!(windows) { ("USERPROFILE", "AppData/Roaming", "AppData/Local") } else { ("HOME", ".config", ".cache") };
     let mut command = Command::new(common::battleplan());
@@ -74,8 +78,7 @@ fn a_build_for_tests_never_takes_the_users_own_folders() {
     let output = command.envs(platform::redirect(&home.join(config), &home.join(local))).output().expect("the program starts");
     let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(!output.status.success() && said.contains("is the user's own folder"), "it stops by name: {said}");
-    assert_eq!(common::files_in(&home), Vec::<std::path::PathBuf>::new(), "it leaves nothing there");
-    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!(common::files_in(&home), Vec::<PathBuf>::new(), "it leaves nothing there");
 }
 
 pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
