@@ -58,6 +58,26 @@ fn program() -> Command {
     command
 }
 
+#[test]
+fn a_build_for_tests_never_takes_the_users_own_folders() {
+    let tests = platform::Folders::from_env();
+    for folder in [tests.config(), tests.data(), tests.cache(), Ok(recorder_forms::local_cache::cache_root())] {
+        let folder = folder.unwrap();
+        assert!(folder.starts_with(std::env::temp_dir()), "{} is not a folder of the tests", folder.display());
+    }
+
+    let home = std::env::temp_dir().join(format!("battleplan-someones-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let (variable, config, local) = if cfg!(windows) { ("USERPROFILE", "AppData/Roaming", "AppData/Local") } else { ("HOME", ".config", ".cache") };
+    let mut command = Command::new(common::battleplan());
+    command.args(["session", "list"]).env("BATTLEPLAN_CLI_SHIM", "1").env_remove("BATTLEPLAN_AGENT_DIR").env(variable, &home);
+    let output = command.envs(platform::redirect(&home.join(config), &home.join(local))).output().expect("the program starts");
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success() && said.contains("is the user's own folder"), "it stops by name: {said}");
+    assert_eq!(common::files_in(&home), Vec::<std::path::PathBuf>::new(), "it leaves nothing there");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
     let output = root.command().args(args).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));

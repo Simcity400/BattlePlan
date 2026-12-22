@@ -12,6 +12,19 @@ pub mod served;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[used]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+static OWN_FOLDERS: extern "C" fn() = take_folders_of_the_tests;
+
+extern "C" fn take_folders_of_the_tests() {
+    let shared = std::env::temp_dir().join("battleplan-test-user");
+    for (name, folder) in platform::redirect(&shared, &shared) {
+        // SAFETY: this runs before main, so no other thread of this program reads or writes the environment.
+        unsafe { std::env::set_var(name, folder) };
+    }
+}
+
 pub fn one_pixel_per_point() -> String {
     app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE).recip().to_string()
 }
