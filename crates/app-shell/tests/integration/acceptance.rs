@@ -7252,6 +7252,7 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
         let told = |wrong: &mut Vec<String>, when: &str| {
             let out = Command::new(battleplan())
                 .env("BATTLEPLAN_CLI_SHIM", "1")
+                .envs(platform::redirect(&run.dir.join("elsewhere"), &run.dir.join("elsewhere")))
                 .env(recorder_forms::local_cache::FORM_CACHE_ENV, &kept)
                 .args(["data", "read", &recording, "politics.feed", "--from", "0", "--to", &(FED_HOURS - 1).to_string(), "--limit", "0"])
                 .output()
