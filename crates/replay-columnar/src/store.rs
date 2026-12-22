@@ -3132,6 +3132,7 @@ pub struct TableHour {
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
     pub witnessed: Vec<u32>,
+    pub view_kept: bool,
     truncated_before: bool,
 }
 
@@ -3690,6 +3691,7 @@ impl Store {
             held.previous.clear();
             held.dropped.clear();
             held.witnessed.clear();
+            held.view_kept = false;
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -4155,12 +4157,14 @@ impl TableChanges<'_> {
         }
         let hour = &mut log.tables[table];
         hour.witnessed.clear();
-        if hour.truncated_before {
-            hour.witnessed.extend_from_slice(&state.view);
+        hour.view_kept = hour.truncated_before && state.view == slots;
+        if !hour.view_kept {
+            if hour.truncated_before {
+                hour.witnessed.extend_from_slice(&state.view);
+            }
+            state.view.clear();
+            state.view.extend_from_slice(slots);
         }
-        let state = self.state();
-        state.view.clear();
-        state.view.extend_from_slice(slots);
         if let Some(encoder) = &mut self.store.encoder {
             encoder.read_rows(self.table, slots);
         }
@@ -4176,8 +4180,18 @@ impl TableChanges<'_> {
             let state = &mut self.store.tables[table];
             state.view.clear();
             state.view.extend(state.live.ones());
-            self.store.log.tables[table].witnessed.clear();
+            let hour = &mut self.store.log.tables[table];
+            hour.witnessed.clear();
+            hour.view_kept = false;
             return;
+        }
+        let hour = &mut self.store.log.tables[table];
+        if hour.view_kept {
+            if hour.inserted.is_empty() && hour.deleted.is_empty() {
+                return;
+            }
+            hour.view_kept = false;
+            hour.witnessed.extend_from_slice(&self.store.tables[table].view);
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);
         let state = &mut self.store.tables[table];

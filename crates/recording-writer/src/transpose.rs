@@ -135,6 +135,16 @@ pub fn not_continued(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<NotContinued>())
 }
 
+fn only_in<'a>(sorted: &'a [Ordinal], other: &'a [Ordinal]) -> impl Iterator<Item = Ordinal> + 'a {
+    let mut at = 0;
+    sorted.iter().copied().filter(move |ordinal| {
+        while other.get(at).is_some_and(|held| held < ordinal) {
+            at += 1;
+        }
+        other.get(at) != Some(ordinal)
+    })
+}
+
 fn hidden(forms: &mut FormRegistry<'_>) -> TableSpec {
     let strings = forms.form(FormDecl::fact(STRINGS.to_owned(), FormKind::Log, Carry::None, Seed::Run, true));
     TableSpec::log(TableId::Carry(strings), &[ColumnKind::Bytes])
@@ -480,20 +490,24 @@ impl Transposer {
             }
         }
         let truncated = matches!(view.status(), Status::Truncated { .. });
-        if truncated || !place.read.is_empty() {
-            let mut read: Vec<Ordinal> = match view.view().filter(|_| truncated) {
-                Some(slots) => slots.iter().filter_map(|&slot| place.get(slot)).collect(),
-                None => Vec::new(),
+        let read_as_before = !whole && if truncated { held.view_kept } else { place.read.is_empty() };
+        if !read_as_before {
+            let ordinals = |slots: &[u32]| -> Vec<Ordinal> {
+                let mut ordinals: Vec<Ordinal> = slots.iter().filter_map(|&slot| place.get(slot)).collect();
+                ordinals.sort_unstable();
+                ordinals.dedup();
+                ordinals
             };
-            read.sort_unstable();
-            read.dedup();
-            for &ordinal in &read {
-                if table.is_alive(ordinal) {
+            let read = ordinals(view.view().filter(|_| truncated).unwrap_or_default());
+            let mut unread = ordinals(&held.inserted);
+            unread.extend(only_in(&read, &place.read));
+            for ordinal in unread {
+                if read.binary_search(&ordinal).is_ok() && table.is_alive(ordinal) {
                     table.read(ordinal, true);
                 }
             }
-            for &ordinal in &place.read {
-                if read.binary_search(&ordinal).is_err() && table.is_alive(ordinal) {
+            for ordinal in only_in(&place.read, &read) {
+                if table.is_alive(ordinal) {
                     table.read(ordinal, false);
                 }
             }
