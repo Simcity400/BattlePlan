@@ -32,9 +32,9 @@ pub fn read_game(user: &std::path::Path) -> io::Result<Game> {
     parse_game_keys(&crate::settings::read_keys(user)?)
 }
 
-pub fn read_installed(user: &std::path::Path, game: Option<&std::path::Path>) -> io::Result<Game> {
+pub fn read_installed(user: &std::path::Path, game: Option<&std::path::Path>, cache: &std::path::Path) -> io::Result<Game> {
     let game = game.ok_or_else(|| io::Error::other(NO_GAME_FOLDER))?;
-    engine_executable::executable_tables::or_installed(game, || read_game(user))
+    content_reader_layers::content::executable::with_installed_tables(game, cache, || read_game(user))
 }
 fn parse_game_keys(keys: &crate::settings::SettingsKeys) -> io::Result<Game> {
     if keys.is_absent() {
