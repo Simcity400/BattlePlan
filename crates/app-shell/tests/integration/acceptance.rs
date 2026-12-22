@@ -6156,6 +6156,58 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
 }
 
 #[test]
+fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_again() {
+    app_shell::install();
+    use std::io::{BufRead, Write};
+    let run = Run::new("folder-changes");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(library.join("older")).unwrap();
+    for name in ["alpha", "bravo", "older/charlie"] {
+        synthetic_of(&library.join(format!("{name}.battleplan")), format!("campaign-{name}").as_bytes());
+    }
+    let quiet = || vec![frames(2), json!({ "wait": 300 }), frames(2), json!("settle"), frames(2)];
+    let steps = script([
+        vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(2), json!("settle"), json!({ "snapshot": run.path("before.json") }), json!({ "say": "written" }), json!("wait-input")],
+        quiet(),
+        vec![json!({ "snapshot": run.path("written.json") }), json!({ "say": "changed" }), json!("wait-input"), json!({ "until": { "label": "delta", "frames": 600 } })],
+        quiet(),
+        vec![json!({ "snapshot": run.path("changed.json") })],
+    ]);
+    let script_path = run.dir.join("changes.json");
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut reached = |stage: &str| {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), stage);
+    };
+    reached("written");
+    std::fs::File::options().append(true).open(library.join("alpha.battleplan")).unwrap().write_all(&[0; 4096]).unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    reached("changed");
+    std::fs::rename(library.join("older"), library.join("newer")).unwrap();
+    std::fs::remove_file(library.join("bravo.battleplan")).unwrap();
+    synthetic_of(&library.join("delta.battleplan"), b"campaign-delta");
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let (before, written, changed) = (run.snapshot("before.json"), run.snapshot("written.json"), run.snapshot("changed.json"));
+    let listed = |end: &Value| end["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| Path::new(entry["path"].as_str().unwrap()).strip_prefix(&library).unwrap().with_extension("").to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
+    assert_eq!(listed(&before), ["alpha", "bravo", "older/charlie"]);
+    assert_eq!((&written["library"], listed(&written)), (&before["library"], listed(&before)), "a write into a recording that is listed reads nothing");
+    assert_eq!(listed(&changed), ["alpha", "delta", "newer/charlie"], "a new recording, a renamed folder and a deleted file are followed");
+    assert_eq!(changed["library"]["lists"], before["library"]["lists"], "without listing the folder again");
+    assert!(changed["app"]["library"]["entries"].as_array().unwrap().iter().all(|entry| entry["id"].as_str().is_some_and(|id| !id.is_empty())), "and each knows its campaign: {:#}", changed["app"]["library"]);
+}
+
+#[test]
 fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
     app_shell::install();
     let run = Run::new("default-capture-replace");

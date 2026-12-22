@@ -1098,7 +1098,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
         laid.library = Some((region, contents.1));
         let step = c.lib_row_height + c.lib_list_gap;
         let start = (offset / step).floor() as usize;
-        for (at, line) in side.library.iter().enumerate().skip(start) {
+        for (at, line) in side.library.seen().filter(|(at, _)| *at >= start) {
             let y = region.y0 + at as f32 * step - offset;
             if y > region.y1 {
                 break;

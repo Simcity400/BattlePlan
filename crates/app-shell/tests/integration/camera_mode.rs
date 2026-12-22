@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use app_shell::chrome::{Act, Chrome, FailureDetail, Shown};
@@ -912,7 +912,7 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         })
         .expect("the library folder is listed");
     let listed = (0..entries).map(|at| Entry { id: RecordingId(format!("campaign-{at}")), path: PathBuf::from(format!("/recordings/campaign-{at}.battleplan")), name: format!("Campaign {at}"), unread: None }).collect();
-    app.step(AppEvent::Library(LibraryEvent::Listed { token: listing, entries: listed }));
+    app.step(AppEvent::Library(LibraryEvent::Listed { token: listing, shelf: Arc::new(app_state::library::Shelf::new(listed, Path::new("/recordings"))) }));
     let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha.battleplan"))).effects();
     let (role, token) = loaded
         .iter()
