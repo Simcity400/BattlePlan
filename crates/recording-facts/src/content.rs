@@ -315,15 +315,28 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
-    pub(crate) fn each_unread(&self, each: impl FnMut(&String)) {
-        self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(each);
+    pub(crate) fn digest(&self, hash: &mut blake3::Hasher) {
+        let mut field = |bytes: &[u8]| {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        if let Ok(opened) = self.opened() {
+            let layers = &opened.content.layers;
+            let missing = (0..layers.layers.len()).any(|at| layers.unproven_layer(at).is_some());
+            if missing || !opened.content.changed.is_empty() {
+                field(&layers.context_digest());
+            }
+        }
+        for why in self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            field(why.as_bytes());
+        }
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
         let mounted = self.mounted();
         mounted.localisation.get_or_init(|| {
             let opened = self.opened_in(&mounted)?;
-            let dir = cache_dir();
+            let dir = content_reader_layers::hash_cache_dir();
             let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| {
                     if dir.as_os_str().is_empty() {

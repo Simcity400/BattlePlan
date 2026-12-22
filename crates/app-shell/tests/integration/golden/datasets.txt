@@ -27893,12 +27893,35 @@
         "date": null,
         "hour": 0,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 0
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
@@ -27957,12 +27980,35 @@
         "date": null,
         "hour": 24,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 24
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
@@ -28021,12 +28067,35 @@
         "date": null,
         "hour": 48,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 48
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
@@ -28085,12 +28154,35 @@
         "date": null,
         "hour": 0,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 0
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
@@ -28149,12 +28241,35 @@
         "date": null,
         "hour": 24,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 24
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
@@ -28213,12 +28328,35 @@
         "date": null,
         "hour": 48,
         "quality": "exact",
-        "rows": [],
+        "rows": [
+          [
+            "s7/m-60000/",
+            null,
+            7,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ],
+          [
+            "s8/m-60000/",
+            null,
+            8,
+            -60000,
+            null,
+            {
+              "notRecorded": 0
+            }
+          ]
+        ],
         "shownDate": null,
         "shows": 48
       }
     ],
-    "reasons": [],
+    "reasons": [
+      "Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing"
+    ],
     "to": {
       "date": null,
       "hour": 48
