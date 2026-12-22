@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
 use app_state::app::AppEvent;
 use app_state::leaving::Leave;
-use egui::accesskit::{ActivationHandler, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+use egui::accesskit::{ActivationHandler, Node, Role, Tree, TreeId, TreeUpdate};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -385,7 +385,7 @@ impl Reader {
 }
 
 fn empty_window() -> TreeUpdate {
-    let root = NodeId(0);
+    let root = egui::accesskit_root_id().accesskit_id();
     TreeUpdate { nodes: vec![(root, Node::new(Role::Window))], tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus: root }
 }
 
@@ -559,6 +559,9 @@ impl ApplicationHandler<Back> for Main {
                     output.cursor_icon = egui::CursorIcon::None;
                 }
                 if let Some((window, state)) = &mut self.popout {
+                    if let (Some(adapter), Some(update)) = (&mut state.accesskit, output.accesskit_update.take()) {
+                        adapter.update_if_active(|| focused_within(update));
+                    }
                     state.handle_platform_output(window, *output);
                 }
             }
@@ -1363,8 +1366,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
         }
         SurfaceAction::End(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why: format!("{}: {why}", crate::map::POPOUT_STOPPED) })),
     }
-    if let Some(mut platform) = out.platform {
-        platform.accesskit_update = platform.accesskit_update.map(focused_within);
+    if let Some(platform) = out.platform {
         let _ = proxy.send_event(Back::PopOutPlatform(Box::new(platform)));
     }
     Ok(())
