@@ -5,8 +5,8 @@ use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_data::rows::{
-    AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
-    LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow,
+    AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
+    LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatSideDetails, PORTRAIT_LARGE, UnitLeaderRow,
     NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
     WeatherRegionRow, WingEquipmentRow,
@@ -35,6 +35,8 @@ pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
 pub const RAID_CONVOYS: u32 = 4;
 pub const RAIN_AFTER: [i32; 2] = [4, 7];
 pub const RAIDER_NAME: &str = "Bex Roost";
+pub const ADMIRAL_NAME: &str = "Aldo Marsk";
+pub const ADMIRAL_PORTRAIT: &str = "GFX_zz_kite_1";
 
 const HOURS: i32 = 24;
 const CAMPAIGN: &str = "7b3f6e20-8d4c-4f9b-a012-4e5f6a7b8c3d";
@@ -940,6 +942,10 @@ const PERCH: u64 = 44;
 const KITE: u64 = 45;
 const OFFICIAL: u32 = 61;
 const CLERK: u32 = 62;
+const ADMIRAL: u32 = 63;
+const ADMIRALS: u32 = 4;
+const NAVAL_LEADER: u8 = 2;
+const NAVAL_PORTRAIT: u32 = 2;
 const MADE_UP: &str = "type: 73, id: 2447army_chief";
 const TRAINED_AT: u32 = 3;
 
@@ -1018,6 +1024,12 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         ),
         TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: TRAINED_AT, token: token(TRAINED), ..Default::default() }]),
         TableRows::DynamicModifiers(vec![DynamicModifierRow { country: own, enabled: 1, token: SEA_SPIRIT.as_bytes().to_vec(), values: vec![SCALE / 5], ..Default::default() }]),
+        TableRows::Characters(vec![CharacterRow { id: ADMIRAL, country: own, name: ADMIRAL_NAME.as_bytes().to_vec(), token: b"ZZA_marsk".to_vec(), ..Default::default() }]),
+        TableRows::CharacterPortraits(vec![CharacterPortraitRow {
+            character: ADMIRAL,
+            portraits: vec![CharacterPortrait { category: NAVAL_PORTRAIT, size: PORTRAIT_LARGE, is_set: 1, kind: 0, identity: ADMIRAL_PORTRAIT.as_bytes().to_vec() }],
+        }]),
+        TableRows::UnitLeaders(vec![UnitLeaderRow { reference_type: ADMIRALS, id: ADMIRAL, character_id: ADMIRAL, kind: NAVAL_LEADER, skill_valid: 1, skill_level: 2, components: [2, 2, 1, 1], owner: own, ..Default::default() }]),
         TableRows::Fleets([0, 1].map(|side: u8| FleetRow { id: 7 + u64::from(side), owner: owner(side), name: Recorded::Value(Some(b"Zed Line".to_vec())), ..Default::default() }).to_vec()),
         TableRows::TaskForces(
             [(force(0), 0), (force(1), 1), (RAIDERS, 1)]
@@ -1098,7 +1110,14 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         let state = |held: &Afloat| if waits(held) > 0 { ON_THE_WAY } else { ENGAGED };
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: COMBAT, province: SEA, ..Default::default() }]),
-            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: COMBAT, province: SEA, duration: hour - BATTLE_FROM, custom_sea_error: 1, ..Default::default() }]),
+            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow {
+                combat: COMBAT,
+                province: SEA,
+                duration: hour - BATTLE_FROM,
+                custom_sea_error: 1,
+                sides: [NavalCombatSideDetails { commander: u64::from(ADMIRAL) << 32 | u64::from(ADMIRALS), ..Default::default() }, Default::default()],
+                ..Default::default()
+            }]),
             TableRows::NavalCombatParticipants(
                 fighting.iter().map(|held| NavalCombatParticipantRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: state(held) }).collect(),
             ),
