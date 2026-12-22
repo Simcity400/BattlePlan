@@ -292,7 +292,7 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
 #[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
     use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
-    use viewer_window_host::{GameWindowError, Service};
+    use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
 
     let folder = std::env::temp_dir().join(format!("bp-game-window-content-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -391,6 +391,14 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     let _stuck = hanging.enter();
     hanging.abandon();
     assert!(!hanging.close(), "a closing app does not wait for a load that hangs");
+
+    let key = |window: &str| WindowCacheKey { source_id: "1".into(), revision: "r1".into(), game_dir: folder.clone(), user_dir: folder.clone(), visual_revision: String::new(), language: String::new(), force_pow2_textures: false, art_stack: [0; 32], window: window.into() };
+    let mut windows = WindowCache::new(100);
+    let mut load = |window: &'static str, on_screen: &[&str]| windows.insert(key(window), window, 50, |held| on_screen.contains(held));
+    assert!(load("open", &[]).is_empty() && load("closed", &["open"]).is_empty());
+    assert_eq!(load("new", &["open"]), ["closed"], "a full store gives up the window that is closed, though it is the newer one");
+    assert!(load("newest", &["open", "new"]).is_empty(), "and none that is on screen");
+    assert_eq!(load("last", &[]), ["open", "new"], "until they are closed: then the oldest go, as many as it takes");
     drop((campaign, other));
     let _ = std::fs::remove_dir_all(&folder);
 }

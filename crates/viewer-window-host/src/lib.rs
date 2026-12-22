@@ -11,7 +11,7 @@ use std::{
     fmt,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -291,7 +291,7 @@ impl<V> WindowCache<V> {
         self.entries.get_mut(key).map(|(value, _)| value)
     }
 
-    pub fn insert(&mut self, key: WindowCacheKey, value: V, bytes: u64) -> Vec<V> {
+    pub fn insert(&mut self, key: WindowCacheKey, value: V, bytes: u64, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
         let mut evicted = Vec::new();
         self.held += bytes;
         if let Some((previous, weight)) = self.entries.insert(key.clone(), (value, bytes)) {
@@ -301,23 +301,24 @@ impl<V> WindowCache<V> {
         } else {
             self.order.push_back(key.clone());
         }
-        evicted.extend(self.shed(&key));
+        evicted.extend(self.shed(&key, on_screen));
         evicted
     }
 
-    pub fn reweigh(&mut self, key: &WindowCacheKey, bytes: u64) -> Vec<V> {
+    pub fn reweigh(&mut self, key: &WindowCacheKey, bytes: u64, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
         let Some((_, weight)) = self.entries.get_mut(key) else {
             return Vec::new();
         };
         self.held = self.held - *weight + bytes;
         *weight = bytes;
-        self.shed(key)
+        self.shed(key, on_screen)
     }
 
-    fn shed(&mut self, keep: &WindowCacheKey) -> Vec<V> {
+    fn shed(&mut self, keep: &WindowCacheKey, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
         let mut evicted = Vec::new();
         while self.held > self.budget {
-            let Some(at) = self.order.iter().position(|held| held != keep) else { break };
+            let closed = |held: &WindowCacheKey| held != keep && self.entries.get(held).is_none_or(|(value, _)| !on_screen(value));
+            let Some(at) = self.order.iter().position(closed) else { break };
             let Some(oldest) = self.order.remove(at) else { break };
             if let Some((removed, weight)) = self.entries.remove(&oldest) {
                 self.held -= weight;
@@ -382,6 +383,13 @@ impl<V> WindowCache<V> {
             self.order.remove(position);
         }
         self.order.push_back(key.clone());
+    }
+}
+
+fn on_screen(window: &Arc<Mutex<CachedWindow>>) -> bool {
+    match window.try_lock() {
+        Ok(window) => Arc::strong_count(&window.shown) > 1,
+        Err(busy) => matches!(busy, TryLockError::WouldBlock),
     }
 }
 
@@ -534,6 +542,7 @@ pub struct CachedWindow {
     decode: Decode,
     base_assets: Assets,
     base_bytes: u64,
+    shown: Arc<()>,
     dirty_textures: bool,
     tooltip: Result<Arc<TooltipArt>, String>,
     tooltip_defines: Result<TooltipDefines, String>,
@@ -645,6 +654,7 @@ impl CachedWindow {
             decode,
             base_assets,
             base_bytes,
+            shown: Arc::default(),
             dirty_textures: false,
             tooltip,
             tooltip_defines,
@@ -2027,6 +2037,12 @@ struct CacheState {
     global_generation: u64,
 }
 
+impl CacheState {
+    fn generations(&self, source_id: &str) -> (u64, u64) {
+        (self.source_generations.get(source_id).copied().unwrap_or(0), self.global_generation)
+    }
+}
+
 impl Default for CacheState {
     fn default() -> Self {
         Self {
@@ -2077,6 +2093,7 @@ pub struct Composition {
     pub withheld: Vec<(String, String)>,
     pub tooltip: Result<Arc<TooltipArt>, String>,
     pub tooltip_defines: Result<TooltipDefines, String>,
+    _shown: Arc<()>,
 }
 
 impl Composition {
@@ -2187,7 +2204,11 @@ pub struct Working<'a>(&'a Service);
 
 impl Drop for Working<'_> {
     fn drop(&mut self) {
-        self.0.work.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
+        let mut work = self.0.work.lock().unwrap_or_else(|e| e.into_inner());
+        work.running -= 1;
+        if work.running == 0 {
+            self.0.cache.lock().unwrap_or_else(|e| e.into_inner()).source_generations.clear();
+        }
         self.0.worked.notify_all();
     }
 }
@@ -2277,15 +2298,7 @@ impl Service {
         expected_gen: (u64, u64),
     ) -> Option<GameWindowRender> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let current = (
-            cache
-                .source_generations
-                .get(&key.window.source_id)
-                .copied()
-                .unwrap_or(0),
-            cache.global_generation,
-        );
-        if current != expected_gen {
+        if cache.generations(&key.window.source_id) != expected_gen {
             return None;
         }
         cache.renders.get(key)
@@ -2302,15 +2315,7 @@ impl Service {
     ) -> Result<GameWindowRender, GameWindowError> {
         let store = key.filter(|_| !from_cache).map(|key| (key.clone(), render.clone()));
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let current = (
-            cache
-                .source_generations
-                .get(source_id)
-                .copied()
-                .unwrap_or(0),
-            cache.global_generation,
-        );
-        if current == expected_gen {
+        if cache.generations(source_id) == expected_gen {
             if layers.generation_is_current() {
                 if let Some((key, frame)) = store {
                     cache.renders.insert(key, frame);
@@ -2349,29 +2354,13 @@ impl Service {
 
     fn keep_frame(&self, key: DecodedFrameKey, frame: &Arc<DecodedFrame>, source_id: &str, admitted_gen: (u64, u64)) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let current = (
-            cache
-                .source_generations
-                .get(source_id)
-                .copied()
-                .unwrap_or(0),
-            cache.global_generation,
-        );
-        if current == admitted_gen {
+        if cache.generations(source_id) == admitted_gen {
             cache.frames.insert(key, Arc::clone(frame));
         }
     }
 
     fn generations(&self, source_id: &str) -> (u64, u64) {
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            cache
-                .source_generations
-                .get(source_id)
-                .copied()
-                .unwrap_or(0),
-            cache.global_generation,
-        )
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).generations(source_id)
     }
 
     fn is_fresh(&self, source_id: &str, expected: (u64, u64)) -> bool {
@@ -2406,10 +2395,12 @@ impl Service {
         }
         let requested = (!key.language.is_empty()).then_some(key.language.as_str());
         let loaded = Arc::new(SharedInterface::load(layers, DEFAULT_VIEWPORT, requested)?);
-        if cancel.load(Ordering::SeqCst) || !self.is_fresh(&key.source_id, expected_gen) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.load(Ordering::SeqCst) || cache.generations(&key.source_id) != expected_gen {
             return Err(GameWindowError::Cancelled);
         }
-        let replaced = self.cache.lock().unwrap_or_else(|e| e.into_inner()).interfaces.insert(interface_key, Arc::clone(&loaded));
+        let replaced = cache.interfaces.insert(interface_key, Arc::clone(&loaded));
+        drop(cache);
         drop(replaced);
         Ok(loaded)
     }
@@ -2444,16 +2435,8 @@ impl Service {
         let wrapped = Arc::new(Mutex::new(loaded));
         let evicted = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            let current_gen = (
-                cache
-                    .source_generations
-                    .get(&req.key.source_id)
-                    .copied()
-                    .unwrap_or(0),
-                cache.global_generation,
-            );
-            if current_gen == req.expected_gen {
-                let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes);
+            if cache.generations(&req.key.source_id) == req.expected_gen {
+                let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes, on_screen);
                 cache.art.insert(req.key.clone(), art);
                 let state = &mut *cache;
                 state.art.retain(|key, _| state.windows.entries.contains_key(key));
@@ -2482,7 +2465,7 @@ impl Service {
                 .get(key)
                 .is_some_and(|(existing, _)| Arc::ptr_eq(existing, held));
             if same {
-                let evicted = cache.windows.reweigh(key, bytes);
+                let evicted = cache.windows.reweigh(key, bytes, on_screen);
                 cache.art.insert(key.clone(), art);
                 let state = &mut *cache;
                 state.art.retain(|key, _| state.windows.entries.contains_key(key));
@@ -2883,6 +2866,7 @@ impl Service {
             withheld,
             tooltip: cached.tooltip.clone(),
             tooltip_defines: cached.tooltip_defines.clone(),
+            _shown: Arc::clone(&cached.shown),
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
@@ -2944,14 +2928,6 @@ impl Service {
             work: Mutex::default(),
             worked: Condvar::new(),
         }
-    }
-
-    pub fn budgeted(self, window_bytes: u64) -> Self {
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.windows = WindowCache::new(window_bytes);
-        }
-        self
     }
 
     pub fn census(&self) -> ServiceCensus {

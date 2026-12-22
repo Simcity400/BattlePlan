@@ -1710,5 +1710,10 @@ pub fn run(job: &Job, service: &Service, scope: &Scope, reader: &Reader, definit
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
     }
-    window.compose(service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
+    let composition = window.compose(service, &art, &facts, &job.view, &job.cancel)?;
+    if !art.is_current() {
+        scope.retired.store(true, Ordering::SeqCst);
+        return Err(GameWindowError::Cancelled);
+    }
+    Ok(Arc::new(composition))
 }
