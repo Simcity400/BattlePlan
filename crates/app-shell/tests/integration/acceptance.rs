@@ -782,7 +782,7 @@ fn a_window(known: &Value) -> Value {
     } } }))
 }
 
-fn a_battle(known: &Value) -> Value {
+pub(crate) fn a_battle(known: &Value) -> Value {
     let mut open = a_window(known);
     let window = &mut open["app"]["Details"]["Open"];
     (window["endpoint"], window["subject"]) = (json!(app_shell::details::battle::LAND), json!("land:1:1@1.1"));

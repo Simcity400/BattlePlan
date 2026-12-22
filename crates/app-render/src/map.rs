@@ -611,12 +611,9 @@ impl MapView {
         }
     }
 
-    pub fn take_back(&mut self, place: Option<Place>) {
+    pub fn take_back(&mut self) {
         if let Some(held) = &mut self.held {
             held.map.focus_battle(None);
-        }
-        if let Some(place) = place {
-            self.place(place);
         }
     }
 }

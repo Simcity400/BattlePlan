@@ -242,7 +242,7 @@ impl Bench {
             _ => None,
         };
         self.battles
-            .sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, true, &resolve, 7)
+            .sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, None, &resolve, 7)
             .expect("sync battle windows");
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });

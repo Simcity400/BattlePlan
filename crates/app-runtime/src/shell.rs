@@ -1239,7 +1239,6 @@ pub struct Shell {
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
     naval_hover_key: Option<(app_state::layout::PlacementId, app_state::details::ReadKey)>,
     lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
-    lent_from: Option<app_state::map::Place>,
     popout_asks: Vec<app_state::map::PopOutEffect>,
     window_asks: Vec<crate::chrome::WindowAsk>,
     renderer_size: Pixels,
@@ -3263,7 +3262,8 @@ impl Shell {
 
     fn take_back_map(&mut self) {
         if self.lent.take().is_some() {
-            self.map.take_back(self.lent_from.take());
+            self.map.take_back();
+            self.map_framed = f64::NEG_INFINITY;
         }
     }
 
@@ -3341,6 +3341,9 @@ impl Shell {
             MapAt::Lend(lend) => Some(lend),
             _ => None,
         };
+        if lend.is_none() {
+            self.take_back_map();
+        }
         let surface = match at {
             MapAt::Page | MapAt::Lend(_) => Surface::Map(0),
             MapAt::PopOut { .. } => Surface::Map(1),
@@ -3367,9 +3370,6 @@ impl Shell {
                 let options = self.battle_map_options();
                 if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
                     let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
-                    if self.lent.is_none() {
-                        self.lent_from = self.map.drawn_from().filter(|_| self.app.map().camera().mode == app_state::map::CameraMode::Map);
-                    }
                     self.map.lend(&options, fresh.then_some((lend.province, lend.combat, lend.naval)));
                     self.lent = Some((lend.id, options));
                 }
@@ -3377,19 +3377,16 @@ impl Shell {
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
             MapAt::Page => {
-                self.take_back_map();
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
-                self.take_back_map();
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
-                self.take_back_map();
                 map_ppp = pixels_per_point;
                 self.map.options(&self.app.map_options());
                 (area, focused, sample)
@@ -3930,6 +3927,9 @@ impl Shell {
         if self.full_screen != at {
             self.full_screen = at;
             self.routing.escape = None;
+            if at == Some(FullScreen::Main) && matches!(self.app.input().focus(), Surface::Detail(_)) {
+                self.drain([AppEvent::Input(InputEvent::Focus(Surface::Map(0)))].into());
+            }
             if at.is_none() {
                 self.overlaying = None;
                 self.overlay_pixels = None;
@@ -4405,7 +4405,7 @@ impl Shell {
     }
 
     fn details_shown(&self) -> bool {
-        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
     fn battles_pass(&mut self, dt: f64) {
@@ -4957,6 +4957,10 @@ impl Shell {
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &cx, self.pixels_per_point, &self.reader_windows).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
+            let map_away = match self.app.map_place() {
+                Some(MapSurface::PopOut) => Some(crate::map::IN_POPOUT),
+                _ => (!self.map.is_open()).then_some(crate::details::battle::MAP_WAITS),
+            };
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
                 self.app.details(),
@@ -4968,7 +4972,7 @@ impl Shell {
                 self.pixels_per_point,
                 self.revision,
                 lent,
-                self.map.is_open(),
+                map_away,
                 &resolve_country,
                 country_rev,
             )

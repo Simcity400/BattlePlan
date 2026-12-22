@@ -1454,14 +1454,14 @@ impl Battles {
     }
 
     pub fn lend(&self, details: &Details) -> Option<Lend> {
-        let window = details.windows().iter().rev().find(|window| self.held.get(&window.id).is_some_and(|held| held.side == Side::Map && !held.collapsed))?;
-        let held = self.held.get(&window.id)?;
-        let selection = held.selection()?;
-        let province = selection.province?;
-        let clock = held.clock.as_ref()?;
-        let body = held.pane()?;
-        let body = seen(self.viewport, body)?;
-        Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
+        details.windows().iter().rev().find_map(|window| {
+            let held = self.held.get(&window.id).filter(|held| held.side == Side::Map && !held.collapsed)?;
+            let selection = held.selection()?;
+            let province = selection.province?;
+            let clock = held.clock.as_ref()?;
+            let body = seen(self.viewport, held.pane()?)?;
+            Some(Lend { id: window.id, body, sample: clock.sample(selection.scope.branch), province, combat: selection.combat.unwrap_or_default(), naval: held.kind == BattleKind::Naval })
+        })
     }
 
     #[expect(clippy::too_many_arguments, reason = "one pass over every battle window: its state, size, style, art and the shared renderer")]
@@ -1476,7 +1476,7 @@ impl Battles {
         ppp: f32,
         revision: u64,
         lent: Option<DetailId>,
-        map_ready: bool,
+        map_away: Option<&'static str>,
         countries: &dyn Fn(u32) -> Option<Country>,
         country_revision: u64,
     ) -> Result<(), String> {
@@ -1529,9 +1529,9 @@ impl Battles {
             held.caught();
             let map_note = match held.selection() {
                 Some(selection) if selection.province.is_none() => Some(MAP_PLACE),
-                Some(_) if lent != Some(window.id) && lent.is_some() => Some(MAP_OTHER_WINDOW),
-                Some(_) if !map_ready => Some(MAP_WAITS),
-                _ => None,
+                Some(_) if lent.is_some_and(|lent| lent != window.id) => Some(MAP_OTHER_WINDOW),
+                Some(_) => map_away,
+                None => None,
             };
             let picture = held.view.as_ref().is_some_and(|view| view.cost().targets > 0) && held.battle_note().is_none();
             let (stamp, made) = {

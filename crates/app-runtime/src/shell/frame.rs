@@ -73,7 +73,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     let sample = shell.app.sample();
     let location = shell.app.page();
     shell.battles_pass(dt);
-    let borrow = shell.battles.borrow_map(shell.app.details());
+    let borrow = if shell.details_shown() { shell.battles.borrow_map(shell.app.details()) } else { app_state::map::Borrow::None };
     if borrow != shell.app.map_borrowed() {
         shell.drain([AppEvent::MapBorrowed(borrow)].into());
     }

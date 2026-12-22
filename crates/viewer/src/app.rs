@@ -566,6 +566,7 @@ pub struct Viewer {
     map_error: Option<String>,
     camera: Option<Placement>,
     camera_manual: bool,
+    before_battle: Option<(Option<Placement>, bool)>,
     settled_poses: bool,
     settled_capture: bool,
     held_view: Option<HeldView>,
@@ -1272,6 +1273,7 @@ impl Viewer {
             combat: combat::Window::default(),
             camera: options.camera,
             camera_manual: options.camera.is_some(),
+            before_battle: None,
             settled_capture: false,
             settled_poses: false,
             held_view: None,
@@ -2078,6 +2080,13 @@ impl Viewer {
     }
 
     pub(crate) fn focus_battle(&mut self, battle: Option<find_view::Battle>) {
+        if battle.is_some() {
+            self.before_battle.get_or_insert((self.camera, self.camera_manual));
+        } else if let Some((camera, manual)) = self.before_battle.take() {
+            (self.camera, self.camera_manual) = (camera, manual);
+            self.zoom.reset();
+            self.zoom_moving = false;
+        }
         self.picker.find.focus_battle(battle);
     }
 
@@ -2808,7 +2817,9 @@ impl Viewer {
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
-        if self.camera != Some(placement) || !self.camera_manual {
+        if let Some(before) = &mut self.before_battle {
+            *before = (Some(placement), true);
+        } else if self.camera != Some(placement) || !self.camera_manual {
             self.camera = Some(placement);
             self.camera_manual = true;
             self.zoom.reset();
@@ -8040,7 +8051,8 @@ impl Viewer {
     }
 
     pub(crate) fn placed(&self) -> Option<Placement> {
-        self.camera.filter(|_| self.camera_manual)
+        let (camera, manual) = self.before_battle.unwrap_or((self.camera, self.camera_manual));
+        camera.filter(|_| manual)
     }
 
     pub(crate) fn pointer_grabbed(&self) -> bool {
