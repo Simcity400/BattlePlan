@@ -258,8 +258,10 @@ struct ComposeBatch<S: Stage> {
 fn step_workers() -> &'static viewer_runtime::parallel::Workers {
     static WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
     WORKERS.get_or_init(|| {
-        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 12);
-        viewer_runtime::builder_pool::Pool::new(threads).map(|pool| viewer_runtime::parallel::Workers::new(Arc::new(pool))).unwrap_or_default()
+        match viewer_runtime::parallel::usable_processors().saturating_sub(1).min(12) {
+            0 => viewer_runtime::parallel::Workers::default(),
+            helpers => viewer_runtime::builder_pool::Pool::new(helpers).map(|pool| viewer_runtime::parallel::Workers::new(Arc::new(pool))).unwrap_or_default(),
+        }
     })
 }
 
