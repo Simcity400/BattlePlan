@@ -93,6 +93,9 @@ jobs:
     name: Build
     needs: resolve
     if: needs.resolve.outputs.due == 'true' && needs.resolve.outputs.build == 'true'
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/release-candidate.yml
     with:
       channel: ${{ inputs.channel || 'nightly' }}
