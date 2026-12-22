@@ -90,9 +90,12 @@ def superseded(saved: str, caches: list[dict]) -> list[dict]:
 
 
 def retire(saved: str) -> int:
-    """Delete what `saved` replaces; a cache that will not go is left for GitHub to evict."""
+    """Delete what `saved` replaces. Whatever GitHub will not list or delete is left for it to evict, so tidying
+    never fails the build that saved the cache."""
     listed = subprocess.run(["gh", "cache", "list", "--ref", "refs/heads/main", "--limit", "100", "--json", "id,key,createdAt"],
-                            capture_output=True, text=True, encoding="utf-8", check=True)
+                            stdout=subprocess.PIPE, text=True, encoding="utf-8", check=False)
+    if listed.returncode:
+        return 0
     gone = 0
     for cache in superseded(saved, json.loads(listed.stdout)):
         gone += subprocess.run(["gh", "cache", "delete", str(cache["id"])], check=False).returncode == 0
