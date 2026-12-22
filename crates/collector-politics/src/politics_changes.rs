@@ -2956,6 +2956,11 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
     {
         return;
     }
+    if (index == 6 || index == 7)
+        && !daily_cost_caller(at(registers.rbp, 0x358).and_then(operand::<u64>))
+    {
+        return;
+    }
     let _timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCaptureTaps);
     let _active = Call::enter();
     if !ENABLED.load(Ordering::Acquire) {
@@ -3058,28 +3063,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
             }
         }
         6 => {
-            let mut caller_bytes = [0_u8; 8];
-            let mut cost_bytes = [0_u8; 8];
-            let (caller, cost) = match (at(registers.rbp, 0x358), registers.rbp.checked_sub(0x38)) {
-                (Some(c_addr), Some(k_addr))
-                    if operand_memory().copy_scattered(
-                        [c_addr, k_addr],
-                        &mut [&mut caller_bytes[..], &mut cost_bytes[..]],
-                    ) == 2 =>
-                {
-                    (
-                        Some(u64::from_le_bytes(caller_bytes)),
-                        Some(i64::from_le_bytes(cost_bytes)),
-                    )
-                }
-                (c_addr, k_addr) => (
-                    c_addr.and_then(operand::<u64>),
-                    k_addr.and_then(operand::<i64>),
-                ),
-            };
-            if !daily_cost_caller(caller) {
-                return;
-            }
+            let cost = registers.rbp.checked_sub(0x38).and_then(operand::<i64>);
             let reused = DAILY.replace(None).filter(|prev| {
                 registers.r13 != 0 && prev.politics == Some(registers.r13)
             });
@@ -3121,28 +3105,7 @@ unsafe extern "system-unwind" fn tap(registers: &Registers, index: usize) {
             }
         }
         7 => {
-            let mut caller_bytes = [0_u8; 8];
-            let mut cost_bytes = [0_u8; 8];
-            let (caller, cost) = match (at(registers.rbp, 0x358), registers.rbp.checked_sub(0x38)) {
-                (Some(c_addr), Some(k_addr))
-                    if operand_memory().copy_scattered(
-                        [c_addr, k_addr],
-                        &mut [&mut caller_bytes[..], &mut cost_bytes[..]],
-                    ) == 2 =>
-                {
-                    (
-                        Some(u64::from_le_bytes(caller_bytes)),
-                        Some(i64::from_le_bytes(cost_bytes)),
-                    )
-                }
-                (c_addr, k_addr) => (
-                    c_addr.and_then(operand::<u64>),
-                    k_addr.and_then(operand::<i64>),
-                ),
-            };
-            if !daily_cost_caller(caller) {
-                return;
-            }
+            let cost = registers.rbp.checked_sub(0x38).and_then(operand::<i64>);
             DAILY.set(None);
             if let Some(owner) = observed_owner(native::status_owner(
                 &operand_memory(),
