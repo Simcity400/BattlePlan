@@ -5,7 +5,7 @@ pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
 pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, SystemFace, ThemeFace, bundled_fonts, cjk_faces, cjk_faces_ready, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
-use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
+use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShaperInstance, UnicodeBuffer, Variation};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{BidiMirroringGlyph, Script};
 use icu_properties::script::ScriptWithExtensions;
@@ -152,8 +152,18 @@ struct Numerals {
     other: Vec<(char, Option<(GlyphId, f32)>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PlanKey {
+    face: u16,
+    weight_q: Option<u16>,
+    script: Option<harfrust::Script>,
+    direction: Direction,
+    tabular: bool,
+}
+
 struct Inner {
     fonts: Fonts,
+    plans: RwLock<HashMap<PlanKey, Arc<ShapePlan>>>,
     numerals: HashMap<(u32, u16), Box<Numerals>>,
     glyphs: HashMap<GlyphKey, GlyphId>,
     keys: HashMap<u32, GlyphKey>,
@@ -213,6 +223,7 @@ impl TextSystem {
         TextSystem {
             inner: RwLock::new(Inner {
                 fonts,
+                plans: RwLock::new(HashMap::new()),
                 numerals: HashMap::new(),
                 glyphs: HashMap::new(),
                 keys: HashMap::new(),
@@ -519,6 +530,16 @@ impl Laid {
 }
 
 impl Inner {
+    fn plan(&self, shaper: &harfrust::Shaper<'_>, (face, weight_q): (u16, Option<u16>), buffer: &UnicodeBuffer, tabular: bool, features: &[Feature]) -> Arc<ShapePlan> {
+        let script = Some(buffer.script()).filter(|script| *script != harfrust::script::UNKNOWN);
+        let key = PlanKey { face, weight_q, script, direction: buffer.direction(), tabular };
+        if let Some(plan) = self.plans.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            return Arc::clone(plan);
+        }
+        let plan = Arc::new(ShapePlan::new(shaper, key.direction, script, None, features));
+        Arc::clone(self.plans.write().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key).or_insert(plan))
+    }
+
     fn cache_hash(text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> (u64, [u32; 4], u32) {
         let first_bits = first.map_or(u32::MAX, u32::from);
         let bits = [style.size.to_bits(), style.weight.to_bits(), style.tracking.to_bits(), max_width.unwrap_or(f32::INFINITY).to_bits()];
@@ -652,7 +673,8 @@ impl Inner {
             }
             let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
-            shaper.shape(buffer, ShapeOptions::new().features(features))
+            let plan = self.plan(&shaper, (face, f.has_weight_axis.then_some(weight_q)), &buffer, style.tabular, features);
+            shaper.shape(buffer, ShapeOptions::new().plan(Some(&plan)).features(features))
         });
         let px = size_dev / f.upem;
         let size_q = (size_dev * 64.0).round() as u32;
@@ -992,7 +1014,8 @@ impl Inner {
             let f = &self.fonts.faces[usize::from(face)];
             let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
-            shaper.shape(buffer, ShapeOptions::new().features(features))
+            let plan = self.plan(&shaper, (face, instance_key.map(|(_, weight_q)| weight_q)), &buffer, style.tabular, features);
+            shaper.shape(buffer, ShapeOptions::new().plan(Some(&plan)).features(features))
         };
         let px = size_dev / self.fonts.faces[usize::from(face)].upem;
         let tracking = style.tracking;
