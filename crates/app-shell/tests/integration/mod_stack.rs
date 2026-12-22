@@ -164,7 +164,7 @@ fn readings(reply: &Value) -> Value {
 }
 
 #[test]
-fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
+fn one_running_server_notices_a_mod_that_goes_comes_back_and_is_edited() {
     app_shell::install();
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-server-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root.0);
@@ -204,6 +204,16 @@ fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
     becomes(&with_the_mod, &without_it);
     std::fs::rename(&removed, &installed).unwrap();
     becomes(&without_it, &with_the_mod);
+
+    let defines = installed.join("common/defines/00_defines.lua");
+    let before = std::fs::read_to_string(&defines).unwrap();
+    let edited = before.replace("COMBAT_LOG_MAX_MONTHS = 7", "COMBAT_LOG_MAX_MONTHS = 0");
+    std::fs::write(&defines, edited).unwrap();
+    let with_the_edit = on_its_own("with");
+    assert_ne!(with_the_edit[0], with_the_mod[0], "how long the game keeps a month is the mod's to say");
+    becomes(&with_the_mod, &with_the_edit);
+    std::fs::write(&defines, before).unwrap();
+    becomes(&with_the_edit, &with_the_mod);
 }
 
 const LOOKED_UP: [&str; 6] = ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"];
@@ -356,7 +366,8 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     let complete = recorder_forms::local_cache::recording_fingerprint(&replay::campaign::file::open_reading(&recording).unwrap(), None);
     let saved = |cache: &Path| -> BTreeMap<String, Vec<u8>> {
         let files = std::fs::read_dir(cache.join(&complete)).into_iter().flatten().map(|entry| entry.unwrap().path());
-        let content = |file: &Path| if file.extension().is_some_and(|kind| kind == "form") { Vec::new() } else { std::fs::read(file).unwrap() };
+        let any_order = |file: &Path| file.extension().is_some_and(|kind| kind == "form") || file.file_name().is_some_and(|name| name.to_string_lossy().starts_with("header-"));
+        let content = |file: &Path| if any_order(file) { Vec::new() } else { std::fs::read(file).unwrap() };
         files.filter(|file| file.extension().is_some()).map(|file| (file.file_name().unwrap().to_string_lossy().into_owned(), content(&file))).collect()
     };
     let open = |cache: &Path| {
@@ -402,7 +413,7 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     let with = |game: &Path, work: &mut dyn FnMut()| content_reader_layers::with_install_dirs(game.to_owned(), game.join("user"), work);
 
     let (used, always) = (root.0.join("used"), root.0.join("always"));
-    let mut page = None;
+    let (mut page, mut kept) = (None, Default::default());
     with(&away, &mut || {
         let (branch, opened) = open(&used);
         page = Some((branch, worked_out(&used, branch, opened).1));
@@ -422,8 +433,16 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
         let (branch, again) = open(&always);
         assert!(again.countries(branch).is_ok());
         assert_eq!(shown, ask(&again, branch), "and what that one shows when it is opened again");
+        kept = (saved(&used), saved(&always));
+        let named = |cache: &Path| {
+            let (branch, page) = open(cache);
+            let mut countries = page.countries(branch).unwrap().at(month + 1);
+            countries.sort_by_key(|country| country.sort_key());
+            countries
+        };
+        assert_eq!(named(&used), named(&always), "the saved headers name the same countries");
     });
-    let (used, always) = (saved(&used), saved(&always));
+    let (used, always) = kept;
     assert!(used.keys().any(|name| name.ends_with(".form")) && always.keys().any(|name| name.ends_with(".rows")), "complete results are saved: {:?} {:?}", used.keys(), always.keys());
     let wrong: Vec<_> = used.iter().filter(|(name, bytes)| always.get(*name) != Some(bytes)).map(|(name, _)| (name, always.contains_key(name))).collect();
     assert!(wrong.is_empty(), "each is what a page that always had the game saves: {wrong:?} of {:?}", always.keys());
