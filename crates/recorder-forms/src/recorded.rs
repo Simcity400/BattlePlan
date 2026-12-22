@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use recording_format::{RecordingFile, Revision};
+use recording_format::{Codec, RecordingFile, Revision};
 use replay::campaign::file;
 use replay::campaign::refresh_lock::{self, check_cancelled};
 use replay::campaign::tighten::Original;
@@ -193,6 +193,7 @@ fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, al
     CacheBuildOptions {
         wanted_groups,
         wanted_first: control.wanted_first.clone(),
+        codec: Some(Codec::Lz4),
         cancel: control.cancel.clone(),
         progress: control.progress.clone(),
         on_shard_ready: control.on_shard_ready.clone(),

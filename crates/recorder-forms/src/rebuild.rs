@@ -647,6 +647,7 @@ pub type ShardReadySink = Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>;
 pub struct CacheBuildOptions {
     pub wanted_groups: BTreeSet<String>,
     pub wanted_first: Option<Wanted>,
+    pub codec: Option<Codec>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub progress: Option<ProgressSink>,
     pub on_shard_ready: Option<ShardReadySink>,
@@ -766,7 +767,7 @@ pub fn build_groups_to_cache(
     let key_cache: Mutex<HashMap<(RunId, RecordedTable), Arc<recording_format::KeyMap>>> = Mutex::default();
     let cfg = RunRebuildConfig {
         facts: &facts,
-        codec: None,
+        codec: options.codec,
         tracker: &tracker,
         shared: shared.as_ref(),
         queue: &queue,
@@ -805,6 +806,9 @@ pub fn build_groups_to_cache(
         let write_result = (|| -> io::Result<()> {
             let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
             let mut writer = FileWriter::create(FileSink::new(file)?)?;
+            if let Some(codec) = options.codec {
+                writer = writer.with_codec(codec);
+            }
             writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
                 .iter()
