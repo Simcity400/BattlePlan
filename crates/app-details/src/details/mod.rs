@@ -137,6 +137,9 @@ pub fn stacked<'a>(
         layers.push(Layer::Map { pass, clip });
     }
     layers.push(Layer::Above { renderer: 0 });
+    if chrome.is_some() && !panes.is_empty() {
+        layers.push(Layer::ChromeBase);
+    }
     for pane in panes {
         match pane {
             Pane::Rows(widget, clip) => layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }),

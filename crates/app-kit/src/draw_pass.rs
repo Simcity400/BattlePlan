@@ -168,6 +168,8 @@ pub trait PreparedPass {
         target_size: [u32; 2],
         clip: Option<PixelClip>,
     );
+
+    fn render_base(&mut self, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView) {}
 }
 
 pub enum Layer<'a> {
@@ -177,6 +179,7 @@ pub enum Layer<'a> {
     Scene { renderer: usize, backdrop: bool, only: Option<Vec<scene_render::WidgetId>>, clip: Option<PixelClip> },
     Map { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
     Sprite { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
+    ChromeBase,
     Chrome(&'a mut dyn PreparedPass),
 }
 
@@ -188,6 +191,7 @@ pub enum Drawn {
     Scene { renderer: usize, widgets: Option<Vec<scene_render::WidgetId>>, clip: PixelClip },
     Map(PixelClip),
     Sprite(PixelClip),
+    ChromeBase,
     Chrome,
 }
 
@@ -240,6 +244,7 @@ fn checked(layers: &[Layer<'_>], renderers: usize) -> Result<(), CaptureError> {
     for (at, layer) in layers.iter().enumerate() {
         match layer {
             Layer::Chrome(_) if at != last => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
+            Layer::ChromeBase if !matches!(layers.last(), Some(Layer::Chrome(_))) => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
             Layer::Scene { backdrop: true, .. } | Layer::Backdrop { .. } if at != 0 => return Err(CaptureError::InvalidLayout(BACKDROP_FIRST.into())),
             Layer::Backdrop { renderer } | Layer::Above { renderer } | Layer::Page { renderer, .. } if *renderer >= renderers => {
                 return Err(CaptureError::InvalidLayout(format!("layer {at} names renderer {renderer}, but the frame has {renderers}")));
@@ -272,6 +277,7 @@ pub fn encode_frame(
     let mut used = vec![false; renderers.len()];
     for layer in &mut layers {
         let clip = match layer {
+            Layer::ChromeBase => PixelClip::full(size),
             Layer::Backdrop { renderer } | Layer::Above { renderer } => {
                 used[*renderer] = true;
                 PixelClip::full(size)
@@ -318,6 +324,7 @@ pub fn encode_frame(
     }
     let scene_target = |backdrop: bool| scene_render::Target { view: &view, texture: Some(target.texture), size: (size[0], size[1]), backdrop };
     let mut drawn = Vec::with_capacity(layers.len());
+    let mut chrome = layers.pop_if(|layer| matches!(layer, Layer::Chrome(_)));
     let mut iter = layers.into_iter().zip(clips).peekable();
     while let Some((layer, clip)) = iter.next() {
         let Some(clip) = clip else { continue };
@@ -375,11 +382,20 @@ pub fn encode_frame(
                 pass.render(device, queue, encoder, &view, size, Some(clip));
                 drawn.push(Drawn::Sprite(clip));
             }
-            Layer::Chrome(pass) => {
-                pass.render(device, queue, encoder, &view, size, Some(clip));
-                drawn.push(Drawn::Chrome);
+            Layer::ChromeBase => {
+                if let Some(Layer::Chrome(pass)) = &mut chrome {
+                    pass.render_base(encoder, &view);
+                    drawn.push(Drawn::ChromeBase);
+                }
             }
+            Layer::Chrome(_) => {}
         }
+    }
+    if let Some(Layer::Chrome(pass)) = chrome
+        && let Some(clip) = PixelClip::full(size)
+    {
+        pass.render(device, queue, encoder, &view, size, Some(clip));
+        drawn.push(Drawn::Chrome);
     }
 
     Ok(EncodedDraw { frame: target.frame, size, layout: target.layout, extra_buffers, drawn, map_passes_drawn, map_passes_clipped_out })
