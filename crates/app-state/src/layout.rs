@@ -927,6 +927,7 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (10..=15, "country-overview") => "eab74c950fa1d13a4eff03241a001a9902ad8abc07313cb57562d82fc0ce25b9",
         (4..=10, "politics") => "e7c50fa6251c52ac9db656d8e193b2506ca142dc720ee1de596fcb9e40ed0ae8",
         (11 | 12, "politics") => "d52202133dc8f728be073b6fdd4e0cf64edf0de0e9a3be92f1e1bb32687f606a",
+        (6..=13, "diplomacy") if placements.iter().any(|p| p.view.kind == "event-feed" && p.options.contains_key("oneCountry")) => "9d30379697f7031aaf809566bf51b02ff6e18c12bad17fa2c04bd15cb66e8528",
         (4..=13, "diplomacy") => "908925d2094c03f4cbb13cea200f0873207a6d64874784e616aeb3311399ede8",
         (4 | 5, "economy") => "400308e669e23a386b7ba09df05332c09c6e335bda388d802cebc8837c64bcac",
         (6..=14, "economy") => "da59ee204dfb71ab0b38e3797027d5563ea6f5598c76c6da7177c8b5ff9963fd",

@@ -3631,6 +3631,34 @@ fn restore_tile_order(slots: &mut [app_state::layout::Placement], previous: &[&s
     }
 }
 
+#[test]
+fn diplomacy_moves_trade_flows_for_both_original_event_feed_layouts() {
+    use app_state::layout::PagesDocument;
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let index = defaults.pages.iter().position(|page| page.id.0 == "diplomacy").unwrap();
+    let mut saved = serde_json::to_value(&defaults).unwrap();
+    saved["defaults_version"] = json!(13);
+    let mut previous: PagesDocument = serde_json::from_value(saved).unwrap();
+    restore_tile_order(&mut previous.pages[index].layout_mut().placements[6..15], &[
+        "war-goals", "war-contribution", "diplomatic-pacts",
+        "peace-deals", "territory-transfers", "who-spies-on-whom",
+        "volunteers", "lend-lease-balance", "trade-flows",
+    ]);
+    let run = Run::new("diplomacy-layout");
+    let recording = run.recording("campaign");
+    for has_filter in [true, false] {
+        if !has_filter {
+            let feed = &mut previous.pages[index].layout_mut().placements[5];
+            feed.options.remove("oneCountry");
+            feed.options.remove("country");
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Diplomacy" }), frames(2), json!("settle")]]), &[]);
+        assert_eq!(written_pages(&run)["pages"][index], serde_json::to_value(&defaults.pages[index]).unwrap());
+    }
+}
+
 fn restore_air_order(document: &mut app_state::layout::PagesDocument, version: u32) {
     let air = document.pages.iter_mut().find(|page| page.id.0 == "air").unwrap();
     let production = &mut air.layout_mut().placements[4];
