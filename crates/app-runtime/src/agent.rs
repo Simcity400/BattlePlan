@@ -930,6 +930,9 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
         if let Some(backend) = finished.backend {
             out["backend"] = json!(backend);
         }
+        if !finished.left_out.is_empty() {
+            out["leftOut"] = json!(finished.left_out);
+        }
         let mut reply = Reply::ok(out);
         reply.warnings.extend(finished.warnings.into_iter().map(|warning| Warning::new("export.warning", warning)));
         Ok(reply)

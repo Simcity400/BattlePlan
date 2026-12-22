@@ -1926,6 +1926,12 @@ struct Exported {
     id: WidgetId,
 }
 
+#[derive(Clone, Debug)]
+pub struct Facts {
+    pub shown: app_base::ui_types::TileFacts,
+    pub sides: BTreeMap<&'static str, views::Side>,
+}
+
 pub struct Export {
     page: Page,
     widgets: Vec<Exported>,
@@ -1950,6 +1956,22 @@ impl Export {
 
     pub fn widget_ids(&self) -> Vec<WidgetId> {
         self.widgets.iter().map(|widget| widget.id).collect()
+    }
+
+    pub(crate) fn facts(&self) -> Vec<Facts> {
+        let engines = self.widgets.iter().filter_map(|widget| match widget.drawn {
+            Drawn::Engine(index) => u32::try_from(widget.key).ok().map(|id| (PlacementId(id), index)),
+            _ => None,
+        });
+        engines
+            .filter(|(id, _)| stack_owner(*id).is_none())
+            .map(|(placement, index)| {
+                let hosted = self.page.hosted(index);
+                let reads = hosted.placement().view.sides();
+                let sides = reads.iter().filter_map(|read| self.page.beside_of(index, read.dataset).map(|(side, _)| (read.dataset.name, side.clone()))).collect();
+                Facts { shown: app_base::ui_types::TileFacts { placement, table: controls().table_menu(hosted.panel()), held: hosted.held(), drawn_view: hosted.drawn_view() }, sides }
+            })
+            .collect()
     }
 
     pub(crate) fn map_panel(&mut self, placement: PlacementKey) -> Result<&mut Panel<EmptyFamily>, String> {

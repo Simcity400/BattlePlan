@@ -1217,6 +1217,20 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
     let rendered = ok(&root, &session);
     assert_eq!(rendered["target"], "page:overview");
     assert!(out.is_file());
+    let left = |framing: &str| {
+        let mut args = session.clone();
+        args.extend(["--overwrite", "--framing", framing]);
+        ok(&root, &args)["leftOut"].as_array().map_or(0, Vec::len)
+    };
+    let named = rendered["leftOut"].as_array().expect("a page with more widgets than fit names the rest");
+    assert!(named.iter().all(|widget| widget.as_str().is_some_and(|widget| widget.starts_with("overview/"))), "{rendered}");
+    assert_eq!((left("fit"), left("full")), (named.len(), 0), "fitting is the default, and the whole page leaves nothing out");
+    assert!(left("viewport") > 0, "the page at screen size names what the frame cut off");
+    let mut chosen = session.clone();
+    chosen.extend(["--overwrite", "--slot", "overview/1:0,0,0.5,1", "--slot", "overview/2"]);
+    assert!(ok(&root, &chosen).get("leftOut").is_none(), "a page draws the widgets asked for, and the others were not asked for");
+    chosen.extend(["--slot", "overview/2"]);
+    assert_eq!(cli(&root, &chosen).1["error"]["code"], "options.invalid", "one widget is drawn once");
 }
 
 #[test]

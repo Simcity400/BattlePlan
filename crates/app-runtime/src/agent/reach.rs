@@ -5,12 +5,13 @@ use app_agent::reach::Table;
 const ANSWER: &str = "an answer the app gives itself";
 const CLOCK: &str = "the app's own clock and layout";
 const DIALOG: &str = "a step in the export dialog, which `export` replaces";
+const PRESETS: &str = "the export dialog's own presets; `export` takes each choice as an option";
 const EDITOR: &str = "a step in the page editor, which `app page` takes for its caller";
 const UNUSED: &str = "nothing in the app offers it";
 const WINDOW_BODY: &str = "the empty part of a window, which only brings it to the front";
 
 pub const TABLES: &[&Table] = &[
-    &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_LAYOUT,
+    &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_BOARD, &EXPORT_PRESET,
     &MAP_BUTTON, &MINIMAP, &MAP_FIND, &MAP_ORDER, &UPDATE, &LEAVE, &LEAVING, &MAP_CHOICE, &THEME, &INPUT, &DETAILS, &INTERFACE, &WINDOW, &AIRCRAFT, &WIDGET_INTENT, &WIDGET_STATE, &WIDGET_CONTROL, &DETAIL_PART, &BATTLE_HIT, &LEADER_HIT, &GAME_HIT,
     &SETTINGS, &APPEARANCE, &TYPOGRAPHY, &SIDEBAR, &FOLDERS, &MAP_SETTINGS, &MAP_CHOICES, &CATALOGUE, &WINDOWS, &BATTLES, &WIDGET_DEFAULTS,
 ];
@@ -43,6 +44,9 @@ reach!(APP: enum app_state::app::AppEvent {
     ResetWidget => Command("app widget", "reset"),
     ExportOf => Command("export", "target"),
     Export => In("app_state::export::ExportEvent"),
+    ExportWidget => Click("a widget's own controls in the export dialog; `app widget` changes the page's"),
+    ExportToPage => Click("Save To Page on a widget in the export dialog"),
+    ExportPreset => In("app_state::app::PresetEvent"),
     Update => In("app_state::update::UpdateEvent"),
     Leave => In("app_state::leaving::Leave"),
     Leaving => In("app_state::leaving::LeavingEvent"),
@@ -314,18 +318,19 @@ reach!(EXPORT_DIALOG: enum app_state::export::ExportEvent {
     Edit => In("app_state::export::ExportConfig"),
     Drilled => Click("a drilled-into widget's own menu exports what it shows"),
     Camera => In("app_state::export::CameraSpec"),
-    Layout => In("app_state::export::LayoutSpec"),
-    Widgets => Command("export", "slot"),
+    Board => In("app_state::export::Board"),
+    Select => Inside(DIALOG),
+    Undo => Inside(DIALOG),
+    Redo => Inside(DIALOG),
+    Placed => Command("export", "camera"),
     Seek => Inside(DIALOG),
     Frame => Command("export", "framing"),
     Refix => Command("export", "camera"),
     ResetFraming => Inside(DIALOG),
     Reframe => Command("export", "crop"),
-    Advanced => Inside(DIALOG),
     Destination => Command("export", "out"),
     Viewport => Command("export", "viewport"),
     Preview => Command("render", "out"),
-    PreviewWhole => Command("render", "out"),
     PreviewShown => Inside(ANSWER),
     PreviewFailed => Inside(ANSWER),
     Start => Command("export", "out"),
@@ -337,6 +342,9 @@ reach!(EXPORT_DIALOG: enum app_state::export::ExportEvent {
     Retry => Inside(DIALOG),
     SavePartial => Click("the export dialog, when an export stops early"),
     Reveal => Click("the export dialog shows the file in its folder"),
+    OpenFile => Click("Open on a finished export"),
+    CopyFile => Click("Copy File on a finished export"),
+    Another => Inside(DIALOG),
     Dismiss => Inside(DIALOG),
     Hide => Inside(DIALOG),
     Show => Inside(DIALOG),
@@ -353,7 +361,6 @@ reach!(EXPORT_CONFIG: struct app_state::export::ExportConfig {
     height => Command("export", "size"),
     fps => Command("export", "fps"),
     quality => Command("export", "quality"),
-    framing => Command("export", "framing"),
     date_stamp => Command("export", "date-stamp"),
     audio => Inside("the app exports no sound yet, and says so"),
     output => Command("export", "out"),
@@ -372,10 +379,10 @@ reach!(EXPORT_CONFIG: struct app_state::export::ExportConfig {
 });
 
 reach!(EXPORT_HEADER: struct app_state::export::Header {
-    title => Click("the export dialog, under Options, for a page or widget"),
-    country => Click("the export dialog, under Options, for a page or widget"),
-    path => Click("the export dialog, under Options, for a page or widget"),
-    total => Click("the export dialog, under Options, for a page or widget"),
+    title => Click("the export dialog, under On Screen, when it shows widgets"),
+    country => Click("the export dialog, under On Screen, when it shows widgets"),
+    path => Click("the export dialog, under On Screen, when it shows widgets"),
+    total => Click("the export dialog, under On Screen, when it shows widgets"),
 });
 
 reach!(EXPORT_CAMERA: struct app_state::export::CameraSpec {
@@ -388,12 +395,18 @@ reach!(EXPORT_CAMERA: struct app_state::export::CameraSpec {
     zoom => Command("export", "follow-zoom"),
 });
 
-reach!(EXPORT_LAYOUT: struct app_state::export::LayoutSpec {
-    template => Command("export", "layout"),
-    slots => Command("export", "slot"),
-    corner => Command("export", "corner"),
-    widgets => Command("export", "slot"),
-    placed => Command("export", "slot"),
+reach!(EXPORT_BOARD: struct app_state::export::Board {
+    map => Command("export", "target"),
+    tiles => Command("export", "slot"),
+    shown => Command("export", "slot"),
+    arrange => Command("export", "layout"),
+    hand => Command("export", "slot"),
+});
+
+reach!(EXPORT_PRESET: enum app_state::app::PresetEvent {
+    Use => Click(PRESETS),
+    Save => Click(PRESETS),
+    Delete => Click(PRESETS),
 });
 
 reach!(UPDATE: enum app_state::update::UpdateEvent {
@@ -637,6 +650,7 @@ reach!(SETTINGS: struct app_state::settings::Settings {
     catalogue => In("app_state::settings::CatalogueView"),
     show_hidden => Setting("show_hidden"),
     windows => In("app_state::settings::WindowViews"),
+    exports => Click(PRESETS),
     widgets => In("app_state::widget_defaults::WidgetDefaults"),
     keys => Setting("keys.map.pan-right"),
 });

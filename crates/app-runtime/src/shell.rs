@@ -588,6 +588,7 @@ struct ChromeInputs {
     inset: f32,
     tooltips: Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)>,
     row_choices: Option<crate::arrange::RowChoices>,
+    export_choices: Option<crate::arrange::RowChoices>,
     diagnostics: Option<String>,
     windows: Vec<crate::access::Window>,
     aircraft_flags: BTreeMap<String, Result<egui::TextureId, String>>,
@@ -1017,6 +1018,8 @@ pub(crate) struct Usage {
     pub(crate) inspected: Option<app_base::chrome_host::Inspected>,
 }
 
+type HeldChoices = BTreeMap<(app_state::layout::PlacementId, &'static str), ChoiceRows>;
+
 struct ChoiceRows {
     state: Arc<dataset::State>,
     members: Option<Arc<dataset::State>>,
@@ -1189,7 +1192,9 @@ pub struct Shell {
     picker_countries: Option<(CountryScope, Arc<[crate::header::Country]>)>,
     pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
     groups_asked: std::collections::BTreeSet<(Role, u64)>,
-    choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), ChoiceRows>,
+    choice_rows: HeldChoices,
+    export_rows: HeldChoices,
+    export_facts: Vec<crate::dashboard::Facts>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
@@ -2025,7 +2030,6 @@ impl Shell {
         self.redraw = true;
         self.dress();
         let rerender = match self.app.export().state() {
-            app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Whole | app_state::export::Preview::RenderingWhole(_), .. } => Some(ExportEvent::PreviewWhole),
             app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Shown | app_state::export::Preview::Rendering(_), .. } => Some(ExportEvent::Preview),
             _ => None,
         };
@@ -2262,7 +2266,7 @@ impl Shell {
             reader.native().release_caches(false);
         }
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, projection_scale: key.projection_scale, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
+        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, projection_scale: key.projection_scale, map: Box::new(key.options.clone()), board: Box::new(app_state::export::Board::map()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: key.selection.recording.clone(), branch: key.selection.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
@@ -2310,6 +2314,8 @@ impl Shell {
                 need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
                 countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
                 thumbs: &self.export_thumb_ids,
+                facts: self.export_facts.iter().map(|facts| &facts.shown).collect(),
+                choices: inputs.export_choices.as_ref(),
             },
             encoders: encoders.as_ref(),
             version: app_update::current_version(),
@@ -2858,6 +2864,67 @@ impl Shell {
         CountryChoices { pending: error.is_none(), error, ..CountryChoices::default() }
     }
 
+    fn listed_choices(
+        (placement, view): (app_state::layout::PlacementId, &'static views::View),
+        given: &BTreeMap<String, app_state::layout::OptionValue>,
+        side: &dyn Fn(&dataset::Descriptor) -> Option<views::Side>,
+        rows: &mut HeldChoices,
+    ) -> (BTreeMap<String, app_base::ui_types::Listed>, BTreeMap<String, std::collections::BTreeSet<String>>) {
+        let read = crate::catalogue::options(view, given).ok();
+        let mut options = BTreeMap::new();
+        let mut within = BTreeMap::new();
+        for spec in view.options {
+            let Some(choices) = spec.kind.choices() else { continue };
+            let listed = match side(choices.dataset) {
+                Some(views::Side::Read(state)) => match state.missing.as_deref().map(str::to_owned) {
+                    Some(why) => Err(why),
+                    None => {
+                        if let Some(scoped) = read.as_ref().and_then(|read| views::common::scope(read, choices.choose).ok()).and_then(|scope| views::choices::within(choices, &state, &scope)) {
+                            within.insert(spec.name.to_owned(), scoped);
+                        }
+                        let members = if choices.dataset.name == dataset::factions::FACTION_NAMES.name {
+                            match side(&dataset::factions::FACTIONS) {
+                                Some(views::Side::Read(members)) => Some(members),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let key = (placement, spec.name);
+                        if let Some(held) = rows.get(&key).filter(|held| held.matches(&state, &members)) {
+                            Ok(Arc::clone(&held.rows))
+                        } else {
+                            let held = ChoiceRows::new(choices, state, members);
+                            let listed = Arc::clone(&held.rows);
+                            rows.insert(key, held);
+                            Ok(listed)
+                        }
+                    }
+                },
+                Some(views::Side::Without(why)) => Err(why.to_string()),
+                None => continue,
+            };
+            options.insert(spec.name.to_owned(), listed);
+        }
+        (options, within)
+    }
+
+    fn export_choices(&mut self) -> Option<crate::arrange::RowChoices> {
+        let selected = self.app.export().selected();
+        self.export_rows.retain(|(at, _), _| Some(*at) == selected);
+        let app_state::export::Exporting::Configuring { job, .. } = self.app.export().state() else { return None };
+        let placed = job.framed.board.tile(selected?)?.placement.clone();
+        let (role, _) = job.bound_recording(self.app.campaigns())?;
+        let view = crate::catalogue::find(&placed.view)?;
+        let hour = crate::groups::shown_hour(placed.time, job.preview_hour(), job.extent);
+        let facts = self.export_facts.iter().find(|facts| facts.shown.placement == placed.id);
+        let sides = |dataset: &dataset::Descriptor| facts.and_then(|facts| facts.sides.get(dataset.name).cloned());
+        let (options, within) = Self::listed_choices((placed.id, view), &placed.options, &sides, &mut self.export_rows);
+        let groups = self.groups_of(role).cloned();
+        let countries = Some(self.widget_countries(role, hour));
+        Some(crate::arrange::RowChoices { placement: placed.id, options, groups, countries, hour, within })
+    }
+
     fn row_choices(&mut self) -> Option<crate::arrange::RowChoices> {
         let app_state::frame::Frames::Open { placement, popover, .. } = self.app.frames() else {
             self.choice_rows.clear();
@@ -2869,42 +2936,8 @@ impl Shell {
         self.choice_rows.retain(|(at, _), _| *at == placement);
         let view = self.app.pages().placement(placement).and_then(|placed| crate::catalogue::find(&placed.view))?;
         let given = self.dashboard.shown().and_then(|content| content.effective_options.get(&placement)).cloned().or_else(|| self.app.pages().placement(placement).map(|placed| placed.options.clone())).unwrap_or_default();
-        let read = crate::catalogue::options(view, &given).ok();
-        let mut options = BTreeMap::new();
-        let mut within = BTreeMap::new();
-        for spec in view.options {
-            let Some(choices) = spec.kind.choices() else { continue };
-            let listed = match self.dashboard.side(placement, choices.dataset) {
-                Some(views::Side::Read(state)) => match state.missing.as_deref().map(str::to_owned) {
-                    Some(why) => Err(why),
-                    None => {
-                        if let Some(scoped) = read.as_ref().and_then(|read| views::common::scope(read, choices.choose).ok()).and_then(|scope| views::choices::within(choices, &state, &scope)) {
-                            within.insert(spec.name.to_owned(), scoped);
-                        }
-                        let members = if choices.dataset.name == dataset::factions::FACTION_NAMES.name {
-                            match self.dashboard.side(placement, &dataset::factions::FACTIONS) {
-                                Some(views::Side::Read(members)) => Some(members),
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
-                        let key = (placement, spec.name);
-                        if let Some(held) = self.choice_rows.get(&key).filter(|held| held.matches(&state, &members)) {
-                            Ok(Arc::clone(&held.rows))
-                        } else {
-                            let held = ChoiceRows::new(choices, state, members);
-                            let rows = Arc::clone(&held.rows);
-                            self.choice_rows.insert(key, held);
-                            Ok(rows)
-                        }
-                    }
-                },
-                Some(views::Side::Without(why)) => Err(why.to_string()),
-                None => continue,
-            };
-            options.insert(spec.name.to_owned(), listed);
-        }
+        let sides = |dataset: &dataset::Descriptor| self.dashboard.side(placement, dataset);
+        let (options, within) = Self::listed_choices((placement, view), &given, &sides, &mut self.choice_rows);
         let placed = self.app.pages().placement(placement)?;
         let role = self.app.role_for(placed.reads);
         let groups = self.groups_of(role).cloned();
@@ -4422,7 +4455,7 @@ impl Shell {
         let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(want.hour), width: want.key.size[0], height: want.key.size[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
         let place = app_state::map::Place { x, z, height: crate::details::battle::BACKDROP_HEIGHT };
-        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(self.app.campaigns()), hour: want.hour, place: Some(place), map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
+        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(self.app.campaigns()), hour: want.hour, place: Some(place), map: Box::new(self.app.map_options()), board: Box::new(app_state::export::Board::map()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: recording.id.clone(), branch: want.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("battle-backdrop.png")), framed };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&job), self.export_reader(&job)) else {
             self.battles.backdrop_waits(want.id);
@@ -6221,7 +6254,7 @@ impl Shell {
     fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
         let (role, recording) = job.bound_recording(self.app.campaigns()).ok_or(NOT_OPEN)?;
         let shown = self.app.campaigns().shown_role().ok_or(NOT_OPEN)?;
-        if job.source_role(self.app.pages(), shown)? != role {
+        if job.source_role(shown)? != role {
             return Err(NOT_OPEN.into());
         }
         let chosen = crate::export::Chosen {
@@ -6461,6 +6494,8 @@ impl Shell {
                     self.export_held = None;
                 }
             }
+            ExportEffect::Open { path } => self.pool.run(move || Done::ExportRevealed(crate::export::open(&path)), |why| Done::ExportRevealed(Err(why))),
+            ExportEffect::Copy { path } => self.pool.run(move || Done::ExportRevealed(crate::export::copy(&path)), |why| Done::ExportRevealed(Err(why))),
             ExportEffect::Reveal { path } => self.pool.run(move || Done::ExportRevealed(crate::export::reveal(&path)), |why| Done::ExportRevealed(Err(why))),
             ExportEffect::Reframe { gesture, job } => {
                 if let Some(event) = self.reframed(&gesture, &job) {
@@ -6524,6 +6559,7 @@ impl Shell {
         self.export_counts = None;
         self.export_summary = None;
         self.export_bands.clear();
+        self.export_facts.clear();
         self.export_thumbs.clear();
         self.export_thumb_ids.clear();
         self.export_units = None;
@@ -6969,7 +7005,7 @@ impl Shell {
                 worker.clear();
             }
             if let app_state::export::Exporting::Configuring { preview, .. } = state
-                && !matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole)
+                && !matches!(preview, app_state::export::Preview::Shown)
             {
                 self.export_counts = None;
             }

@@ -574,12 +574,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         }
     }
     if let Some(more) = l.label_more.as_ref().filter(|_| cx.styles.time_chart.show_end_labels) {
-        out.group(Key::of((l.stacked.ns, "g", "label-more")), more.stamp, |out| {
-            out.still();
-            out.owned(ChartTarget::LabelMore, label_reach(cx), |out| {
-                out.b.text(Key::of((l.stacked.ns, "label-more")), Point::new(more.rect.x0.round(), baseline(more.rect.y0, more.rect.height(), &more.text)), &more.text, cx.ink(cx.styles.legend.ink));
-            });
-        });
+        more_marks(l, more, cx, out);
     }
     legend_entries(out, l, cx);
     if let Some(h) = &l.hover {
@@ -754,6 +749,15 @@ fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
 fn label_baseline(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
     let height = cx.styles.time_chart.end_label_height;
     baseline(-f32::midpoint(height, 0.0), height, e.name.as_ref().unwrap_or(&e.value))
+}
+
+pub(crate) fn more_marks(l: &ChartLayout, more: &crate::layout::LabelMore, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    out.group(Key::of((l.stacked.ns, "g", "label-more")), more.stamp, |out| {
+        out.still();
+        out.owned(ChartTarget::LabelMore, label_reach(cx), |out| {
+            out.b.text(Key::of((l.stacked.ns, "label-more")), Point::new(more.rect.x0.round(), baseline(more.rect.y0, more.rect.height(), &more.text)), &more.text, cx.ink(cx.styles.legend.ink));
+        });
+    });
 }
 
 fn label_reach(cx: &Ctx<'_>) -> Reach {

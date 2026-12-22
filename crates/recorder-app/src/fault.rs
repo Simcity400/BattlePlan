@@ -87,7 +87,7 @@ impl Fix {
             Fix::Again => "Try Again",
             Fix::ChooseFolder => "Choose Folder",
             Fix::ShowFolder => "Show Folder",
-            Fix::BrowseUser => "Browse…",
+            Fix::BrowseUser => "Browse",
             Fix::Refresh => "Refresh Recordings",
             Fix::ShowFiles => "Show Files",
             Fix::Dismiss => "Dismiss",
