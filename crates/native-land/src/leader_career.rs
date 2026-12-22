@@ -692,26 +692,24 @@ impl LeaderCareerFold {
             None
         };
         if (flags & DIRTY_LEADER) != 0 {
-            let (flag, tag_cell, flag_key) = match placed {
+            let (tag_cell, flag_key) = match placed {
                 Some(country) => {
                     let tag_cell = country.cells[3].clone();
                     let flag_key = match country.key.as_str().split_once('#') {
                         Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
                         _ => NameKey::Code(NO_FLAG),
                     };
-                    (country.cells[2].clone(), tag_cell, flag_key)
+                    (tag_cell, flag_key)
                 }
-                None => (Cell::Empty, Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), NameKey::Code(NO_FLAG)),
+                None => (Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), NameKey::Code(NO_FLAG)),
             };
             let characters = at.input(3);
-            let (name, name_key) = if characters.complete() {
-                let character = crate::leaders::person_of(&characters, self.character, leader.character);
-                (person(&self.names, character), token_key(character))
+            let name_key = if characters.complete() {
+                token_key(crate::leaders::person_of(&characters, self.character, leader.character))
             } else {
-                unread_name(&characters.refused("The commander's name is"))
+                unread_name(&characters.refused("The commander's name is")).1
             };
             let art_key = portrait_key(&at.input(4), self.portraits, leader.character, leader.kind).unwrap_or(NameKey::Code(NO_PORTRAIT));
-            let portrait = commander_art(&art_key).unwrap_or(Cell::Empty);
             let (skill_val, max_skill_val, next_req_val) = match leader.skill {
                 None => {
                     let why = reason(SKILL_MISSING);
@@ -764,11 +762,11 @@ impl LeaderCareerFold {
             let cells = vec![
                 Cell::Empty,
                 known_text(ROW_LEADER),
-                Cell::Text(name),
-                portrait,
-                Cell::Text(rank(&self.names, leader.kind, leader.category)),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
                 tag_cell,
-                flag,
+                Cell::Empty,
                 Cell::Value(integer(i64::from(leader.kind))),
                 Cell::Value(skill_val),
                 Cell::Value(max_skill_val),
@@ -809,7 +807,6 @@ impl LeaderCareerFold {
             }
             for (ord, tok_id) in held_traits {
                 let tok = self.trait_bytes(tok_id);
-                let (tname, tart) = held_trait_cells(&self.names, &self.definitions, tok, plain_tag.as_deref());
                 let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.into()), tag_key(plain_tag.as_deref())]);
                 let (dkind, dhour) = match self.trait_dates.get(&(handle, tok_id)).copied() {
                     Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
@@ -818,8 +815,6 @@ impl LeaderCareerFold {
                 let mut row = vec![Cell::Empty; COLUMNS.len()];
                 row[0] = known_text(&key);
                 row[1] = known_text(ROW_TRAIT);
-                row[2] = tname;
-                row[3] = tart;
                 row[19] = dkind;
                 row[20] = dhour;
                 let trait_row = RowKey::new(format!("{key}/t/{ord}"));
@@ -852,7 +847,6 @@ impl LeaderCareerFold {
                 read_tokens.extend(token);
                 let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
                 let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
-                let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
                 let req = match spelled {
                     Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
                         Ok(Some(pts)) => integer(required_experience_raw(pts)),
@@ -866,8 +860,6 @@ impl LeaderCareerFold {
                 let mut row = vec![Cell::Empty; COLUMNS.len()];
                 row[0] = known_text(&key);
                 row[1] = known_text(ROW_TRAINING);
-                row[2] = Cell::Text(tname);
-                row[3] = training_art(spelled);
                 row[14] = Cell::Value(integer(entry.experience));
                 row[15] = Cell::Value(req);
                 let training_row = RowKey::new(format!("{key}/x/{ord}"));
