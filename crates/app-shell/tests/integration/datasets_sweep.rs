@@ -431,3 +431,19 @@ fn a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_chan
     }
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn an_answer_kept_from_hour_to_hour_is_a_new_answer_whichever_column_changed() {
+    let _readers = common::recording_readers();
+    let folder = sweep_root().join("columns");
+    std::fs::create_dir_all(&folder).expect("the test folder is made");
+    let found = common::columns::check(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{} columns changed, {} answers asked for, {} columns of a dataset changed its answer, {} did not", found.columns.len(), found.asked, found.moved.len(), found.still.len());
+    let first = |said: Vec<&String>| said.into_iter().take(SHOWN_DIFFERENCES).cloned().collect::<Vec<_>>().join("\n");
+    assert!(found.stopped.is_empty(), "{} answers stopped:\n{}", found.stopped.len(), first(found.stopped.iter().collect()));
+    assert!(found.wrong.is_empty(), "{} kept answers are not what a new reading gives:\n{}", found.wrong.len(), first(found.wrong.iter().collect()));
+    for dataset in ["production.designs", "production.design-stats"] {
+        assert!(found.moved.contains(&(dataset, "VariantDefinitions.design".to_owned())), "{dataset} shows the stats of a design that changed");
+    }
+}
