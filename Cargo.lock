@@ -4628,6 +4628,7 @@ version = "0.1.0"
 dependencies = [
  "dashboard-contract",
  "dataset",
+ "rayon",
  "recorder-forms",
  "recording",
  "recording-facts",

@@ -227,3 +227,57 @@ fn a_dashboard_answer_stepped_from_another_hour_of_a_finished_recording_is_the_a
     assert!(answers >= 200 && work.stepped >= 100, "{answers} answers, {} of their folds stepped", work.stepped);
     assert!(started_over.is_empty(), "a fold already held at an earlier hour started over: {started_over:?}");
 }
+
+#[test]
+fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_beside_it_being_made_or_already_held() {
+    use dashboard_engine::live::{Ask, Generation};
+
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-rows-beside-whole-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("rich.battleplan");
+    common::rich::recording(&path, b"rows-beside-whole");
+    let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
+    let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+    let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+    let hour = live.reader().stretches().last().unwrap().2;
+    let generation = Generation::new(0);
+    let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
+    let mut shared = Vec::new();
+    for registration in catalogue::datasets().filter(|registration| registration.chain() && catalogue::read_by_rows(registration.name()) && !formed(registration.name())) {
+        for whole in recorder_forms::instances(registration.descriptor()) {
+            let ask = |instance: &dataset::Instance| Ask { instance: instance.clone(), at: live.at(hour) };
+            let alone = live.apart();
+            let Ok(shown) = alone.answer(&[ask(&whole)], &generation).remove(0) else { continue };
+            let Some(prefix) = shown.state.table.rows().iter().find_map(|row| row.key.as_str().split_once('#').map(|(tag, _)| format!("{tag}#"))) else { continue };
+            let only = whole.clone().only(&prefix);
+            let built = alone.reader().counts().work.built;
+            let later = alone.answer(&[ask(&only)], &generation).remove(0).unwrap();
+            assert_eq!(alone.reader().counts().work.built, built, "{whole}: {prefix:?} asked while the whole table is held at the hour folds nothing");
+            assert_eq!(later.state, shown.state, "{whole}: {prefix:?} asked while the whole table is held at the hour is given that table");
+            for asks in [[ask(&only), ask(&whole)], [ask(&whole), ask(&only)]] {
+                let beside = live.apart();
+                let states: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.unwrap().state).collect();
+                assert_eq!(beside.reader().counts().work.built, built, "{whole} asked with {prefix:?} beside it folds no more tables than when it is asked alone");
+                assert!(std::sync::Arc::ptr_eq(&states[0], &states[1]), "{whole}: {prefix:?} is given the whole table's own answer");
+                assert_eq!(states[0], shown.state, "{whole}: the whole table reads the same with {prefix:?} beside it");
+            }
+            let meanwhile = live.apart();
+            std::thread::scope(|scope| {
+                let making = scope.spawn(|| meanwhile.answer(&[ask(&whole)], &generation).remove(0).unwrap().state);
+                while meanwhile.reader().making() == 0 && !making.is_finished() {
+                    std::hint::spin_loop();
+                }
+                let joined = meanwhile.answer(&[ask(&only)], &generation).remove(0).unwrap().state;
+                assert_eq!(joined, making.join().unwrap(), "{whole}: {prefix:?} asked while the whole table is being made is given that table");
+            });
+            assert_eq!(meanwhile.reader().counts().work.built, built, "{whole}: {prefix:?} asked while the whole table is being made folds nothing of its own");
+            let narrow = live.apart();
+            let own = narrow.answer(&[ask(&only)], &generation).remove(0).unwrap();
+            assert!(own.state.table.rows().iter().all(|row| row.key.as_str().starts_with(&prefix)), "{whole}: {prefix:?} asked by itself is read for that country alone");
+            shared.push(whole.to_string());
+        }
+    }
+    assert!(!shared.is_empty(), "no dataset a view reads for one country was asked beside its whole table");
+}
