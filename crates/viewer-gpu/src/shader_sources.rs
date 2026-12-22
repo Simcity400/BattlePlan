@@ -16,7 +16,7 @@ pub fn library(
 ) -> (shader_pipeline::library::Library, Vec<String>) {
     let defines = globals(map, decode);
     (
-        shader_pipeline::library::Library::new(Arc::new(layers.clone())),
+        shader_pipeline::library::Library::new(Arc::new(layers.clone())).with_edit(crate::zero_work::edit),
         defines,
     )
 }

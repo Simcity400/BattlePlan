@@ -155,6 +155,10 @@ impl EncoderControl {
         }
     }
 
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn is_terminated(&self) -> bool {
         self.inner.terminated.load(Ordering::Acquire)
     }

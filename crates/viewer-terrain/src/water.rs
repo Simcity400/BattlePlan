@@ -5,7 +5,7 @@ use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 
 pub struct WaterPass {
     compiled: RefCell<Option<(String, Result<super::water_shader::Water, String>)>>,
-    effect: Arc<shader_pipeline::library::Effect>,
+    effect: RefCell<Arc<shader_pipeline::library::Effect>>,
     map: [u32; 2],
     samples: u32,
     format: wgpu::TextureFormat,
@@ -20,7 +20,7 @@ impl WaterPass {
     ) -> Self {
         Self {
             compiled: RefCell::new(None),
-            effect: effect.clone(),
+            effect: RefCell::new(effect.clone()),
             map,
             samples,
             format,
@@ -69,7 +69,7 @@ impl WaterPass {
                 technique.into(),
                 super::water_shader::Water::new(
                     device,
-                    &self.effect,
+                    &self.effect.borrow(),
                     self.map,
                     self.samples,
                     self.format,
@@ -90,10 +90,33 @@ impl WaterPass {
         high: bool,
         refractions: bool,
     ) -> io::Result<()> {
-        self.compile(
-            arena.device(),
-            super::water_shader::technique(high, refractions),
-        );
+        let technique = super::water_shader::technique(high, refractions);
+        loop {
+            self.compile(arena.device(), technique);
+            let drawn = self.draw_compiled(arena, encoder, targets, inputs);
+            let Err(error) = &drawn else {
+                return drawn;
+            };
+            let next = self
+                .compiled
+                .borrow()
+                .as_ref()
+                .and_then(|(_, water)| water.as_ref().ok()?.effect.fall_back(&error.to_string()));
+            let Some(next) = next else {
+                return drawn;
+            };
+            self.effect.replace(next);
+            self.compiled.replace(None);
+        }
+    }
+
+    fn draw_compiled(
+        &self,
+        arena: &shader_pipeline::gpu::Arena,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &Targets,
+        inputs: super::water_shader::Inputs<'_>,
+    ) -> io::Result<()> {
         let compiled = self.compiled.borrow();
         viewer_gpu::gpu_contract::compiled(
             &compiled.as_ref().expect("compiled above").1,

@@ -84,6 +84,7 @@ reach!(CAMPAIGN: enum app_state::session::CampaignEvent {
     NotRepointed => Inside(ANSWER),
     Superseded => Inside(ANSWER),
     AnalyticsUpdated => Inside(ANSWER),
+    LevelsRead => Inside(ANSWER),
 });
 
 reach!(HEADER: enum app_state::country::HeaderEvent {

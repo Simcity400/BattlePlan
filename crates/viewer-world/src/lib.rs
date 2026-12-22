@@ -1,5 +1,6 @@
 
 pub mod intel_gpu;
+pub mod late_work;
 pub mod mapframe;
 pub mod movement_arrows;
 pub mod scene;

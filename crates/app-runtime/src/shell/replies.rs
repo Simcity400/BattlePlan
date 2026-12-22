@@ -36,6 +36,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             let held = shell.readers.get(&role).is_some_and(|held| Arc::ptr_eq(held, &reader));
             if stale.is_none() && open && held {
                 shell.counts.readers_opened += 1;
+                shell.content_changed.remove(&role);
                 if followed && previous.is_some() {
                     shell.counts.readers_released += 1;
                     shell.dashboard.refresh_not_up_to_date(role);
@@ -48,7 +49,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                         answered(&mut shell.countries, scope, Some(list));
                     }
                     if let Some(groups) = warmed.groups {
-                        shell.groups.insert(role, (Arc::downgrade(&reader), warmed.branch, groups));
+                        shell.groups.insert(role, (Arc::downgrade(&reader), reader.content_generation(), warmed.branch, groups));
                     }
                     if !warmed.deliveries.is_empty() {
                         shell.prewarmed.insert(role, (Arc::downgrade(&reader), warmed.branch, warmed.deliveries));
@@ -320,10 +321,16 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             shell.redraw = true;
         }
         Done::Header { role, event } => shell.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+        Done::Levels { role, content_gen, revision, levels } => {
+            if shell.readers.get(&role).is_some_and(|reader| reader.content_generation() == content_gen) {
+                let _ = shell.step(AppEvent::Campaign(role, CampaignEvent::LevelsRead { revision, levels: Box::new(levels) }), &mut queue);
+                shell.redraw = true;
+            }
+        }
         Done::Groups { role, reader, content_gen, branch, result } => {
             shell.groups_asked.remove(&(role, branch));
             if shell.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current)) && current.content_generation() == content_gen) {
-                shell.groups.insert(role, (reader, branch, result));
+                shell.groups.insert(role, (reader, content_gen, branch, result));
             }
             shell.redraw = true;
         }

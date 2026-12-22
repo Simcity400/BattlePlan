@@ -222,6 +222,12 @@ pub struct Readers {
 }
 
 impl Readers {
+    pub fn renew(&mut self) {
+        for held in self.held.values_mut() {
+            *held = Held { hour: i32::MIN, ticket: 0, waiting: false, handle: None, links: std::mem::take(&mut held.links) };
+        }
+    }
+
     pub fn follow(&mut self, details: &Details) -> Vec<Job> {
         let open: Vec<&app_state::details::Window> = details.windows().iter().filter(|window| hosted(&window.endpoint)).collect();
         self.held.retain(|id, _| open.iter().any(|window| window.id == *id));

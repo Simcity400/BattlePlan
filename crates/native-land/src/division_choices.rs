@@ -85,7 +85,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["template", "level-name", "awards"])),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub static DIVISION_CHOICES: Choices = Choices {
@@ -130,6 +130,7 @@ pub const DIVISION_OPTION: OptionSpec = OptionSpec {
 const ACTIVE_STATUS: &str = "Division is active on the map";
 const REMOVED_UNKNOWN: &str = "Division is no longer on the map; removal cause was not recorded";
 const NO_OWNER: &str = "This division's country is not known at this hour";
+const NAMED_WHEN_READ: &str = "Named from its key when the row is read";
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
 const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
 const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
@@ -370,8 +371,8 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<EncodedRemembered, CodecError> {
 }
 
 pub struct DivisionChoices {
-    names: Arc<Names>,
     definitions: Arc<Definitions>,
+    levels: Option<division_name::Thresholds>,
     shown: Shown<u64>,
     active: Kept<u64, ActiveDivision>,
     by_template: HashMap<u64, BTreeSet<u64>>,
@@ -531,7 +532,7 @@ pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Opt
 }
 
 impl DivisionChoices {
-    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn with_definitions(definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS
             .iter()
             .map(|c| match c.key {
@@ -541,9 +542,9 @@ impl DivisionChoices {
             })
             .collect();
         Self {
-            names,
             definitions,
-            shown: Shown::compact(columns),
+            levels: None,
+            shown: Shown::full(columns),
             active: Kept::new(),
             by_template: HashMap::new(),
             medals: Kept::new(),
@@ -837,28 +838,26 @@ impl DivisionChoices {
             at.input(LEXICAL),
         );
         let placed = self.resolve_owner(active.owner, &links, held);
-        let (country, flag, owner_tag, flag_key) = match placed {
+        let (country, owner_tag, flag_key) = match placed {
             Some((slot, country)) => (
                 match &country.cells[3] {
                     Cell::Text(tv) => tv.clone(),
                     _ => TextValue::NotRecorded(reason(NO_OWNER)),
                 },
-                country.cells[2].clone(),
                 template::tag(held, slot),
                 match country.key.as_str().split_once('#') {
                     Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
                     _ => NameKey::Code(NO_FLAG),
                 },
             ),
-            None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None, NameKey::Code(NO_FLAG)),
+            None => (TextValue::NotRecorded(reason(NO_OWNER)), None, NameKey::Code(NO_FLAG)),
         };
-        let unread_template = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]));
-        let (template_name, template_key) = match templates.find(u128::from(active.template)).filter(|_| templates.complete()) {
+        let unread_template = |why: &str| NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]);
+        let template_key = match templates.find(u128::from(active.template)).filter(|_| templates.complete()) {
             Some(slot) => {
                 let (name, key) = (templates.text(self.template[0], slot), templates.text(self.template[1], slot));
                 let tag = owner_tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
-                let template_key = NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())]);
-                (template::name(&self.names, owner_tag, name, key), template_key)
+                NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())])
             }
             None if templates.complete() => unread_template(NO_TEMPLATE),
             None => unread_template(&templates.refused("The division's template is")),
@@ -870,7 +869,6 @@ impl DivisionChoices {
                 NameKey::Id(icons.number(self.icon[2], slot).unwrap_or(-1) as u64),
             ])
         });
-        let art = icon_art(&icon_key).unwrap_or(Cell::Empty);
 
         let status_slot = status.find(u128::from(id)).filter(|&slot| status.witnessed(slot));
         let army = match status_slot {
@@ -882,7 +880,6 @@ impl DivisionChoices {
             })),
         };
         let army_key = army.key();
-        let name = division_name::text_or_partial(division_name::army_name(&self.definitions, army), || name_fallback(&template_name, id));
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[3], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
@@ -902,7 +899,11 @@ impl DivisionChoices {
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
             None => (Err(land_inputs.refused("The division's manpower is"))).map_err(String::from),
         };
-        let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
+        let levels = self.levels.get_or_insert_with(|| division_name::experience_thresholds(&self.definitions));
+        let (experience, level) = match division_name::graded_experience(experience_raw, manpower_read, levels) {
+            Ok((experience, level)) => (experience, division_name::level_value(&level)),
+            Err(why) => (Value::NotRecorded(reason(&why)), Value::NotRecorded(reason(&why))),
+        };
         let level_key = match &level {
             Value::Known(n) => NameKey::Id(u64::try_from(n.get().units()).unwrap_or(0)),
             Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => NameKey::Recorded(Arc::from(why.as_str())),
@@ -919,7 +920,6 @@ impl DivisionChoices {
                 None => (Value::NotRecorded(reason(HISTORY_UNREAD)), awards_unread(HISTORY_UNREAD)),
             }
         };
-        let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
         let record = if history.complete() {
             let entries = self.career.get(&id).map_or(0, BTreeSet::len) + self.awards.get(&id).map_or(0, BTreeMap::len);
             Value::known(Fixed::integer(i128::try_from(entries).unwrap_or(i128::MAX)))
@@ -932,22 +932,23 @@ impl DivisionChoices {
 
         let killed = killed(&self.bank, &kills, self.kills, id);
 
+        let read_later = TextValue::NotRecorded(reason(NAMED_WHEN_READ));
         let next = Remembered {
-            name,
-            art,
+            name: read_later.clone(),
+            art: Cell::Empty,
             country,
-            flag,
-            template: template_name,
+            flag: Cell::Empty,
+            template: read_later.clone(),
             serving: 1,
             removed: TextValue::NotApplicable(reason(ACTIVE_STATUS)),
             last_seen: Value::NotApplicable(reason(ACTIVE_STATUS)),
             medals,
             experience,
             level,
-            level_name,
+            level_name: read_later.clone(),
             casualties,
             killed,
-            awards,
+            awards: read_later,
             record,
         };
         let encoded = EncodedRemembered::encode(&next);

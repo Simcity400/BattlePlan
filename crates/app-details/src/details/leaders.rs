@@ -374,6 +374,7 @@ pub struct Held {
     laid: Option<Laid>,
     drawn: Option<u64>,
     reading: Option<(u64, Arc<Live>)>,
+    renewed: u32,
 }
 
 impl Held {
@@ -399,6 +400,7 @@ impl Held {
             laid: None,
             drawn: None,
             reading: None,
+            renewed: 0,
         }
     }
 
@@ -406,7 +408,7 @@ impl Held {
         ReadKey {
             owner: Owner::Detail(id),
             descriptor: DESCRIPTOR_NAME.to_owned(),
-            parameters: self.subject.clone(),
+            parameters: format!("{} {}", self.subject, self.renewed),
             hours: (self.hour, self.hour),
         }
     }
@@ -594,6 +596,13 @@ impl Leaders {
         for held in self.held.values_mut() {
             held.widget = None;
             held.drawn = None;
+        }
+    }
+
+    pub fn renew(&mut self) {
+        for held in self.held.values_mut() {
+            held.reading = None;
+            held.renewed += 1;
         }
     }
 

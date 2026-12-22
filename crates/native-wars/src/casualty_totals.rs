@@ -597,7 +597,7 @@ const UNKNOWN_PART: u8 = handover::OWN + 9;
 impl CasualtyTotals {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             lives: BranchLives::new(),

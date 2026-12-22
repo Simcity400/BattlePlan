@@ -787,12 +787,13 @@ where
 {
     fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
         let Some(continuity) = self.drawn_stale else { return Ok(()) };
-        if gpu.scene.awaits(viewer_world::scene::parts::Part::Trains) {
+        let drawn = self.shown && self.refused.is_none();
+        let coming = gpu.scene.awaits(viewer_world::scene::parts::Part::Trains);
+        if !drawn && (coming || !gpu.content.trains().is_ready()) {
+            self.drawn_stale = None;
             return Ok(());
         }
-        let drawn = self.shown && self.refused.is_none();
-        if !drawn && !gpu.content.trains().is_ready() {
-            self.drawn_stale = None;
+        if coming {
             return Ok(());
         }
         if !gpu.whole && !gpu.content.trains().is_ready() {

@@ -126,40 +126,37 @@ pub fn resolve_medal_art(definitions: &Definitions, ordinal: Option<i32>, token:
     }
 }
 
+pub type Thresholds = Result<Vec<i64>, String>;
+
+pub fn experience_thresholds(definitions: &Definitions) -> Thresholds {
+    definitions.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS")
+}
+
+pub fn graded_experience(experience_raw: Result<i64, String>, manpower: Result<i32, String>, thresholds: &Thresholds) -> Result<(Value, Result<i32, String>), String> {
+    let normalized = normalized_experience(experience_raw?, manpower?);
+    let experience = Fixed::new(i128::from(normalized), 5).map_or_else(|_| Value::NotRecorded(reason("Division experience is out of range")), Value::known);
+    let level = thresholds.as_ref().map_err(Clone::clone).and_then(|thresholds| experience_level(thresholds, normalized));
+    Ok((experience, level))
+}
+
+pub fn level_value(level: &Result<i32, String>) -> Value {
+    level.as_ref().map_or_else(|why| Value::NotRecorded(reason(why)), |&level| Value::known(Fixed::integer(i128::from(level))))
+}
+
 pub fn resolve_experience(
     experience_raw: Result<i64, String>,
     manpower: Result<i32, String>,
     definitions: &Definitions,
     names: &Names,
 ) -> (Value, Value, TextValue) {
-    let raw = match experience_raw {
-        Ok(raw) => raw,
-        Err(why) => {
-            let r = reason(&why);
-            return (Value::NotRecorded(r.clone()), Value::NotRecorded(r.clone()), TextValue::NotRecorded(r));
+    match graded_experience(experience_raw, manpower, &experience_thresholds(definitions)) {
+        Ok((experience, level)) => {
+            let name = level.as_ref().map_or_else(|why| TextValue::NotRecorded(reason(why)), |&level| names.text(&experience_level_key(level)));
+            (experience, level_value(&level), name)
         }
-    };
-    let men = match manpower {
-        Ok(men) => men,
         Err(why) => {
-            let r = reason(&why);
-            return (Value::NotRecorded(r.clone()), Value::NotRecorded(r.clone()), TextValue::NotRecorded(r));
-        }
-    };
-    let normalized = normalized_experience(raw, men);
-    let xp_value = Fixed::new(i128::from(normalized), 5)
-        .map_or_else(|_| Value::NotRecorded(reason("Division experience is out of range")), Value::known);
-    match definitions.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS") {
-        Ok(thresholds) => match experience_level(&thresholds, normalized) {
-            Ok(level) => (xp_value, Value::known(Fixed::integer(i128::from(level))), names.text(&experience_level_key(level))),
-            Err(why) => {
-                let r = reason(&why);
-                (xp_value, Value::NotRecorded(r.clone()), TextValue::NotRecorded(r))
-            }
-        },
-        Err(why) => {
-            let r = reason(&why);
-            (xp_value, Value::NotRecorded(r.clone()), TextValue::NotRecorded(r))
+            let why = reason(&why);
+            (Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), TextValue::NotRecorded(why))
         }
     }
 }

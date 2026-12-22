@@ -205,6 +205,13 @@ pub enum Job {
 }
 
 impl Job {
+    pub fn named(&self) -> &'static str {
+        match self {
+            Job::Rename { .. } => "recording rename",
+            Job::Flag { .. } => "campaign flag",
+        }
+    }
+
     pub fn failed(&self) -> &'static str {
         match self {
             Job::Rename { .. } => "Recording Not Renamed",

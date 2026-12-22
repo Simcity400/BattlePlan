@@ -2180,7 +2180,6 @@ pub struct Service {
 struct Work {
     running: usize,
     closed: bool,
-    abandoned: bool,
 }
 
 pub struct Working<'a>(&'a Service);
@@ -2206,17 +2205,10 @@ impl Service {
         Some(Working(self))
     }
 
-    pub fn close(&self) -> bool {
+    pub fn close(&self) {
         let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         work.closed = true;
-        let work = self.worked.wait_while(work, |work| work.running > 0 && !work.abandoned).unwrap_or_else(|e| e.into_inner());
-        work.running == 0
-    }
-
-    pub fn abandon(&self) {
-        let mut work = self.work.lock().unwrap_or_else(|e| e.into_inner());
-        (work.closed, work.abandoned) = (true, true);
-        self.worked.notify_all();
+        drop(self.worked.wait_while(work, |work| work.running > 0).unwrap_or_else(|e| e.into_inner()));
     }
 
     pub fn over_budget(&self) -> bool {

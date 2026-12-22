@@ -280,7 +280,7 @@ impl LeaderChoices {
             .collect();
         Self {
             names,
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             active: HashMap::new(),
             by_character: HashMap::new(),
             remembered: Kept::new(),

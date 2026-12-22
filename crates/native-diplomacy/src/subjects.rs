@@ -16,7 +16,7 @@ pub static SUBJECTS: Descriptor = Descriptor {
     key: "The overlord's and the subject's holder slots as world.countries keys them (overlord << 32 | subject), resolved from the country ids Subjects holds through who holds each tag at the hour; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own; a run's id holds the relation's recorded start hour in its low 32 bits and the subject's autonomy level in its high 32 bits, numbered as diplomacy.autonomy-tiers numbers it, so a changed level is a run of its own",
     columns: &[],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
     missing: "An hour the recording does not cover, or covers with Subjects or who holds each tag not complete, ends every run unseen and is a gap in the history; a run already held when the recording first sees it is marked held before; a relation whose overlord or subject no held slot holds at the hour has no run then; while Autonomy is not complete, or holds no readable level for the subject, the run's level is the not-recorded level, and a subject the complete Autonomy holds no row for has the no-level level",
 };

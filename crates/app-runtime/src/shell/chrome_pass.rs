@@ -316,7 +316,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
                 let draft = shell.app.theme().draft().is_some_and(|draft| draft.images().any(|held| held == name));
                 if !draft && !shell.app.settings().value().uses_image(&name) {
                     let data = shell.folders.data.clone();
-                    shell.pool.run(move || Done::Forgotten(crate::theme_file::forget(&data, &name)), |why| Done::Forgotten(Err(why)));
+                    shell.saves.run_named("theme image removed".to_owned(), move || Done::Forgotten(crate::theme_file::forget(&data, &name)), |why| Done::Forgotten(Err(why)));
                 }
             }
             Act::PickExport(theme) => {
