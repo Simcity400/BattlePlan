@@ -329,9 +329,6 @@ impl Fixed {
         (units / unit, fraction)
     }
 
-    pub(crate) fn magnitude_digits(self) -> String {
-        self.units().unsigned_abs().to_string()
-    }
 }
 
 impl Ord for Fixed {
@@ -348,7 +345,7 @@ impl PartialOrd for Fixed {
 
 impl fmt::Display for Fixed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = self.magnitude_digits();
+        let digits = self.units().unsigned_abs().to_string();
         let scale = usize::from(self.scale);
         if self.units() < 0 {
             f.write_str("-")?;
