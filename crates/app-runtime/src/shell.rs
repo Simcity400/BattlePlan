@@ -3,6 +3,7 @@ mod dashboard_pass;
 mod effects;
 mod frame;
 mod replies;
+mod shared_folders;
 mod shutdown;
 mod startup;
 
@@ -36,6 +37,7 @@ use crate::input::Routed;
 use crate::io::{self, Documents, Reader};
 use crate::passes::Pass;
 use crate::pool::{InFrame, Pool};
+use shared_folders::SharedKnown;
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
@@ -104,26 +106,6 @@ pub struct Folders {
 }
 
 pub const SHARED_FOLDERS: &str = "shared folders";
-const SHARED_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct SharedKnown {
-    user: Option<PathBuf>,
-    recordings: Option<PathBuf>,
-    detected_user: Option<PathBuf>,
-    stamp: replay_settings::shared_folders::Stamp,
-    checked: Option<std::time::Instant>,
-}
-
-impl SharedKnown {
-    fn of(store: &replay_settings::shared_folders::Store, read: &replay_settings::shared_folders::Read) -> Self {
-        Self { user: read.folders.user.clone(), recordings: Some(store.effective_recordings(&read.folders)), detected_user: None, stamp: store.stamp(), checked: None }
-    }
-
-    fn folders(&self) -> app_state::settings::Folders {
-        app_state::settings::Folders { game: None, user: self.user.clone(), recordings: self.recordings.clone() }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
@@ -538,6 +520,22 @@ impl Picker {
     }
 }
 
+type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+fn released(gate: &Gate) {
+    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *waiting {
+        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
+
+fn file_bytes(path: &Path) -> Option<u64> {
+    crate::pool::off_frame();
+    std::fs::metadata(path).ok().map(|held| held.len())
+}
+
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Arc<Reader>, Option<Prewarmed>, Option<PrewarmedArt>)>, Unopened> },
     IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
@@ -546,7 +544,9 @@ pub enum Done {
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
-    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
+    Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
+    SharedFolders(Box<shared_folders::Seen>),
+    GameKeys { wanted: Arc<KeyFolders>, read: crate::input::GameKeybinds },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
@@ -590,8 +590,8 @@ pub enum Done {
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
     MapStill { work: video_export::Work, result: Result<app_capture::Shot, String> },
     BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
-    Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
-    ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
+    Exported { token: Token, result: Result<(crate::export::Finished, Option<u64>), (String, Option<Box<crate::export::Held>>)> },
+    ExportPartial { token: Token, result: Result<(crate::publish::MediaPublished, Option<u64>), String> },
     ExportProbed(Option<String>),
     EncodersProbed { backend: app_state::settings::ExportBackend, found: app_base::chrome_host::Encoders },
     EncoderPicked(Option<PathBuf>),
@@ -1174,7 +1174,7 @@ pub struct Shell {
     export_need: Option<SizeProbe>,
     encoders: Option<(app_state::settings::ExportBackend, Option<app_base::chrome_host::Encoders>)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
-    held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    held_pool: Option<Gate>,
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     first_frame_drawn: bool,
@@ -1198,7 +1198,9 @@ pub struct Shell {
     map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
-    keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
+    keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
+    keybinds_asked: Option<Arc<KeyFolders>>,
+    campaign_releases: Arc<std::sync::atomic::AtomicU64>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     keys_cached: Option<(
@@ -1812,6 +1814,7 @@ impl Shell {
     }
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
+        let _in = InFrame::enter();
         self.held.extend(self.pool.finished());
         self.drain_export_preview_done();
         self.follow_shared_folders();
@@ -2174,7 +2177,7 @@ impl Shell {
         let settings = self.previewed();
         self.renderer.set_tier(if crate::style::glass(&settings, self.system_glass) { scene_style::GlassTier::Full } else { scene_style::GlassTier::Solid });
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
-        if self.look == look {
+        if self.look == look || (self.first_frame_drawn && scene_text::Catalogue::system_ready().is_none() && !scene_text::Catalogue::bundles(&look.families)) {
             return;
         }
         self.draft_refused = match self.app.theme() {
@@ -3271,6 +3274,19 @@ impl Shell {
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
+    fn ask_keybinds(&mut self, wanted: KeyFolders) {
+        let asked = Arc::new(wanted);
+        let failed = Arc::clone(&asked);
+        self.keybinds_asked = Some(Arc::clone(&asked));
+        self.pool.run(
+            move || {
+                crate::pool::off_frame();
+                Done::GameKeys { read: crate::input::read_keybinds(asked.0.as_deref(), asked.1.as_deref()), wanted: asked }
+            },
+            move |why| Done::GameKeys { wanted: failed, read: Err(why) },
+        );
+    }
+
     fn keys_pass(&mut self) {
         let folders = self.app.folders();
         let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
@@ -3289,15 +3305,21 @@ impl Shell {
         }
         let campaign_owned = campaign.map(str::to_owned);
         let overrides_owned = overrides.clone();
+        let of_wanted = |held: &KeyFolders| (&held.0, &held.1) == (&wanted.0, &wanted.1);
+        self.keybinds_asked = self.keybinds_asked.take().filter(|asked| of_wanted(asked));
         if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
-            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
-            self.keybinds = Some((wanted.clone(), read));
+            if !self.first_frame_drawn {
+                let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+                self.keybinds = Some((wanted.clone(), read));
+            } else if self.keybinds_asked.is_none() {
+                self.ask_keybinds(wanted.clone());
+            }
         }
-        let Some((_, installed)) = &self.keybinds else { return };
+        let installed = self.keybinds.as_ref().filter(|(held, _)| of_wanted(held)).map(|(_, read)| read);
         let read = self.map.game_buttons();
         let buttons = self.game_buttons.follow(campaign_owned.as_deref(), read);
         let layered = self.map.game_keybinds();
-        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).unwrap_or(installed);
+        let keybinds = self.campaign_keybinds.follow(campaign_owned.as_deref(), layered).or(installed);
         let modes = buttons.and_then(|read| read.as_ref().ok()).map(|read| crate::input::slot_modes(read)).unwrap_or_default();
         let game = app_state::keys::GameKeys { defaults: crate::input::game_defaults(buttons, keybinds), modes };
         if game.defaults != *self.app.game_keys() || (1..=app_state::keys::MAP_SLOTS).any(|slot| game.modes.get(&slot).map(String::as_str) != self.app.slot_mode(slot)) {
@@ -6528,7 +6550,7 @@ impl Shell {
                                 crate::export::Stopped::Failed { why, partial, .. } => (why, partial),
                             })
                         });
-                        Done::Exported { token, result }
+                        Done::Exported { token, result: result.map(|finished| { let bytes = file_bytes(&finished.path); (finished, bytes) }) }
                     },
                     move |why| Done::Exported { token, result: Err((why, None)) },
                 );
@@ -6541,7 +6563,7 @@ impl Shell {
             ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
                 Some((held_token, held)) if held_token == token => {
                     let published = Arc::clone(&self.published);
-                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published).map(|saved| { let bytes = file_bytes(&saved.path); (saved, bytes) }) }, move |why| Done::ExportPartial { token, result: Err(why) });
                 }
                 other => {
                     self.export_held = other;
@@ -7214,14 +7236,14 @@ impl Shell {
             gate.1.notify_all();
         }
         if held {
+            while self.shared_known.checking() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
             for _ in 0..self.pool.threads() {
                 let gate = Arc::clone(&gate);
                 self.pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                    let mut waiting = gate.0.lock().unwrap_or_else(PoisonError::into_inner);
-                    while *waiting {
-                        waiting = gate.1.wait(waiting).unwrap_or_else(PoisonError::into_inner);
-                    }
+                    released(&gate);
                     Done::Held
                 }, |_| Done::Held);
             }
@@ -7289,60 +7311,6 @@ impl Shell {
             .collect()
     }
 
-    fn share_folders(&mut self, folders: &app_state::settings::Folders) {
-        let known = &self.shared_known;
-        let recordings = folders.recordings.clone().filter(|chosen| known.recordings.as_ref().is_none_or(|known| !replay_settings::recorder_settings::same_path(known, chosen)));
-        let user = (folders.user != known.user && folders.user != known.detected_user).then(|| folders.user.clone());
-        if recordings.is_none() && user.is_none() {
-            return;
-        }
-        if let Some(chosen) = &recordings {
-            self.shared_known.recordings = Some(chosen.clone());
-        }
-        if let Some(user) = &user {
-            self.shared_known.user.clone_from(user);
-        }
-        let store = self.folders.shared.clone();
-        let default = store.default_recordings.clone();
-        let written = store.change(move |shared| {
-            if let Some(chosen) = recordings {
-                shared.choose_recordings(chosen, &default)?;
-            }
-            if let Some(user) = user {
-                shared.user = user;
-            }
-            Ok(())
-        });
-        match written {
-            Ok(_) => self.shared_known.stamp = store.stamp(),
-            Err(error) => self.post(About::Fact(SHARED_FOLDERS.into()), format!("Folders Not Shared: BattlePlan Recorder keeps its earlier folders until this saves. {error}"), Dismissal::ByUser),
-        }
-    }
-
-    fn follow_shared_folders(&mut self) {
-        let now = std::time::Instant::now();
-        if self.shared_known.checked.is_some_and(|checked| now.saturating_duration_since(checked) < SHARED_CHECK) {
-            return;
-        }
-        self.shared_known.checked = Some(now);
-        let stamp = self.folders.shared.stamp();
-        if stamp == self.shared_known.stamp {
-            return;
-        }
-        self.shared_known.stamp = stamp;
-        let Ok(read) = self.folders.shared.read() else { return };
-        let next = SharedKnown { detected_user: self.shared_known.detected_user.clone(), checked: Some(now), ..SharedKnown::of(&self.folders.shared, &read) };
-        if (next.user.as_ref(), next.recordings.as_ref()) == (self.shared_known.user.as_ref(), self.shared_known.recordings.as_ref()) {
-            return;
-        }
-        let mut shared = next.folders();
-        if shared.user.is_none() {
-            shared.user.clone_from(&next.detected_user);
-        }
-        self.shared_known = next;
-        self.act(AppEvent::FoldersShared(shared));
-    }
-
     fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
         self.drain([AppEvent::Notice(NoticeEvent::Post { about, text, dismissal })].into());
     }
@@ -7376,7 +7344,7 @@ impl Shell {
         }
     }
 
-    fn write<T: Document + Send + 'static>(&mut self, doc: Doc, token: Token, document: Stored<T>) {
+    fn write<T: Document + Send + 'static>(&mut self, doc: Doc, token: Token, document: Stored<T>, share: Option<shared_folders::Save>) {
         let (path, request) = match doc {
             Doc::Settings => (self.folders.documents.settings.clone(), app_state::snapshot::Request::Settings),
             Doc::Layouts => (self.folders.documents.layouts.clone(), app_state::snapshot::Request::Layouts),
@@ -7393,16 +7361,18 @@ impl Shell {
             _ => None,
         };
         let lane_path = path.clone();
+        let sharing = share.is_some();
         let run = move || {
+            let shared = share.map(|share| share());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
             });
-            Done::Written { doc, token, destination, result }
+            Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
             destination: lane_path, request, token, label, run: Box::new(run),
-            failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }),
+            failed: Box::new(move |why| Done::Written { doc, token, destination: failed, shared: sharing.then(|| Err(why.clone())), result: Err(why) }),
             stopped,
         });
         self.pump();

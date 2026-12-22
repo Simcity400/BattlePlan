@@ -4672,6 +4672,49 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
 }
 
 #[test]
+fn a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames() {
+    app_shell::install();
+    let run = Run::new("stuck-check");
+    let (changed, chosen) = (config(&run).join("changed.json"), run.dir.join("elsewhere"));
+    let folders = replay_settings::shared_folders::SharedFolders { user: Some(chosen.clone()), ..Default::default() };
+    std::fs::write(&changed, serde_json::to_vec(&folders).unwrap()).unwrap();
+    let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
+    let steps = script([
+        past_first_run(),
+        vec![json!("settle"), json!("hold-pool"), json!({ "rename": [changed, shared_folders(&run)] }), json!({ "wait": 2500 })],
+        vec![go("Folders"), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), json!({ "rest-until": { "label": chosen, "seconds": 60 } })],
+    ]);
+    let end = run.play(steps, &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the frames went on while the workers were held");
+    assert_ne!(held["app"]["settings"]["folders"]["user"], json!(chosen), "a worker looks at the file, not the frame");
+    assert_eq!(end["app"]["settings"]["folders"]["user"], json!(chosen), "the change is taken once the check answers: {:?}", notices(&end));
+    assert_eq!(end["filesTouchedOnFrame"], 0, "no file was touched on the frame thread");
+}
+
+#[test]
+fn the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read() {
+    app_shell::install();
+    let run = Run::new("keys-of-another-folder");
+    let game = run.dir.join("game");
+    std::fs::create_dir_all(game.join("keybinds")).unwrap();
+    std::fs::write(game.join("keybinds/00_keybinds.txt"), "camera_pan_up = {\n\tprimary = \"w\"\n}\n").unwrap();
+    let user = |key: &str| {
+        let folder = run.dir.join(format!("user-{key}"));
+        std::fs::create_dir_all(folder.join("keybind_profiles")).unwrap();
+        std::fs::write(folder.join("settings.txt"), "keybind_profile=\"own\"\n").unwrap();
+        std::fs::write(folder.join("keybind_profiles/own.txt"), format!("camera_pan_up = {{\n\tprimary = \"{key}\"\n}}\n")).unwrap();
+        type_folder("Paradox User Folder", folder.to_str().unwrap())
+    };
+    let bound = |key: &str| format!("Change {}, {key}", app_state::keys::Action::PanUp.label());
+    let go = |section: &str| vec![frames(2), app(json!({ "Go": { "Settings": section } })), frames(2)];
+    let shown = |key: &str| vec![json!({ "rest-until": { "label": bound(key), "seconds": 60 } })];
+    let steps = script([past_first_run(), go("Folders"), user("i"), go("KeyBindings"), shown("I"), go("Folders"), user("k"), go("KeyBindings"), shown("K")]);
+    let end = run.play(steps, &["--game", game.to_str().unwrap()]);
+    assert!(!labels(&end).contains(&bound("I")), "the first folder's key is no longer shown");
+}
+
+#[test]
 fn output_aliases_preserve_the_open_recording_and_protected_folders() {
     app_shell::install();
     let run = Run::new("aliases");

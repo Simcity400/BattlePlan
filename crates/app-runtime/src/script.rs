@@ -60,6 +60,7 @@ pub enum Step {
     Resize([u32; 2]),
     Wheel { x: f32, y: f32, #[serde(default)] dx: f32, dy: f32, #[serde(default)] unit: Option<WheelUnit>, #[serde(default)] ctrl: bool },
     Until { label: String, frames: u32 },
+    RestUntil { label: String, seconds: f64 },
     Down { x: f32, y: f32, button: Option<Press> },
     Up { x: f32, y: f32, button: Option<Press> },
     Leave,
