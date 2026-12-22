@@ -109,6 +109,7 @@ struct Driver {
     delivering: Option<(String, egui::Pos2, u64)>,
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
+    line: Option<Receiver<Result<(), String>>>,
     window: Option<Arc<Winit>>,
 }
 
@@ -138,6 +139,25 @@ impl Driver {
         }
         while self.wait <= 0.0 {
             let Some(step) = self.actions.pop_front() else { return Ok(()) };
+            if matches!(step, Step::WaitInput) {
+                let line = self.line.get_or_insert_with(|| {
+                    let (told, hears) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || drop(told.send(crate::script::wait_input())));
+                    hears
+                });
+                match line.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.actions.push_front(step);
+                        self.wait = f64::MIN_POSITIVE;
+                        app.push(AppEvent::Tick(0.0));
+                    }
+                    read => {
+                        self.line = None;
+                        read.map_err(|error| error.to_string())??;
+                    }
+                }
+                continue;
+            }
             match crate::script::shared(step, shell, app, events, &mut self.pointer)? {
                 Some(Step::Press(label)) => {
                     let now = shell.find(&label);
@@ -785,6 +805,18 @@ pub fn ended(run: impl FnOnce() -> Result<(), String>) -> Option<String> {
     }
 }
 
+fn answer_arrived(arrived: &mut Vec<crate::instance::Asked>, shell: &mut Shell) -> bool {
+    let any = !arrived.is_empty();
+    for asked in arrived.drain(..) {
+        let takes = shell.takes_recordings();
+        if takes && let crate::instance::Arrival::Open(path) = &asked.arrival {
+            shell.take_recording(opening(path.clone()));
+        }
+        asked.answer(takes);
+    }
+    any
+}
+
 fn opening(path: std::path::PathBuf) -> AppEvent {
     if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
         AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))
@@ -830,11 +862,12 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut pending = FrameInput { dt: 0.0, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
     let mut popped: Option<Popped> = None;
     let mut controls = std::collections::VecDeque::new();
+    let mut arrived = Vec::new();
     let last_user = std::cell::Cell::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now));
     let mut agents = crate::agent::window::Agents::default();
     let mut turns = || -> Result<(), String> {
     loop {
-        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, pending: &mut FrameInput| match message {
+        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, arrived: &mut Vec<crate::instance::Asked>, pending: &mut FrameInput| match message {
             Message::Events(FullScreen::Main, more) => {
                 if more.iter().any(crate::agent::window::user_input) {
                     last_user.set(Instant::now());
@@ -858,13 +891,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
             Message::Open(path) => pending.app.push(opening(path)),
-            Message::Arrived(asked) => {
-                let takes = shell.takes_recordings() && !pending.app.iter().any(|event| matches!(event, AppEvent::Leave(_)));
-                if takes && let crate::instance::Arrival::Open(path) = &asked.arrival {
-                    shell.take_recording(opening(path.clone()));
-                }
-                asked.answer(takes);
-            }
+            Message::Arrived(asked) => arrived.push(asked),
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
             Message::PopOutMade(token, drawable) => {
                 let window = Arc::clone(&drawable.window);
@@ -918,9 +945,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         };
         let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
+            let answered = answer_arrived(&mut arrived, &mut shell);
             let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
-            let timeout = if !waiting {
+            let timeout = if !waiting || answered {
                 Duration::ZERO
             } else if agents.busy() {
                 Duration::from_secs_f64(longest.min(0.05))
@@ -929,7 +957,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             } else {
                 Duration::from_secs_f64(longest)
             };
-            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut pending);
+            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
             match inputs.recv_timeout(timeout) {
                 Ok(message) => take(message),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -958,9 +986,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             let popout_of = |popped: &Option<Popped>| popped.as_ref().map(|held| crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible: true, maximised: held.window.is_maximized(), events: Vec::new() });
             let popout = std::cell::RefCell::new(popout_of(&popped));
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
+                answer_arrived(&mut arrived, shell);
                 for message in inputs.try_iter() {
                     let closing = matches!(message, Message::Close(FullScreen::Main));
-                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut pending);
+                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut arrived, &mut pending);
                     if closing {
                         controls.clear();
                         cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1150,7 +1179,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     };
     let turned = turns();
     close.leave();
-    drop((inputs, controls, agents));
+    drop((inputs, controls, arrived, agents));
     let end = || {
         let ended = shell.end(pending.app, pending.events);
         shell.shutdown();

@@ -7,6 +7,7 @@ use crate::instance::Handed;
 use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
+pub const WAITING: &str = "waiting for the BattlePlan already running on this data folder";
 const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 static DRIVER_VARIABLES: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
 
@@ -156,7 +157,9 @@ fn own_or_hand_off(args: &Args, config: &std::path::Path) -> Result<Option<crate
             Err(why) if !waiting => return Err(why),
             Err(why) => why,
         };
-        waiting = true;
+        if !std::mem::replace(&mut waiting, true) {
+            reached(WAITING);
+        }
         if std::time::Instant::now() >= deadline {
             return Err(why);
         }

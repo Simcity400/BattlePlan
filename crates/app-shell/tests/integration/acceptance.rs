@@ -7298,11 +7298,13 @@ fn a_launch_while_the_running_one_closes_asks_again_until_it_is_taken() {
 #[test]
 fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is() {
     app_shell::install();
-    use std::io::BufRead;
+    use std::io::{BufRead, Write};
+    let short = std::env::temp_dir().join(format!("bp-{}", std::process::id()));
+    std::fs::create_dir_all(&short).unwrap();
     for (answer, stays) in [("Stay", true), ("Discard", false)] {
         let run = Run::new(&format!("closing-question-{answer}"));
         let recording = run.recording("asked");
-        let (asked, ended) = (run.path("asked.json"), run.path("ended.json"));
+        let (asked, by_first, by_second) = (run.path("asked.json"), run.path("first-end.json"), run.path("second-end.json"));
         let write = |name: &str, steps: Vec<Value>| {
             let path = run.dir.join(name);
             let steps: Vec<Value> = std::iter::once(json!({ "scratch": run.dir.to_string_lossy() })).chain(steps).collect();
@@ -7313,11 +7315,11 @@ fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_i
         let first = write("first.json", [
             vec![frames(2), app(json!({ "Theme": { "Begin": { "base": null, "draft": named_theme("unsaved"), "half": "Dark" } } })), frames(2)],
             closing().to_vec(),
-            vec![json!({ "say": "asking" }), json!({ "wait": 2500 }), json!({ "snapshot": asked }), app(json!({ "Leaving": answer })), json!({ "wait": 5000 }), json!({ "snapshot": ended })],
+            vec![json!({ "say": "asking" }), json!("wait-input"), json!({ "snapshot": asked }), app(json!({ "Leaving": answer })), frames(2), json!("wait-input"), json!({ "snapshot": by_first })],
             closing().to_vec(),
             vec![app(json!({ "Leaving": "Discard" })), frames(2)],
         ].concat());
-        let second = write("second.json", [vec![json!({ "wait": 4000 }), json!({ "snapshot": ended })], closing().to_vec()].concat());
+        let second = write("second.json", [vec![frames(2), json!({ "snapshot": by_second })], closing().to_vec()].concat());
         let elsewhere = run.dir.join("elsewhere");
         let start = |script: &Path, recording: Option<&str>| {
             let mut command = Command::new(battleplan());
@@ -7326,22 +7328,32 @@ fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_i
             for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
                 command.env(name, &elsewhere);
             }
-            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+            if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+                command.env("XDG_RUNTIME_DIR", &short);
+            }
+            command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
         };
         let mut first = start(&first, None);
-        let mut lines = std::io::BufReader::new(first.stdout.take().unwrap()).lines();
-        assert!(lines.by_ref().map_while(Result::ok).any(|line| line == "asking"), "the first asks before it closes");
-        let second = start(&second, Some(&recording)).wait_with_output().unwrap();
-        lines.for_each(drop);
+        let (mut told, mut said) = (first.stdin.take().unwrap(), std::io::BufReader::new(first.stdout.take().unwrap()).lines().map_while(Result::ok));
+        assert!(said.any(|line| line == "asking"), "{answer}: the first asks before it closes");
+        let mut second = start(&second, Some(&recording));
+        let mut heard = std::io::BufReader::new(second.stderr.take().unwrap()).lines().map_while(Result::ok);
+        assert!(heard.any(|line| line.ends_with(app_shell::entry::WAITING)), "{answer}: the second is told no while the question is open, and asks again");
+        writeln!(told).unwrap();
+        let second = second.wait().unwrap();
+        let _ = writeln!(told);
         let first = first.wait_with_output().unwrap();
         assert!(first.status.success(), "{answer}: the first ends normally: {}", spoken(&first.stderr));
-        assert!(second.status.success(), "{answer}: the second launch succeeds: {}", spoken(&second.stderr));
+        assert!(second.success(), "{answer}: the second launch succeeds: {second} {:?}", heard.collect::<Vec<_>>());
         let question = run.snapshot("asked.json");
         assert_eq!(question["app"]["leaving"]["state"], "asking", "{answer}: {:#}", question["app"]["leaving"]);
         assert!(question["app"]["campaigns"].as_array().is_none_or(Vec::is_empty), "{answer}: nothing opens behind the question");
-        let end = run.snapshot("ended.json");
-        assert_eq!(end["app"]["campaigns"][0]["path"].as_str().map(|path| path.replace('\\', "/")), Some(recording.replace('\\', "/")), "{answer}: the recording is open in {}", if stays { "the first" } else { "a window of its own" });
+        let opened = |end: &str| Path::new(end).exists().then(|| run.snapshot(end)["app"]["campaigns"][0]["path"].as_str().map(|path| path.replace('\\', "/")));
+        let open = Some(Some(recording.replace('\\', "/")));
+        let wanted = if stays { [open, None] } else { [None, open] };
+        assert_eq!([opened(&by_first), opened(&by_second)], wanted, "{answer}: the recording is open in {} alone", if stays { "the first" } else { "a window of its own" });
     }
+    let _ = std::fs::remove_dir_all(short);
 }
 
 #[test]
