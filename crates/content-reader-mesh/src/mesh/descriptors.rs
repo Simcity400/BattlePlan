@@ -1252,7 +1252,8 @@ impl Roster {
         struct WireRoster {
             meshes: BTreeMap<String, MeshDefinition>,
             animations: BTreeMap<String, AnimationDefinition>,
-            entities: Option<Vec<u8>>,
+            #[serde(with = "content_reader_layers::blocks")]
+            entities: Vec<u8>,
             attachments: BTreeMap<String, Box<[String]>>,
             lights: BTreeMap<String, Vec<parser::Item>>,
             logged: Vec<String>,
@@ -1263,14 +1264,14 @@ impl Roster {
         let wire: WireRoster = layers.cached_serde(
             "mesh",
             "roster",
-            1,
+            2,
             key,
             |layers| {
                 let built = Self::read_uncached(layers)?;
                 Ok(WireRoster {
                     meshes: built.descriptors.meshes,
                     animations: built.descriptors.animations,
-                    entities: built.descriptors.entities.raw_bytes().map(|b| b.to_vec()),
+                    entities: built.descriptors.entities.raw_bytes().unwrap_or_default().to_vec(),
                     attachments: built.descriptors.attachments,
                     lights: built.lights,
                     logged: built.logged,
@@ -1280,7 +1281,7 @@ impl Roster {
                 })
             },
         )?;
-        let entities = frozen_entities::Entities::from_raw_bytes(wire.entities)
+        let entities = frozen_entities::Entities::from_raw_bytes((!wire.entities.is_empty()).then_some(wire.entities))
             .ok_or_else(|| invalid("corrupt cached mesh roster entities"))?;
         Ok(Self {
             descriptors: RosterDescriptors {
