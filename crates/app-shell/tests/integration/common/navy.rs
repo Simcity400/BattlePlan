@@ -998,8 +998,8 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         TableRows::TechnologyDefinitions(vec![TechnologyDefinitionRow { technology_handle: 5, database_index: 1, year: 1934, max_level: 1, id: b"zz_shipwrights".to_vec(), ..Default::default() }]),
         TableRows::ResearchTechnologies([own, rival].map(|country| ResearchTechnologyRow { country, technology_handle: 5, database_index: 1, level: 1, researched: 1, ..Default::default() }).to_vec()),
         TableRows::HiredAdvisors(
-            [(OFFICIAL, HARBOUR_MASTER, "navy_chief"), (CLERK, MADE_UP, "army_chief")]
-                .map(|(character, idea, slot)| HiredAdvisorRow { country: own, character, idea: idea.as_bytes().to_vec(), slot: slot.as_bytes().to_vec(), ..Default::default() })
+            [(0, OFFICIAL, HARBOUR_MASTER, "navy_chief"), (1, CLERK, MADE_UP, "army_chief")]
+                .map(|(ordinal, character, idea, slot)| HiredAdvisorRow { country: own, ordinal, character, idea: idea.as_bytes().to_vec(), slot: slot.as_bytes().to_vec(), ..Default::default() })
                 .to_vec(),
         ),
         TableRows::AdvisorRoles(
