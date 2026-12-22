@@ -448,7 +448,7 @@ fn kind(group: &AirGroup, at: u32, content: &Content) -> u32 {
 fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option<usize>, stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
     let percent = |value: i64, factor: Factor| (country[factor] + SCALE).wrapping_mul(value) / SCALE;
     let strike = |value: i64, factor: Factor, aboard: Factor| {
-        let flown = percent(value, factor) / 10;
+        let flown = percent(value, factor);
         if carrier.is_some() { percent(flown, aboard) } else { flown }
     };
     Wing {
@@ -462,9 +462,9 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option
         crowding: SCALE,
         weather: scenery.weather[Factor::CarrierTraffic],
         night: scenery.content.fixed("night")[Factor::CarrierTraffic] + country[Factor::CarrierNightTraffic],
-        strike_attack: strike(group.strike_attack, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
-        strike_targeting: strike(group.strike_targeting, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
-        strike_agility: strike(group.agility, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
+        strike_attack: strike(group.strike_attack / 10, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
+        strike_targeting: strike(group.strike_targeting / 10, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
+        strike_agility: strike(group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
