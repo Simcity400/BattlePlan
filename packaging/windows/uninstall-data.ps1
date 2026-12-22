@@ -39,7 +39,7 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
         if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.[0-9]+\.[0-9]+\.tmp)?$") {
             $owned = $RemoveSettings -eq '1' -or $item.Extension -eq '.tmp'
         }
-        if ($owned -or ($Rules.MapEntries -and $item.Extension -eq '.bin' -and (Test-MapCache $item))) {
+        if ($owned -or ($Rules.MapEntries -and $item.Name -match "^($($Rules.MapEntries))$" -and (Test-MapCache $item))) {
             $item.Delete()
         }
     }
@@ -49,13 +49,14 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
 }
 
 $contentFiles = 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
-$savedMapData = @{ '(?!stacks$)[\w-]+' = @{ Files = '\.tmp\.[0-9]+\.[0-9]+'; MapEntries = $true } }
+$savedMapData = @{ '[\w-]+' = @{ MapEntries = '.+\.bin|\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' } }
 $contentFolders = @{
     'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
     'form-cache' = @{ Children = @{
         '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.[0-9]+\.[0-9]+\.tmp)?' }
     } }
-    'map-cache' = @{ Children = $savedMapData + @{
+    'map-cache' = @{ Children = @{
+        '(?!stacks$)[\w-]+' = @{ Files = '\.tmp\.[0-9]+\.[0-9]+'; MapEntries = '.*\.bin' }
         'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
             Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Children = $savedMapData } }
         } } }

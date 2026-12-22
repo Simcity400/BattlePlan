@@ -678,20 +678,20 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "recorder/session-facts-0123456789abcdef.bin", local / "recorder/fact-chunks" / ("ab" * 32),
             local / "viewer/content-hashes-v2.bin", local / "viewer/content-hashes-v3.bin", local / "viewer/content-hashes.lock", local / "viewer/map-cache/gui/spriteset.bin",
             stack / "recorded/localisation/spriteset.bin", stack / "installed-0123456789abcdef/gui/spriteset.bin",
-            stack / "installed-none/gui/spriteset.bin", local / "agent/cache/library-index.json",
+            stack / "installed-none/gui/spriteset.bin", stack / "installed-none/gui/.tmp.4711.0", local / "agent/cache/library-index.json",
             driver / "c448d30a90996f89.bin", driver / "c448d30a90996f89.toc", local / "agent/cache" / driver.relative_to(local) / "c448d30a90996f89.bin",
         ]
         kept = [
             local / "captures/campaign.battleplan", local / "captures/sessions/1/bin/recorder.json",
             local / "captures/sessions/1/journal", local / "agent/sessions/run/out/results.json",
             local / "artwork/banner.png", local / "recorder/saved.battleplan", local / "viewer/map-cache/gui/own.bin",
-            stack / "installed-0123456789abcdef/gui/own.bin", stack / "own.txt", local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
+            stack / "installed-0123456789abcdef/gui/own.bin", stack / "own.txt", stack / "recorded/notes/.tmp.001.002", stack / "installed-none/gui/.tmp.12.3", local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
             webview / "Local Storage/leveldb/keep.battleplan", webview / "IndexedDB/other/000003.ldb",
             local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
         ]
         for path in settings + caches + kept:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"BPCACHE\x02data" if path.name == "spriteset.bin" else b"original")
+            path.write_bytes(b"BPCACHE\x02data" if path.name in ("spriteset.bin", ".tmp.4711.0") else b"original")
 
         def clean(remove):
             script = ROOT / "packaging" / "windows" / "uninstall-data.ps1"

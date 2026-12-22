@@ -3688,7 +3688,8 @@ impl ResolvedLayers {
             stack.update(&facts.pack.fingerprint());
             for layer in own() {
                 stack.update(&[layer.role.byte()]);
-                for text in [&*layer.id, layer.unproven.as_deref().unwrap_or_default()] {
+                let unproven = layer.unproven.as_deref().filter(|why| [UNPROVEN_LAYER, UNPROVEN_AFTER_PACKING].contains(why));
+                for text in [&*layer.id, unproven.unwrap_or_default()] {
                     stack.update(&(text.len() as u64).to_le_bytes());
                     stack.update(text.as_bytes());
                 }

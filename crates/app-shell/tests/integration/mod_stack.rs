@@ -753,6 +753,8 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
 
 #[test]
 fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
+    use content_reader_layers::disk_cache;
+
     const IDEAS: &str = "common/ideas/zz_ideas.txt";
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-saved-{}", std::process::id())));
     let files = mod_files(&root.0);
@@ -761,12 +763,14 @@ fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
     let game = root.0.join("game");
     let loaded = |campaign: &Installed, game: &Path| {
         let content = campaign.mount_from(game);
+        let layers = &content.layers;
+        let place = layers.saved().unwrap().entry("derived", "map_regions");
         let mut built = false;
-        let text = content.layers.cached_content("zz", "ideas", 1, |layers| {
+        let text = disk_cache::load_or_build_serde(Some(place), &layers.standing(), 1, disk_cache::Digest::of(layers.context_digest()), || {
             built = true;
             Ok(layers.read(IDEAS).map(|text| String::from_utf8(text.to_vec()).unwrap()).unwrap_or_default())
         });
-        content_reader_layers::disk_cache::flush_async();
+        disk_cache::flush_async();
         (text.unwrap(), built)
     };
 
@@ -785,23 +789,34 @@ fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
         assert_eq!(loaded(&old, &game), (second.clone(), false));
         assert_eq!(loaded(&old, &nowhere), (without_the_game.clone(), false));
     }
+    let settled = |game: &Path| old.mount_from(game).layers.saved().unwrap().recorded_entry("localisation", "packed");
+    assert_eq!(settled(&nowhere), settled(&game), "what the recording settles on its own has one place, with the game and without it");
 }
 
 #[test]
-fn layers_of_no_recording_keep_one_replaceable_place() {
+fn layers_of_no_recording_keep_one_file_that_the_next_one_replaces() {
+    const NAMES: &str = "mods/zz/localisation/english/zz_l_english.yml";
+    let text = |name: &str| format!("\u{feff}l_english:\n zz_bird:0 \"{name}\"\n");
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-recorder-{}", std::process::id())));
-    let files = mod_files(&root.0);
-    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let (files, first) = (mod_files(&root.0), text("Kestrel"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(NAMES, first.as_str())]).collect();
+    let installed = Installed::new(&root.0, &files, |_| {});
     let cache = installed.options.cache_dir.clone();
-    let packed = || {
+    let bird = || {
         let options = content_reader_layers::GatherOptions { game_dir: installed.options.game_dir.clone(), user_dir: installed.options.user_dir.clone(), cache_dir: cache.clone(), dlc_order: Some(Vec::new()) };
-        content_reader_layers::gather(&options).unwrap().layers.saved_in(&cache).entry("localisation", "packed")
+        let layers = content_reader_layers::gather(&options).unwrap().layers;
+        let names = content_reader_localisation::localisation::read_cached(&layers, "english", &cache).unwrap();
+        names.get("zz_bird").map(str::to_owned)
     };
-    let before = packed();
-    assert_eq!(before, cache.join("map-cache/localisation/packed.bin"));
+    assert_eq!(bird().as_deref(), Some("Kestrel"));
+    let saved = installed.kept("localisation");
+    assert_eq!(saved, [cache.join("map-cache/localisation/packed.bin")]);
+    let before = std::fs::read(&saved[0]).unwrap();
     let_the_file_clock_move_on(&root.0);
-    std::fs::write(root.0.join("game").join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
-    assert_eq!(packed(), before, "after a mod's update too, since nothing would ever remove more");
+    std::fs::write(root.0.join("game").join(NAMES), text("Kite")).unwrap();
+    assert_eq!(bird().as_deref(), Some("Kite"));
+    assert_eq!(installed.kept("localisation"), saved, "the mod's update adds no second file, since nothing would remove the first");
+    assert_ne!(std::fs::read(&saved[0]).unwrap(), before);
 }
 
 #[test]
