@@ -6292,27 +6292,18 @@ impl Stamp {
 }
 
 #[derive(Clone, PartialEq)]
-enum Vouch {
-    Stamp { words: [u64; 5], one_name: bool },
-    Dated { size: u64, modified: (u64, u32), hashed_by: (u64, u32) },
+struct Vouch {
+    words: [u64; 5],
+    one_name: bool,
 }
 
 impl Vouch {
     fn of(stamp: &generation::Stamp) -> Self {
-        Self::Stamp { words: stamp.words(), one_name: stamp.has_one_name() }
+        Self { words: stamp.words(), one_name: stamp.has_one_name() }
     }
 
     fn holds(&self, words: [u64; 5], listed: bool) -> bool {
-        match *self {
-            Self::Stamp { words: held, one_name } => held == words && (one_name || !listed),
-            Self::Dated { .. } if listed => false,
-            Self::Dated { size, modified, hashed_by } => {
-                let [length, _, _, now_modified, changed] = words;
-                size == length
-                    && generation::dated(now_modified) == Some(modified)
-                    && generation::dated(changed).is_none_or(|changed| changed <= hashed_by)
-            }
-        }
+        self.words == words && (self.one_name || !listed)
     }
 }
 
@@ -6322,11 +6313,12 @@ struct CachedHash {
     hash: [u8; 32],
 }
 
-const HASH_CACHE: &str = "content-hashes-v3.bin";
-const HASH_CACHE_VERSION: u32 = 3;
+const HASH_CACHE: &str = "content-hashes-v4.bin";
+const HASH_CACHE_VERSION: u32 = 4;
 const HASH_CACHE_LOCK: &str = "content-hashes.lock";
-const DATED_HASH_CACHE: &str = "content-hashes-v2.bin";
-const DATED_HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x02";
+const EARLIER_HASH_CACHES: [&str; 3] = ["content-hashes-v1.json", "content-hashes-v2.bin", "content-hashes-v3.bin"];
+
+static UNPUBLISHED: std::sync::Mutex<BTreeMap<PathBuf, BTreeMap<String, CachedHash>>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn hash_cache_key() -> crate::disk_cache::Digest {
     let mut key = crate::disk_cache::KeyHasher::new();
@@ -6338,7 +6330,6 @@ fn hash_cache_key() -> crate::disk_cache::Digest {
 struct HeldHashes {
     bytes: Vec<u8>,
     slots: Box<[u32]>,
-    dated: bool,
 }
 
 impl HeldHashes {
@@ -6347,35 +6338,7 @@ impl HeldHashes {
 
     fn read(path: &Path) -> Option<Self> {
         crate::disk_cache::read_verified(path, HASH_CACHE_VERSION, hash_cache_key())
-            .and_then(|bytes| Self::over(bytes, false))
-            .or_else(|| Self::carried(&path.with_file_name(DATED_HASH_CACHE)))
-    }
-
-    fn carried(path: &Path) -> Option<Self> {
-        let hashed_by = fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let hashed_by = (hashed_by.as_secs(), hashed_by.subsec_nanos());
-        let bytes = fs::read(path).ok()?;
-        let mut rest = bytes.strip_prefix(DATED_HASH_CACHE_MAGIC)?;
-        let mut take = |count: usize| {
-            let (head, tail) = rest.split_at_checked(count)?;
-            rest = tail;
-            Some(head)
-        };
-        let count = u64::from_le_bytes(take(8)?.try_into().ok()?);
-        let mut records = Self::head();
-        for _ in 0..count {
-            let length = u32::from_le_bytes(take(4)?.try_into().ok()?);
-            let key = std::str::from_utf8(take(length as usize)?).ok()?;
-            let size = u64::from_le_bytes(take(8)?.try_into().ok()?);
-            let seconds = u64::from_le_bytes(take(8)?.try_into().ok()?);
-            let nanos = u32::from_le_bytes(take(4)?.try_into().ok()?);
-            let hash = take(32)?.try_into().ok()?;
-            Self::put(&mut records, key, &CachedHash { vouch: Vouch::Dated { size, modified: (seconds, nanos), hashed_by }, hash });
-        }
-        if !take(1).is_none() {
-            return None;
-        }
-        Self::over(records, true)
+            .and_then(Self::over)
     }
 
     fn head() -> Vec<u8> {
@@ -6383,16 +6346,10 @@ impl HeldHashes {
     }
 
     fn put(records: &mut Vec<u8>, key: &str, entry: &CachedHash) {
-        let (kind, words) = match entry.vouch {
-            Vouch::Stamp { words, one_name } => (if one_name { 0 } else { 2 }, words),
-            Vouch::Dated { size, modified, hashed_by } => {
-                (1, [size, modified.0, u64::from(modified.1), hashed_by.0, u64::from(hashed_by.1)])
-            }
-        };
         records.extend_from_slice(&(key.len() as u32).to_le_bytes());
         records.extend_from_slice(key.as_bytes());
-        records.push(kind);
-        for word in words {
+        records.push(u8::from(entry.vouch.one_name));
+        for word in entry.vouch.words {
             records.extend_from_slice(&word.to_le_bytes());
         }
         records.extend_from_slice(&entry.hash);
@@ -6400,12 +6357,12 @@ impl HeldHashes {
         records[..Self::HEAD].copy_from_slice(&count.to_le_bytes());
     }
 
-    fn over(bytes: Vec<u8>, dated: bool) -> Option<Self> {
+    fn over(bytes: Vec<u8>) -> Option<Self> {
         let count = usize::try_from(u64::from_le_bytes(bytes.get(..Self::HEAD)?.try_into().ok()?)).ok()?;
         if count > bytes.len() / Self::TAIL {
             return None;
         }
-        let mut held = Self { bytes, slots: vec![0; (count * 2 + 1).next_power_of_two()].into_boxed_slice(), dated };
+        let mut held = Self { bytes, slots: vec![0; (count * 2 + 1).next_power_of_two()].into_boxed_slice() };
         let mut at = Self::HEAD;
         for _ in 0..count {
             let (key, _, end) = held.record(at)?;
@@ -6426,12 +6383,12 @@ impl HeldHashes {
         let end = key_end.checked_add(Self::TAIL)?;
         let (key, tail) = (self.bytes.get(at + 4..key_end)?, self.bytes.get(key_end..end)?);
         let word = |at: usize| u64::from_le_bytes(tail[1 + at * 8..9 + at * 8].try_into().expect("a word"));
-        let half = |at: usize| u32::try_from(word(at)).ok();
-        let vouch = match tail[0] {
-            kind @ (0 | 2) => Vouch::Stamp { words: std::array::from_fn(word), one_name: kind == 0 },
-            1 => Vouch::Dated { size: word(0), modified: (word(1), half(2)?), hashed_by: (word(3), half(4)?) },
+        let one_name = match tail[0] {
+            0 => false,
+            1 => true,
             _ => return None,
         };
+        let vouch = Vouch { words: std::array::from_fn(word), one_name };
         Some((key, CachedHash { vouch, hash: tail[41..].try_into().ok()? }, end))
     }
 
@@ -6473,27 +6430,56 @@ struct HashCache<'a> {
     cancelled: &'a [&'a AtomicBool],
 }
 
+struct Uninstalled {
+    drives: BTreeSet<PathBuf>,
+    folders: HashMap<PathBuf, bool>,
+}
+
+impl Uninstalled {
+    fn beside(present: [&Path; 2]) -> Self {
+        let drives = present.into_iter().filter(|folder| folder.is_dir()).filter_map(|folder| folder.ancestors().last().map(Path::to_owned)).collect();
+        Self { drives, folders: HashMap::new() }
+    }
+
+    fn holds(&mut self, key: &str) -> bool {
+        let Some(folder) = Path::new(key.split('\0').nth(1).unwrap_or(key)).parent() else { return false };
+        if !folder.ancestors().last().is_some_and(|drive| self.drives.contains(drive)) {
+            return false;
+        }
+        if let Some(gone) = self.folders.get(folder) {
+            return *gone;
+        }
+        let gone = folder.try_exists().is_ok_and(|there| !there);
+        self.folders.insert(folder.to_owned(), gone);
+        gone
+    }
+}
+
 impl HashCache<'_> {
     fn load(path: Option<&Path>) -> Self {
         let held = path.and_then(HeldHashes::read);
+        let entries = path.and_then(|path| UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).remove(path)).unwrap_or_default();
         Self {
-            dirty: held.as_ref().is_none_or(|held| held.dated),
+            dirty: held.is_none() || !entries.is_empty(),
             held: held.unwrap_or_default(),
             doubted: generation::doubted(),
+            entries,
             ..Self::default()
         }
     }
 
-    fn encode(&self, published: &HeldHashes) -> Vec<u8> {
+    fn encode(&self, published: &HeldHashes, mut uninstalled: Uninstalled) -> Vec<u8> {
         let mut records = HeldHashes::head();
         for (key, entry) in &self.entries {
             HeldHashes::put(&mut records, key, entry);
         }
-        for (key, entry) in published.records().filter(|(key, _)| !self.entries.contains_key(*key)) {
-            HeldHashes::put(&mut records, key, &entry);
+        for (key, entry) in published.records() {
+            if !self.entries.contains_key(key) && !uninstalled.holds(key) {
+                HeldHashes::put(&mut records, key, &entry);
+            }
         }
         for (key, entry) in self.held.records() {
-            if !self.entries.contains_key(key) && published.get(key).is_none() {
+            if !self.entries.contains_key(key) && published.get(key).is_none() && !uninstalled.holds(key) {
                 HeldHashes::put(&mut records, key, &entry);
             }
         }
@@ -7352,7 +7338,7 @@ pub fn playback(
         }
         if cache.dirty
             && let Some(path) = cache_path
-            && let Err(error) = publish_hash_cache(&path, cache)
+            && let Err(error) = publish_hash_cache(&path, cache, [&options.game_dir, &options.user_dir])
         {
             stats.cache_unsaved = Some(error.to_string());
         }
@@ -8320,7 +8306,7 @@ fn gather_selected(
         })
     })();
     let unsaved = if cache.dirty {
-        publish_hash_cache(&cache_path, cache)
+        publish_hash_cache(&cache_path, cache, [&options.game_dir, &options.user_dir])
             .err()
             .map(|error| format!("{}: {error}", cache_path.display()))
     } else {
@@ -8333,15 +8319,22 @@ fn gather_selected(
     })
 }
 
-fn publish_hash_cache(path: &Path, cache: HashCache) -> io::Result<()> {
+fn publish_hash_cache(path: &Path, cache: HashCache, present: [&Path; 2]) -> io::Result<()> {
     let turn = File::create(path.with_file_name(HASH_CACHE_LOCK))?;
-    turn.lock()?;
+    match turn.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            UNPUBLISHED.lock().unwrap_or_else(|error| error.into_inner()).entry(path.to_owned()).or_default().extend(cache.entries);
+            return Ok(());
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
     let published = HeldHashes::read(path).unwrap_or_default();
-    let framed = crate::disk_cache::encode_frame(HASH_CACHE_VERSION, hash_cache_key(), &cache.encode(&published));
+    let framed = crate::disk_cache::encode_frame(HASH_CACHE_VERSION, hash_cache_key(), &cache.encode(&published, Uninstalled::beside(present)));
     let written = crate::disk_cache::write_atomic(path, &framed);
     if written.is_ok() {
-        for older in ["content-hashes-v1.json", DATED_HASH_CACHE] {
-            let _ = fs::remove_file(path.with_file_name(older));
+        for earlier in EARLIER_HASH_CACHES {
+            let _ = fs::remove_file(path.with_file_name(earlier));
         }
     }
     written

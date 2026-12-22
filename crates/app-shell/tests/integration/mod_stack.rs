@@ -656,6 +656,45 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
     }
 }
 
+#[test]
+fn all_programs_keep_one_file_of_hashes_and_none_waits_for_another() {
+    let home = dashboard_core::config::Config::content_cache_dir_in(platform::process()).unwrap();
+    assert_eq!(replay_settings::recorder_settings::content_cache_directory(), home, "the recorder keeps its hashes where the app does");
+
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-hashes-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let cache = root.0.join("hashes");
+    let file = |name: &str| cache.join(name);
+    let read = || {
+        let options = content_reader_layers::GatherOptions { game_dir: installed.options.game_dir.clone(), user_dir: installed.options.user_dir.clone(), cache_dir: cache.clone(), dlc_order: Some(Vec::new()) };
+        content_reader_layers::gather(&options).unwrap().stats.files_read
+    };
+    let saved = || std::fs::read(file("content-hashes-v4.bin")).ok();
+    std::fs::create_dir_all(&cache).unwrap();
+    let earlier = ["content-hashes-v2.bin", "content-hashes-v3.bin"].map(file);
+    earlier.iter().for_each(|earlier| std::fs::write(earlier, b"of an earlier version").unwrap());
+
+    let writing = std::fs::File::create(file("content-hashes.lock")).unwrap();
+    writing.lock().unwrap();
+    assert!(read() > 0 && saved().is_none(), "while another program writes the file, the game is hashed without it");
+    assert_eq!((read(), saved()), (0, None), "and nothing is hashed twice meanwhile");
+    writing.unlock().unwrap();
+    assert_eq!(read(), 0);
+    let all = saved().expect("the hashes are saved at the next chance");
+    assert!(earlier.iter().all(|earlier| !earlier.exists()), "the files of earlier versions are cleared away");
+
+    let names = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).any(|at| at == name);
+    assert!(names(&all, b"zz_ideas.txt"));
+    std::fs::write(root.0.join("game/user/dlc_load.json"), r#"{"enabled_mods":[],"disabled_dlcs":[]}"#).unwrap();
+    std::fs::remove_dir_all(root.0.join("game/mods/zz")).unwrap();
+    std::fs::create_dir_all(root.0.join("game/common/ideas")).unwrap();
+    std::fs::write(root.0.join("game/common/ideas/new.txt"), "ideas = { }").unwrap();
+    assert!(read() > 0, "a new file is hashed");
+    let kept = saved().unwrap();
+    assert!(names(&kept, b"new.txt") && !names(&kept, b"zz_ideas.txt"), "and what is no longer installed is forgotten");
+}
+
 const MOD_IDEAS: &str = "mods/zz/common/ideas/zz_ideas.txt";
 
 fn mod_files(root: &Path) -> [(&'static str, String); 3] {
