@@ -1,32 +1,24 @@
+use std::{io, sync::Arc};
 
-use std::{collections::HashMap, io};
+use content_reader_layers::content::Bytes;
+use content_reader_parser::fields::invalid;
 
 use super::bitmap::NativeBitmap;
 pub(crate) use crate::map::ProvinceKind as Kind;
-use content_reader_parser::fields::invalid;
-use crate::map::DefinitionRow;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Record {
-    pub kind: Kind,
-    pub coastal: bool,
-    pub terrain: Vec<u8>,
-}
+use crate::{
+    map::DefinitionRow,
+    raster::{self, ProvinceRaster},
+};
 
 pub(crate) struct Provinces {
-    pub width: usize,
-    pub height: usize,
-    pub ids: Vec<u32>,
-    pub rows: Vec<Option<Record>>,
-    pub count: usize,
+    pub raster: Arc<ProvinceRaster>,
+    pub rows: Arc<Vec<DefinitionRow>>,
+    kinds: Vec<Kind>,
 }
 
 impl Provinces {
     pub(super) fn kind(&self, id: u32) -> Kind {
-        match self.rows.get(id as usize) {
-            Some(Some(record)) => record.kind,
-            _ => Kind::Land,
-        }
+        self.kinds.get(id as usize).copied().unwrap_or(Kind::Land)
     }
 }
 
@@ -51,70 +43,25 @@ pub(crate) fn engine_number(field: &[u8]) -> i64 {
     signed.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
 }
 
-fn record(row: &DefinitionRow) -> io::Result<Record> {
-    let kind = row.kind().ok_or_else(|| {
-        invalid(format!(
-            "definition.csv line {} has an unsupported province kind {:?}",
-            row.line,
-            String::from_utf8_lossy(&row.kind)
-        ))
-    })?;
-    Ok(Record {
-        kind,
-        coastal: row.coastal,
-        terrain: row.terrain.clone(),
-    })
-}
-
-fn colour_key([red, green, blue]: [u8; 3]) -> u32 {
-    (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)
-}
-
-pub(crate) fn read(definition_csv: &[u8], provinces_bmp: &[u8]) -> io::Result<Provinces> {
-    let mut rows = Vec::new();
-    let mut colours = HashMap::new();
-    let definitions = crate::map::definition_rows(definition_csv)?;
-    crate::map::require_positions(&definitions)?;
-    for row in definitions {
-        let id = usize::from(row.id);
-        if id != 0 {
-            colours.insert(colour_key(row.rgb), id as u32);
-        }
-        rows.push(if id == 0 { None } else { Some(record(&row)?) });
+pub(crate) fn read(definition_csv: &Bytes, provinces_bmp: &Bytes) -> io::Result<Provinces> {
+    let rows = raster::shared_rows(definition_csv)?;
+    crate::map::require_positions(&rows)?;
+    let mut kinds = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        kinds.push(if row.id == 0 { Kind::Land } else { row.native_kind()? });
     }
     if rows.is_empty() {
         return Err(invalid("definition.csv declares no province records"));
     }
-    let bitmap = NativeBitmap::decode(provinces_bmp)
-        .map_err(|error| invalid(format!("province bitmap: {error}")))?;
-    if bitmap.width > usize::from(u16::MAX) || bitmap.height > usize::from(u16::MAX) {
+    let context = |error: io::Error| invalid(format!("province bitmap: {error}"));
+    let bitmap = NativeBitmap::decode(provinces_bmp).map_err(context)?;
+    raster::require_native_side(bitmap.width, bitmap.height)?;
+    let raster = ProvinceRaster::shared(definition_csv, provinces_bmp, &bitmap)?;
+    if raster.count > 1 << 16 {
         return Err(invalid(format!(
-            "a {}x{} province bitmap exceeds the native u16 run fields",
-            bitmap.width, bitmap.height
+            "{} province records exceed the native u16 province IDs",
+            raster.count
         )));
     }
-    let mut count = rows.len();
-    let mut ids = Vec::with_capacity(bitmap.width * bitmap.height);
-    for y in 0..bitmap.height {
-        for x in 0..bitmap.width {
-            let colour = colour_key(bitmap.rgb(x, y)?);
-            let id = *colours.entry(colour).or_insert_with(|| {
-                count += 1;
-                (count - 1) as u32
-            });
-            ids.push(id);
-        }
-    }
-    if count > 1 << 16 {
-        return Err(invalid(format!(
-            "{count} province records exceed the native u16 province IDs"
-        )));
-    }
-    Ok(Provinces {
-        width: bitmap.width,
-        height: bitmap.height,
-        ids,
-        rows,
-        count,
-    })
+    Ok(Provinces { raster, rows, kinds })
 }
