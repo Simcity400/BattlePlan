@@ -1,3 +1,5 @@
+mod change;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +24,7 @@ pub trait Frames {
     fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
         self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
     }
-    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String>;
+    fn popout_shot(&mut self) -> Result<Option<(app_capture::Shot, f32)>, String>;
     fn drawing(&self) -> bool {
         true
     }
@@ -364,18 +366,35 @@ enum DragStep {
     Cancel,
 }
 
-fn drag(from: egui::Pos2, to: egui::Pos2, mut send: impl FnMut(DragStep) -> Result<(), Failure>) -> Result<(), Failure> {
+fn button(request: &Request) -> egui::PointerButton {
+    match request.str("button") {
+        Some("secondary") => egui::PointerButton::Secondary,
+        Some("middle") => egui::PointerButton::Middle,
+        _ => egui::PointerButton::Primary,
+    }
+}
+
+fn held(request: &Request) -> Result<egui::Modifiers, Failure> {
+    let names = request.list("hold");
+    modifiers(&names.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn press(at: egui::Pos2, button: egui::PointerButton, modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: at, button, pressed, modifiers }
+}
+
+fn drag(from: egui::Pos2, to: egui::Pos2, button: egui::PointerButton, held: egui::Modifiers, mut send: impl FnMut(DragStep) -> Result<(), Failure>) -> Result<(), Failure> {
     let mut turn = |dt, events| {
         send(DragStep::Frame(dt, events)).inspect_err(|_| {
             let _ = send(DragStep::Cancel);
         })
     };
-    turn(0.0, crate::script::down(from))?;
+    turn(0.0, vec![egui::Event::PointerMoved(from), press(from, button, held, true)])?;
     for step in 1..=10 {
         let at = from + (to - from) * (step as f32 / 10.0);
         turn(1.0 / 60.0, vec![egui::Event::PointerMoved(at)])?;
     }
-    turn(0.0, crate::script::up(to))
+    turn(0.0, vec![egui::Event::PointerMoved(to), press(to, button, held, false)])
 }
 
 struct Settled {
@@ -395,12 +414,39 @@ impl Operator<'_> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
         }
+        self.frames.shell().agent_file.get_or_insert_default();
         self.frames.turn(dt, app, events).map_err(|why| Failure::failed("gpu.lost", why))?;
         if self.frames.view().agent_stop {
             return Err(super::window::stopped());
         }
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
+        }
+        Ok(())
+    }
+
+    fn holding(&mut self, held: egui::Modifiers, act: impl FnOnce(&mut Self) -> Result<(), Failure>) -> Result<(), Failure> {
+        if held.is_none() {
+            return act(self);
+        }
+        self.turn(0.0, Vec::new(), vec![egui::Event::ModifiersChanged(held)])?;
+        let done = act(self);
+        self.let_go(egui::Event::ModifiersChanged(egui::Modifiers::NONE))?;
+        done
+    }
+
+    fn let_go(&mut self, event: egui::Event) -> Result<(), Failure> {
+        self.frames.turn(0.0, Vec::new(), vec![event]).map_err(|why| Failure::failed("gpu.lost", why))
+    }
+
+    fn run_for(&mut self, seconds: f64) -> Result<(), Failure> {
+        let mut last = Instant::now();
+        let deadline = last + Duration::from_secs_f64(seconds);
+        while last < deadline {
+            self.breathe();
+            let now = Instant::now();
+            self.turn((now - last).as_secs_f64(), Vec::new(), Vec::new())?;
+            last = now;
         }
         Ok(())
     }
@@ -702,6 +748,34 @@ impl Operator<'_> {
         Ok(())
     }
 
+    fn file_given(&mut self) -> Result<(), Failure> {
+        let Some(file) = self.frames.shell().agent_file.take() else { return Ok(()) };
+        if let Some(refused) = file.refused {
+            return Err(refused);
+        }
+        if file.asked && file.path.is_none() {
+            return Err(Failure::usage("ui.needsFile", "That opens a file window, which an agent can't use.").hint("Give the file or folder with `app click TARGET --file PATH`."));
+        }
+        if let Some(path) = file.path.filter(|_| !file.asked) {
+            self.warnings.push(Warning::new("ui.fileUnused", format!("Nothing asked for a file, so {} was not used.", path.display())));
+        }
+        Ok(())
+    }
+
+    fn file_taken(&mut self) -> Result<(), Failure> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let shell = self.frames.view();
+            let picking = shell.agent_file.as_ref().is_some_and(|file| file.asked && !file.taken);
+            if !picking && !matches!(shell.app.files().state(), app_state::files::Files::Busy { .. }) {
+                break;
+            }
+            self.breathe();
+            self.turn(0.0, Vec::new(), Vec::new())?;
+        }
+        self.turn(0.0, Vec::new(), Vec::new())
+    }
+
     fn steady(&mut self, request: &Request) -> Result<(), Failure> {
         self.hands_off()?;
         if request.flag("noSettle") || self.pictured().0 {
@@ -835,9 +909,10 @@ impl Operator<'_> {
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
         self.draw_once()?;
-        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(Some) }.map_err(|why| Failure::failed("gpu.lost", why))?;
-        let shot = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let ppp = self.frames.view().pixels_per_point;
+        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(|shot| Some((shot, ppp))) };
+        let shot = shot.map_err(|why| if popout && self.frames.window() { Failure::refused("window.popoutUnsupported", why) } else { Failure::failed("gpu.lost", why) })?;
+        let (shot, ppp) = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let shot = match region {
             Some(region) => crop(&shot, region, ppp)?,
             None => shot,
@@ -964,11 +1039,90 @@ impl Operator<'_> {
             .map(|(placed, view)| view.options.iter().map(|spec| json!({ "name": spec.name, "label": spec.label, "value": placed.options.get(spec.name).map(|value| serde_json::to_value(value).unwrap_or(Value::Null)).unwrap_or(json!("default")), "choices": Self::choices_json(&spec.kind.plain()) })).collect())
             .unwrap_or_default();
         out.insert("options".into(), Value::Array(options));
+        let beside = placed.as_ref().and_then(|placed| placed.reads.other_role(None)).and_then(|role| shell.app.campaigns().slot(role)?.path());
+        out.insert("campaign".into(), json!(beside));
         if values {
             let semantics: Vec<Value> = shell.dashboard.semantics(at).iter().take(200).map(|node| json!({ "role": lower(&format!("{:?}", node.role)), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()) })).collect();
             out.insert("values".into(), Value::Array(semantics));
         }
         out
+    }
+
+    fn map_card(&mut self, request: &Request) -> Result<Value, Failure> {
+        let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(5.0));
+        let unseen = Instant::now() + Duration::from_secs(1);
+        loop {
+            let card = self.frames.view().map.card();
+            let late = Instant::now() >= deadline;
+            match card {
+                Some((lines, whole)) if whole || late => {
+                    if !whole {
+                        self.warnings.push(Warning::new("map.cardPartial", "The map was still writing this card when the time ran out, so it may be cut short."));
+                    }
+                    return Ok(json!({ "title": lines.first(), "rows": [], "lines": lines.get(1..) }));
+                }
+                None if late || Instant::now() >= unseen => return Ok(Value::Null),
+                _ => self.run_for(1.0 / 60.0)?,
+            }
+        }
+    }
+
+    fn frame_ground(&mut self, text: &str) -> Result<String, Failure> {
+        let unsupported = || Failure::usage("map.frameUnsupported", format!("{text} can't be framed: give province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID."));
+        let missing = |why: String| Failure::usage("map.frameMissing", why);
+        let provinces = match self.frames.view().map.follow_provinces() {
+            Some(Ok(provinces)) => provinces,
+            Some(Err(why)) => return Err(missing(why)),
+            None => return Err(Failure::usage("map.notOpen", self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned())).hint("`app wait --pictured` waits for it.")),
+        };
+        if let Some(id) = text.strip_prefix("province:") {
+            let id = id.parse::<u32>().map_err(|_| unsupported())?;
+            if !provinces.bounds.contains_key(&id) {
+                return Err(missing(format!("The map has no province {id}.")));
+            }
+            self.frames.shell().map.focus(id);
+            return Ok(text.to_owned());
+        }
+        let (what, tag) = match text.split_once(':') {
+            Some((what @ ("territory" | "front"), tag)) => (what, Some(tag.to_uppercase())),
+            _ => (text, None),
+        };
+        let (follow, unit) = crate::args::follow(what).map_err(|_| unsupported())?;
+        let shell = self.frames.view();
+        let (observer, slot) = shell.app.map_observer();
+        let (country, country_slot) = match (tag, unit) {
+            (_, Some(_)) => (None, None),
+            (Some(tag), _) => (Some(tag), None),
+            (None, None) => (observer.map(str::to_owned), slot),
+        };
+        let camera = app_state::export::CameraSpec { follow, unit, country, country_slot, ..Default::default() };
+        if let Some(why) = (unit.is_none() && camera.country.is_none() && slot.is_none()).then_some("No country is chosen; name one, as in territory:GER.") {
+            return Err(missing(why.to_owned()));
+        }
+        let (role, shown) = (shell.app.campaigns().shown_role(), shell.map.showing().and_then(|showing| showing.shown));
+        let (Some(reader), Some((branch, hour, _))) = (role.and_then(|role| shell.readers.get(&role)).cloned(), shown) else {
+            return Err(Failure::usage("map.notOpen", "The map isn't showing a recorded hour yet.").hint("`app wait --pictured` waits for it."));
+        };
+        let reading = std::thread::Builder::new()
+            .name("battleplan framing".into())
+            .stack_size(crate::window::FRAME_STACK)
+            .spawn(move || crate::export::ground_of(&reader, branch, hour, &camera, &provinces))
+            .map_err(|error| Failure::internal(error.to_string()))?;
+        let (bounds, front) = self.without_drawing(|this| {
+            while !reading.is_finished() {
+                this.turn(0.0, Vec::new(), Vec::new())?;
+                this.breathe();
+            }
+            reading.join().map_err(|_| Failure::internal("The recording could not be read for the map."))?.map_err(missing)
+        })?;
+        let shell = self.frames.view();
+        let size = shell.central.size() * shell.pixels_per_point;
+        let place = shell.map.fit_ground(bounds, [size.x as u32, size.y as u32], crate::export::FOLLOW_MARGIN).ok_or_else(|| Failure::usage("map.notOpen", "The map closed before it could be moved."))?;
+        self.frames.shell().map.place(place);
+        if what == "front" && !front {
+            self.warnings.push(Warning::new("map.noFront", "That country has no front at this hour, so its territory is framed instead."));
+        }
+        Ok(text.to_owned())
     }
 
     fn tooltip(&self) -> Value {
@@ -1103,10 +1257,7 @@ impl Operator<'_> {
                     "analytics" => vec![AppEvent::Go(Location::Analytics)],
                     other => match (other.strip_prefix("page:"), other.strip_prefix("settings")) {
                         (Some(page), _) => {
-                            let pages = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["pages"].clone();
-                            let id = pages.as_array().into_iter().flatten().find(|entry| entry["id"] == json!(page) || entry["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(page))).map(|entry| entry["id"].as_str().unwrap_or_default().to_owned());
-                            let id = id.ok_or_else(|| Failure::usage("page.unknown", format!("No page is {page:?}.")).details(json!({ "pages": pages })))?;
-                            vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(app_state::layout::PageId(id)))]
+                            vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(self.page_named(page)?))]
                         }
                         (None, Some(section)) if section.is_empty() || section.starts_with(':') => {
                             let section = section.strip_prefix(':').unwrap_or(section);
@@ -1152,6 +1303,12 @@ impl Operator<'_> {
                 if let Some(zoom) = request.int("zoom") {
                     events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Zoom(u16::try_from(zoom.max(0)).unwrap_or(u16::MAX)))));
                 }
+                let beside = request.str("campaign").filter(|campaign| *campaign != "shown").map(|campaign| data::recording_path(campaign.into())).transpose()?;
+                if let Some(path) = &beside {
+                    self.compare(placement, path, Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0)))?;
+                } else if request.str("campaign").is_some() {
+                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Reads(app_state::layout::Reads::Shown))));
+                }
                 if request.flag("expand") || request.flag("restore") {
                     let expanded = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
                     if request.flag("expand") != expanded {
@@ -1172,7 +1329,7 @@ impl Operator<'_> {
                 if request.flag("undo") {
                     events.push(AppEvent::Frames(FramesEvent::Undo));
                 }
-                if events.is_empty() {
+                if events.is_empty() && beside.is_none() {
                     let mut read = self.widget_json(at, placement, request.flag("values"));
                     read.insert("settled".into(), json!(true));
                     read.insert("pictured".into(), json!(self.pictured().0));
@@ -1191,7 +1348,6 @@ impl Operator<'_> {
                 let moving = request.str("move").is_some() || request.str("frame").is_some();
                 let mode = request.str("mode");
                 let place = request.str("move").map(|text| triple(text, "--move")).transpose()?;
-                let province = request.str("frame").map(|text| text.strip_prefix("province:").and_then(|id| id.parse::<u32>().ok()).ok_or_else(|| Failure::usage("map.frameUnsupported", format!("{text} can't be framed: only province:ID can, for now; fronts, territory and units come with the export Follow camera.")))).transpose()?;
                 if (moving || mode.is_some()) && self.frames.view().app.location() != Location::Map {
                     return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
                 }
@@ -1207,11 +1363,9 @@ impl Operator<'_> {
                     moved = Some(json!({ "x": x, "z": z, "height": height }));
                     self.frames.shell().map.place(app_state::map::Place { x, z, height });
                 }
-                if let Some(province) = province {
-                    if !self.frames.shell().map.focus(province) {
-                        return Err(Failure::usage("map.notOpen", "The map isn't open."));
-                    }
-                    out.insert("framed".into(), json!(format!("province:{province}")));
+                if let Some(text) = request.str("frame") {
+                    let framed = self.frame_ground(text)?;
+                    out.insert("framed".into(), json!(framed));
                 }
                 if moving {
                     self.turn(0.0, Vec::new(), Vec::new())?;
@@ -1246,7 +1400,9 @@ impl Operator<'_> {
                     }
                 }
                 out.insert("target".into(), target.said);
-                out.insert("tooltip".into(), self.tooltip());
+                let tooltip = self.tooltip();
+                let on_map = tooltip.is_null() && map_on_page(self.frames.view()) && self.frames.view().central.contains(target.at);
+                out.insert("tooltip".into(), if on_map { self.map_card(request)? } else { tooltip });
             }
             "app click" => {
                 self.steady(request)?;
@@ -1259,12 +1415,18 @@ impl Operator<'_> {
                     }
                     self.warnings.push(Warning::new("ui.nothingThere", format!("No control is listed at {:.0},{:.0}, so this click may have reached nothing. `app ui` lists what takes a click.", at.x, at.y)));
                 }
-                let button = if request.str("button") == Some("secondary") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
-                let mut events = crate::script::click(at, button);
-                if request.flag("double") {
-                    events.extend(crate::script::click(at, button));
+                let (button, held) = (button(request), held(request)?);
+                let file = request.path("file");
+                let unwritable = file.as_deref().and_then(|file| super::unwritable(file, request.data.as_deref()));
+                self.frames.shell().agent_file = Some(crate::shell::AgentFile { path: file, unwritable, ..Default::default() });
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                for _ in 0..if request.flag("double") { 2 } else { 1 } {
+                    events.extend([press(at, button, held, true), press(at, button, held, false)]);
                 }
-                self.turn(0.0, Vec::new(), events)?;
+                self.holding(held, |this| this.turn(0.0, Vec::new(), events))?;
+                if self.frames.view().agent_file.as_ref().is_some_and(|file| file.asked && file.path.is_some()) {
+                    self.file_taken()?;
+                }
                 out.insert("target".into(), target.said);
             }
             "app key" => {
@@ -1273,7 +1435,13 @@ impl Operator<'_> {
                 for combo in request.list("combo") {
                     events.extend(key_events(&combo)?);
                 }
+                let release = request.number("seconds").filter(|seconds| *seconds > 0.0).and_then(|seconds| Some((seconds, events.pop()?)));
                 self.turn(0.0, Vec::new(), events)?;
+                if let Some((seconds, release)) = release {
+                    let kept = self.run_for(seconds);
+                    self.let_go(release)?;
+                    kept?;
+                }
             }
             "app type" => {
                 self.hands_off()?;
@@ -1292,7 +1460,8 @@ impl Operator<'_> {
                     _ => egui::MouseWheelUnit::Line,
                 };
                 let delta = egui::vec2(request.number("dx").unwrap_or(0.0) as f32, request.number("by").unwrap_or(0.0) as f32);
-                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at), egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE }])?;
+                let modifiers = held(request)?;
+                self.holding(modifiers, |this| this.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at), egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, modifiers }]))?;
                 out.insert("target".into(), target.said);
             }
             "app drag" => {
@@ -1305,13 +1474,16 @@ impl Operator<'_> {
                     }
                     None => self.target(request, "to")?.at,
                 };
+                let (button, held) = (button(request), held(request)?);
                 self.reach(&from)?;
-                drag(from.at, to, |step| match step {
-                    DragStep::Frame(dt, events) => self.turn(dt, Vec::new(), events),
-                    DragStep::Cancel => {
-                        self.frames.shell().cancel_agent_drag();
-                        Ok(())
-                    }
+                self.holding(held, |this| {
+                    drag(from.at, to, button, held, |step| match step {
+                        DragStep::Frame(dt, events) => this.turn(dt, Vec::new(), events),
+                        DragStep::Cancel => {
+                            this.frames.shell().cancel_agent_drag();
+                            Ok(())
+                        }
+                    })
                 })?;
                 out.insert("target".into(), from.said);
             }
@@ -1381,6 +1553,7 @@ impl App for Operator<'_> {
     fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
         self.cancel = Arc::clone(cancel);
         let name = request.command.name;
+        let noticed = self.frames.view().app.notices().shown().to_vec();
         let result = match name {
             "app state" if request.flag("debug") => {
                 let out = self.frames.out();
@@ -1395,7 +1568,6 @@ impl App for Operator<'_> {
             "app shot" => {
                 let popout = request.flag("popout");
                 let region = match (request.str("widget"), request.str("target"), request.str("region")) {
-                    _ if popout && self.frames.window() => Err(Failure::refused("window.popoutUnsupported", "The window session can only capture its main window.")),
                     (Some(_), _, _) | (_, Some(_), _) if popout => Err(Failure::usage("region.invalid", "Widgets and UI targets belong to the main window. Use --region to crop the popped-out map.")),
                     (Some(widget), _, _) => self.widget(widget, !self.frames.window()).map(|(at, _)| {
                         let shell = self.frames.view();
@@ -1424,9 +1596,17 @@ impl App for Operator<'_> {
                 })
             }
             "app wait" => self.wait(request),
+            "app settings" => self.settings(request),
+            "app page" => self.page(request),
+            "recording edit" => self.edit_recording(request),
             "dev widgets-job" => super::widgets::job::run(self, request),
             _ => self.act(request),
         };
+        let result = result.and_then(|value| self.file_given().map(|()| value));
+        if request.command.effect == app_agent::registry::Effect::DrivesApp {
+            let fresh = self.frames.view().app.notices().shown().iter().filter(|notice| !noticed.contains(notice)).map(|notice| Warning::new("app.notice", notice.text.clone()));
+            self.warnings.extend(fresh);
+        }
         if result.as_ref().is_ok_and(|value| name == "app ui" || value.get("ui").is_some()) {
             self.memory.published = true;
         }
@@ -1441,9 +1621,6 @@ impl App for Operator<'_> {
         reply.session = Some(self.frames.session());
         reply.warnings.append(&mut self.warnings);
         reply.warnings.extend(unheld);
-        if name == "app hover" && self.frames.view().app.location() == Location::Map && reply.result.as_ref().is_ok_and(|value| value["tooltip"].is_null()) {
-            reply = reply.warn(Warning::new("map.tooltipNotRead", "The map's own hover card isn't readable yet; `app shot` shows it."));
-        }
         reply
     }
 }

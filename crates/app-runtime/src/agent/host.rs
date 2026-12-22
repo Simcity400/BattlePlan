@@ -209,11 +209,11 @@ impl Frames for Headless {
         self.driver.shot_region(&self.shell, clip)
     }
 
-    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
+    fn popout_shot(&mut self) -> Result<Option<(app_capture::Shot, f32)>, String> {
         if self.driver.popout.is_none() {
             return Ok(None);
         }
-        self.driver.popout_shot(&self.shell).map(Some)
+        self.driver.popout_shot(&self.shell).map(|shot| Some((shot, self.shell.pixels_per_point)))
     }
 
     fn drawing(&self) -> bool {

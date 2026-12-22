@@ -2,6 +2,11 @@ use super::*;
 
 pub(super) fn apply(shell: &mut Shell, done: Done) {
     let mut queue = VecDeque::new();
+    if matches!(done, Done::Chosen { .. } | Done::PickedRecording { .. } | Done::Picked { .. } | Done::InvalidGame | Done::EncoderPicked(_) | Done::ExportPicked { .. })
+        && let Some(file) = &mut shell.agent_file
+    {
+        file.taken = true;
+    }
     match done {
         Done::Opened { role, token, result: Ok(opened) } => {
             dashboard_base::stamps::first("open: ready");

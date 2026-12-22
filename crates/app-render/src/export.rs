@@ -37,6 +37,7 @@ mod admission;
 mod follow;
 mod limit;
 mod map;
+pub use map::FOLLOW_MARGIN;
 mod stamp;
 
 pub use previews::{Preview, PreviewDone, PreviewTask, PreviewWorker, Previews};
@@ -1293,6 +1294,12 @@ pub fn need(run: &Run<'_>) -> Result<app_base::export_plan::Need, String> {
     limit::need(run, &mut Quiet).map_err(|stopped| stopped.why())
 }
 
+pub fn ground_of(reader: &crate::io::Reader, branch: u64, hour: i32, camera: &app_state::export::CameraSpec, provinces: &video_export::follow::Provinces) -> Result<([f32; 4], bool), String> {
+    let native = reader.native();
+    let frames = playback_frames::Frames::new(native.reader(), native.choices().clone());
+    follow::at(&frames, branch, hour, camera, provinces).map(|(bounds, front)| ([bounds.min[0], bounds.min[1], bounds.max[0], bounds.max[1]], front))
+}
+
 pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, to: i32) -> Vec<app_base::ui_types::UnitChoice> {
     let native = reader.native();
     let frames = playback_frames::Frames::new(native.reader(), native.choices().clone());
@@ -1962,9 +1969,6 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     let slots = if map { args.slots.iter().map(|(page, id, _)| Some((page.clone(), *id))).collect() } else { Vec::new() };
     let placed = if map { args.slots.iter().map(|(.., placed)| *placed).collect() } else { Vec::new() };
     let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets, placed };
-    if matches!(args.target, Target::Map) && layout.slots.len() < layout.template.slots() {
-        return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()).into());
-    }
     let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), layout: Box::new(layout), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
 }
