@@ -804,9 +804,9 @@ pub fn build_groups_to_cache(
             let _ = std::fs::remove_file(&final_path);
         }
         let tmp_path = crate::local_cache::temp_path_for(&final_path);
-        let write_result = (|| -> io::Result<()> {
+        let written = (|| -> io::Result<FileSink> {
             let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
-            let mut writer = FileWriter::create(FileSink::new(file)?)?;
+            let mut writer = FileWriter::create(DeferredSyncSink(FileSink::new(file)?))?;
             if let Some(codec) = options.codec {
                 writer = writer.with_codec(codec);
             }
@@ -828,22 +828,35 @@ pub fn build_groups_to_cache(
             }
             check_cancelled(cancel)?;
             writer.finish_rebuilt()?;
-            let _ = writer.into_sink().into_inner()?;
-            Ok(())
+            Ok(writer.into_sink().0)
         })();
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
+        let dropping = |path: &Path| {
+            let path = path.to_owned();
+            move |err: io::Error| {
+                let _ = std::fs::remove_file(&path);
+                err
+            }
+        };
+        let mut file = written.map_err(dropping(&tmp_path))?;
         let settled = facts.definitions.lacking() == options.lacking
             && !facts.definitions.is_unsound()
             && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
-        let final_path = if settled { final_path } else { unsettled_path(&names)? };
-        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
-        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
+        let (tmp_path, final_path) = if settled {
+            (tmp_path, final_path)
+        } else {
+            let final_path = unsettled_path(&names).map_err(dropping(&tmp_path))?;
+            let moved = crate::local_cache::temp_path_for(&final_path);
+            std::fs::rename(&tmp_path, &moved).map_err(dropping(&tmp_path))?;
+            (moved, final_path)
+        };
         if let Some(cb) = on_shard_ready {
-            cb(final_path, names);
+            cb(tmp_path.clone(), names.clone());
         }
+        queue.release(task, None);
+        file.sync().map_err(dropping(&tmp_path))?;
+        drop(file);
+        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
+        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path);
         Ok(())
     };
 

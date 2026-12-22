@@ -164,7 +164,7 @@ impl TaskQueue {
         }
     }
 
-    fn release(&self, task: &BucketTask, error: Option<io::Error>) {
+    pub(super) fn release(&self, task: &BucketTask, error: Option<io::Error>) {
         let mut state = self.state();
         state.running.retain(|running| running.task.id != task.id);
         if let Some(error) = error {

@@ -196,14 +196,78 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert!(differ.is_empty(), "the tightened recording does not answer as it did before. {differ}");
 }
 
+fn derived(recording: &Path, cache: &Path, wanted: &str, closed_after_the_first: bool) -> (std::io::Result<recorder_forms::recorded::Refreshed>, Vec<Vec<String>>) {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::OpenControl;
+    use replay::campaign::recorded::Threads;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(AtomicBool::new(false));
+    let (sink, close) = (Arc::clone(&published), Arc::clone(&closed));
+    let control = OpenControl {
+        cancel: Some(closed),
+        cache_root: Some(cache.to_owned()),
+        demand: Arc::new(Demand::of([wanted.to_owned()].into())),
+        on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| {
+            sink.lock().unwrap().push(groups);
+            close.fetch_or(closed_after_the_first, Ordering::AcqRel);
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(recording, Threads::Global, &control, || {}, None);
+    let published = published.lock().unwrap().clone();
+    (refreshed, published)
+}
+
+#[test]
+fn closing_a_campaign_while_it_is_derived_keeps_what_was_shown_and_a_cut_file_is_never_believed() {
+    use recorder_forms::recorded::Refreshed;
+    use std::collections::BTreeSet;
+
+    app_shell::install();
+    let root = Folder::new("closed-while-derived");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let every = recorder_forms::cache::all_group_names();
+    let kept = || recorder_forms::local_cache::cached_groups_on_disk_in(&cache, &replay::campaign::file::open_reading(&recording).unwrap(), &[]);
+
+    let (stopped, shown) = derived(&recording, &cache, "wars.scoreboard", true);
+    assert_eq!(stopped.err().map(|why| why.kind()), Some(std::io::ErrorKind::Interrupted));
+    let shown: BTreeSet<String> = shown.into_iter().flatten().collect();
+    assert!(!shown.is_empty() && shown.len() < every.len(), "the campaign was closed part way: {shown:?}");
+    assert_eq!(kept(), shown, "everything that was shown is kept for the next open");
+
+    let folder = std::fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).unwrap();
+    let file = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|kind| kind == "form")).unwrap();
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let without = kept();
+    assert!(without.len() < shown.len());
+    std::fs::write(file.with_extension("form.1.1.tmp"), &whole).unwrap();
+    assert_eq!(kept(), without, "a file that never got its name is not believed, even when it is whole");
+    let half = whole.len() / 2;
+    let unwritten = [&whole[..half], &vec![0; whole.len() - half]].concat();
+    for cut in [&whole[..half], &whole[..whole.len() - 1], &unwritten] {
+        std::fs::write(&file, cut).unwrap();
+        assert_eq!(kept(), without, "a file cut to {} of {} bytes is not believed", cut.len(), whole.len());
+    }
+
+    std::fs::write(&file, &unwritten).unwrap();
+    let (finished, made) = derived(&recording, &cache, "wars.scoreboard", false);
+    assert!(matches!(finished, Ok(Refreshed::Updated { .. })));
+    assert_eq!(made.into_iter().flatten().collect::<BTreeSet<_>>(), every.difference(&without).cloned().collect(), "the next open makes only what is missing");
+    assert_eq!(kept(), every);
+}
+
 #[test]
 fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_what_reads_it() {
-    use recorder_forms::rebuild::Demand;
-    use recorder_forms::recorded::{OpenControl, Refreshed, Views};
-    use replay::campaign::recorded::Threads;
+    use recorder_forms::recorded::{Refreshed, Views};
     use recording_format::{Extent, Field, TableId};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::{Arc, Mutex};
 
     app_shell::install();
     let root = Folder::new("damaged-table");
@@ -211,23 +275,9 @@ fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_
     let recording = root.recordings().join("campaign.battleplan");
     campaign.uninterrupted(&recording, 0..HOURS);
     let every = recorder_forms::cache::all_group_names();
-    let derive = |name: &str, wanted: &str| {
-        let published = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&published);
-        let control = OpenControl {
-            cache_root: Some(root.0.join(name)),
-            demand: Arc::new(Demand::of(BTreeSet::from([wanted.to_owned()]))),
-            on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| sink.lock().unwrap().push(groups))),
-            ..OpenControl::default()
-        };
-        let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None).unwrap();
-        let published = published.lock().unwrap().clone();
-        (refreshed, published)
-    };
-
     let wanted = every.iter().find(|name| recorder_forms::cache::groups_for_dataset(name.split('?').next().unwrap()).len() > 2).expect("a dataset with several forms");
-    let (refreshed, published) = derive("whole", wanted);
-    assert!(matches!(refreshed, Refreshed::Updated { .. }));
+    let (refreshed, published) = derived(&recording, &root.0.join("whole"), wanted, false);
+    assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
     assert_eq!(published.iter().flatten().cloned().collect::<BTreeSet<_>>(), every);
     assert!(published.contains(&vec![wanted.clone()]), "the form the page wants does not wait for its dataset's others: {published:?}");
 
@@ -262,8 +312,8 @@ fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_
         *byte ^= 0xff;
     }
     std::fs::write(&recording, bytes).unwrap();
-    let (refreshed, published) = derive("damaged", wanted);
-    assert!(matches!(refreshed, Refreshed::Kept(Views::NotUpdated(_))), "a damaged table is said");
+    let (refreshed, published) = derived(&recording, &root.0.join("damaged"), wanted, false);
+    assert!(matches!(refreshed, Ok(Refreshed::Kept(Views::NotUpdated(_)))), "a damaged table is said");
     let made: BTreeSet<String> = published.into_iter().flatten().collect();
     let lost: BTreeSet<String> = every.difference(&made).cloned().collect();
     assert!(!lost.is_empty() && lost.is_subset(&at_risk), "only what reads the damaged table is lost: {lost:?} of {at_risk:?}");
