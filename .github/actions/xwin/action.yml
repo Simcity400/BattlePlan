@@ -14,8 +14,8 @@ runs:
       shell: bash
       run: |
         tools/ci-setup.sh start --cross
-        python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
         tools/ci-setup.sh finish
+        python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
         rustup target add x86_64-pc-windows-msvc
         mkdir -p "$RUNNER_TEMP/xwin-bin"
         cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
