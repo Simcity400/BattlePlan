@@ -179,10 +179,9 @@ struct Adjusted {
     attack: i64,
     defence: i64,
     night_attack: i64,
-    night_defence: i64,
 }
 
-fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) -> (Bonuses, Adjusted, Vec<(String, Factors, Adjusted)>) {
+fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) -> (Bonuses, Adjusted, Vec<(String, Factors, i64)>) {
     let mut bonuses = Bonuses::default();
     let mut adjusted = Adjusted::default();
     let mut per_unit = Vec::new();
@@ -207,18 +206,12 @@ fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) ->
         for adjuster in &held.adjusters {
             if adjuster.key.eq_ignore_ascii_case("night") {
                 adjusted.night_attack += adjuster.attack;
-                adjusted.night_defence += adjuster.defence;
             } else if adjuster.key.eq_ignore_ascii_case(terrain) {
                 adjusted.attack += adjuster.attack;
-                adjusted.defence += adjuster.defence;
             }
         }
         for unit in &held.sub_units {
-            per_unit.push((
-                unit.adjuster.key.to_ascii_lowercase(),
-                gathered(&unit.block),
-                Adjusted { attack: unit.adjuster.attack, defence: unit.adjuster.defence, ..Adjusted::default() },
-            ));
+            per_unit.push((unit.adjuster.key.to_ascii_lowercase(), gathered(&unit.block), unit.adjuster.attack));
         }
     }
     (bonuses, adjusted, per_unit)
@@ -543,7 +536,7 @@ struct Command<'a> {
     leader: &'a Bonuses,
     leading: Factors,
     adjusted: Adjusted,
-    units: &'a [(String, Factors, Adjusted)],
+    units: &'a [(String, Factors, i64)],
     mines: i64,
 }
 
@@ -577,11 +570,10 @@ impl Command<'_> {
         let mut adjusted = self.adjusted;
         adjusted.attack += sea.adjusted.attack;
         adjusted.defence += sea.adjusted.defence;
-        for (name, block, extra) in self.units {
+        for (name, block, attack) in self.units {
             if *name == kind.key || kind.categories.contains(name) {
                 factors.add(block);
-                adjusted.attack += extra.attack;
-                adjusted.defence += extra.defence;
+                adjusted.attack += attack;
             }
         }
         let setup = scenery.setup;
@@ -631,7 +623,6 @@ impl Command<'_> {
                     attack_bonus: crewed.adjusted.attack,
                     defence_bonus: crewed.adjusted.defence,
                     night_attack_bonus: crewed.adjusted.night_attack,
-                    night_defence_bonus: crewed.adjusted.night_defence,
                     speed_bonus: crewed.speed_bonus,
                     fuel: task_force.fuel,
                     strength_ratio: group.strength,
@@ -816,7 +807,6 @@ fn convoys(
             attack_bonus: 0,
             defence_bonus: 0,
             night_attack_bonus: 0,
-            night_defence_bonus: 0,
             speed_bonus: 0,
             fuel: SCALE,
             strength_ratio: SCALE,
