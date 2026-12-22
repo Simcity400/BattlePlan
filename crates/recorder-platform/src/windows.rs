@@ -96,6 +96,7 @@ struct BasicProcess {
 fn is_named(image: &UNICODE_STRING, name: &str) -> bool {
     !image.Buffer.is_null()
         && image.Buffer.is_aligned()
+        // SAFETY: both callers pass a name NtQuerySystemInformation wrote: Buffer points at Length bytes of UTF-16 inside the listing they still hold.
         && OsString::from_wide(unsafe { std::slice::from_raw_parts(image.Buffer, usize::from(image.Length) / 2) })
             .to_string_lossy()
             .eq_ignore_ascii_case(name)
@@ -105,13 +106,15 @@ fn runs_nowhere(name: &str) -> bool {
     let Ok(listing) = system_listing(SYSTEM_BASIC_PROCESS_INFORMATION) else { return false };
     let mut rest = listing.as_slice();
     while let Some(entry) = rest.get(..size_of::<BasicProcess>() / size_of::<u64>()) {
+        // SAFETY: entry spans a whole BasicProcess inside the listing, is aligned as u64 (the structure's own alignment), and any bits are valid for its fields.
         let entry = unsafe { &*entry.as_ptr().cast::<BasicProcess>() };
         if is_named(&entry.image, name) {
             return false;
         }
-        match entry.next as usize / size_of::<u64>() {
+        match entry.next as usize {
             0 => return true,
-            next => rest = rest.get(next..).unwrap_or_default(),
+            next if next % size_of::<u64>() == 0 => rest = rest.get(next / size_of::<u64>()..).unwrap_or_default(),
+            _ => return false,
         }
     }
     false
