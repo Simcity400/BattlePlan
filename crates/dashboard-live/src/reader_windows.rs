@@ -838,7 +838,7 @@ const SHUT_VERSION: u32 = 2;
 fn shut_cache_key(on: &OnReader, instance: &Instance, version: u32, shift: u32, buckets: &Range<i64>) -> Vec<u8> {
     let rev = recorder_forms::local_cache::reader_identity(on.reader());
     let line = on.line();
-    let name = instance.to_string();
+    let name = instance.rows().map_or_else(|| instance.to_string(), |rows| format!("{instance} {rows}"));
     let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + name.len());
     key.extend_from_slice(&SHUT_VERSION.to_le_bytes());
     key.extend_from_slice(&rev.number.to_le_bytes());

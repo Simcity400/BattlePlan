@@ -18,6 +18,10 @@ On a 65,107-hour recording that costs 8 ms for the production lines table (435 r
 
 **An answer by rows reads only the rows asked for.** The rows of a prefix are read once and stay with the kept answer for that instance. The answer takes its cells from them, resolves names and art for those rows alone, and takes its standing from the rows file. It is reused while no row under the prefix changed between the two hours. A kept answer is only reused by the same kind of read: one made whole is not handed to a read by rows.
 
+**A chart that is not stored reads only what its lines are made of.** Such a chart (`recorder_forms::series_rows`) folds its dataset over the whole campaign, piece by piece, each piece starting from every row its tables hold. The fold is told it is only wanted for its lines (`Fold::series_only`) and may name the inputs they need (`Fold::series_inputs`): only those tables and columns are read, and only their completeness cuts the campaign into pieces. A dataset that names none reads all its inputs, as before. The equipment stockpile names nine of its nineteen; the other ten serve only the names and pictures of designs in its table. An input left out by mistake would be a wrong line and no error, so a dataset names its inputs only with a comparison of its lines against a fold that reads them all.
+
+**What a chart keeps on disk is told apart by its rows.** An instance's name leaves its rows out, so two countries' charts have one name. The key of the kept buckets holds both.
+
 ## Consequences
 
 - Production lines for one country is answered in about 0.1 ms instead of 8 ms, with the stored table not read at all, and the page draws the same picture.

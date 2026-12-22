@@ -65,6 +65,7 @@ const STOCK: usize = ARCHETYPES + 1;
 const PROD_LINES: usize = ARCHETYPES + 2;
 const LOGISTICS: usize = ARCHETYPES + 3;
 const COUNTRIES: usize = ARCHETYPES + 4;
+const SERIES_INPUTS: [usize; 9] = [0, 1, LEXICAL, LINKS, ARCHETYPES, STOCK, PROD_LINES, LOGISTICS, COUNTRIES];
 
 const ARCHETYPE_FIELDS: [&str; 3] = ["archetype_token", "origin_link", "creator_link"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
@@ -233,6 +234,7 @@ pub struct Stockpile {
     series_dark: bool,
     classified: Option<Convoys>,
     only: Option<String>,
+    series_only: bool,
 }
 
 #[derive(Clone)]
@@ -274,6 +276,7 @@ impl Stockpile {
             series_dark: true,
             classified: None,
             only,
+            series_only: false,
         }
     }
 
@@ -596,7 +599,7 @@ impl Stockpile {
 
         let mut batch_variants: Vec<u64> = Vec::new();
         for (&country_slot, types) in &by_country {
-            if holders.country(country_slot).is_none() {
+            if self.series_only || holders.country(country_slot).is_none() {
                 continue;
             }
             for (&token, acc) in types {
@@ -670,7 +673,7 @@ impl Stockpile {
                 if let Some(part) = share_part(token) {
                     live_series.insert(part_key(u64::from(country_slot), part), share_reading(&logistics));
                 }
-                if !active {
+                if !active || self.series_only {
                     continue;
                 }
 
@@ -746,7 +749,7 @@ impl Fold for Stockpile {
         self.series.begin(at.hour);
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
-        let changed = self.designs.changes(at, held);
+        let changed = if self.series_only { designs::Changed::default() } else { self.designs.changes(at, held) };
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
@@ -782,6 +785,14 @@ impl Fold for Stockpile {
 
     fn series(&mut self) -> Option<&mut SeriesOut> {
         Some(&mut self.series)
+    }
+
+    fn series_only(&mut self) {
+        self.series_only = true;
+    }
+
+    fn series_inputs(&self) -> Option<&'static [usize]> {
+        Some(&SERIES_INPUTS)
     }
 
     fn table(&self) -> &dyn dataset::ShownOut {

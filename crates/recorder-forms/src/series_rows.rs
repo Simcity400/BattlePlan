@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use dataset::level::{Held, Population, RECORDED};
 use dataset::stream::{Dark, Decoder};
-use dataset::{Facts, Instance, Registration};
+use dataset::{Facts, Instance, Registration, fold};
 use recording::{At, Cell, ColumnId, Field, Generation, Line, Moves, Reader, Refusal, RunId, Standing, Stood, TableId};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId as RecordedTable;
@@ -134,6 +134,34 @@ fn drain_series(fold: &mut Folding, decoder: &mut Decoder, population: &mut Popu
     Ok(population.hour(hour, &records))
 }
 
+type Tables = Vec<(RecordedTable, Vec<usize>, bool)>;
+
+fn series_tables(registration: Registration, instance: &Instance, facts: &Facts) -> Tables {
+    let chosen = match Folding::open(registration, instance, facts) {
+        Folding::Chain(fold) => fold.series_inputs(),
+        _ => None,
+    };
+    let Some(chosen) = chosen else {
+        return Driver::new_serial(&[registration], facts).tables().to_vec();
+    };
+    let mut tables: Tables = Vec::with_capacity(chosen.len());
+    for input in chosen.iter().map(|&at| &registration.inputs()[at]) {
+        let columns = input.columns.iter().map(|name| fold::column(input.table, name));
+        match tables.iter_mut().find(|(table, ..)| *table == input.table) {
+            Some((_, held, keyed)) => {
+                held.extend(columns);
+                *keyed |= input.keyed;
+            }
+            None => tables.push((input.table, columns.collect(), input.keyed)),
+        }
+    }
+    for (_, columns, _) in &mut tables {
+        columns.sort_unstable();
+        columns.dedup();
+    }
+    tables
+}
+
 #[expect(clippy::too_many_arguments, reason = "chunk evaluation requires reader, line, generation, dataset, facts, bounds, warmup and cancellation token")]
 fn run_chunk(
     reader: &Reader,
@@ -145,7 +173,7 @@ fn run_chunk(
     seed_first: i32,
     emit_first: i32,
     last: i32,
-    tags: &[u8],
+    (tables, tags): (&Tables, &[u8]),
     expected: u64,
 ) -> Result<Option<ChunkOut>, Refusal> {
     if generation.load() != expected {
@@ -156,7 +184,6 @@ fn run_chunk(
     let mut driver = Driver::new_serial(&[registration], facts);
     let mut fold = Folding::open(registration, instance, facts);
     fold.set_series_only();
-    let tables: Vec<(RecordedTable, Vec<usize>, bool)> = driver.tables().to_vec();
     let assembled = |err: io::Error| refused(NOT_ASSEMBLED, format!("series window could not assemble: {err}"));
 
     let mut local_store = store().map_err(assembled)?;
@@ -170,18 +197,12 @@ fn run_chunk(
     let mut move_specs: Vec<(usize, Option<usize>)> = Vec::new();
     let mut batch = reader.batch(generation);
     batch.follow(recording::Follow::Own);
-    let first_asks = ask_tables(&mut batch, &at(first), &tables);
+    let first_asks = ask_tables(&mut batch, &at(first), tables);
     let mut move_slots = Vec::new();
     if last > first {
         let first_at = at(first);
         let last_at = at(last);
-        for (t_idx, (table, cols, _)) in tables.iter().enumerate() {
-            let tag = registration
-                .inputs()
-                .iter()
-                .position(|inp| inp.table == *table)
-                .and_then(|pos| tags.get(pos).copied())
-                .unwrap_or(2);
+        for (t_idx, ((table, cols, _), &tag)) in tables.iter().zip(tags).enumerate() {
             if !readable_tag(tag) {
                 continue;
             }
@@ -381,7 +402,7 @@ fn run_chunk(
                 break;
             }
             local_store.begin_hour(wake, &[]).map_err(assembled)?;
-            for (table, ..) in &tables {
+            for (table, ..) in tables {
                 if let Some(st) = local_store.table_state(table.index()) {
                     let status = st.status();
                     if matches!(status, Status::Complete | Status::Truncated { .. }) {
@@ -429,7 +450,7 @@ fn run_chunk(
             return Ok(None);
         }
         local_store.begin_hour(hour, &[]).map_err(assembled)?;
-        for (table, ..) in &tables {
+        for (table, ..) in tables {
             if let Some(st) = local_store.table_state(table.index()) {
                 let status = st.status();
                 if matches!(status, Status::Complete | Status::Truncated { .. }) {
@@ -531,10 +552,10 @@ pub fn timeline_with_warmup(
     }
     let head = line.stretches.first().map_or(from, |s| s.first);
     let scan_from = if warmup > 0 { from.saturating_sub(warmup).max(head) } else { from };
-    let inputs = registration.inputs();
+    let tables = series_tables(registration, instance, facts);
     let standings: Vec<recording::Standings> = {
         let mut batch = reader.batch(generation);
-        let slots: Vec<_> = inputs.iter().map(|inp| batch.standings(line, TableId::from(inp.table), scan_from..=through)).collect();
+        let slots: Vec<_> = tables.iter().map(|&(table, ..)| batch.standings(line, TableId::from(table), scan_from..=through)).collect();
         let mut answers = batch.run(None);
         let mut out = Vec::with_capacity(slots.len());
         for slot in slots {
@@ -569,14 +590,14 @@ pub fn timeline_with_warmup(
     let results: Vec<Result<Option<ChunkOut>, Refusal>> = if tasks.len() > 1 {
         reader.spread(tasks, |(seed, emit_first, last, tags)| match tags {
             None => Ok(Some(ChunkOut::Gap(emit_first))),
-            Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, &tags, expected),
+            Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, (&tables, &tags), expected),
         })
     } else {
         tasks
             .into_iter()
             .map(|(seed, emit_first, last, tags)| match tags {
                 None => Ok(Some(ChunkOut::Gap(emit_first))),
-                Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, &tags, expected),
+                Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, (&tables, &tags), expected),
             })
             .collect()
     };
