@@ -514,7 +514,8 @@ pub fn carry_for(
         return Ok(hit.clone());
     }
     let told = recording_facts::content_told(facts);
-    if let Some(dir) = ctx.cache_dir
+    let cache_dir = ctx.cache_dir.map(|dir| crate::local_cache::dir_told(reader, dir, facts));
+    if let Some(dir) = cache_dir.as_deref()
         && let Some(hit) = read_disk(dir, &key, &told)
     {
         ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, hit.clone());
@@ -539,7 +540,7 @@ pub fn carry_for(
         start_idx -= 1;
     }
     if start_idx == target_idx {
-        if let Some(dir) = ctx.cache_dir {
+        if let Some(dir) = cache_dir.as_deref() {
             write_disk(dir, &key, &told, None);
         }
         ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, None);
@@ -616,7 +617,7 @@ pub fn carry_for(
     }
 
     let result = produced.last().and_then(|(_, rec)| rec.clone());
-    let saved_in = ctx.cache_dir.filter(|_| recording_facts::content_told(facts) == told);
+    let saved_in = cache_dir.as_deref().filter(|_| !facts.definitions.is_unsound() && recording_facts::content_told(facts) == told);
     {
         let mut map = ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
         for (run_id, rec) in produced {

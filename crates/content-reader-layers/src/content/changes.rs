@@ -145,6 +145,15 @@ impl Changes {
         Ok(())
     }
 
+    pub(super) fn seen(&self) -> u64 {
+        self.state.dirty.load(Ordering::Acquire)
+    }
+
+    pub(super) fn may_have_changed_since(&self, seen: u64) -> bool {
+        let now = self.seen();
+        now & PERMANENT != 0 || (now != 0 && now != seen)
+    }
+
     pub(super) fn failed(&self) -> bool {
         self.state.dirty.load(Ordering::Acquire) & PERMANENT != 0
     }
