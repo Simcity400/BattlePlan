@@ -6817,11 +6817,7 @@ impl Shell {
                         groups.extend(recorder_forms::cache::groups_for_dataset(dataset::factions::FACTION_NAMES.name));
                     }
                     for instance in &instances {
-                        match recorder_forms::cache::group_for_instance(instance) {
-                            Some(group) if known.contains(&group) => _ = groups.insert(group),
-                            Some(_) => groups.extend(recorder_forms::cache::groups_for_dataset(instance.name())),
-                            None => {}
-                        }
+                        groups.extend(recorder_forms::cache::group_for_instance(instance).filter(|group| known.contains(group)));
                     }
                 }
                 None => groups.extend(view.reads.iter().flat_map(|read| recorder_forms::cache::groups_for_dataset(read.dataset.name))),
@@ -6926,6 +6922,7 @@ impl Shell {
         let content_changed = self.content_changed.contains(&role);
         let demand = Arc::new(if content_changed { recorder_forms::rebuild::Demand::default() } else { recorder_forms::rebuild::Demand::of(self.priority_groups_for(role)) });
         let wanted_at = self.app.changes();
+        let primary = reader.native().reader().primary_file();
         let live_reader = Arc::new(Mutex::new(Arc::clone(reader)));
         let refreshed_reader = Arc::clone(&live_reader);
         let attached = Attached::default();
@@ -6947,15 +6944,16 @@ impl Shell {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let base = Arc::clone(&live_reader.lock().unwrap_or_else(PoisonError::into_inner));
-            let Some(shard) = io::open_shard(&base, &shard_path, groups) else { return };
+            let Some(shard) = primary.as_ref().and_then(|primary| io::open_shard(primary, &shard_path, groups)) else { return };
             let by_rows: Vec<String> = shard.groups().iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            if !by_rows.is_empty()
-                && let Some(alone) = io::attach_shards(&base, std::slice::from_ref(&shard))
-            {
-                alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
+            if !by_rows.is_empty() {
+                let base = Arc::clone(&live_reader.lock().unwrap_or_else(PoisonError::into_inner));
+                let alone = io::attach_shards(&base, std::slice::from_ref(&shard));
+                drop(base);
+                if let Some(alone) = alone {
+                    alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
+                }
             }
-            drop(base);
             opened_shards.lock().unwrap_or_else(PoisonError::into_inner).push(shard);
             let mut live = live_reader.lock().unwrap_or_else(PoisonError::into_inner);
             let shards = std::mem::take(&mut *opened_shards.lock().unwrap_or_else(PoisonError::into_inner));

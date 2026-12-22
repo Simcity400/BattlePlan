@@ -393,13 +393,14 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     let worked_out = |cache: &Path, branch: u64, page: Reader| {
         ask(&page, branch);
         let by_row = by_row.clone();
+        let primary = page.native().reader().primary_file().unwrap();
         let shown = Arc::new(Mutex::new(page));
         let show = Arc::clone(&shown);
         let control = OpenControl {
             cache_root: Some(cache.to_owned()),
             on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
                 let mut page = show.lock().unwrap();
-                let shard = open_shard(&page, &path, groups.clone()).expect("a finished file is shown");
+                let shard = open_shard(&primary, &path, groups.clone()).expect("a finished file is shown");
                 *page = attach_shards(&page, std::slice::from_ref(&shard)).unwrap();
                 let rows: Vec<String> = groups.into_iter().filter(|name| by_row.contains(name)).collect();
                 page.native().keep_rows(shard.folder(), &rows, &Generation::new(0));

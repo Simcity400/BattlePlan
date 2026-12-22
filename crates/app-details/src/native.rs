@@ -225,6 +225,11 @@ pub struct Shard {
 }
 
 impl Shard {
+    pub fn open(primary: &recording::RecordingSource, path: &Path, groups: Vec<String>) -> Option<Self> {
+        let overlay = recorder_forms::local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, &groups)?;
+        Some(Self { overlay, folder: path.parent()?.to_owned(), groups })
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -269,11 +274,6 @@ impl Native {
             },
             Refreshed::Kept(views) => Ok(Err(views)),
         }
-    }
-
-    pub fn open_shard(&self, path: &Path, groups: Vec<String>) -> Option<Shard> {
-        let overlay = recorder_forms::recorded::open_overlay(self.recorded(), path, &groups)?;
-        Some(Shard { overlay, folder: path.parent()?.to_owned(), groups })
     }
 
     pub fn attach_shards(&self, shards: &[Shard]) -> Option<Self> {
@@ -355,8 +355,12 @@ impl Native {
         self.recorded.reader()
     }
 
-    pub fn recorded(&self) -> &Arc<Recorded> {
+    pub fn recorded(&self) -> &Recorded {
         &self.recorded
+    }
+
+    pub(crate) fn shared_recorded(&self) -> Arc<Recorded> {
+        Arc::clone(&self.recorded)
     }
 
     pub fn views(&self) -> &Views {

@@ -441,7 +441,7 @@ pub fn refresh_analytics(
     let latest = || Arc::clone(&live.lock().unwrap_or_else(PoisonError::into_inner));
     let (id, opened) = {
         let reader = latest();
-        (reader.id.clone(), Arc::clone(reader.native().recorded()))
+        (reader.id.clone(), reader.native().shared_recorded())
     };
     match crate::native::Native::refresh_analytics(opened, path, id, joins, control, on_waiting)? {
         Ok((opened, _)) => {
@@ -465,9 +465,9 @@ pub fn refresh_analytics(
     }
 }
 
-pub fn open_shard(reader: &Reader, path: &Path, groups: Vec<String>) -> Option<crate::native::Shard> {
+pub fn open_shard(primary: &recording::RecordingSource, path: &Path, groups: Vec<String>) -> Option<crate::native::Shard> {
     off_frame();
-    reader.native.open_shard(path, groups)
+    crate::native::Shard::open(primary, path, groups)
 }
 
 pub fn attach_shards(reader: &Reader, shards: &[crate::native::Shard]) -> Option<Reader> {
