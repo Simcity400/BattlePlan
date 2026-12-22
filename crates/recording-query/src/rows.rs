@@ -14,7 +14,6 @@ use crate::{At, Field, Kind, Refusal, RunId, Standing, TableId};
 #[derive(Clone, Debug)]
 pub struct HourRows {
     frame: DecodedFrame,
-    unchanged: [bool; replay_frame::rows::TABLE_COUNT],
 }
 
 impl HourRows {
@@ -220,7 +219,6 @@ pub(crate) fn answer(
         prev <= at.hour && ctx.place(&At { hour: prev, ..*at }).ok().is_some_and(|before| before.stretch.run == run)
     });
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
-    let mut unchanged = [false; replay_frame::rows::TABLE_COUNT];
     let build_one = |planned: &Planned| -> Result<(usize, Option<SharedView>), Refusal> {
         let made = match table_view(ctx, at, run, planned, planes, same_run_since) {
             Ok(Some(made)) => made,
@@ -249,10 +247,9 @@ pub(crate) fn answer(
     };
     for item in built {
         let (index, made) = item?;
-        match made {
-            Some(shared) => views[index] = shared,
-            None => unchanged[index] = true,
+        if let Some(shared) = made {
+            views[index] = shared;
         }
     }
-    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() }, unchanged })
+    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() } })
 }

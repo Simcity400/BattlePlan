@@ -1,7 +1,6 @@
 
-use crate::catalogue::Refusals;
 use replay_data::rows::{
-    AirWingRow, RaidRow, RaidTooltipOperandRow, Recorded, TableId, mask, tables,
+    RaidRow, RaidTooltipOperandRow, TableId, mask, tables,
 };
 use replay_frame::frame::Tables;
 use std::{

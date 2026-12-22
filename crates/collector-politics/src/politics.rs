@@ -543,7 +543,6 @@ impl Ledger {
                             let missing = i128::from(after) - i128::from(before) - observed;
                             if missing != 0 {
                                 streams &= !bit;
-                                hooks::mismatch(now.country, hour, currency, missing);
                             }
                         } else {
                             streams &= !bit;

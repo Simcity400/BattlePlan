@@ -485,8 +485,6 @@ pub struct Catalogue {
             BTreeSet<String>,
         )>,
     >,
-    presentation_localisation:
-        content_reader_layers::content::ByMode<Once<(Result<Arc<Localisation>, String>, BTreeSet<String>)>>,
     pub gui_decode: Result<content_reader_image::native::Decode, String>,
     pub verification: Vec<String>,
     pub warnings: Vec<String>,
@@ -591,7 +589,6 @@ impl Catalogue {
             localisation,
             sprites,
             guis: Default::default(),
-            presentation_localisation: Default::default(),
             gui_decode,
             verification,
             warnings,

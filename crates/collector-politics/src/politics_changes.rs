@@ -876,11 +876,6 @@ pub unsafe fn release() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
-    CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .examples
-        .fill(None);
 }
 #[inline(always)]
 #[expect(clippy::too_many_arguments, reason = "one power change records every field of its row")]
@@ -3155,59 +3150,6 @@ pub fn decision_hook_calls() -> impl serde::Serialize {
             MISSION_COMPLETION_CALLS.load(Ordering::Relaxed),
         ),
     ].into_iter())
-}
-
-
-
-
-
-#[derive(Clone, Copy)]
-struct ConservationExample {
-    country: u32,
-    hour: i32,
-    currency: PowerCurrency,
-    amount: i128,
-}
-#[derive(Clone, Copy, Default)]
-struct Conservation {
-    counts: [u64; 2],
-    amounts: [i128; 2],
-    absolute_amounts: [u128; 2],
-    examples: [Option<ConservationExample>; 16],
-}
-static CONSERVATION: Mutex<Conservation> = Mutex::new(Conservation {
-    counts: [0; 2],
-    amounts: [0; 2],
-    absolute_amounts: [0; 2],
-    examples: [None; 16],
-});
-pub(crate) fn mismatch(country: u32, hour: i32, currency: PowerCurrency, amount: i128) {
-    let mut metrics = CONSERVATION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let index = currency as usize;
-    metrics.counts[index] += 1;
-    metrics.amounts[index] += amount;
-    metrics.absolute_amounts[index] += amount.unsigned_abs();
-    if metrics
-        .examples
-        .iter()
-        .flatten()
-        .filter(|example| example.currency == currency)
-        .count()
-        < 8
-        && let Some(example) = metrics
-            .examples
-            .iter_mut()
-            .find(|example| example.is_none())
-    {
-        *example = Some(ConservationExample {
-            country,
-            hour,
-            currency,
-            amount,
-        });
-    }
 }
 
 pub struct Hooks {

@@ -101,21 +101,6 @@ pub fn publish_growth(family: &'static str, value: Growth) {
     }
 }
 
-struct GrowthDiagnostics(Option<std::sync::MutexGuard<'static, Vec<(&'static str, Growth)>>>);
-impl serde::Serialize for GrowthDiagnostics {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let Some(rows) = &self.0 else {
-            return serializer.serialize_none();
-        };
-        let mut map = serializer.serialize_map(Some(rows.len()))?;
-        for (family, value) in rows.iter() {
-            map.serialize_entry(family, value)?;
-        }
-        map.end()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub addr: usize,

@@ -96,65 +96,6 @@ pub struct CaptureReport {
     pub ticks: [u64; N],
 }
 
-struct WalkObservations {
-    by_check: [std::sync::atomic::AtomicU64; supply_node::ProvinceCheck::ALL.len()],
-    last: std::sync::Mutex<Option<(i32, supply_node::ProvinceObservation)>>,
-}
-
-#[derive(serde::Serialize)]
-struct ObservationStatus {
-    hour: i32,
-    country: u32,
-    index: u32,
-    vertex: bool,
-    province: u32,
-    role: &'static str,
-    check: &'static str,
-}
-
-impl WalkObservations {
-    const fn new() -> Self {
-        Self {
-            by_check: [const { std::sync::atomic::AtomicU64::new(0) };
-                supply_node::ProvinceCheck::ALL.len()],
-            last: std::sync::Mutex::new(None),
-        }
-    }
-
-    fn last_observation(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Option<(i32, supply_node::ProvinceObservation)>> {
-        self.last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn record(&self, count: u64, hour: i32, observed: supply_node::ProvinceObservation) {
-        let check = supply_node::ProvinceCheck::ALL
-            .iter()
-            .position(|check| *check == observed.check)
-            .unwrap_or(0);
-        self.by_check[check].fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-        *self.last_observation() = Some((hour, observed));
-    }
-
-    fn last(&self) -> Option<ObservationStatus> {
-        let (hour, observed) = (*self.last_observation())?;
-        Some(ObservationStatus {
-            hour,
-            country: observed.country,
-            index: observed.index & !supply_node::VERTEX,
-            vertex: observed.index & supply_node::VERTEX != 0,
-            province: observed.province,
-            role: observed.role.name(),
-            check: observed.check.name(),
-        })
-    }
-
-}
-
-static NULL_PROVINCES: WalkObservations = WalkObservations::new();
-static PROVINCE_REFUSALS: WalkObservations = WalkObservations::new();
 static TRUCK_DEMAND_WITHHELD_ROWS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static LAST_TRUCK_DEMAND_WITHHELD: std::sync::Mutex<Option<(i32, &'static str)>> =
@@ -183,24 +124,6 @@ pub fn truck_demand_witness_status() -> impl serde::Serialize {
         "last_hour": last.map(|(hour, _)| hour),
         "last_reason": last.map(|(_, reason)| reason),
     })
-}
-
-fn observe_walk(hour: i32, report: &supply_node::Report) {
-    if let Some(observed) = report.last_null_province {
-        NULL_PROVINCES.record(u64::from(report.null_provinces), hour, observed);
-    }
-    if let Some(observed) = report.refusal {
-        PROVINCE_REFUSALS.record(1, hour, observed);
-    }
-}
-
-#[derive(Default)]
-pub struct VehicleWork {
-    rows: u64,
-    failures: [u64; 3],
-}
-
-impl VehicleWork {
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -330,7 +253,6 @@ impl Part {
         self.nodes.outcome = nodes.outcome;
         self.paths.len = nodes.paths;
         self.paths.required = nodes.required_paths;
-        observe_walk(context.hour, &nodes);
         qpc().saturating_sub(begin).max(0) as u64
     }
 }

@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-
-
 pub const PURPOSE_NEW: u8 = 1;
 pub const PURPOSE_CONVERTED: u8 = 2;
 pub const PURPOSE_REFIT: u8 = 3;

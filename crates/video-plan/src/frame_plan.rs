@@ -476,7 +476,6 @@ struct ResolvedSlot {
 pub struct FramePlan {
     summary: PlanSummary,
     schedule: FrameSchedule,
-    axis_stretches: Vec<Span>,
     axis_gaps: Vec<Gap>,
     tracks: Vec<ResolvedTrack>,
     slots: Vec<ResolvedSlot>,
@@ -609,7 +608,6 @@ impl FramePlan {
         Ok(Self {
             summary,
             schedule,
-            axis_stretches,
             axis_gaps,
             tracks,
             slots,
@@ -683,7 +681,6 @@ impl FramePlan {
         Ok(Self {
             summary,
             schedule,
-            axis_stretches,
             axis_gaps,
             tracks,
             slots,

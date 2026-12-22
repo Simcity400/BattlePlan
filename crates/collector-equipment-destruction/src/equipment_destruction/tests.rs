@@ -4,6 +4,7 @@ use engine_native::{carmy, cequipment_variant::{self as variant, pool as pool}};
 #[cfg(all(test, feature = "tap-foreign-probe"))]
 mod foreign_unwind;
 
+#[cfg(test)]
 static SERIAL: Mutex<()> = Mutex::new(());
 
 pub fn with_active_observer(check: impl FnOnce()) {

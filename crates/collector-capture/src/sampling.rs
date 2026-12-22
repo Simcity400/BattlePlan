@@ -7,10 +7,9 @@ pub(crate) use divisions::{
     DivisionsCopyReport, copy_divisions_core_without_details, copy_divisions_inputs_refresh,
 };
 #[cfg(test)]
-pub(crate) use divisions::copy_divisions_core_refresh;
+pub(crate) use divisions::{copy_divisions_core_refresh, copy_divisions_refresh};
 #[cfg(any(test, feature = "test-support"))]
 pub use divisions::divisions_test_kit;
-pub(crate) use divisions::copy_divisions_refresh;
 
 use crate::acquisition_factions;
 use crate::acquisition_jobs as acquisition;

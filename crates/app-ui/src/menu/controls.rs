@@ -1114,12 +1114,6 @@ impl Menu<'_> {
         response
     }
 
-    pub(crate) fn segment_face(&mut self, id: Id, selected: bool, label: &str, style: Style, f: impl FnOnce(&mut Self)) -> Response {
-        let (response, ()) = self.hit(id, Look::Segment { selected, sliding: false }, Sense::click(), style, |m, _| f(m));
-        access::choice(&response, label, selected, Availability::Open);
-        response
-    }
-
     pub(crate) fn field_face(&mut self, id: Id, lit: bool, style: Style, f: impl FnOnce(&mut Self)) -> Response {
         let (response, ()) = self.hit(id, Look::Field, Sense::click(), style, |m, _| f(m));
         self.light(id, lit);

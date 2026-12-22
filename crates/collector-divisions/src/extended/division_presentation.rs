@@ -779,8 +779,6 @@ fn source_outcome(sources: &Sources<'_, DivisionSeed>) -> Outcome {
     }
 }
 
-pub(crate) use speed_terms::{SpeedTermsAuxWork, SpeedTermsEntriesWork};
-
 pub struct SpeedTermsPass {
     terms: speed_terms::SpeedTerms,
 }

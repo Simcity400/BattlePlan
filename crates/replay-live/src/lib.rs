@@ -111,7 +111,7 @@ pub struct Applied<'a> {
 }
 
 pub use recording_format::Revision;
-use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, newest, open_for_writing, open_reading, prefix, put_blob, read_records, reading, require_intact, saved_revision};
+use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, prefix, put_blob, read_records, reading, require_intact, saved_revision};
 
 pub mod encode_report;
 #[cfg(feature = "test-support")]

@@ -798,23 +798,6 @@ impl Accepted {
     }
 }
 
-pub struct RecordReader<R> {
-    envelopes: Envelopes<R>,
-    accepted: Accepted,
-    payload: Vec<u8>,
-}
-
-impl<R: Read> RecordReader<R> {
-    pub fn new(input: R, length: usize) -> Self {
-        Self {
-            envelopes: Envelopes::new(input, length),
-            accepted: Accepted::default(),
-            payload: Vec::new(),
-        }
-    }
-
-}
-
 #[cfg(feature = "journal")]
 mod writer;
 #[cfg(feature = "journal")]

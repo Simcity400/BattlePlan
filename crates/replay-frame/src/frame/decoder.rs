@@ -78,16 +78,6 @@ impl FrameAdvance {
         })
     }
 
-    pub fn previous(&self, table: TableId) -> Option<(Hour, &SharedView)> {
-        self.pending[table.index()]
-            .then(|| {
-                self.tables[table.index()]
-                    .as_ref()
-                    .map(|view| (self.previous_hour, view))
-            })
-            .flatten()
-    }
-
     pub(crate) fn take_previous(&mut self, table: TableId) -> Option<(Hour, SharedView)> {
         self.tables[table.index()]
             .take()
@@ -300,9 +290,6 @@ impl Spares {
         &mut self.0[index]
     }
 
-    pub fn slots(&mut self) -> &mut [Option<Spare>] {
-        &mut self.0
-    }
 }
 
 #[derive(Clone, Debug)]

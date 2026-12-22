@@ -1189,7 +1189,6 @@ mod model_inputs;
 mod status_membership;
 mod status_parts;
 pub use model_inputs::ModelInputsRow;
-pub(crate) use model_inputs::ModelInputsReport;
 pub use status_parts::StatusPart;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

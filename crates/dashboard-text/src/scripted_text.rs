@@ -90,7 +90,6 @@ pub fn spelled<'r>(
 pub const TABLES: &[replay_data::rows::TableId] = crate::triggers::RECORDED_TABLES;
 
 mod balance;
-pub(crate) use balance::{BalanceDrift, ChangeRate};
 mod dependence;
 mod entries;
 mod numeric;
@@ -99,7 +98,7 @@ pub use entries::{
     Environment, StateNames,
     state_display_name,
 };
-pub(crate) use entries::{StateContent, StateNameUsage};
+pub(crate) use entries::StateContent;
 pub(crate) use entries::{live_state_warnings, read_state_content};
 mod properties;
 pub mod random;

@@ -410,10 +410,6 @@ impl AmendWriter {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     pub fn push(&mut self, hour: Hour, row: u64, field: u16, cell: Cell<'_>) {
         debug_assert!(self.entries.last().is_none_or(|&(last, ..)| last <= hour), "amendments arrive in hour order");
         self.entries.push((hour, row, field, cell.owned()));

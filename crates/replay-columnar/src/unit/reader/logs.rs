@@ -304,41 +304,24 @@ impl<'a> Names<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Asked<'a> {
-    At(&'a [u64]),
-    Run(u64, u64),
-}
+struct Asked(u64, u64);
 
-impl Asked<'_> {
+impl Asked {
     fn get(&self, index: usize) -> Option<u64> {
-        match *self {
-            Asked::At(ordinals) => ordinals.get(index).copied(),
-            Asked::Run(from, to) => from.checked_add(index as u64).filter(|&ordinal| ordinal < to),
-        }
+        self.0.checked_add(index as u64).filter(|&ordinal| ordinal < self.1)
     }
 
     fn last(&self) -> Option<u64> {
-        match *self {
-            Asked::At(ordinals) => ordinals.last().copied(),
-            Asked::Run(from, to) => (to > from).then(|| to - 1),
-        }
+        (self.1 > self.0).then(|| self.1 - 1)
     }
 
     fn len(&self) -> u64 {
-        match *self {
-            Asked::At(ordinals) => ordinals.len() as u64,
-            Asked::Run(from, to) => to.saturating_sub(from),
-        }
+        self.1.saturating_sub(self.0)
     }
 
     fn within(&self, from: u64, to: u64) -> Self {
-        match *self {
-            Asked::At(ordinals) => Asked::At(&ordinals[ordinals.partition_point(|&ordinal| ordinal < from)..ordinals.partition_point(|&ordinal| ordinal < to)]),
-            Asked::Run(start, end) => {
-                let start = start.max(from);
-                Asked::Run(start, end.min(to).max(start))
-            }
-        }
+        let start = self.0.max(from);
+        Self(start, self.1.min(to).max(start))
     }
 }
 
@@ -401,7 +384,7 @@ struct Found {
     ordinal: u64,
 }
 
-fn part_rows(part: &mut Part, kinds: &[Kind], columns: &[usize], ordinal: u64, asked: Asked<'_>, found: &mut Vec<Found>) -> io::Result<TableState> {
+fn part_rows(part: &mut Part, kinds: &[Kind], columns: &[usize], ordinal: u64, asked: Asked, found: &mut Vec<Found>) -> io::Result<TableState> {
     found.clear();
     let frames = part.frames.clone();
     if let (Some(span), Some(mut target)) = (part.lifetimes, asked.get(0)) {
@@ -488,7 +471,7 @@ fn read_rows<'a, P: PageEntry>(
     kinds: &[Kind],
     table: usize,
     columns: &[usize],
-    asked: Asked<'_>,
+    asked: Asked,
     names: &mut Names<'a>,
     each: &mut dyn FnMut(LogEvent<'_>),
 ) -> io::Result<u64> {
@@ -524,17 +507,10 @@ fn read_rows<'a, P: PageEntry>(
     Ok(handed)
 }
 
-fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], asked: Asked<'_>, each: &mut dyn FnMut(LogEvent<'_>)) -> io::Result<()> {
-    let exact = matches!(asked, Asked::At(_));
+fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], asked: Asked, each: &mut dyn FnMut(LogEvent<'_>)) -> io::Result<()> {
     let absent = |ordinal: u64| invalid(format!("Log table {table} appended no row {ordinal} in this run"));
     let mut names = Names::new(source, kinds, table, columns);
-    let asked = match asked {
-        Asked::At(ordinals) => Asked::At(ordinals),
-        Asked::Run(from, to) => Asked::Run(from, to.max(from)),
-    };
-    if exact && let Some(first) = asked.get(0) && pages.first().is_none_or(|page| first < page.table_entry(table).expect("table entry").count) {
-        return Err(absent(first));
-    }
+    let asked = Asked(asked.0, asked.1.max(asked.0));
     for index in 0..pages.len() {
         let start = pages[index].table_entry(table).expect("table entry").count;
         let end = pages.get(index + 1).map_or(u64::MAX, |next| next.table_entry(table).expect("table entry").count);
@@ -544,7 +520,7 @@ fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], tabl
         }
         let handed = read_rows(source, pages, index, kinds, table, columns, block, &mut names, each)?;
         if let Some(missing) = block.get(handed as usize)
-            && (exact || index + 1 < pages.len())
+            && index + 1 < pages.len()
         {
             return Err(absent(missing));
         }
@@ -556,5 +532,5 @@ pub fn log_rows<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind],
     if !class_of(pages, table)? {
         return Err(not_a_log(table));
     }
-    rows_of(source, pages, kinds, table, columns, Asked::Run(ordinals.start, ordinals.end), each)
+    rows_of(source, pages, kinds, table, columns, Asked(ordinals.start, ordinals.end), each)
 }

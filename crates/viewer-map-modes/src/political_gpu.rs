@@ -928,7 +928,6 @@ impl Kernel {
 }
 
 enum FieldOutput<'a> {
-    Buffer,
     Seed,
     Textures(&'a wgpu::BindGroup, usize),
 }
@@ -2042,7 +2041,6 @@ impl PoliticalGpu {
                 }
             }
             match output {
-                FieldOutput::Buffer => dispatch(4, true),
                 FieldOutput::Seed => dispatch(5, true),
                 FieldOutput::Textures(group, layer) => {
                     shader_pipeline::gpu::stats::pipeline();

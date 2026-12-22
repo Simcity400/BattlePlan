@@ -1889,8 +1889,6 @@ mod wing_raid_flags;
 mod wing_store;
 pub use mission_store::MissionStore;
 pub use mission_store::MissionReuse;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use registration_reuse::DecodedCounts;
 pub(crate) use registration_reuse::DecodedRegistrations;
 #[cfg(any(test, feature = "test-support"))]
 pub use registration_store::Counts as RegistrationCounts;

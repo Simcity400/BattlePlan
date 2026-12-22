@@ -30,6 +30,7 @@ impl Memory for Reads<'_> {
     }
 }
 
+#[cfg(test)]
 fn job(watches: &'static Watches) -> AirBasesJob {
     let mut job = AirBasesJob::fixture();
     job.registration_store = Some(Box::new(RegistrationStore::new()));

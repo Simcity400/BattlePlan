@@ -442,7 +442,6 @@ impl PresentedCatalogue {
 pub struct CatalogueCache {
     recording: Option<Arc<RecordingIndex>>,
     presented: Option<Arc<PresentedCatalogue>>,
-    presented_builds: u64,
 }
 
 impl CatalogueCache {

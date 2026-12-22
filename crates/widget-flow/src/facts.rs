@@ -181,11 +181,9 @@ pub enum Unaccounted {
 }
 
 pub struct NodeFacts<'a> {
-    pub key: &'a RowKey,
     pub side: Side,
     pub name: &'a TextValue,
     pub art: Option<&'a Art>,
-    pub paint: Option<Paint>,
     pub country: Option<&'a TextValue>,
     pub held: bool,
     pub total: Option<Fact<'a>>,
@@ -218,7 +216,6 @@ fn unaccounted(total: &Value, flows: &Value) -> Unaccounted {
 
 pub(crate) fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usize) -> NodeFacts<'a> {
     let t = &m.nodes;
-    let key = &t.rows()[i].key;
     let side = side_of(t, cols, i);
     let format = &m.edges.columns()[cols.amount].format;
     let flows_of = |edges: &[usize]| sum(edges.iter().map(|&e| amount_of(m, cols, e)));
@@ -234,11 +231,9 @@ pub(crate) fn compose_node<'a>(m: &'a FlowModel, cols: &Cols, ix: &Index, i: usi
     };
     let unaccounted = total.as_ref().map_or(Unaccounted::None, |f| unaccounted(f.value(), &flows));
     NodeFacts {
-        key,
         side,
         name: t.cell(i, cols.name).text().expect("a checked name"),
         art: t.cell(i, cols.art).art(),
-        paint: t.cell(i, cols.paint).paint(),
         country: t.cell(i, cols.country).text(),
         held: t.cell(i, cols.held).int().is_some_and(|h| h != 0),
         total,
@@ -260,7 +255,6 @@ pub struct PartFact<'a> {
 }
 
 pub struct EdgeFacts<'a> {
-    pub key: &'a RowKey,
     pub from: &'a RowKey,
     pub to: &'a RowKey,
     pub amount: Fact<'a>,
@@ -307,7 +301,7 @@ pub(crate) fn compose_edge<'a>(m: &'a FlowModel, cols: &Cols, e: usize) -> EdgeF
         (Some(k), Some(a)) if k > a => Some(fixed(if amount.value().exact().is_some() { PARTS_EXCEED } else { PARTS_ABOVE_PART })),
         _ => None,
     };
-    EdgeFacts { key: &r.key, from: r.cells[cols.from].key().expect("a checked end"), to: r.cells[cols.to].key().expect("a checked end"), amount, parts, split }
+    EdgeFacts { from: r.cells[cols.from].key().expect("a checked end"), to: r.cells[cols.to].key().expect("a checked end"), amount, parts, split }
 }
 
 pub(crate) fn others_label(m: &FlowModel, n: usize) -> String {

@@ -1151,16 +1151,6 @@ impl Captured {
             pub fn allocated_bytes(&self) -> usize {
                 0 $(+ self.$pack.allocated_bytes())+ + self.fuel_awards.allocated_bytes() + self.divisions.allocated_bytes() + self.registry.allocated_bytes() + self.spare_bytes()
             }
-            #[cfg(test)]
-            pub(crate) fn allocated_by_pack(&self) -> std::io::Result<Vec<(&'static str, usize)>> {
-                engine_allocation::copy_vec(&[
-                    $((stringify!($pack), self.$pack.allocated_bytes()),)+
-                    ("fuel_awards", self.fuel_awards.allocated_bytes()),
-                    ("division_sources", self.divisions.allocated_bytes()),
-                    ("variant_registry", self.registry.allocated_bytes()),
-                    ("acquisition_spares", self.spare_bytes()),
-                ])
-            }
             /// # Safety
             /// Caller holds exclusive `&mut` access to this frame while observer storage stays
             /// live for the active session (or an isolated test) and teardown/`release` is
