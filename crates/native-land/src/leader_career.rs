@@ -13,7 +13,7 @@ use game_model::leader_career::{
     fold_trait_date, maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
 };
 use replay_data::rows::TableId;
-use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_data::{Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
@@ -362,6 +362,11 @@ const NO_FLAG: u8 = 0;
 const NO_TAG: u8 = 0;
 const NO_TOKEN: u8 = 1;
 const UNSPELLED_TRAINING: &str = "This trait's name was not recorded";
+
+pub fn rows_below(table: &Table, leader: usize) -> impl Iterator<Item = usize> {
+    let key = table.rows()[leader].key.as_str();
+    (leader + 1..table.len()).take_while(move |&row| table.rows()[row].key.as_str().strip_prefix(key).is_some_and(|rest| rest.starts_with('/')))
+}
 
 fn tag_key(tag: Option<&str>) -> NameKey {
     tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)))

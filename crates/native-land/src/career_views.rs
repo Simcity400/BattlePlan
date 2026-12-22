@@ -14,7 +14,7 @@ use widget_models::timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, Tim
 
 use crate::leader_career::{
     ATTACK, CATEGORY, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
-    PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE, TRAITS_STATUS, WON,
+    RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE, TRAITS_STATUS, WON, rows_below,
 };
 use crate::leader_values::{self, SKILL_VALUES, TRAIT_VALUES};
 use crate::leaders::{LEADERS, SKILL_PARENT};
@@ -213,8 +213,8 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     views::recorded(state)?;
     let t = &state.table;
     let at = |k: &str| t.column(k).ok_or_else(|| MISSING_CAREER.to_owned());
-    let (parent_c, kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
-        (at(PARENT.key).map_err(views::not_recorded)?, at(ROW_KIND.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(ART.key).map_err(views::not_recorded)?, at(RANK.key).map_err(views::not_recorded)?, at(FLAG.key).map_err(views::not_recorded)?, at(LEADER_KIND.key).map_err(views::not_recorded)?, at(SKILL.key).map_err(views::not_recorded)?, at(MAX_SKILL.key).map_err(views::not_recorded)?);
+    let (kind_c, name_c, art_c, rank_c, flag_c, lkind_c, skill_c, max_skill_c) =
+        (at(ROW_KIND.key).map_err(views::not_recorded)?, at(NAME.key).map_err(views::not_recorded)?, at(ART.key).map_err(views::not_recorded)?, at(RANK.key).map_err(views::not_recorded)?, at(FLAG.key).map_err(views::not_recorded)?, at(LEADER_KIND.key).map_err(views::not_recorded)?, at(SKILL.key).map_err(views::not_recorded)?, at(MAX_SKILL.key).map_err(views::not_recorded)?);
     let (attack_c, defense_c, third_c, fourth_c, xp_c, req_c, fought_c, won_c, lost_c) =
         (at(ATTACK.key).map_err(views::not_recorded)?, at(DEFENSE.key).map_err(views::not_recorded)?, at(THIRD.key).map_err(views::not_recorded)?, at(FOURTH.key).map_err(views::not_recorded)?, at(EXPERIENCE.key).map_err(views::not_recorded)?, at(REQUIRED.key).map_err(views::not_recorded)?, at(FOUGHT.key).map_err(views::not_recorded)?, at(WON.key).map_err(views::not_recorded)?, at(LOST.key).map_err(views::not_recorded)?);
     let (dkind_c, dhour_c, traits_status_c, training_status_c) = (at(DATE_KIND.key).map_err(views::not_recorded)?, at(DATE_HOUR.key).map_err(views::not_recorded)?, at(TRAITS_STATUS.key).map_err(views::not_recorded)?, at(TRAINING_STATUS.key).map_err(views::not_recorded)?);
@@ -291,10 +291,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
 
     let mut held = Vec::new();
     let mut training = Vec::new();
-    for r in 0..t.len() {
-        if known_str(t.cell(r, parent_c)) != Some(picked.key.as_str()) {
-            continue;
-        }
+    for r in rows_below(t, row) {
         match known_str(t.cell(r, kind_c)) {
             Some(ROW_TRAIT) => held.push(r),
             Some(ROW_TRAINING) => training.push(r),
@@ -465,10 +462,9 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
         }
         _ => at(FOUGHT.key).and_then(Cell::value).and_then(Value::reason).map(|why| TextValue::NotRecorded(why.clone())),
     };
-    let (parent, kind, name, xp, req) = (t.column(PARENT.key), t.column(ROW_KIND.key), t.column(NAME.key), t.column(EXPERIENCE.key), t.column(REQUIRED.key));
-    let training: Vec<(TextValue, TextValue)> = match (parent, kind, name, xp, req) {
-        (Some(parent), Some(kind), Some(name), Some(xp), Some(req)) => (0..t.len())
-            .filter(|&r| known_str(t.cell(r, parent)) == Some(key) && known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
+    let training: Vec<(TextValue, TextValue)> = match (t.column(ROW_KIND.key), t.column(NAME.key), t.column(EXPERIENCE.key), t.column(REQUIRED.key)) {
+        (Some(kind), Some(name), Some(xp), Some(req)) => rows_below(t, row)
+            .filter(|&r| known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
             .map(|r| {
                 let progress = match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
                     (Some(x), Some(q)) if q > 0 => known_text(&widget_data::format::percent_text(((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64)),
