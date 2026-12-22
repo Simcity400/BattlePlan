@@ -36,14 +36,12 @@ pub static DEFAULT: View = View {
 
 fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
     match Value::sum(values) {
-        // Missing combat log entries can only add casualties to the recorded count.
         Ok(Value::Partial { value, reason, .. }) => Value::partial(value, reason, Bound::AtLeast),
         Ok(count) => count,
         Err(_) => Value::NotRecorded(reason("The total is too large to display.")),
     }
 }
 
-// Keep a lower bound of zero through addition. It conveys no count on its own.
 fn shown_count(count: Value) -> Value {
     match count {
         Value::Partial { value, reason, .. } if value.is_zero() => Value::NotRecorded(reason),

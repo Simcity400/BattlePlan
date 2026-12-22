@@ -70,7 +70,7 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         id: "faction-strength:measure=territory,territoryMeasure=victoryPoints,rule=controlled,view=lines",
         kind: "faction-strength",
         view: "lines",
-        title: "Victory Points by Faction",
+        title: "Victory Points By Faction",
         category: "Occupation",
         choices: &[("measure", "territory"), ("territoryMeasure", "victoryPoints"), ("rule", "controlled")],
     },

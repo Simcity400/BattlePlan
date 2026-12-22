@@ -428,7 +428,6 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
         let c = Cx { model, state, cx, size: Size::breakdown(body, cx), level, form: model.spec.0.form };
         let mut l = empty_layout(&c, body);
-        // A pinned part can be absent for just the selected country or hour.
         l.missing_root = Some(format!("No Data for {}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
     }

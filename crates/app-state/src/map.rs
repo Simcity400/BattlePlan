@@ -249,7 +249,6 @@ impl Map {
         &self.kept
     }
 
-    // The occupation tile shares the camera with the campaign map, but each keeps its own overlay.
     pub(crate) fn show_occupation(&mut self, occupation: bool) {
         if self.occupation == occupation {
             return;

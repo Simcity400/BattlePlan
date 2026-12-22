@@ -349,7 +349,6 @@ pub fn resolve(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Resolved {
                     Some((_, from)) => members(t, tree.under(here), usize::from(*from)),
                     None => tree.under(here).to_vec(),
                 };
-                // A saved branch still resolves when its children collapse to one visible leaf.
                 if !level.contains(&i) || !has_contents(m, tree, i) {
                     break;
                 }
