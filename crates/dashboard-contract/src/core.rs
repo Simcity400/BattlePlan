@@ -373,7 +373,7 @@ impl Source {
     }
 
     fn is_answered(&self, hour: i32) -> bool {
-        self.answer(hour).is_some_and(|answered| !matches!(answered.answer, Answer::Retried | Answer::Skipped))
+        self.answer(hour).is_some_and(|answered| !matches!(answered.answer, Answer::Retried | Answer::Skipped | Answer::Nothing))
     }
 
     fn at(&self, slot: i32, hour: i32) -> i32 {
@@ -736,6 +736,7 @@ impl Engine {
             let id = source.id;
             if source.bind != TimeBind::Follow {
                 let Some(at) = source.fixed_target(extent) else {
+                    source.renewing = false;
                     retired_answers.append(&mut source.answers);
                     source.asked.clear();
                     retired_ahead.append(&mut source.ahead);
@@ -944,11 +945,12 @@ impl Engine {
 
     pub fn renew(&mut self) {
         for source in &mut self.sources {
-            source.renewing |= source.picture.is_some() || source.verdict.is_some();
+            source.renewing |= !source.answers.is_empty() || source.picture.is_some() || source.verdict.is_some();
             if let Some(old) = &mut source.picture {
                 old.generation = REPLACED;
             }
-            crate::retire::drop_bg(source.verdict.take());
+            source.took_late = None;
+            crate::retire::drop_bg((source.verdict.take(), std::mem::take(&mut source.ahead)));
             for answered in &mut source.answers {
                 crate::retire::drop_bg(std::mem::replace(&mut answered.answer, Answer::Retried));
             }

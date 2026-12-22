@@ -7003,6 +7003,8 @@ impl Shell {
         self.tab_prewarm.reset(None);
         self.details.forget();
         self.battles.forget();
+        self.leaders.renew();
+        self.reader_windows.renew();
         self.dashboard.renew(role);
     }
 

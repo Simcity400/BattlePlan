@@ -631,6 +631,10 @@ impl Page {
 
     pub fn renew(&mut self) {
         self.engine.renew();
+        crate::retire::drop_bg(std::mem::take(&mut self.due));
+        for hovered in &mut self.hovers {
+            hovered.given = false;
+        }
     }
 
     pub fn retry_not_up_to_date(&mut self) -> bool {
