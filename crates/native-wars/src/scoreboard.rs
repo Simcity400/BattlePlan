@@ -289,7 +289,7 @@ pub struct Scoreboard {
 
 impl Default for Scoreboard {
     fn default() -> Self {
-        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, aliases: fold::CountryAliases::default(), bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
+        Self { shown: Shown::full(table_columns()), measures: measures(), refused: None, seen: u64::MAX, aliases: fold::CountryAliases::default(), bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
     }
 }
 

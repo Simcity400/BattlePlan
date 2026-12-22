@@ -1,7 +1,7 @@
 use crate::codec;
 use crate::engaged::{self, Continuity, Engaged, HourSides};
 use crate::icons::{self, IconFold, IconHour, Kept};
-use crate::naval_icons::naval_icon_hour;
+use crate::naval_icons::{self, naval_icon_hour};
 use crate::read::{available, whole};
 use crate::sides::{self, recorded_bytes};
 use replay_data::{Hour, rows::{TableId, TableSchema, tables}};
@@ -55,6 +55,10 @@ pub fn tables() -> Vec<TableId> {
     tables.sort_by_key(|table| table.index());
     tables.dedup();
     tables
+}
+
+pub fn fields_read(table: TableId) -> u64 {
+    if table == TableId::NavalCombatShips { naval_icons::CENSUS_FIELDS } else { u64::MAX }
 }
 
 pub fn icon_source(kind: usize) -> usize {

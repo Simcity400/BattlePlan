@@ -608,6 +608,10 @@ impl RaidLog {
 }
 
 impl Stream for RaidLog {
+    fn next_wake(&self) -> Option<i32> {
+        None
+    }
+
     fn joined(&mut self, seam: dataset::fold::Seam) {
         self.out.joined(seam);
     }

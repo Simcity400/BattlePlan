@@ -1132,11 +1132,8 @@ impl DerivedFields {
 
 pub struct Feed {
     out: LogOut,
-    names: Arc<Names>,
-    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     show_hidden: bool,
-    tenures: Arc<Tenures>,
     holders: HolderHistory,
     rescan: bool,
     keyed: Keyed,
@@ -1234,11 +1231,8 @@ impl Feed {
     fn new(facts: &Facts) -> Self {
         Self {
             out: LogOut::new(&FEED_LOG),
-            names: Arc::clone(&facts.names),
-            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             show_hidden: facts.show_hidden,
-            tenures: Arc::clone(&facts.tenures),
             holders: HolderHistory::default(),
             rescan: false,
             keyed: Keyed::default(),
@@ -1280,10 +1274,6 @@ impl Feed {
             first: None,
             told: Default::default(),
         }
-    }
-
-    fn context(&self) -> Context<'_> {
-        Context { names: &self.names, scripted: &self.scripted, definitions: &self.definitions, tenures: &self.tenures }
     }
 
     fn within(&self, hour: i32, now: i32) -> bool {
@@ -2544,43 +2534,36 @@ impl Feed {
     }
 
     fn build_cells(&self, occurrence: Occurrence) -> (Vec<Cell>, Vec<Child>, Vec<u64>, NameKey) {
-        let context = self.context();
         let blank = || not_applicable(NOT_AN_EFFECT);
-        let said = |key: &NameKey| context.words(key).expect("a feed key the fold just made reads");
-        let date = context.date(&occurrence.dated).expect("a feed date key the fold just made reads");
-        let (event, art) = said(&occurrence.event);
         let cells = vec![
-            Cell::Int(i64::from(date)),
+            Cell::Empty,
             Cell::Text(occurrence.kind),
             Cell::Text(words(occurrence.category)),
-            Cell::Text(event),
+            Cell::Empty,
             occurrence.parties[0].cell(),
             occurrence.parties[1].cell(),
             not_applicable(NOT_A_FIGURE),
             Cell::Empty,
-            art,
+            Cell::Empty,
         ];
         let named = NameKey::List(vec![occurrence.dated, occurrence.event]);
         let children = occurrence
             .details
             .into_iter()
-            .map(|detail| {
-                let (text, _) = said(&detail.text);
-                Child {
-                    hour: detail.hour,
-                    cells: vec![
-                        Cell::Int(i64::from(detail.hour)),
-                        Cell::Text(words(detail.what)),
-                        blank(),
-                        Cell::Text(text),
-                        detail.party.map_or_else(blank, |party| party.cell()),
-                        blank(),
-                        detail.amount,
-                        Cell::Empty,
-                        Cell::Empty,
-                    ],
-                    named: Some(detail.text),
-                }
+            .map(|detail| Child {
+                hour: detail.hour,
+                cells: vec![
+                    Cell::Int(i64::from(detail.hour)),
+                    Cell::Text(words(detail.what)),
+                    blank(),
+                    Cell::Empty,
+                    detail.party.map_or_else(blank, |party| party.cell()),
+                    blank(),
+                    detail.amount,
+                    Cell::Empty,
+                    Cell::Empty,
+                ],
+                named: Some(detail.text),
             })
             .collect();
         let slots: Vec<u64> = occurrence.involved.into_iter().map(u64::from).collect();

@@ -392,7 +392,7 @@ impl LeaderCommandNamesFold {
         let columns = NAME_COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect();
         Self {
             names,
-            shown: Shown::compact(columns),
+            shown: Shown::full(columns),
             remembered: Kept::new(),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             name_col: fold::column(TableId::LeaderCommandSpans, "name"),
