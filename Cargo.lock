@@ -8288,6 +8288,7 @@ dependencies = [
  "engine-heap",
  "game-model",
  "game-values",
+ "job-priority",
  "platform",
  "pollster",
  "rayon",
@@ -9379,6 +9380,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-recording",
+ "same-file",
  "windows-sys 0.61.2",
 ]
 

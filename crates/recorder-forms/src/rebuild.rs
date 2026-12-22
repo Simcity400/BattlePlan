@@ -11,12 +11,13 @@ pub use dataset::Facts;
 use dataset::{Identities, Names, Registration};
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::codec::Compression;
-use recording_format::writer::cycle;
 use recording_format::{
     Cell as FCell, Codec, ColumnKind, EpochCursor, EpochEntry, EpochSink, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, Refused,
     RunDir, RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue, number_cell,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
+use replay::campaign::refresh_lock::check_cancelled;
+pub use replay::campaign::refresh_lock::is_cancelled;
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{SharedTexts, Store, Value as SValue};
@@ -195,17 +196,6 @@ fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
 
-#[derive(Debug)]
-struct Cancelled;
-
-impl fmt::Display for Cancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("recording update cancelled")
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebuildProgress {
     pub forms_done: usize,
@@ -274,17 +264,6 @@ impl RebuildProgress {
 }
 
 pub type ProgressSink = Arc<dyn Fn(RebuildProgress) + Send + Sync>;
-
-pub fn is_cancelled(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
-}
-
-pub(crate) fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
-    }
-    Ok(())
-}
 
 #[derive(Default)]
 struct WorkProgress {
@@ -944,7 +923,7 @@ pub fn build_groups_to_cache(
             if let Some(c) = codec {
                 writer = writer.with_codec(c);
             }
-            writer.named(crate::local_cache::PRIMARY_SECTION, &src.revision().root)?;
+            writer.named(crate::local_cache::PRIMARY_SECTION, &src.identity().root)?;
             let run_lexicons: Vec<(Lexicon, Arc<Mutex<LexiconWriter>>)> = source_lexicons
                 .iter()
                 .map(|src_lex| (src_lex.clone(), Arc::new(Mutex::new(LexiconWriter::new()))))
@@ -1044,21 +1023,8 @@ fn rebuild_into_writer<S: Sink + Send>(
     let tracker = ProgressTracker::new(stale.groups.iter().cloned().collect(), total_hours, buckets.len(), options);
     tracker.emit(0, 0);
 
-    writer.copy_facts(src)?;
+    recording_writer::copy_all_but_runs(src, writer, options.resume_caller.as_deref())?;
     check_cancelled(tracker.cancel_flag())?;
-    for chunk in recording_writer::records::read(src).map_err(io::Error::from)? {
-        recording_writer::records::append(writer, &chunk)?;
-    }
-    if let Some(caller) = &options.resume_caller {
-        writer.named(recording_writer::RESUME, &recording_writer::encode_closed_resume(caller))?;
-    }
-    for (name, extent) in &src.root().named {
-        match name.as_str() {
-            recording_writer::records::RECORDS | cycle::SETTLED | cycle::PENDING => {}
-            recording_writer::RESUME if options.resume_caller.is_some() => {}
-            _ => writer.copy_named_raw(src, name, extent)?,
-        }
-    }
 
     let ordered_runs = order_runs(src)?;
     if ordered_runs.is_empty() {
