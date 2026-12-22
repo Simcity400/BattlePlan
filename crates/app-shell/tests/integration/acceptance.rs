@@ -204,7 +204,7 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
         }
     }
     let labels = labels(&end);
-    for wanted in [app_shell::chrome::TIMELINE, "Play", "Campaign Map", fixture::LABEL] {
+    for wanted in [app_shell::chrome::TIMELINE, app_shell::chrome::REPLAY, "Campaign Map", fixture::LABEL] {
         assert!(labels.iter().any(|label| label == wanted), "the accessibility tree names {wanted}: {labels:?}");
     }
     assert!(std::fs::metadata(&shot).unwrap().len() > 0);
@@ -4217,6 +4217,38 @@ fn a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left() {
     assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(left), "reopening the campaign lands where it was left: {:#}", again["app"]["playback"]);
 }
 
+#[test]
+fn play_at_the_end_of_a_campaign_starts_it_over() {
+    app_shell::install();
+    let run = Run::new("replay-from-end");
+    let recording = run.recording("campaign");
+    let press = vec![json!({ "snapshot": run.path("waiting.json") }), json!({ "press": app_shell::chrome::REPLAY }), frames(1), json!({ "snapshot": run.path("replayed.json") })];
+    run.play(script([opened(&recording), press]), &[]);
+    let (ended, replayed) = (run.snapshot("waiting.json"), run.snapshot("replayed.json"));
+    let (start, end) = extent(&ended);
+    assert_eq!(ended["app"]["playback"]["hour"].as_i64(), Some(end), "the campaign waits on its last hour");
+    assert!(find(&ended, app_shell::chrome::PLAY).is_none(), "Play says it starts over: {:#}", ended["app"]["playback"]);
+    let hour = replayed["app"]["playback"]["hour"].as_i64().expect("a playhead");
+    assert!(hour < end && hour - start < (end - start) / 2, "playing from the end starts over: hour {hour} of {start} to {end}");
+}
+
+#[test]
+fn the_page_shortcuts_walk_the_map_and_every_page_and_wrap() {
+    app_shell::install();
+    let run = Run::new("page-shortcuts");
+    let recording = run.recording("campaign");
+    let turn = |key: &str, name: &str| vec![json!({ "key": { "name": key, "ctrl": true } }), frames(2), json!({ "snapshot": run.path(name) })];
+    let steps = script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2)], turn("PageDown", "first.json"), turn("PageUp", "map.json"), turn("PageUp", "last.json"), turn("PageDown", "wrapped.json")]);
+    run.play(steps, &[]);
+    let at = |name: &str| { let app = run.snapshot(name)["app"].clone(); (app["location"].as_str().unwrap_or_default().to_owned(), app["page"]["id"].as_str().unwrap_or_default().to_owned()) };
+    let pages = app_shell::catalogue::build().pages;
+    let (first, last) = (pages.first().unwrap().id.0.clone(), pages.last().unwrap().id.0.clone());
+    assert_eq!(at("first.json"), ("Analytics".to_owned(), first));
+    assert_eq!(at("map.json").0, "Map");
+    assert_eq!(at("last.json"), ("Analytics".to_owned(), last));
+    assert_eq!(at("wrapped.json").0, "Map");
+}
+
 fn opened_dashboard(run: &Run, recording: &str) -> Value {
     let end = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     end
@@ -4543,7 +4575,7 @@ fn the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar(
     assert!(find(&collapsed, app_shell::chrome::RESIZE_SIDEBAR).is_none());
     for (snapshot, left) in [(&docked, sidebar[2]), (&collapsed, 0.0)] {
         let bounds = |label| find(snapshot, label).and_then(rect).unwrap_or_else(|| panic!("missing {label}"));
-        let play = bounds(app_shell::chrome::PLAY);
+        let play = bounds(app_shell::chrome::REPLAY);
         let steps = bounds(app_shell::frame::input::SPEED_LEVELS);
         let speed = bounds(app_state::speeds::Surface::Pages.speed_name());
         let right = bounds(app_shell::frame::input::CLOSE_WINDOW)[2];
@@ -4567,7 +4599,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
     let tools = frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, false)), overlays: false, export: true, muted: Some(false), pane_cut: None };
     let list = tools.list();
     let transport = frame::Transport {
-        playing: false, can_play: true, open: true, speed: "2 h/s".into(), speed_name: app_state::speeds::Surface::Map.speed_name(),
+        playing: false, can_play: true, replays: false, open: true, speed: "2 h/s".into(), speed_name: app_state::speeds::Surface::Map.speed_name(),
         speed_open: false, paused_by: 0.0, speed_was: None, steps: Default::default(),
     };
     let model = frame::Model {
@@ -6589,7 +6621,7 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
     assert!(find(&dashboard, FIND_GAME).is_none(), "the folder checklist goes once a campaign opens");
     assert!(find(&dashboard, app_shell::chrome::TIMELINE).is_some());
-    assert!(find(&dashboard, app_shell::chrome::PLAY).is_some());
+    assert!(find(&dashboard, app_shell::chrome::REPLAY).is_some());
     assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
     let notices = run.snapshot("notices.json");
     assert_eq!(labels(&notices).iter().filter(|l| *l == GAME_FOLDER_UNSET).count(), 1, "the notices popover shows one clear game folder notice: {:?}", labels(&notices));

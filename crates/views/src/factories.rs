@@ -85,6 +85,7 @@ fn race(o: &Options) -> Bind {
 }
 
 const UNIT: &str = "Factories";
+const GROUP_UNITS: [&str; 3] = ["Military Factories", "Naval Dockyards", "Civilian Factories"];
 
 fn mix(o: &Options) -> Bind {
     let unit = Some(Arc::from(UNIT));
@@ -309,7 +310,7 @@ const LOOK: Look = Look { measure: UNIT, format: Format::Integer, decimals: 0, s
 fn sources(o: &Options, beside: &crate::Beside<'_>) -> Lines {
     let group = FACTORY_GROUPS.iter().position(|key| *key == o.choice(GROUP.name)).unwrap_or(2);
     let parts = &SOURCES[if o.choice(SIDE.name) == FROM { group } else { 3 + group }];
-    Lines::parts(o, beside, parts).unit(UNIT)
+    Lines::parts(o, beside, parts).unit(GROUP_UNITS[group])
 }
 
 fn sources_chart(o: &Options, slice: &crate::Slice, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {

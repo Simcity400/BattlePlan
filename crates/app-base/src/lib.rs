@@ -1,5 +1,6 @@
 pub use app_kit::{details_layout, draw_pass, groups, header, missing, pool, presets, publish};
 
+pub mod about;
 pub mod access;
 pub mod aircraft_state;
 pub mod args;

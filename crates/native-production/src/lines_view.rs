@@ -73,11 +73,11 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
         b.empty(EMPTY);
     }
     let model = b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
-    let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, FACTORIES);
+    let total = views::table::column_total(&filtered, ACTIVE.key, Format::Integer, ON_LINES);
     Valid::new(model.into_model().totalled(total)).map_err(views::not_built)
 }
 
-const FACTORIES: &str = "Factories";
+const ON_LINES: &str = "Factories On Lines";
 const OUTPUT_HEAD: &str = "Output/Week";
 
 fn short(have: &Value, want: &Value) -> bool {

@@ -4154,6 +4154,8 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     let (first, hours) = common::rich::recording(&recording, b"widgets-sweep");
     let at = [first + hours / 2, first + hours - 1];
     let catalogue = app_shell::catalogue::build();
+    let unexplained: BTreeSet<&str> = catalogue.views.iter().map(|entry| entry.view.kind.as_str()).filter(|kind| app_base::about::widget(kind).is_none()).collect();
+    assert!(unexplained.is_empty(), "every widget says what it shows; these do not: {unexplained:?}");
     let views: Vec<ViewRef> = catalogue.views.iter().filter(|entry| !entry.map).map(|entry| entry.view.clone()).collect();
     let (document, sheets) = laid_out(&catalogue, &views);
     let profile = root.0.join("profile");

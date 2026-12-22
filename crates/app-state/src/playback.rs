@@ -165,6 +165,15 @@ impl Playback {
         self.clock().extent()
     }
 
+    pub fn replays_from(&self) -> Option<i32> {
+        let (extent, sample) = (self.extent()?, self.sample()?);
+        (!sample.playing && sample.hour() >= extent.last && extent.first < extent.last).then_some(extent.first)
+    }
+
+    pub fn can_play(&self) -> bool {
+        self.sample().is_some() && self.extent().is_some_and(|extent| extent.first < extent.last)
+    }
+
     pub fn speed(&self) -> Speed {
         Speed::of(self.clock())
     }
@@ -244,6 +253,11 @@ impl Machine for Playback {
                 Outcome::none()
             }
             (Playback::Ready(mut clock), PlaybackEvent::Play | PlaybackEvent::Toggle) if opened && !playing => {
+                if event == PlaybackEvent::Toggle
+                    && let Some(first) = self.replays_from()
+                {
+                    clock.seek(f64::from(first)).expect("the first hour is inside its branch");
+                }
                 clock.play();
                 if !clock.sample().is_some_and(|sample| sample.playing) {
                     return Outcome::Ignored(Ignored::NotNow);

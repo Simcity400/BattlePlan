@@ -16,11 +16,12 @@ pub const GONE: &str = "isn’t there any more";
 
 mod failure {
     pub use app_kit::recorded::{OpenFailure, WRONG_FILE_TYPE as NOT_A_RECORDING};
-    use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING as INVALID};
+    use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING as INVALID, is_older_format};
 
     pub fn open_failure(why: &str) -> OpenFailure {
         match why {
             INVALID | NOT_A_RECORDING | DEVELOPMENT_BUILD => OpenFailure::WrongFile,
+            older if is_older_format(older) => OpenFailure::WrongFile,
             NEWER_FORMAT => OpenFailure::NewerFormat,
             _ => OpenFailure::Unreadable,
         }

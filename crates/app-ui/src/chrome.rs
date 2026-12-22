@@ -33,6 +33,7 @@ pub const OPEN_REPLAY: &str = "Open a replay…";
 pub const RECORD_CAMPAIGN: &str = "Record my campaign";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
+pub const REPLAY: &str = "Play From Start";
 pub const PAUSE: &str = "Pause";
 pub const COPY_DETAILS: &str = "Copy Details";
 pub const CLOSE_DETAILS: &str = "Close";
@@ -686,6 +687,10 @@ impl Chrome {
                 if crate::arrange::editing(app).is_none() && !shell_frame.motion.grow.moving() {
                     if !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && shown.icon_menu.is_none() && !kit_ui::any_popover_open(&ctx) {
                         crate::popovers::header_tooltips(&ctx, &kit, app, shown.spots, &chooser, shown.pointer);
+                        if shown.tooltips.is_empty() {
+                            let over_page = |at: &egui::Pos2| central.contains(*at) && !shown.details.iter().any(|window| window.rect.contains(*at));
+                            crate::popovers::about_tooltip(&ctx, &kit, app, shown.spots, shown.pointer.filter(over_page));
+                        }
                     }
                     for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *anchor, *within, shown.pointer);
@@ -895,7 +900,7 @@ impl Chrome {
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
-                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: shown.app.playback().can_play(), replays: shown.app.playback().replays_from().is_some(), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
                 let timeline = timeline_of(shown.app, |position| position, 0.0);
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -1951,12 +1956,10 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     let breadcrumb = side.as_ref().is_none_or(Side::floating).then(|| place_names(app)).flatten();
     let sample = app.sample();
     let transport = open.then(|| {
-        let (first, last) = app.playback().extent().map_or((0, 0), |extent| (extent.first, extent.last));
-        let hour = sample.map_or(first, |sample| sample.hour());
-        let playing = sample.is_some_and(|sample| sample.playing);
         Transport {
-            playing,
-            can_play: sample.is_some() && (playing || hour < last),
+            playing: sample.is_some_and(|sample| sample.playing),
+            can_play: app.playback().can_play(),
+            replays: app.playback().replays_from().is_some(),
             open: sample.is_some(),
             speed: app.playback().speed().label(),
             speed_name: app.speed_surface().speed_name(),

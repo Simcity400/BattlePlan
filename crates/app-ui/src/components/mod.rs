@@ -762,6 +762,13 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
     text_tooltip_in(ctx, kit, id, text, anchor, None, compact);
 }
 
+pub fn title_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, title: egui::Rect) {
+    let c = &kit.c;
+    let viewport = ctx.content_rect();
+    let place = |size: Vec2| egui::pos2(tip_left(c, title.left(), size.x, viewport), tip_top(c, title, size.y, viewport, viewport.top() + c.text_tooltip_edge, true));
+    text_tooltip_placed(ctx, kit, id, text, false, place);
+}
+
 pub fn header_reading(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, chip: egui::Rect) {
     let c = &kit.c;
     let viewport = ctx.content_rect();

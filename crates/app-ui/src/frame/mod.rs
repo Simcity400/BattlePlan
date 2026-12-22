@@ -229,6 +229,7 @@ pub struct CountryChip {
 pub struct Transport {
     pub playing: bool,
     pub can_play: bool,
+    pub replays: bool,
     pub open: bool,
     pub speed: String,
     pub speed_name: &'static str,
@@ -236,6 +237,16 @@ pub struct Transport {
     pub paused_by: f32,
     pub speed_was: Option<(String, f32)>,
     pub steps: Steps,
+}
+
+impl Transport {
+    pub fn play_label(&self) -> &'static str {
+        match (self.playing, self.replays) {
+            (true, _) => crate::chrome::PAUSE,
+            (false, true) => crate::chrome::REPLAY,
+            (false, false) => crate::chrome::PLAY,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

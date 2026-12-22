@@ -7157,7 +7157,7 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available 7 = Shown
   chart: Factories: 9 series, Hour 0 – Hour 24 @24
   series: Available = 7 @0
@@ -7179,7 +7179,7 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available 7 = Shown
   chart: Factories: 9 series, Hour 0 – Hour 48 @48
   series: Available = 7 @0
@@ -7201,7 +7201,7 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 24 @24
   series: Available = 7 @0
@@ -7223,7 +7223,7 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 48 @48
   series: Available = 7 @0
@@ -7245,7 +7245,7 @@ body: picture
   button: Factories: time, Live
   button: Restore Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 24 @24
   series: Available = 7 @0
@@ -7267,7 +7267,7 @@ body: picture
   button: Factories: time, Live
   button: Restore Factories
   button: Configure Factories
-  label: Total = Total 7 Factories
+  label: Total = Total 7 Civilian Factories
   button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 48 @48
   series: Available = 7 @0

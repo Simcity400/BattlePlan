@@ -1023,6 +1023,9 @@ fn details_pane(m: &mut Menu<'_>, id: Id, card: &Card<'_>, view: &ViewEntry, cat
     let unavailable = offer.unavailable;
     let mut did = DetailsDid { events: Vec::new(), added: false, readied: None, back: false };
     let why = unavailable.get(&view.view);
+    if let Some(about) = app_base::about::widget(card.kind) {
+        m.wrapped(about, TypeRole::Body, c.overlay_quiet_ink);
+    }
     let ready = ready_made(catalogue, card.kind);
     if !ready.is_empty() {
         m.scroll(id.with(("presets", card.kind)), held.height * (1.0 - c.catalogue_preview_max_ratio), |m| {

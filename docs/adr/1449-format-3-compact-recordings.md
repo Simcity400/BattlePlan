@@ -13,7 +13,7 @@ Format 2 ([ADR 1448](1448-format-2-compact-recordings-and-local-form-cache.md)) 
 
 ### 1. Format 3 (`FORMAT = 3`)
 
-- Bump `recording_format::FORMAT` from `2` to `3` under `BPRECORD`. Pre-release Format 1 and Format 2 files (`format < FORMAT`) are refused by name as `Refused::DevelopmentBuild`.
+- Bump `recording_format::FORMAT` from `2` to `3` under `BPRECORD`. Pre-release Format 1 and Format 2 files (`format < FORMAT`) are refused by name as `Refused::OlderFormat`.
 - Every recorded fact remains strictly lossless at exact hourly resolution.
 
 ### 2. Key-major `Bytes` change runs (`RUN_KEY_MAJOR_BYTES`)

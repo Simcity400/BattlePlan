@@ -1795,6 +1795,8 @@ impl App {
                 let _ = self.details.step(DetailsEvent::Transport);
                 return self.playback.step(PlaybackEvent::Toggle).map(|never| match never {}).effects();
             }
+            Action::PageNext => return self.turn_page(true),
+            Action::PagePrevious => return self.turn_page(false),
             Action::Sidebar if !self.reviewing_folders() => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
             Action::InterfaceLarger | Action::InterfaceSmaller => match self.stepped_interface_scale(if shortcut == Action::InterfaceLarger { 1 } else { -1 }) {
@@ -1805,6 +1807,23 @@ impl App {
             _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()
+    }
+
+    fn turn_page(&mut self, forward: bool) -> Vec<AppEffect> {
+        let document = self.pages.document();
+        let stops = document.pages.len() + 1;
+        let here = match self.location {
+            Location::Map => 0,
+            Location::Analytics => document.pages.iter().position(|page| page.id == document.shown).map_or(0, |at| at + 1),
+            Location::Settings(_) => return Vec::new(),
+        };
+        let to = if forward { (here + 1) % stops } else { (here + stops - 1) % stops };
+        let Some(page) = to.checked_sub(1).and_then(|at| document.pages.get(at)).map(|page| page.id.clone()) else {
+            self.location = Location::Map;
+            return Vec::new();
+        };
+        self.location = Location::Analytics;
+        self.paged(PagesEvent::Show(page)).effects()
     }
 
     fn leave(&mut self, event: LeavingEvent) -> Outcome<AppEffect> {

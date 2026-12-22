@@ -471,6 +471,21 @@ pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot]
     }
 }
 
+pub fn about_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], pointer: Option<egui::Pos2>) {
+    let Some(pointer) = pointer else { return };
+    let Some((spot, title)) = spots.iter().find_map(|spot| title_rect(spot).filter(|rect| rect.contains(pointer)).map(|rect| (spot, rect))) else { return };
+    if let Some(about) = app.pages().placement(spot.placement).and_then(|placement| app_base::about::widget(&placement.view.kind)) {
+        kit_ui::title_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "about")), about, title);
+    }
+}
+
+fn title_rect(spot: &Spot) -> Option<egui::Rect> {
+    let controls = &spot.controls;
+    let band = controls.menu?;
+    let end = [controls.menu, controls.country, controls.time, controls.view_menu, controls.measure, controls.expand].into_iter().flatten().map(|rect| rect.left()).fold(band.left(), f32::min);
+    (end > spot.rect.left()).then(|| egui::Rect::from_min_max(egui::pos2(spot.rect.left(), band.top()), egui::pos2(end, band.bottom())))
+}
+
 #[derive(Clone, Copy)]
 struct Arrival {
     placement: PlacementId,

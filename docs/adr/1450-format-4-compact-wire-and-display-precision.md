@@ -12,7 +12,7 @@ Format 3 ([ADR 1449](1449-format-3-compact-recordings.md)) added key-major byte 
 
 ### 1. Format 4 (`FORMAT = 4`)
 
-- Bump `recording_format::FORMAT` from `3` to `4`. Pre-release Format 1–3 files (`format < FORMAT`) are refused by name as `Refused::DevelopmentBuild`.
+- Bump `recording_format::FORMAT` from `3` to `4`. Pre-release Format 1–3 files (`format < FORMAT`) are refused by name as `Refused::OlderFormat`.
 
 ### 2. Compact lossless row wire encodings
 
