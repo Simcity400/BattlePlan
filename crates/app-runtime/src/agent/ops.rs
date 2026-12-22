@@ -29,6 +29,7 @@ pub trait Frames {
         true
     }
     fn set_drawing(&mut self, _on: bool) {}
+    fn hold_clock(&mut self, _on: bool) {}
     fn draw_once(&mut self) -> Result<(), String> {
         self.turn(0.0, Vec::new(), Vec::new())
     }
@@ -528,7 +529,7 @@ impl Operator<'_> {
         }
         let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        self.clock_held(|this| loop {
             let shown = this.frames.view().map.mode_shown();
             let ready = this.frames.view().map.report_ready();
             if shown.as_deref() == Some(token) && ready {
@@ -545,7 +546,7 @@ impl Operator<'_> {
     fn loaded_map_report(&mut self, request: &Request) -> Result<Value, Failure> {
         let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        self.clock_held(|this| loop {
             let report = this.map_report();
             if report["loaded"] == true || Instant::now() >= deadline {
                 return Ok(report);
@@ -589,6 +590,13 @@ impl Operator<'_> {
         out
     }
 
+    fn clock_held<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        self.frames.hold_clock(true);
+        let out = self.without_drawing(body);
+        self.frames.hold_clock(false);
+        out
+    }
+
     fn draw_once(&mut self) -> Result<(), Failure> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
@@ -619,7 +627,7 @@ impl Operator<'_> {
         let default_timeout = if self.frames.view().analytics_updating() { 60.0 } else { 10.0 };
         let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout));
         let deadline = Instant::now() + timeout;
-        self.without_drawing(|this| {
+        self.clock_held(|this| {
             this.turn(0.0, Vec::new(), Vec::new())?;
             loop {
                 let (pictured, waiting) = this.pictured();
@@ -628,11 +636,13 @@ impl Operator<'_> {
                 let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
                     shell.app.expanded() != Some(frame.placement) || frame.grow < 1.0 || frame.others > 0.0
                 });
-                let moving = scrolling || expanding;
+                let gliding = shell.map_settling();
+                let opening = shell.chrome.moving();
+                let moving = scrolling || expanding || opening || gliding.is_some();
                 if pictured && !moving {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
-                if !pictured && !scrolling && let Some(why) = this.map_closed() {
+                if !pictured && !moving && let Some(why) = this.map_closed() {
                     return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
                 }
                 if Instant::now() >= deadline {
@@ -642,6 +652,12 @@ impl Operator<'_> {
                     }
                     if expanding {
                         waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": "The widget is still expanding or restoring." }));
+                    }
+                    if opening {
+                        waiting.push(json!({ "widget": 0, "title": "BattlePlan", "reason": "A menu or bar is still opening or closing." }));
+                    }
+                    if let Some(why) = gliding {
+                        waiting.push(json!({ "widget": 0, "title": "Map", "reason": why }));
                     }
                     return Ok(Settled { settled: true, pictured: false, waiting });
                 }
@@ -1420,12 +1436,6 @@ impl Operator<'_> {
                     }
                     out.insert("framed".into(), json!(text));
                 }
-                if moving {
-                    self.turn(0.0, Vec::new(), Vec::new())?;
-                    for _ in 0..30 {
-                        self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
-                    }
-                }
                 let settled = if moving || mode.is_some() {
                     self.settle(request)?
                 } else {
@@ -1505,8 +1515,7 @@ impl Operator<'_> {
             }
             "app type" => {
                 self.hands_off()?;
-                let shell = self.frames.view();
-                if !shell.app.input().typing() && !(shell.map.typing() && matches!(shell.app.input().focus(), app_state::input::Surface::Map(_))) {
+                if !self.frames.view().typing() {
                     return Err(Failure::usage("ui.notFocused", "No text field has the focus, so nothing was typed.").hint("`app click` a field first."));
                 }
                 self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;

@@ -57,7 +57,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.watched += 1;
         shell.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
     }
-    shell.drain([AppEvent::Tick(input.dt)].into());
+    shell.drain([AppEvent::Tick(if input.clock_held { 0.0 } else { input.dt })].into());
     if !shell.first_frame_drawn && shell.held_pool.is_none() {
         shell.await_startup_header_and_groups();
     }
@@ -72,7 +72,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     shell.follow_visual_mods(false);
     let sample = shell.app.sample();
     let location = shell.app.page();
-    shell.battles_pass(dt);
+    shell.battles_pass(dt, input.clock_held);
     let borrow = shell.battles.borrow_map();
     if borrow != shell.app.map_borrowed() {
         shell.drain([AppEvent::MapBorrowed(borrow)].into());

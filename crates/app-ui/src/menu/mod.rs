@@ -199,6 +199,19 @@ pub fn measure(ctx: &egui::Context) -> Arc<dyn TextMeasure + Send + Sync> {
     ctx.data(|data| data.get_temp::<Measure>(measure_id())).map_or_else(|| Arc::new(EguiMeasure(ctx.clone())) as Arc<dyn TextMeasure + Send + Sync>, |held| held.0)
 }
 
+fn moving_key() -> Id {
+    Id::new("the interface is moving")
+}
+
+pub(crate) fn mark_moving(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(moving_key(), true));
+    ctx.request_repaint();
+}
+
+pub(crate) fn take_moving(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(moving_key())).is_some()
+}
+
 pub(crate) fn toward(ctx: &egui::Context, key: Id, on: bool, motion: scene_style::Motion, snap: bool) -> f32 {
     use crate::frame::motion::Tween;
     let goal = if on { 1.0 } else { 0.0 };
@@ -214,7 +227,7 @@ pub(crate) fn toward(ctx: &egui::Context, key: Id, on: bool, motion: scene_style
         *tween
     });
     if tween.moving() {
-        ctx.request_repaint();
+        mark_moving(ctx);
     }
     tween.value()
 }
@@ -228,7 +241,7 @@ pub fn eased(ctx: &egui::Context, kit: &Kit, motion: scene_style::Motion, starte
     if elapsed >= seconds {
         return 1.0;
     }
-    ctx.request_repaint();
+    mark_moving(ctx);
     motion.progress(elapsed as f32)
 }
 

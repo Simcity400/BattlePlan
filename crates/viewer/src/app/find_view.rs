@@ -66,6 +66,7 @@ pub struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
+    reading: bool,
     battle: Option<Battle>,
     pending_battle: Option<Battle>,
     focused: Option<u32>,
@@ -79,6 +80,14 @@ impl FindState {
 
     pub fn results(&self) -> Vec<String> {
         self.results.iter().map(|(_, text, _)| text.clone()).collect()
+    }
+
+    pub fn reading(&self) -> bool {
+        self.open && self.reading
+    }
+
+    pub fn going(&self) -> bool {
+        self.pending.is_some() || self.pending_battle.is_some()
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -336,12 +345,15 @@ impl Viewer {
         let Some(ours) = self.shown_vision().ok().map(|vision| vision.ours()) else {
             return;
         };
-        let drawn = live_of(&self.playhead_map).and_then(|side| side.products().labels.as_ref());
+        let side = live_of(&self.playhead_map);
+        let drawn = side.and_then(|side| side.products().labels.as_ref());
+        let labels_due = side.is_some_and(|side| side.awaits("labels") || side.draws("labels"));
         let held = self.picker.find.index.as_ref().map(|(built, _)| *built);
         let read = self.head_rows.find(head, |frame| {
             let (key, labels) = key_of(frame, ours, drawn);
             (held != Some(key)).then(|| (key, build(document, frame, ours, labels.as_deref().map_err(|why| *why))))
         });
+        let missing = read.is_none();
         if let Some(Some((key, built))) = read {
             let find = &mut self.picker.find;
             if let Err(why) = &built {
@@ -350,7 +362,9 @@ impl Viewer {
             find.index = Some((key, built));
             find.generation += 1;
         }
-        self.picker.find.search();
+        let find = &mut self.picker.find;
+        find.reading = missing || (labels_due && find.index.as_ref().is_some_and(|(key, _)| key.labels.is_err()));
+        find.search();
     }
 
     fn battle_centre(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {

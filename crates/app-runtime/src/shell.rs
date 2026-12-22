@@ -797,6 +797,7 @@ pub fn rewritten(readers: &BTreeMap<Role, Arc<Reader>>, campaigns: &app_state::s
 
 pub struct FrameInput {
     pub dt: f64,
+    pub clock_held: bool,
     pub redraw: bool,
     pub pixels_per_point: f32,
     pub events: Vec<egui::Event>,
@@ -1182,6 +1183,7 @@ pub struct Shell {
     pub(crate) visual_mods: crate::map_mods::Mods,
     mods_asked: u64,
     map_framed: f64,
+    map_frames_due: u8,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
@@ -3349,8 +3351,10 @@ impl Shell {
             && self.map.is_open()
         {
             self.due_for("map frame limit", wait);
+            self.map_frames_due = self.map_frames_due.max(1);
             return;
         }
+        self.map_frames_due = self.map_frames_due.saturating_sub(1);
         self.map_framed = self.time;
         let map_scale = self.app.settings().value().map.map_scale.map(|scale| f32::from(scale) / 100.0);
         self.map.interface_scale(map_scale);
@@ -4343,7 +4347,7 @@ impl Shell {
             }
         }
         for event in map_events {
-            self.map.input(event);
+            self.map_input(event);
         }
         let bar = (self.popout_central.top() * chrome_ppp).round().max(0.0) as u32;
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
@@ -4398,7 +4402,7 @@ impl Shell {
         matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
     }
 
-    fn battles_pass(&mut self, dt: f64) {
+    fn battles_pass(&mut self, dt: f64, clock_held: bool) {
         if !self.details_shown() {
             return;
         }
@@ -4419,7 +4423,7 @@ impl Shell {
         for want in self.battles.follow_backdrops() {
             self.draw_backdrop(want);
         }
-        if self.battles.advance(dt) {
+        if self.battles.advance(dt, clock_held) {
             self.due_for("battle playing", 1.0 / 60.0);
             self.redraw = true;
         }
@@ -4828,7 +4832,7 @@ impl Shell {
 
     fn battle_map_input(&mut self, event: &egui::Event) {
         let event = in_map_points(event.clone(), self.map_points());
-        self.map.input(event);
+        self.map_input(event);
     }
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
@@ -5557,7 +5561,7 @@ impl Shell {
                 let gone = matches!(event, egui::Event::PointerGone);
                 self.routing.chrome.push(event.clone());
                 let event = in_map_points(event, self.map_points());
-                self.map.input(event);
+                self.map_input(event);
                 if gone {
                     self.routing.pointer = None;
                     self.cancel_pointer();
@@ -5743,7 +5747,7 @@ impl Shell {
         {
             let kept = match to {
                 Surface::Widget(placement) => self.widget_tab(placement, modifiers.shift),
-                Surface::Map(_) => self.map.key(egui::Key::Tab, *modifiers),
+                Surface::Map(_) => self.map_key(egui::Key::Tab, *modifiers),
                 _ => false,
             };
             if !kept {
@@ -5782,13 +5786,13 @@ impl Shell {
                 if self.map_tile(placement)
                     && self.map.holds_focus()
                     && let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
             Surface::Map(_)
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
@@ -5801,17 +5805,12 @@ impl Shell {
                     self.widget_input(Surface::Dashboard, &event);
                     return;
                 }
-                let here = match self.app.map_place() {
-                    Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
-                    Some(MapSurface::Widget(_)) => n == 2 && self.app.location() == Location::Analytics,
-                    _ => false,
-                };
-                if here {
+                if self.map_takes(n) {
                     if n == 0 && escape(&event) {
                         self.escape_to_map(FullScreen::Main);
                     }
                     let event = in_map_points(event, self.map_points());
-                    self.map.input(event);
+                    self.map_input(event);
                 }
             }
             Surface::Dashboard | Surface::Widget(_) => {
@@ -5823,6 +5822,37 @@ impl Shell {
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
+    }
+
+    fn map_input(&mut self, event: egui::Event) {
+        self.map_frames_due = 2;
+        self.map.input(event);
+    }
+
+    fn map_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.map_frames_due = 2;
+        self.map.key(key, modifiers)
+    }
+
+    fn map_takes(&self, surface: u32) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => surface == 0 && self.app.location() == Location::Map,
+            Some(MapSurface::Widget(_)) => surface == 2 && self.app.location() == Location::Analytics,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn typing(&self) -> bool {
+        match self.app.input().focus() {
+            Surface::Text(_) => true,
+            Surface::Map(surface) => self.map_takes(surface) && self.map.typing(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn map_settling(&self) -> Option<&'static str> {
+        let shown = self.map.is_open() && (self.map_takes(0) || self.map_takes(2));
+        shown.then(|| self.map.settling().or((self.map_frames_due > 0).then_some("The map has not drawn the last change yet."))).flatten()
     }
 
     fn map_keeps_f6(&self, to: Surface) -> bool {

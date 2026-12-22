@@ -229,6 +229,20 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     session.ok(&["app", "map", "--move", "16,16,60"]);
     let card = session.ok(&["app", "hover", "map:16,16"]);
     assert!(card["tooltip"]["title"].as_str().is_some_and(|title| !title.is_empty()), "the map's own card is read: {card}");
+    let landed = session.ok(&["app", "map", "--frame", "province:4"])["camera"].clone();
+    session.ok(&["app", "wait", "--seconds", "1"]);
+    let later = session.ok(&["app", "map"])["camera"].clone();
+    let apart = |side: &str| (landed[side].as_f64().unwrap() - later[side].as_f64().unwrap()).abs();
+    assert!(["x", "z", "height"].iter().all(|side| apart(side) < 0.5), "the reply waits until the map is there: {landed} then {later}");
+    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K"]);
+    session.ok(&["app", "click", "map:32,32"]);
+    session.ok(&["app", "key", "shift+K"]);
+    session.ok(&["app", "type", "ZZA"]);
+    session.ok(&["app", "show", "settings:about"]);
+    assert_eq!(session.cli(&["app", "type", "lost"])["error"]["code"], "ui.notFocused", "the map's search takes no typing from behind the settings");
+    session.ok(&["app", "show", "map"]);
+    session.ok(&["app", "type", "ZZB"]);
+    session.ok(&["app", "key", "Escape"]);
     session.ok(&["app", "map", "--move", "32,32,60"]);
     session.ok(&["app", "click", "map:32,32", "--hold", "ctrl"]);
     let [before, ..] = camera();
@@ -253,6 +267,31 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
     assert_eq!(made["ok"], true, "{made}");
     assert!(picture.is_file());
+}
+
+#[test]
+fn a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was() {
+    let root = state_only("settling");
+    let app = Session(&root);
+    app.run(&["app", "settings", "--set", "appearance.motion=Full"]);
+    app.run(&["app", "open", root.recording().to_str().unwrap(), "--hour", "4"]);
+    app.run(&["app", "show", "page:overview"]);
+    let played = app.run(&["app", "playback", "--play", "--hours-per-second", "60", "--state"]);
+    let hour = |reply: &Value| reply["playhead"]["hour"].as_f64().unwrap();
+    assert_eq!((hour(&played), hour(&played["state"]), hour(&app.run(&["app", "playback"]))), (4.0, 4.0, 4.0), "the campaign plays only while an agent lets time run");
+    app.run(&["app", "wait", "--seconds", "0.2"]);
+    assert!(hour(&app.run(&["app", "playback"])) > 4.0, "and then it does");
+    app.run(&["app", "playback", "--pause"]);
+    let boxes = || {
+        let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
+        listing["nodes"].as_array().unwrap().iter().map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
+    };
+    for step in [&["app", "widget", "1", "--menu", "settings"][..], &["app", "widget", "1", "--menu", "close"], &["app", "show", "settings:appearance"], &["app", "show", "settings:map"]] {
+        app.run(step);
+        let at_once = boxes();
+        app.run(&["app", "wait", "--seconds", "0.6"]);
+        assert_eq!(at_once, boxes(), "{step:?} is over when it is answered");
+    }
 }
 
 fn unnamed(listing: &Value) -> Vec<String> {
@@ -309,7 +348,6 @@ fn everything_that_takes_a_click_has_a_name_an_agent_can_find() {
         read(&place);
     }
     app.run(&["app", "show", "settings:map"]);
-    app.run(&["app", "wait", "--seconds", "1"]);
     let mut shown = std::collections::BTreeSet::new();
     for (_, label) in MAP_PAGES {
         app.run(&["app", "click", label]);

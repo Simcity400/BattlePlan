@@ -1881,6 +1881,16 @@ impl Viewer {
         self.export_projection.is_some() || self.exported.is_some()
     }
 
+    pub(crate) fn settling(&self) -> Option<&'static str> {
+        if self.zoom_moving || self.picker.find.going() {
+            Some("The map is still moving to its place.")
+        } else if !self.picker.hidden && self.picker.find.reading() {
+            Some("The map's search is still reading the names at this hour.")
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn typing(&self) -> bool {
         !self.picker.hidden && self.picker.find.typing()
     }

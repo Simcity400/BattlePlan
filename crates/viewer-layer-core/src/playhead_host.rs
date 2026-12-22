@@ -781,6 +781,10 @@ impl<'a> LayerParts<'a> {
         self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && self.ready[at])
     }
 
+    pub fn awaits(&self, name: &str) -> bool {
+        self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && !self.ready[at])
+    }
+
     pub fn parts(&self) -> Option<(&'a Mirrors, Layers<'a>)> {
         self.mirrors.filter(|_| !self.superseded).map(|mirrors| (mirrors, self.layers))
     }
@@ -2304,6 +2308,10 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn draws(&self, name: &str) -> bool {
         self.layer_parts().draws(name)
+    }
+
+    pub fn awaits(&self, name: &str) -> bool {
+        self.layer_parts().awaits(name)
     }
 
     fn whole_progress(&mut self) -> &Receiver<()> {

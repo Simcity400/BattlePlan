@@ -1382,11 +1382,13 @@ impl Battles {
         }
     }
 
-    pub fn advance(&mut self, seconds: f64) -> bool {
+    pub fn advance(&mut self, seconds: f64, clock_held: bool) -> bool {
         let mut moving = false;
         for held in self.held.values_mut() {
             if let Some(clock) = &mut held.clock {
-                clock.advance(seconds);
+                if !clock_held {
+                    clock.advance(seconds);
+                }
                 moving |= clock.playing();
             }
             if held.fading {
