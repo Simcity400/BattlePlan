@@ -1619,12 +1619,11 @@ impl Decoded {
         if let Ok(layers) = from.layers() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("gui_icon_sprite/v1");
-            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_recorded(&layers);
             hasher.update_str(window);
             hasher.update_str(icon);
             let key = hasher.finish();
-            let entry_name = format!("icon_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
-            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", &entry_name, 1, key, |_| {
+            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", "window_icon", 1, key, |_| {
                 let mut warnings = Vec::new();
                 let res = self
                     .gui_window(from, window)
