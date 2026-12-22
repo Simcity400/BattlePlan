@@ -197,6 +197,7 @@ pub(super) struct Graph {
     pub stale: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
     pub(super) listings: Arc<super::folder::Shared>,
+    pub(super) folders: Arc<super::listed::ListedFolders>,
     users: Arc<Mutex<usize>>,
 }
 
@@ -216,6 +217,7 @@ impl Default for Graph {
             stale: Arc::clone(&current.stale),
             snapshots: Arc::clone(&current.snapshots),
             listings: Arc::clone(&current.listings),
+            folders: Arc::clone(&current.folders),
             users: Arc::clone(&current.users),
         })
     }
@@ -272,6 +274,7 @@ impl Graph {
             stale: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
             listings: Arc::default(),
+            folders: Arc::default(),
             users: Arc::default(),
         }
     }
@@ -292,6 +295,10 @@ impl Graph {
             }
         }
         self.changes.watch_root(root, subtree);
+    }
+
+    pub(super) fn reported_changes(&self) -> Option<u64> {
+        self.watches_ready.load(Ordering::Acquire).then(|| self.changes.reported()).flatten()
     }
 
     pub(super) fn has_unwatched_roots(&self) -> bool {

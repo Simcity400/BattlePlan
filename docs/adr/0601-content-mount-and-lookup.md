@@ -22,6 +22,16 @@ Draw an artwork item or operation from the selected visual stack first, and retr
 
 [Visual-mod discovery and mounts](../../crates/content-reader-layers/src/content/visual.rs) · [Artwork fallback and diagnostics](../../crates/content-reader-layers/src/content.rs)
 
+## Answer "not here" from a folder's listing
+
+A file is looked for in every layer from the top, and most layers do not have it. Trying to open it in each cost a fifth of a later map load. So list a folder once per layer, when a file in it is first asked for, and take "not here" from its names. "Here" is always settled by opening the file, and so is any name Windows may read another way: outside ASCII, a trailing dot or space, a short name, a device.
+
+A folder the layer does not have is answered by the nearest folder above it that exists, and that folder is the witness. The names and the stamp come from one handle on the folder the path leads to, so a link gives what it points to, and its target is watched as well. The answer stands while the change watch reports nothing. After any report the folder's stamp is compared again before the next answer, and the folder is listed again if it moved. Where the watch cannot run, every layer is opened as before. The end of a load compares the witnesses as it does for files.
+
+Only NTFS and ReFS on this computer are known to move a folder's dates when a file is added to it. FAT and exFAT have the dates and leave them, and on a share the server decides, so there the stamp holds a digest of a new listing, and no listing vouches for a file's own size and dates.
+
+[Folder listings](../../crates/content-reader-layers/src/content/listed.rs) · [Stamps and witnesses](../../crates/content-reader-layers/src/content/generation.rs)
+
 ## Resolve and verify the same archive member the game would open
 
 Mount from the central directory, preserving member names as bytes. The directory tree distinguishes names that a text decoder would merge, cuts keys at the first NUL, and treats backslashes as separators only for FAT-origin names. A newly encountered ancestor becomes a directory. A later directory or file record that the archive cannot enter consistently fails the whole mount. Handle prefix bytes and Zip64 locator variants before reading the declared record sequence.

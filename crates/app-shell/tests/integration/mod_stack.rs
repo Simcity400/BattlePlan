@@ -353,6 +353,72 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
 }
 
 #[test]
+fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
+    type Change = (&'static str, Option<&'static str>, fn(&Path, &str), &'static str);
+
+    const NAMES: [&str; 2] = ["asked.dds", "later.dds"];
+    let changes: [Change; 4] = [
+        ("added", Some("beside-"), |folder, name| std::fs::write(folder.join(name), "the mod's").unwrap(), "the mod's"),
+        ("removed", Some(""), |folder, name| std::fs::remove_file(folder.join(name)).unwrap(), "the game's"),
+        ("renamed", Some("beside-"), |folder, name| std::fs::rename(folder.join(format!("beside-{name}")), folder.join(name)).unwrap(), "the mod's"),
+        (
+            "folder added",
+            None,
+            |folder, name| {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join(name), "the mod's").unwrap();
+            },
+            "the mod's",
+        ),
+    ];
+    for (drive, folder) in [("known", "gfx/models/zz"), ("known", "gfx/interface/zz"), ("unknown", "gfx/models/zz"), ("unknown", "gfx/interface/zz")] {
+        for (change, held, apply, wanted) in &changes {
+            for when in ["closed", "listed", "open"] {
+                let case = format!("{drive} drive, {folder}, {change} while {when}");
+                let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-gains-{}-{}", std::process::id(), case.replace(['/', ',', ' '], "-"))));
+                let files = mod_files(&root.0);
+                let in_game = NAMES.map(|name| format!("{folder}/{name}"));
+                let in_mod: Vec<String> = held.iter().flat_map(|prefix| NAMES.map(|name| format!("mods/zz/{folder}/{prefix}{name}"))).collect();
+                let files: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(file, text)| (*file, text.as_str()))
+                    .chain(in_game.iter().map(|file| (file.as_str(), "the game's")))
+                    .chain(in_mod.iter().map(|file| (file.as_str(), "the mod's")))
+                    .collect();
+                let installed = Installed::new(&root.0, &files, |game| {
+                    if drive == "unknown" {
+                        content_reader_layers::content::take_for_an_unknown_drive(game).unwrap();
+                    }
+                });
+                let read = |content: &content_reader_layers::content::ResolvedContent, name: &str| {
+                    let _generation = content.layers.enter_generation();
+                    String::from_utf8(content.layers.read_uncovered(&format!("{folder}/{name}")).unwrap().to_vec()).unwrap()
+                };
+                let before = if *held == Some("") { "the mod's" } else { "the game's" };
+                let apply = || NAMES.map(|name| apply(&root.0.join("game/mods/zz").join(folder), name));
+                let standing = installed.mount();
+                if when != "listed" {
+                    assert_eq!(read(&standing, "asked.dds"), before, "{case}: before");
+                    standing.layers.admit_generation().unwrap_or_else(|error| panic!("{case}: nothing changed yet: {error}"));
+                }
+                apply();
+                if when == "open" {
+                    while standing.layers.admit_generation().is_ok() {
+                        std::thread::yield_now();
+                    }
+                }
+                if when != "closed" {
+                    assert_eq!(&read(&standing, "later.dds"), wanted, "{case}: a file this mount had not asked for");
+                }
+                drop(standing);
+                let fresh = installed.mount();
+                assert_eq!(NAMES.map(|name| read(&fresh, name)), [*wanted; 2], "{case}: after");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_file_with_an_impossible_date_leaves_its_mod_mounted() {
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-dates-{}", std::process::id())));
     let files = mod_files(&root.0);

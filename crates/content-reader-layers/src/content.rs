@@ -27,9 +27,12 @@ pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
 pub(crate) use generation::refusals;
+#[cfg(feature = "test-support")]
+pub use generation::take_for_an_unknown_drive;
 pub use generation::Generation;
 pub use generation::{Loading, carry as carry_generation};
 pub mod io_counts;
+mod listed;
 mod physfs_zip;
 pub mod reach;
 pub mod visual;
@@ -2583,7 +2586,7 @@ impl ResolvedLayer {
         None
     }
 
-    fn folder_lookup(&self, relative: &[u8]) -> io::Result<Option<(LayerPath, OpenedFile)>> {
+    fn folder_lookup(&self, relative: &[u8], absent: bool) -> io::Result<Option<(LayerPath, OpenedFile)>> {
         let LayerSource::Folder(root) = &self.source else {
             return Err(invalid(format!("layer {} is not a folder", self.id)));
         };
@@ -2593,14 +2596,16 @@ impl ResolvedLayer {
         let Ok(text) = std::str::from_utf8(relative) else {
             return Ok(None);
         };
-        let (file, path) = match folder_file(root, text) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return match self.covered_folder_entry(relative) {
-                    Some(path) if self.verifies() => Err(changed(&path)),
-                    _ => Ok(None),
-                };
-            }
-            opened => opened?,
+        let opened = match (!absent).then(|| folder_file(root, text)) {
+            None => None,
+            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            Some(opened) => Some(opened?),
+        };
+        let Some((file, path)) = opened else {
+            return match self.verifies().then(|| self.covered_folder_entry(relative)).flatten() {
+                Some(path) => Err(changed(&path)),
+                None => Ok(None),
+            };
         };
         let real = match path.strip_prefix(root) {
             Ok(real) => normalize_path(text_path(real)?.as_bytes())?,
@@ -2911,7 +2916,7 @@ impl ResolvedLayer {
                 None => Ok(()),
             },
             LayerSource::Folder(_) => {
-                if let Some((real, _)) = self.folder_lookup(relative)?
+                if let Some((real, _)) = self.folder_lookup(relative, false)?
                     && self.coverage.covered_path(&real)
                 {
                     return Err(changed(&real).into());
@@ -2933,7 +2938,7 @@ impl ResolvedLayer {
                 Ok(())
             }
             LayerSource::Folder(_) => {
-                if let Some((real, _)) = self.folder_lookup(relative)?
+                if let Some((real, _)) = self.folder_lookup(relative, false)?
                     && self.coverage.covered_path(&real)
                 {
                     return Err(changed(&real));
@@ -3570,18 +3575,20 @@ impl ResolvedLayers {
         self.generation.release_parsers(parsers);
     }
 
-    fn watch_directory(&self, layer: &ResolvedLayer, relative: &[u8]) -> io::Result<()> {
-        if let LayerSource::Folder(root) = &layer.source {
-            if let Ok(relative) = std::str::from_utf8(relative) {
-                let parent = Path::new(relative)
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""));
-                self.generation
-                    .witnesses
-                    .adopt(&root.join(parent), &layer.inventory_witnesses)?;
-            }
+    fn find_in_folder(
+        &self,
+        layer: &ResolvedLayer,
+        root: &Path,
+        relative: &[u8],
+        asked: Option<listed::Asked<'_>>,
+    ) -> io::Result<Option<(LayerPath, OpenedFile)>> {
+        let (graph, inventory) = (&self.generation, &layer.inventory_witnesses);
+        let lacks = asked.map(|asked| graph.folders.lack(graph, root, inventory, asked)).transpose()?.flatten();
+        if lacks.is_none() && let Ok(relative) = std::str::from_utf8(relative) {
+            let parent = root.join(Path::new(relative).parent().unwrap_or_else(|| Path::new("")));
+            graph.witnesses.adopt(&parent, inventory, || generation::Stamp::path(&parent))?;
         }
-        Ok(())
+        layer.folder_lookup(relative, lacks == Some(true))
     }
 
     fn product_context(&self) -> [u8; 32] {
@@ -4993,7 +5000,7 @@ impl ResolvedLayers {
                     .take();
                 let opened = match opened {
                     Some(opened) => opened,
-                    None => layer.folder_lookup(&file.path)?.ok_or_else(|| changed(&file.path))?.1,
+                    None => layer.folder_lookup(&file.path, false)?.ok_or_else(|| changed(&file.path))?.1,
                 };
                 let named = root.join(folder_text(&file.path)?);
                 let in_layer = named == opened.real;
@@ -5453,6 +5460,7 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
+        let asked = listed::Asked::of(lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
                 continue;
@@ -5503,18 +5511,15 @@ impl ResolvedLayers {
                 }
             }
             let hit = match &layer.source {
-                LayerSource::Folder(_) => {
-                    self.watch_directory(layer, relative)?;
-                    layer
-                        .folder_lookup(relative)?
-                        .map(|(path, handle)| RecordedHit {
-                            layer: index,
-                            path,
-                            folder: Some(handle),
-                            archive: None,
-                            fact: None,
-                        })
-                }
+                LayerSource::Folder(root) => self
+                    .find_in_folder(layer, root, relative, asked)?
+                    .map(|(path, handle)| RecordedHit {
+                        layer: index,
+                        path,
+                        folder: Some(handle),
+                        archive: None,
+                        fact: None,
+                    }),
                 LayerSource::Archive(_) => layer
                     .lookup
                     .archive
@@ -5591,15 +5596,15 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        let asked = listed::Asked::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             observed.at(index);
             match &layer.source {
-                LayerSource::Folder(_) => {
-                    self.watch_directory(layer, relative)?;
-                    if let Some((path, file)) = layer.folder_lookup(relative)? {
+                LayerSource::Folder(root) => {
+                    if let Some((path, file)) = self.find_in_folder(layer, root, relative, asked)? {
                         return Ok(Some(RecordedHit {
                             layer: index,
                             path,
@@ -5642,14 +5647,14 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        let asked = listed::Asked::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             match &layer.source {
-                LayerSource::Folder(_) => {
-                    self.watch_directory(layer, relative)?;
-                    if let Some((path, _)) = layer.folder_lookup(relative)? {
+                LayerSource::Folder(root) => {
+                    if let Some((path, _)) = self.find_in_folder(layer, root, relative, asked)? {
                         return Ok(Some(RecordedHit {
                             layer: index,
                             path,

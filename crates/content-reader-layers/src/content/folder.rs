@@ -154,7 +154,7 @@ impl Drop for Sharing<'_> {
 }
 
 #[cfg(windows)]
-fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
+pub(super) fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     use std::{
         fs::OpenOptions,
         os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -175,7 +175,7 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     if !stamp.is_directory() {
         return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY as i32));
     }
-    let volume = stamp.listing_vouches(&folder).then(|| stamp.own()[0]);
+    let volume = stamp.listing_vouches().then(|| stamp.own()[0]);
     let mut entries = Vec::new();
     let mut buffer = vec![0_u64; 8 << 10];
     let header = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
@@ -240,7 +240,7 @@ fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
 }
 
 #[cfg(not(windows))]
-fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
+pub(super) fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
     read_plainly(path)
 }
 

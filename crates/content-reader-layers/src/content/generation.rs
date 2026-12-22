@@ -585,20 +585,25 @@ impl Stamp {
     }
 
     #[cfg(windows)]
-    pub(super) fn listing_vouches(&self, folder: &File) -> bool {
-        directory_change_time(folder, self.identity[0])
+    pub(super) fn listing_vouches(&self) -> bool {
+        self.identity.len() == 4
     }
 
     pub(super) fn folder(folder: &File, path: &Path) -> io::Result<Self> {
         #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows volumes may lack folder change times"))]
         let mut stamp = Self::file(folder)?;
         #[cfg(windows)]
-        if stamp.directory && !directory_change_time(folder, stamp.identity[0]) {
-            stamp.identity.extend(
-                directory_digest(path)?
-                    .chunks_exact(8)
-                    .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
-            );
+        if stamp.directory {
+            let moves = directory_change_time(folder, stamp.identity[0]);
+            #[cfg(feature = "test-support")]
+            let moves = moves && !on_an_unknown_drive(path);
+            if !moves {
+                stamp.identity.extend(
+                    directory_digest(path)?
+                        .chunks_exact(8)
+                        .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
+                );
+            }
         }
         #[cfg(not(windows))]
         let _ = path;
@@ -626,6 +631,20 @@ impl Stamp {
     }
 }
 
+#[cfg(feature = "test-support")]
+static UNKNOWN_DRIVES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+pub fn take_for_an_unknown_drive(folder: &Path) -> io::Result<()> {
+    UNKNOWN_DRIVES.lock().unwrap_or_else(|error| error.into_inner()).push(folder.canonicalize()?);
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+fn on_an_unknown_drive(path: &Path) -> bool {
+    UNKNOWN_DRIVES.lock().unwrap_or_else(|error| error.into_inner()).iter().any(|drive| path.starts_with(drive))
+}
+
 #[cfg(windows)]
 fn directory_change_time(file: &File, volume: u64) -> bool {
     static VOLUMES: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
@@ -639,7 +658,17 @@ fn directory_change_time(file: &File, volume: u64) -> bool {
 #[cfg(windows)]
 fn dates_folder_changes(file: &File) -> bool {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: the handle is borrowed from an open file, and the call fills one live local structure of the size it is told.
+    let shared = unsafe {
+        GetFileInformationByHandleEx(file.as_raw_handle(), FileRemoteProtocolInfo, (&raw mut remote).cast(), size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32)
+    };
+    if shared != 0 {
+        return false;
+    }
     let mut name = [0_u16; 32];
     if unsafe {
         GetVolumeInformationByHandleW(
@@ -790,7 +819,7 @@ impl Witnesses {
         }
     }
 
-    pub(super) fn adopt(&self, path: &Path, inventory: &Self) -> io::Result<()> {
+    pub(super) fn adopt(&self, path: &Path, inventory: &Self, now: impl FnOnce() -> io::Result<Option<Stamp>>) -> io::Result<()> {
         if self
             .0
             .lock()
@@ -803,7 +832,7 @@ impl Witnesses {
         let expected = match known {
             Some(stamp) => stamp,
             None => {
-                let current = Stamp::path(path)?;
+                let current = now()?;
                 let same_folder = |stamp: &&Option<Stamp>| {
                     current.as_ref().zip(stamp.as_ref()).is_some_and(|(current, stamp)| {
                         current.identity[1] != 0 && current.identity[..2] == stamp.identity[..2]
