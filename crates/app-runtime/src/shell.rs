@@ -6798,7 +6798,8 @@ impl Shell {
         {
             groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
         }
-        for placement in self.app.pages().placements() {
+        let widgets = if self.app.page() == Location::Analytics { self.app.pages().placements() } else { &[] };
+        for placement in widgets {
             if self.app.role_for(placement.reads) != role {
                 continue;
             }
