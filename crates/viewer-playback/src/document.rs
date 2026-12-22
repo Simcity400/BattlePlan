@@ -2200,6 +2200,12 @@ impl Document {
             let (river_mesh_tx, river_mesh_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
+            let (assets_tx, assets_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
+            let (icons_tx, icons_rx) = prebuild_active
+                .then(|| std::sync::mpsc::sync_channel(1))
+                .unzip();
             let (orders_tx, orders_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
@@ -2310,8 +2316,8 @@ impl Document {
                         }
                         loaded
                     })?;
-                    let (assets, scene_sources, masks) = loaded;
-                    Ok((Arc::new(assets), std::sync::Mutex::new(Some(scene_sources)), masks, warnings))
+                    let (assets, sources, masks) = loaded;
+                    Ok((Arc::new(assets), std::sync::Mutex::new(Some(sources.reader)), masks, warnings))
                 })
             };
             let h_audio = {
@@ -2893,71 +2899,86 @@ impl Document {
             let products_stage = viewer_runtime::load_record::stage("products");
             let prebuilt_scene_slot = Arc::new(std::sync::Mutex::new(None));
             let h_scene_textures = {
-                let (h_icons, h_assets) = (h_icons.clone(), h_assets.clone());
-                let prebuilt = Arc::clone(&prebuilt_scene_slot);
-                let (pre_map, pre_regions, pre_political) = (Arc::clone(&map), Arc::clone(&regions), political_gpu.clone());
-                let (rail_assets, weather_effects, trains) = (rail_assets.clone(), weather_effects.clone(), trains.clone());
-                let field = map_defines.gradient_field;
-                dag.add(&[h_icons.id(), h_assets.id()], move || {
-                    let (icons, images) = h_icons.read()?;
-                    let (assets, scene_sources, ..) = h_assets.read()?;
-                    let mut scene_sources = lock(scene_sources).take().ok_or_else(|| io::Error::other("the scene's sources were already taken"))?;
-                    scene_sources.icon_images = std::mem::take(&mut *lock(images));
-                    let scene_textures = viewer_world::scene::TextureCache::new(scene_sources);
-                    if let (
-                        Some(prebuild),
-                        Some(borders),
-                        Some(river_assets),
-                        Some(river_mesh),
-                        Some(orders),
-                        Some(frame),
-                    ) = (
-                        prebuild_gpu,
-                        borders_rx,
-                        river_assets_rx,
-                        river_mesh_rx,
-                        orders_rx,
-                        frame_assets_rx,
-                    ) {
-                        let channels = viewer_world::scene::PrebuildChannels {
-                            assets: Arc::clone(assets),
-                            scene_textures: scene_textures.clone(),
-                            effects: icons.counters.gui.effects().into_iter().chain(icons.combat.gui.effects()).collect(),
-                            lazy: Arc::clone(&icons.lazy),
-                            warm_pages: icons.fonts.map.texture_indices().collect(),
-                            borders,
-                            river_assets,
-                            river_mesh,
-                            orders,
-                            frame,
-                            rail_assets: prebuild.graphics.rails().then(|| rail_assets.clone()),
-                            weather_effects: prebuild.graphics.weather.then(|| weather_effects.clone()),
-                            trains: prebuild.graphics.supply_trains().then(|| trains.clone()),
-                        };
-                        if let Ok(handle) = std::thread::Builder::new()
-                            .name("map scene prebuild".into())
-                            .spawn(move || {
-                                engine_executable::executable_tables::scope(tables, || {
-                                    viewer_world::scene::PrebuiltScene::build(
-                                        prebuild.device,
-                                        &prebuild.queue,
-                                        prebuild.graphics,
-                                        &prebuild.workers,
-                                        channels,
-                                        &pre_map,
-                                        &pre_regions,
-                                        &field,
-                                        &pre_political,
-                                    )
-                                })
-                            })
-                        {
-                            *prebuilt.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-                        }
+                let h_assets = h_assets.clone();
+                dag.add(&[h_assets.id()], move || {
+                    let (assets, reader, ..) = h_assets.read()?;
+                    let reader = lock(reader).take().ok_or_else(|| io::Error::other("the scene's sources were already taken"))?;
+                    let scene_textures = viewer_world::scene::TextureCache::new(reader);
+                    if let Some(tx) = assets_tx {
+                        let _ = tx.send((Arc::clone(assets), scene_textures.clone()));
                     }
                     Ok(scene_textures)
                 })
             };
+            {
+                let (h_icons, h_scene_textures) = (h_icons.clone(), h_scene_textures.clone());
+                dag.add(&[h_icons.id(), h_scene_textures.id()], move || {
+                    let (icons, images) = h_icons.read()?;
+                    h_scene_textures.read()?.give_icons(std::mem::take(&mut *lock(images)));
+                    if let Some(tx) = icons_tx {
+                        let _ = tx.send(viewer_world::scene::IconParts {
+                            effects: icons.counters.gui.effects().into_iter().chain(icons.combat.gui.effects()).collect(),
+                            lazy: Arc::clone(&icons.lazy),
+                            warm_pages: icons.fonts.map.texture_indices().collect(),
+                        });
+                    }
+                    Ok(())
+                });
+            }
+            if let (
+                Some(prebuild),
+                Some(assets),
+                Some(icons),
+                Some(borders),
+                Some(river_assets),
+                Some(river_mesh),
+                Some(orders),
+                Some(frame),
+            ) = (
+                prebuild_gpu,
+                assets_rx,
+                icons_rx,
+                borders_rx,
+                river_assets_rx,
+                river_mesh_rx,
+                orders_rx,
+                frame_assets_rx,
+            ) {
+                let (pre_map, pre_regions, pre_political) = (Arc::clone(&map), Arc::clone(&regions), political_gpu.clone());
+                let field = map_defines.gradient_field;
+                let channels = viewer_world::scene::PrebuildChannels {
+                    assets,
+                    icons,
+                    borders,
+                    river_assets,
+                    river_mesh,
+                    orders,
+                    frame,
+                    rail_assets: prebuild.graphics.rails().then(|| rail_assets.clone()),
+                    weather_effects: prebuild.graphics.weather.then(|| weather_effects.clone()),
+                    trains: prebuild.graphics.supply_trains().then(|| trains.clone()),
+                };
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("map scene prebuild".into())
+                    .spawn(move || {
+                        engine_executable::executable_tables::scope(tables, || {
+                            viewer_world::scene::PrebuiltScene::build(
+                                prebuild.device,
+                                &prebuild.queue,
+                                prebuild.graphics,
+                                &prebuild.workers,
+                                channels,
+                                &pre_map,
+                                &pre_regions,
+                                &field,
+                                &pre_political,
+                            )
+                        })
+                    })
+                {
+                    *prebuilt_scene_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                }
+            }
             dag.run()?;
             drop(products_stage);
             let (icons, _) = h_icons.take()?;

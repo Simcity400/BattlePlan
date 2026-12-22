@@ -254,10 +254,6 @@ pub fn load_with_products_and_bitmaps(
         quality,
         decode,
     };
-    let sources = SceneSources {
-        reader,
-        icon_images: Vec::new(),
-    };
     let assets = MapAssets {
         map,
         mesh_limit: graphics_define(layers, "mesh budget", art_defines, defines, |defines| {
@@ -279,7 +275,7 @@ pub fn load_with_products_and_bitmaps(
     };
     Ok((
         assets,
-        sources,
+        SceneSources { reader },
         LoadMasks {
             rivers: bitmaps.rivers,
             trees: bitmaps.trees,

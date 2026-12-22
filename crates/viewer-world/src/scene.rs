@@ -1,6 +1,6 @@
 
 use shader_pipeline::gpu::stats::CountedPasses as _;
-use crate::scene_content::{MapAssets, SceneSources, TerrainSources};
+use crate::scene_content::{MapAssets, TerrainSources};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -512,7 +512,6 @@ impl SceneTextures {
             })
             .transpose()?
             .map(Arc::new);
-        let icon_textures = icon_textures()?;
         Ok(Arc::new(Self {
             atlas: uploaded("atlas0", &sources.atlas, ColorSpace::Srgb)?,
             atlas_normal: uploaded("atlas_normal0", &sources.atlas_normal, ColorSpace::Linear)?,
@@ -543,7 +542,7 @@ impl SceneTextures {
             heightmap,
             terrain_ids,
             hatch_heights,
-            icon_textures,
+            icon_textures: icon_textures()?,
             warnings,
         }))
     }
@@ -560,7 +559,7 @@ struct DeviceUpload {
 
 struct Uploads {
     reader: crate::scene_content::TerrainReader,
-    icon_sources: Arc<[viewer_gpu::textures::GuiSource]>,
+    icon_sources: Option<Arc<[viewer_gpu::textures::GuiSource]>>,
     entries: Vec<DeviceUpload>,
 }
 
@@ -596,7 +595,7 @@ impl Uploads {
         let made = Arc::new(IconTextures::deferred(
             device,
             queue,
-            Arc::clone(&self.icon_sources),
+            self.icon_sources.clone().ok_or_else(|| invalid("the map's icons are asked for before they are loaded"))?,
         )?);
         let entry = self.entry_mut(device);
         entry.icons = Arc::downgrade(&made);
@@ -605,13 +604,16 @@ impl Uploads {
 }
 
 impl TextureCache {
-    pub fn new(sources: SceneSources) -> Self {
-        let SceneSources { reader, icon_images } = sources;
+    pub fn new(reader: crate::scene_content::TerrainReader) -> Self {
         Self(Arc::new(std::sync::Mutex::new(Uploads {
             reader,
-            icon_sources: icon_images.into(),
+            icon_sources: None,
             entries: Vec::new(),
         })))
+    }
+
+    pub fn give_icons(&self, images: Vec<viewer_gpu::textures::GuiSource>) {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).icon_sources = Some(images.into());
     }
 
     pub fn layers(&self) -> Arc<content_reader_layers::ResolvedLayers> {
@@ -647,36 +649,41 @@ impl TextureCache {
         queue: &wgpu::Queue,
         assets: &MapAssets,
     ) -> io::Result<Arc<SceneTextures>> {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        uploads.prune();
-        if let Some(shared) = uploads
-            .entries
-            .iter()
-            .find(|entry| &entry.device == device)
-            .and_then(|entry| entry.terrain.upgrade())
-        {
-            let icons = uploads.icons_for(device, queue)?;
+        self.warm_with(device, queue, assets, || self.icons(device, queue))
+    }
+
+    fn warm_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        assets: &MapAssets,
+        icons: impl FnOnce() -> io::Result<Arc<IconTextures>>,
+    ) -> io::Result<Arc<SceneTextures>> {
+        let lock = || self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let (shared, reader) = {
+            let mut uploads = lock();
+            uploads.prune();
+            let shared = uploads.entries.iter().find(|entry| &entry.device == device).and_then(|entry| entry.terrain.upgrade());
+            (shared, uploads.reader.clone())
+        };
+        let made = if let Some(shared) = shared {
+            viewer_runtime::load_record::count("scene textures reused", 1, 0);
+            let icons = icons()?;
             if Arc::ptr_eq(&shared.icon_textures, &icons) {
-                viewer_runtime::load_record::count("scene textures reused", 1, 0);
                 return Ok(shared);
             }
             let mut rebound = (*shared).clone();
             rebound.icon_textures = icons;
-            let rebound = Arc::new(rebound);
-            let entry = uploads.entry_mut(device);
-            entry.icons = Arc::downgrade(&rebound.icon_textures);
-            entry.terrain = Arc::downgrade(&rebound);
-            viewer_runtime::load_record::count("scene textures reused", 1, 0);
-            return Ok(rebound);
-        }
-        viewer_runtime::load_record::count("scene textures read", 1, 0);
-        let (sources, warnings) = uploads.reader.read(&assets.heightmap)?;
-        let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, || {
-            uploads.icons_for(device, queue)
-        })?;
-        drop(sources);
+            Arc::new(rebound)
+        } else {
+            viewer_runtime::load_record::count("scene textures read", 1, 0);
+            let (sources, warnings) = reader.read(&assets.heightmap)?;
+            let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, icons)?;
+            viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
+            made
+        };
+        let mut uploads = lock();
         uploads.reader.terrain_indices = None;
-        viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);
         entry.terrain = Arc::downgrade(&made);
@@ -785,12 +792,15 @@ pub struct PrebuiltScene {
     trains: Option<(ModelPass, Arc<viewer_rail::trains::TrainAssets>)>,
 }
 
-pub struct PrebuildChannels {
-    pub assets: Arc<MapAssets>,
-    pub scene_textures: TextureCache,
+pub struct IconParts {
     pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
     pub lazy: Arc<viewer_native_gui::lazy_icons::LazyTextures>,
     pub warm_pages: Vec<usize>,
+}
+
+pub struct PrebuildChannels {
+    pub assets: std::sync::mpsc::Receiver<(Arc<MapAssets>, TextureCache)>,
+    pub icons: std::sync::mpsc::Receiver<IconParts>,
     pub borders: std::sync::mpsc::Receiver<(Arc<BorderAssets>, Arc<BorderMeshes>, Arc<Vec<StraitVertex>>)>,
     pub river_assets: std::sync::mpsc::Receiver<Arc<RiverAssets>>,
     pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverBuffers>>,
@@ -821,11 +831,8 @@ impl PrebuiltScene {
         let samples = graphics.samples;
         let high = graphics.high_gfx_shaders;
         let PrebuildChannels {
-            assets,
-            scene_textures,
-            effects,
-            lazy,
-            warm_pages,
+            assets: assets_rx,
+            icons: icons_rx,
             borders: borders_rx,
             river_assets: river_assets_rx,
             river_mesh: river_mesh_rx,
@@ -835,21 +842,33 @@ impl PrebuiltScene {
             weather_effects,
             trains,
         } = channels;
-        let icons = scene_textures.icons(&device, queue)?;
-        let icons_for_names = &icons;
-        let assets_for_names = Arc::clone(&assets);
-        let effects_to_warm = effects.clone();
+        let assets_ready = viewer_runtime::deferred::Deferred::lazy(move || assets_rx.recv().ok());
+        let icons_ready = {
+            let (assets, device, queue) = (assets_ready.clone(), device.clone(), queue.clone());
+            viewer_runtime::deferred::Deferred::lazy(move || {
+                let parts = icons_rx.recv().ok()?;
+                let (_, cache) = assets.get().as_ref()?;
+                Some(cache.icons(&device, &queue).map(|icons| (icons, parts)))
+            })
+        };
+        let need_assets = || assets_ready.get().as_ref().ok_or_else(content_reader_layers::stop::stopped);
+        let need_icons = || match icons_ready.get() {
+            Some(Ok(ready)) => Ok(ready),
+            Some(Err(error)) => Err(io::Error::new(error.kind(), error.to_string())),
+            None => Err(content_reader_layers::stop::stopped()),
+        };
+        let (need_assets, need_icons) = (&need_assets, &need_icons);
         let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains, names) =
             std::thread::scope(|scope| -> io::Result<_> {
                 let dev_n = &device;
                 let h_names = content_reader_layers::parallel::spawn(scope, move || {
+                    let ((assets, _), (icons, _)) = (need_assets()?, need_icons()?);
                     let _s = viewer_runtime::load_record::stage("prebuild.names");
-                    text_passes(dev_n, samples, icons_for_names, &assets_for_names)
+                    text_passes(dev_n, samples, icons, assets)
                 });
                 let dev_a = &device;
-                let assets_for_tex = Arc::clone(&assets);
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let assets = assets.as_ref();
+                    let assets = need_assets()?.0.as_ref();
                     std::thread::scope(|inner| -> io::Result<_> {
                         let h_terrain = content_reader_layers::parallel::spawn(inner, || -> io::Result<_> {
                             let _s = viewer_runtime::load_record::stage("prebuild.terrain");
@@ -1008,15 +1027,17 @@ impl PrebuiltScene {
                 });
                 let dev_t = &device;
                 let h_textures = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let (assets, cache) = need_assets()?;
                     let _s = viewer_runtime::load_record::stage("prebuild.textures");
-                    scene_textures.warm(dev_t, queue, &assets_for_tex)
+                    cache.warm_with(dev_t, queue, assets, || need_icons().map(|(icons, _)| Arc::clone(icons)))
                 });
                 let dev_s = &device;
                 let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let (icons, parts) = need_icons()?;
                     let _s = viewer_runtime::load_record::stage("prebuild.sprite");
-                    icons_for_names.warm_pages(&warm_pages);
-                    let mut pass = SpritePass::new(dev_s, queue, icons_for_names, &lazy, OUTPUT_FORMAT)?;
-                    pass.warm(dev_s, effects_to_warm);
+                    icons.warm_pages(&parts.warm_pages);
+                    let mut pass = SpritePass::new(dev_s, queue, icons, &parts.lazy, OUTPUT_FORMAT)?;
+                    pass.warm(dev_s, parts.effects.iter().cloned());
                     Ok(pass)
                 });
                 let dev_rl = &device;
@@ -1084,6 +1105,8 @@ impl PrebuiltScene {
                 ))
             })?;
         let (terrain, post, orders, water, sky, shadow) = from_assets;
+        let (icons, parts) = need_icons()?;
+        let (icons, effects) = (Arc::clone(icons), parts.effects.clone());
         Ok(Self {
             device,
             samples,

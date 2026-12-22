@@ -29,7 +29,6 @@ pub struct LoadMasks {
 
 pub struct SceneSources {
     pub reader: TerrainReader,
-    pub icon_images: Vec<viewer_gpu::textures::GuiSource>,
 }
 
 #[derive(Clone)]
