@@ -296,6 +296,10 @@ impl PreparedPass for Box<dyn ChromeHost> {
     ) {
         PreparedPass::render(&mut **self, device, queue, encoder, target, target_size, clip);
     }
+
+    fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        PreparedPass::render_base(&mut **self, encoder, target);
+    }
 }
 
 pub type NewChromeFn = fn(&wgpu::Device, wgpu::TextureFormat, &Tokens, &FamilyStyles, bool) -> Box<dyn ChromeHost>;
