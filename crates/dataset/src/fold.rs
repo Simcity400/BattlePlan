@@ -396,6 +396,13 @@ pub struct In<'a> {
     field_mask: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Raw<'a> {
+    Nothing,
+    Number(i64),
+    Bytes(&'a [u8]),
+}
+
 impl<'a> In<'a> {
     fn written(&self) -> impl Iterator<Item = &'a Vec<u32>> + use<'a> {
         let fields = self.fields;
@@ -511,8 +518,26 @@ impl<'a> In<'a> {
         }
     }
 
-    pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+    fn fits(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
+        if cfg!(debug_assertions) {
+            self.kind(column, wanted, what);
+        } else {
+            self.declared(column);
+        }
+    }
+
+    pub fn raw(&self, column: usize, slot: u32) -> Raw<'a> {
         self.declared(column);
+        let bytes = match self.src.kinds()[column] {
+            Kind::Bytes => self.src.text(column, slot),
+            Kind::U32List | Kind::U64List | Kind::Opaque => self.src.list(column, slot),
+            _ => return self.src.number(column, slot).map_or(Raw::Nothing, Raw::Number),
+        };
+        bytes.map_or(Raw::Nothing, Raw::Bytes)
+    }
+
+    pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+        self.fits(column, |kind| !matches!(kind, Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque), "a number");
         self.src.number(column, slot)
     }
 
@@ -522,12 +547,12 @@ impl<'a> In<'a> {
     }
 
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
-        self.declared(column);
+        self.fits(column, |kind| kind == Kind::Bytes, "text");
         self.src.text(column, slot)
     }
 
     pub fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
-        self.declared(column);
+        self.fits(column, |kind| kind == Kind::Bytes, "text");
         self.src.find_text_icase_keys(column, targets)
     }
 
