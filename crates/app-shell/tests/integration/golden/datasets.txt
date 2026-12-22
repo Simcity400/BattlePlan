@@ -210,7 +210,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.aces @ 24
@@ -425,7 +425,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.aces @ 48
@@ -612,7 +612,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing @ 0
@@ -729,7 +729,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing @ 24
@@ -822,7 +822,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing @ 48
@@ -915,7 +915,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing direction=dealt @ 0
@@ -1032,7 +1032,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing direction=dealt @ 24
@@ -1125,7 +1125,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing direction=dealt @ 48
@@ -1218,7 +1218,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing-totals @ 0
@@ -1333,7 +1333,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing-totals @ 24
@@ -1448,7 +1448,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.bombing-totals @ 48
@@ -1563,7 +1563,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts @ 0
@@ -1641,7 +1641,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts @ 24
@@ -1719,7 +1719,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts @ 48
@@ -1797,7 +1797,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts measure=wings @ 0
@@ -1875,7 +1875,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts measure=wings @ 24
@@ -1953,7 +1953,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts measure=wings @ 48
@@ -2031,7 +2031,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts ownership=effective @ 0
@@ -2109,7 +2109,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts ownership=effective @ 24
@@ -2187,7 +2187,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-parts ownership=effective @ 48
@@ -2265,7 +2265,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size @ 0
@@ -2350,7 +2350,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size @ 24
@@ -2435,7 +2435,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size @ 48
@@ -2520,7 +2520,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size measure=wings @ 0
@@ -2605,7 +2605,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size measure=wings @ 24
@@ -2690,7 +2690,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size measure=wings @ 48
@@ -2775,7 +2775,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size ownership=effective @ 0
@@ -2860,7 +2860,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size ownership=effective @ 24
@@ -2945,7 +2945,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.force-size ownership=effective @ 48
@@ -3030,7 +3030,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-causes @ 0
@@ -3078,7 +3078,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-causes @ 24
@@ -3126,7 +3126,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-causes @ 48
@@ -3174,7 +3174,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-regions @ 0
@@ -3233,7 +3233,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-regions @ 24
@@ -3292,7 +3292,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.loss-regions @ 48
@@ -3351,7 +3351,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.losses @ 0
@@ -3522,7 +3522,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.losses @ 24
@@ -3741,7 +3741,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.losses @ 48
@@ -3960,7 +3960,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.missions @ 0
@@ -4136,7 +4136,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.missions @ 24
@@ -4312,7 +4312,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.missions @ 48
@@ -4488,7 +4488,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.region-wings @ 0
@@ -4538,7 +4538,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.region-wings @ 24
@@ -4588,7 +4588,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.region-wings @ 48
@@ -4638,7 +4638,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistic-channels @ 0
@@ -4722,7 +4722,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistic-channels @ 24
@@ -4806,7 +4806,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistic-channels @ 48
@@ -4890,7 +4890,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistics @ 0
@@ -5116,7 +5116,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistics @ 24
@@ -5342,7 +5342,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.statistics @ 48
@@ -5568,7 +5568,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.strategic-regions @ 0
@@ -5627,7 +5627,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.strategic-regions @ 24
@@ -5679,7 +5679,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.strategic-regions @ 48
@@ -5731,7 +5731,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority @ 0
@@ -5810,7 +5810,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority @ 24
@@ -5889,7 +5889,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority @ 48
@@ -5968,7 +5968,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority-sides @ 0
@@ -6067,7 +6067,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority-sides @ 24
@@ -6166,7 +6166,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.superiority-sides @ 48
@@ -6265,7 +6265,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatre-regions @ 0
@@ -6315,7 +6315,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatre-regions @ 24
@@ -6365,7 +6365,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatre-regions @ 48
@@ -6415,7 +6415,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatres @ 0
@@ -6473,7 +6473,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatres @ 24
@@ -6525,7 +6525,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == air.theatres @ 48
@@ -6583,7 +6583,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy @ 0
@@ -6661,7 +6661,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy @ 24
@@ -6739,7 +6739,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy @ 48
@@ -6817,7 +6817,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-levels @ 0
@@ -6939,7 +6939,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-levels @ 24
@@ -7061,7 +7061,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-levels @ 48
@@ -7183,7 +7183,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-tiers @ 0
@@ -7233,7 +7233,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-tiers @ 24
@@ -7283,7 +7283,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.autonomy-tiers @ 48
@@ -7333,7 +7333,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.civil-wars @ 0
@@ -7374,7 +7374,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.civil-wars @ 24
@@ -7415,7 +7415,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.civil-wars @ 48
@@ -7456,7 +7456,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pact-kinds @ 0
@@ -7513,7 +7513,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pact-kinds @ 24
@@ -7570,7 +7570,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pact-kinds @ 48
@@ -7627,7 +7627,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pacts @ 0
@@ -7680,7 +7680,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pacts @ 24
@@ -7733,7 +7733,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.pacts @ 48
@@ -7786,7 +7786,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.peace-log @ 0
@@ -7963,7 +7963,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.peace-log @ 24
@@ -8078,7 +8078,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.peace-log @ 48
@@ -8193,7 +8193,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.relations @ 0
@@ -8279,7 +8279,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.relations @ 24
@@ -8365,7 +8365,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.relations @ 48
@@ -8451,7 +8451,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.subjects @ 0
@@ -8507,7 +8507,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.subjects @ 24
@@ -8563,7 +8563,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.subjects @ 48
@@ -8619,7 +8619,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.volunteers @ 0
@@ -8697,7 +8697,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.volunteers @ 24
@@ -8775,7 +8775,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.volunteers @ 48
@@ -8853,7 +8853,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.war-goals @ 0
@@ -8974,7 +8974,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.war-goals @ 24
@@ -9095,7 +9095,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == diplomacy.war-goals @ 48
@@ -9216,7 +9216,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel @ 0
@@ -9302,7 +9302,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel @ 24
@@ -9388,7 +9388,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel @ 48
@@ -9474,7 +9474,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-branches @ 0
@@ -9552,7 +9552,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-branches @ 24
@@ -9630,7 +9630,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-branches @ 48
@@ -9708,7 +9708,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-consumers @ 0
@@ -9815,7 +9815,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-consumers @ 24
@@ -9922,7 +9922,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-consumers @ 48
@@ -10029,7 +10029,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-day @ 0
@@ -10178,7 +10178,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-day @ 24
@@ -10327,7 +10327,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.fuel-day @ 48
@@ -10476,7 +10476,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease @ 0
@@ -10944,7 +10944,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease @ 24
@@ -11302,7 +11302,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease @ 48
@@ -11660,7 +11660,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease-balance @ 0
@@ -11777,7 +11777,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease-balance @ 24
@@ -11894,7 +11894,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.lend-lease-balance @ 48
@@ -12011,7 +12011,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licence-totals @ 0
@@ -12117,7 +12117,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licence-totals @ 24
@@ -12223,7 +12223,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licence-totals @ 48
@@ -12329,7 +12329,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licences @ 0
@@ -12444,7 +12444,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licences @ 24
@@ -12559,7 +12559,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.licences @ 48
@@ -12674,7 +12674,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-contracts @ 0
@@ -12861,7 +12861,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-contracts @ 24
@@ -13020,7 +13020,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-contracts @ 48
@@ -13179,7 +13179,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-inventory @ 0
@@ -13320,7 +13320,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-inventory @ 24
@@ -13440,7 +13440,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-inventory @ 48
@@ -13560,7 +13560,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-ledger @ 0
@@ -13812,7 +13812,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-ledger @ 24
@@ -13969,7 +13969,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-ledger @ 48
@@ -14126,7 +14126,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-requests @ 0
@@ -14253,7 +14253,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-requests @ 24
@@ -14378,7 +14378,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.market-requests @ 48
@@ -14503,7 +14503,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-names @ 0
@@ -14580,7 +14580,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-names @ 24
@@ -14649,7 +14649,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-names @ 48
@@ -14718,7 +14718,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-series @ 0
@@ -14796,7 +14796,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-series @ 24
@@ -14874,7 +14874,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resource-series @ 48
@@ -14952,7 +14952,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resources @ 0
@@ -15112,7 +15112,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resources @ 24
@@ -15256,7 +15256,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.resources @ 48
@@ -15400,7 +15400,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade @ 0
@@ -15495,7 +15495,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade @ 24
@@ -15590,7 +15590,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade @ 48
@@ -15685,7 +15685,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade-totals @ 0
@@ -15756,7 +15756,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade-totals @ 24
@@ -15827,7 +15827,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == economy.trade-totals @ 48
@@ -15898,7 +15898,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agencies @ 0
@@ -16056,7 +16056,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agencies @ 24
@@ -16214,7 +16214,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agencies @ 48
@@ -16372,7 +16372,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrade-definitions @ 0
@@ -16450,7 +16450,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrade-definitions @ 24
@@ -16528,7 +16528,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrade-definitions @ 48
@@ -16606,7 +16606,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrades @ 0
@@ -16692,7 +16692,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrades @ 24
@@ -16778,7 +16778,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.agency-upgrades @ 48
@@ -16864,7 +16864,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.coverage @ 0
@@ -17006,7 +17006,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.coverage @ 24
@@ -17148,7 +17148,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.coverage @ 48
@@ -17290,7 +17290,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.decryption @ 0
@@ -17397,7 +17397,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.decryption @ 24
@@ -17504,7 +17504,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.decryption @ 48
@@ -17611,7 +17611,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operations-log @ 0
@@ -17840,7 +17840,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operations-log @ 24
@@ -18003,7 +18003,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operations-log @ 48
@@ -18166,7 +18166,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operative-pairs @ 0
@@ -18244,7 +18244,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operative-pairs @ 24
@@ -18322,7 +18322,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operative-pairs @ 48
@@ -18400,7 +18400,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operatives @ 0
@@ -18528,7 +18528,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operatives @ 24
@@ -18656,7 +18656,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.operatives @ 48
@@ -18784,7 +18784,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raid-log @ 0
@@ -18965,7 +18965,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raid-log @ 24
@@ -19115,7 +19115,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raid-log @ 48
@@ -19265,7 +19265,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raids @ 0
@@ -19396,7 +19396,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raids @ 24
@@ -19527,7 +19527,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == intelligence.raids @ 48
@@ -19658,7 +19658,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army @ 0
@@ -19804,7 +19804,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army @ 24
@@ -19950,7 +19950,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army @ 48
@@ -20096,7 +20096,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army count=host @ 0
@@ -20242,7 +20242,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army count=host @ 24
@@ -20388,7 +20388,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army count=host @ 48
@@ -20534,7 +20534,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army parts=line @ 0
@@ -20678,7 +20678,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army parts=line @ 24
@@ -20822,7 +20822,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.army parts=line @ 48
@@ -20966,7 +20966,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-details @ 0
@@ -21116,7 +21116,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-details @ 24
@@ -21266,7 +21266,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-details @ 48
@@ -21416,7 +21416,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-links @ 0
@@ -21538,7 +21538,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-links @ 24
@@ -21660,7 +21660,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battle-links @ 48
@@ -21782,7 +21782,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battles-log @ 0
@@ -21946,7 +21946,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battles-log @ 24
@@ -22110,7 +22110,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.battles-log @ 48
@@ -22274,7 +22274,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.decorated-divisions @ 0
@@ -22373,7 +22373,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.decorated-divisions @ 24
@@ -22472,7 +22472,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.decorated-divisions @ 48
@@ -22571,7 +22571,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-choices @ 0
@@ -22797,7 +22797,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-choices @ 24
@@ -23023,7 +23023,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-choices @ 48
@@ -23249,7 +23249,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-equipment @ 0
@@ -23369,7 +23369,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-equipment @ 24
@@ -23489,7 +23489,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-equipment @ 48
@@ -23609,7 +23609,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-log @ 0
@@ -23726,7 +23726,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-log @ 24
@@ -23916,7 +23916,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.division-log @ 48
@@ -24106,7 +24106,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months @ 0
@@ -24177,7 +24177,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months @ 24
@@ -24248,7 +24248,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months @ 48
@@ -24319,7 +24319,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months ledger=attrition @ 0
@@ -24390,7 +24390,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months ledger=attrition @ 24
@@ -24461,7 +24461,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months ledger=attrition @ 48
@@ -24532,7 +24532,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months stack=army-group @ 0
@@ -24603,7 +24603,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months stack=army-group @ 24
@@ -24674,7 +24674,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.equipment-losses-months stack=army-group @ 48
@@ -24745,7 +24745,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.experience @ 0
@@ -24838,7 +24838,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.experience @ 24
@@ -24931,7 +24931,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.experience @ 48
@@ -25024,7 +25024,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-career @ 0
@@ -25228,7 +25228,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-career @ 24
@@ -25432,7 +25432,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-career @ 48
@@ -25636,7 +25636,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-choices @ 0
@@ -25740,7 +25740,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-choices @ 24
@@ -25900,7 +25900,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-choices @ 48
@@ -26060,7 +26060,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-command-names @ 0
@@ -26135,7 +26135,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-command-names @ 24
@@ -26210,7 +26210,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-command-names @ 48
@@ -26285,7 +26285,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-commands @ 0
@@ -26338,7 +26338,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-commands @ 24
@@ -26391,7 +26391,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-commands @ 48
@@ -26444,7 +26444,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-skill-values @ 0
@@ -26529,7 +26529,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-skill-values @ 24
@@ -26614,7 +26614,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-skill-values @ 48
@@ -26699,7 +26699,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-trait-values @ 0
@@ -26826,7 +26826,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-trait-values @ 24
@@ -26953,7 +26953,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leader-trait-values @ 48
@@ -27080,7 +27080,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders @ 0
@@ -27207,7 +27207,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders @ 24
@@ -27334,7 +27334,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders @ 48
@@ -27461,7 +27461,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders force=navy @ 0
@@ -27588,7 +27588,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders force=navy @ 24
@@ -27715,7 +27715,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.leaders force=navy @ 48
@@ -27842,7 +27842,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals @ 0
@@ -27906,7 +27906,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals @ 24
@@ -27970,7 +27970,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals @ 48
@@ -28034,7 +28034,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals stack=army-group @ 0
@@ -28098,7 +28098,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals stack=army-group @ 24
@@ -28162,7 +28162,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-month-totals stack=army-group @ 48
@@ -28226,7 +28226,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-months @ 0
@@ -28406,7 +28406,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-months @ 24
@@ -28586,7 +28586,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.losses-months @ 48
@@ -28766,7 +28766,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.service-record @ 0
@@ -28888,7 +28888,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.service-record @ 24
@@ -29010,7 +29010,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.service-record @ 48
@@ -29132,7 +29132,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.supply @ 0
@@ -29232,7 +29232,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.supply @ 24
@@ -29332,7 +29332,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.supply @ 48
@@ -29432,7 +29432,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.template-equipment @ 0
@@ -29570,7 +29570,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.template-equipment @ 24
@@ -29708,7 +29708,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.template-equipment @ 48
@@ -29846,7 +29846,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates @ 0
@@ -30198,7 +30198,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates @ 24
@@ -30550,7 +30550,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates @ 48
@@ -30902,7 +30902,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates count=host @ 0
@@ -31254,7 +31254,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates count=host @ 24
@@ -31606,7 +31606,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.templates count=host @ 48
@@ -31958,7 +31958,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.training @ 0
@@ -32114,7 +32114,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.training @ 24
@@ -32270,7 +32270,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == land.training @ 48
@@ -32426,7 +32426,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-details @ 0
@@ -32569,7 +32569,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-details @ 24
@@ -32712,7 +32712,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-details @ 48
@@ -32855,7 +32855,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-links @ 0
@@ -33019,7 +33019,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-links @ 24
@@ -33183,7 +33183,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battle-links @ 48
@@ -33347,7 +33347,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battles-log @ 0
@@ -33518,7 +33518,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battles-log @ 24
@@ -33689,7 +33689,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.battles-log @ 48
@@ -33860,7 +33860,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.convoys @ 0
@@ -33917,7 +33917,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.convoys @ 24
@@ -33974,7 +33974,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.convoys @ 48
@@ -34031,7 +34031,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses @ 0
@@ -34159,7 +34159,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses @ 24
@@ -34293,7 +34293,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses @ 48
@@ -34427,7 +34427,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses period=month @ 0
@@ -34555,7 +34555,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses period=month @ 24
@@ -34689,7 +34689,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.losses period=month @ 48
@@ -34823,7 +34823,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.mines @ 0
@@ -34896,7 +34896,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.mines @ 24
@@ -34956,7 +34956,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.mines @ 48
@@ -35016,7 +35016,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes @ 0
@@ -35094,7 +35094,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes @ 24
@@ -35172,7 +35172,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes @ 48
@@ -35250,7 +35250,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes grouping=type @ 0
@@ -35328,7 +35328,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes grouping=type @ 24
@@ -35406,7 +35406,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes grouping=type @ 48
@@ -35484,7 +35484,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes measure=strength @ 0
@@ -35562,7 +35562,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes measure=strength @ 24
@@ -35640,7 +35640,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes measure=strength @ 48
@@ -35718,7 +35718,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes ownership=logical @ 0
@@ -35796,7 +35796,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes ownership=logical @ 24
@@ -35874,7 +35874,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-classes ownership=logical @ 48
@@ -35952,7 +35952,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size @ 0
@@ -36037,7 +36037,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size @ 24
@@ -36122,7 +36122,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size @ 48
@@ -36207,7 +36207,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size measure=strength @ 0
@@ -36292,7 +36292,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size measure=strength @ 24
@@ -36377,7 +36377,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size measure=strength @ 48
@@ -36462,7 +36462,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size ownership=logical @ 0
@@ -36547,7 +36547,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size ownership=logical @ 24
@@ -36632,7 +36632,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.navy-size ownership=logical @ 48
@@ -36717,7 +36717,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refit-history @ 0
@@ -36866,7 +36866,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refit-history @ 24
@@ -37015,7 +37015,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refit-history @ 48
@@ -37164,7 +37164,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refits @ 0
@@ -37355,7 +37355,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refits @ 24
@@ -37546,7 +37546,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.refits @ 48
@@ -37737,7 +37737,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.repairs @ 0
@@ -37886,7 +37886,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.repairs @ 24
@@ -38035,7 +38035,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.repairs @ 48
@@ -38184,7 +38184,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sea-regions @ 0
@@ -38243,7 +38243,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sea-regions @ 24
@@ -38295,7 +38295,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sea-regions @ 48
@@ -38347,7 +38347,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sinkings-log @ 0
@@ -38450,7 +38450,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sinkings-log @ 24
@@ -38553,7 +38553,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sinkings-log @ 48
@@ -38656,7 +38656,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes @ 0
@@ -38775,7 +38775,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes @ 24
@@ -38900,7 +38900,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes @ 48
@@ -39025,7 +39025,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes attribution=sunkBy @ 0
@@ -39144,7 +39144,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes attribution=sunkBy @ 24
@@ -39269,7 +39269,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes attribution=sunkBy @ 48
@@ -39394,7 +39394,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes period=month @ 0
@@ -39513,7 +39513,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes period=month @ 24
@@ -39638,7 +39638,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.sunk-classes period=month @ 48
@@ -39763,7 +39763,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.supremacy @ 0
@@ -39883,7 +39883,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.supremacy @ 24
@@ -40003,7 +40003,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == naval.supremacy @ 48
@@ -40123,7 +40123,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm @ 0
@@ -40215,7 +40215,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm @ 24
@@ -40307,7 +40307,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm @ 48
@@ -40399,7 +40399,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm axis=game @ 0
@@ -40491,7 +40491,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm axis=game @ 24
@@ -40583,7 +40583,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm axis=game @ 48
@@ -40675,7 +40675,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm paused=counted @ 0
@@ -40767,7 +40767,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm paused=counted @ 24
@@ -40859,7 +40859,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.apm paused=counted @ 48
@@ -40951,7 +40951,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock @ 0
@@ -41036,7 +41036,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock @ 24
@@ -41121,7 +41121,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock @ 48
@@ -41206,7 +41206,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock-changes @ 0
@@ -41284,7 +41284,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock-changes @ 24
@@ -41362,7 +41362,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.clock-changes @ 48
@@ -41440,7 +41440,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm @ 0
@@ -41546,7 +41546,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm @ 24
@@ -41652,7 +41652,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm @ 48
@@ -41758,7 +41758,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm paused=counted @ 0
@@ -41864,7 +41864,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm paused=counted @ 24
@@ -41970,7 +41970,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == players.player-apm paused=counted @ 48
@@ -42076,7 +42076,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.active-ideas @ 0
@@ -42183,7 +42183,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.active-ideas @ 24
@@ -42290,7 +42290,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.active-ideas @ 48
@@ -42397,7 +42397,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.advisor-modifiers @ 0
@@ -42573,7 +42573,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.advisor-modifiers @ 24
@@ -42719,7 +42719,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.advisor-modifiers @ 48
@@ -42865,7 +42865,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.command-power @ 0
@@ -42974,7 +42974,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.command-power @ 24
@@ -43083,7 +43083,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.command-power @ 48
@@ -43192,7 +43192,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.country-leaders @ 0
@@ -43279,7 +43279,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.country-leaders @ 24
@@ -43366,7 +43366,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.country-leaders @ 48
@@ -43453,7 +43453,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.decisions @ 0
@@ -43591,7 +43591,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.decisions @ 24
@@ -43748,7 +43748,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.decisions @ 48
@@ -43905,7 +43905,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.elections @ 0
@@ -43983,7 +43983,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.elections @ 24
@@ -44061,7 +44061,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.elections @ 48
@@ -44139,7 +44139,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.event-choices @ 0
@@ -44263,7 +44263,7 @@
     "truncated": false,
     "version": 18
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.event-choices @ 24
@@ -44406,7 +44406,7 @@
     "truncated": false,
     "version": 18
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.event-choices @ 48
@@ -44549,7 +44549,7 @@
     "truncated": false,
     "version": 18
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.exiles @ 0
@@ -44672,7 +44672,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.exiles @ 24
@@ -44795,7 +44795,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.exiles @ 48
@@ -44918,7 +44918,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.feed @ 0
@@ -45644,7 +45644,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.feed @ 24
@@ -45759,7 +45759,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.feed @ 48
@@ -45874,7 +45874,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.focus @ 0
@@ -45974,7 +45974,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.focus @ 24
@@ -46074,7 +46074,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.focus @ 48
@@ -46174,7 +46174,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.government-changes @ 0
@@ -46283,7 +46283,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.government-changes @ 24
@@ -46375,7 +46375,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.government-changes @ 48
@@ -46467,7 +46467,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-categories @ 0
@@ -46552,7 +46552,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-categories @ 24
@@ -46637,7 +46637,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-categories @ 48
@@ -46722,7 +46722,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-names @ 0
@@ -46849,7 +46849,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-names @ 24
@@ -46976,7 +46976,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.idea-names @ 48
@@ -47103,7 +47103,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ideas @ 0
@@ -47144,7 +47144,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ideas @ 24
@@ -47185,7 +47185,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ideas @ 48
@@ -47226,7 +47226,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.parties @ 0
@@ -47298,7 +47298,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.parties @ 24
@@ -47370,7 +47370,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.parties @ 48
@@ -47442,7 +47442,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.political-power @ 0
@@ -47547,7 +47547,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.political-power @ 24
@@ -47652,7 +47652,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.political-power @ 48
@@ -47757,7 +47757,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-balance @ 0
@@ -47849,7 +47849,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-balance @ 24
@@ -47941,7 +47941,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-balance @ 48
@@ -48033,7 +48033,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending @ 0
@@ -48185,7 +48185,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending @ 24
@@ -48343,7 +48343,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending @ 48
@@ -48501,7 +48501,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending currency=command @ 0
@@ -48653,7 +48653,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending currency=command @ 24
@@ -48805,7 +48805,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.power-spending currency=command @ 48
@@ -48963,7 +48963,7 @@
     "truncated": false,
     "version": 11
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ruling-party @ 0
@@ -49032,7 +49032,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ruling-party @ 24
@@ -49101,7 +49101,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.ruling-party @ 48
@@ -49170,7 +49170,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability @ 0
@@ -49256,7 +49256,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability @ 24
@@ -49342,7 +49342,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability @ 48
@@ -49428,7 +49428,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability-parts @ 0
@@ -49499,7 +49499,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability-parts @ 24
@@ -49570,7 +49570,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == politics.stability-parts @ 48
@@ -49641,7 +49641,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.building-types @ 0
@@ -49700,7 +49700,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.building-types @ 24
@@ -49759,7 +49759,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.building-types @ 48
@@ -49818,7 +49818,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.civilian-use @ 0
@@ -49953,7 +49953,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.civilian-use @ 24
@@ -50088,7 +50088,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.civilian-use @ 48
@@ -50223,7 +50223,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction @ 0
@@ -50316,7 +50316,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction @ 24
@@ -50409,7 +50409,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction @ 48
@@ -50502,7 +50502,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction-log @ 0
@@ -50687,7 +50687,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction-log @ 24
@@ -50872,7 +50872,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.construction-log @ 48
@@ -51057,7 +51057,7 @@
     "truncated": false,
     "version": 7
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.conversions @ 0
@@ -51192,7 +51192,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.conversions @ 24
@@ -51327,7 +51327,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.conversions @ 48
@@ -51462,7 +51462,7 @@
     "truncated": false,
     "version": 9
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.design-stats @ 0
@@ -51522,7 +51522,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.design-stats @ 24
@@ -51582,7 +51582,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.design-stats @ 48
@@ -51642,7 +51642,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.designs @ 0
@@ -51791,7 +51791,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.designs @ 24
@@ -51940,7 +51940,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.designs @ 48
@@ -52089,7 +52089,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.lines @ 0
@@ -52245,7 +52245,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.lines @ 24
@@ -52401,7 +52401,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.lines @ 48
@@ -52557,7 +52557,7 @@
     "truncated": false,
     "version": 13
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses @ 0
@@ -52684,7 +52684,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses @ 24
@@ -52811,7 +52811,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses @ 48
@@ -52938,7 +52938,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses source=combat-log @ 0
@@ -53065,7 +53065,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses source=combat-log @ 24
@@ -53192,7 +53192,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.losses source=combat-log @ 48
@@ -53319,7 +53319,7 @@
     "truncated": false,
     "version": 14
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.organisations @ 0
@@ -53412,7 +53412,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.organisations @ 24
@@ -53505,7 +53505,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.organisations @ 48
@@ -53598,7 +53598,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced @ 0
@@ -53703,7 +53703,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced @ 24
@@ -53808,7 +53808,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced @ 48
@@ -53913,7 +53913,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced count=ic @ 0
@@ -54018,7 +54018,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced count=ic @ 24
@@ -54123,7 +54123,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced count=ic @ 48
@@ -54228,7 +54228,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced measure=week @ 0
@@ -54333,7 +54333,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced measure=week @ 24
@@ -54438,7 +54438,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced measure=week @ 48
@@ -54543,7 +54543,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced refits=with @ 0
@@ -54648,7 +54648,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced refits=with @ 24
@@ -54753,7 +54753,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced refits=with @ 48
@@ -54858,7 +54858,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-models @ 0
@@ -55001,7 +55001,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-models @ 24
@@ -55144,7 +55144,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-models @ 48
@@ -55287,7 +55287,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types @ 0
@@ -55379,7 +55379,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types @ 24
@@ -55471,7 +55471,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types @ 48
@@ -55563,7 +55563,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types refits=with @ 0
@@ -55655,7 +55655,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types refits=with @ 24
@@ -55747,7 +55747,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.produced-types refits=with @ 48
@@ -55839,7 +55839,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.repairs @ 0
@@ -55952,7 +55952,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.repairs @ 24
@@ -56065,7 +56065,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.repairs @ 48
@@ -56178,7 +56178,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending @ 0
@@ -56337,7 +56337,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending @ 24
@@ -56496,7 +56496,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending @ 48
@@ -56655,7 +56655,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending refits=with @ 0
@@ -56814,7 +56814,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending refits=with @ 24
@@ -56973,7 +56973,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending refits=with @ 48
@@ -57132,7 +57132,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending scope=dockyards @ 0
@@ -57291,7 +57291,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending scope=dockyards @ 24
@@ -57450,7 +57450,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending scope=dockyards @ 48
@@ -57609,7 +57609,7 @@
     "truncated": false,
     "version": 10
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals @ 0
@@ -57701,7 +57701,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals @ 24
@@ -57793,7 +57793,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals @ 48
@@ -57885,7 +57885,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals scope=air @ 0
@@ -57977,7 +57977,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals scope=air @ 24
@@ -58069,7 +58069,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-month-totals scope=air @ 48
@@ -58161,7 +58161,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months @ 0
@@ -58268,7 +58268,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months @ 24
@@ -58375,7 +58375,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months @ 48
@@ -58482,7 +58482,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months scope=air @ 0
@@ -58589,7 +58589,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months scope=air @ 24
@@ -58696,7 +58696,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.spending-months scope=air @ 48
@@ -58803,7 +58803,7 @@
     "truncated": false,
     "version": 6
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stat-panels @ 0
@@ -59784,7 +59784,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stat-panels @ 24
@@ -60765,7 +60765,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stat-panels @ 48
@@ -61746,7 +61746,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stockpile @ 0
@@ -61832,7 +61832,7 @@
     "truncated": false,
     "version": 12
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stockpile @ 24
@@ -61918,7 +61918,7 @@
     "truncated": false,
     "version": 12
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.stockpile @ 48
@@ -62004,7 +62004,7 @@
     "truncated": false,
     "version": 12
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.type-names @ 0
@@ -62047,7 +62047,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.type-names @ 24
@@ -62090,7 +62090,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == production.type-names @ 48
@@ -62133,7 +62133,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine @ 0
@@ -62303,7 +62303,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine @ 24
@@ -62467,7 +62467,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine @ 48
@@ -62631,7 +62631,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine-folders @ 0
@@ -62681,7 +62681,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine-folders @ 24
@@ -62731,7 +62731,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.doctrine-folders @ 48
@@ -62781,7 +62781,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.folders @ 0
@@ -62838,7 +62838,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.folders @ 24
@@ -62895,7 +62895,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.folders @ 48
@@ -62952,7 +62952,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.history @ 0
@@ -62993,7 +62993,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.history @ 24
@@ -63034,7 +63034,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.history @ 48
@@ -63075,7 +63075,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-history @ 0
@@ -63128,7 +63128,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-history @ 24
@@ -63181,7 +63181,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-history @ 48
@@ -63234,7 +63234,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-names @ 0
@@ -63321,7 +63321,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-names @ 24
@@ -63408,7 +63408,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.project-names @ 48
@@ -63495,7 +63495,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.projects @ 0
@@ -63608,7 +63608,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.projects @ 24
@@ -63721,7 +63721,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.projects @ 48
@@ -63834,7 +63834,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.slots @ 0
@@ -63954,7 +63954,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.slots @ 24
@@ -64074,7 +64074,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.slots @ 48
@@ -64194,7 +64194,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.technologies @ 0
@@ -64265,7 +64265,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.technologies @ 24
@@ -64336,7 +64336,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == research.technologies @ 48
@@ -64407,7 +64407,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-breakdown @ 0
@@ -64506,7 +64506,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-breakdown @ 24
@@ -64605,7 +64605,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-breakdown @ 48
@@ -64704,7 +64704,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-pairs @ 0
@@ -64803,7 +64803,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-pairs @ 24
@@ -64902,7 +64902,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-pairs @ 48
@@ -65001,7 +65001,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-totals @ 0
@@ -65093,7 +65093,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-totals @ 24
@@ -65185,7 +65185,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.casualty-totals @ 48
@@ -65277,7 +65277,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.contributions @ 0
@@ -65481,7 +65481,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.contributions @ 24
@@ -65685,7 +65685,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.contributions @ 48
@@ -65889,7 +65889,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-goals @ 0
@@ -66037,7 +66037,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-goals @ 24
@@ -66173,7 +66173,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-goals @ 48
@@ -66309,7 +66309,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-history @ 0
@@ -66362,7 +66362,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-history @ 24
@@ -66415,7 +66415,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-history @ 48
@@ -66468,7 +66468,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-names @ 0
@@ -66518,7 +66518,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-names @ 24
@@ -66568,7 +66568,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-names @ 48
@@ -66618,7 +66618,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-pools @ 0
@@ -66878,7 +66878,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-pools @ 24
@@ -67073,7 +67073,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-pools @ 48
@@ -67268,7 +67268,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-rules @ 0
@@ -67500,7 +67500,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-rules @ 24
@@ -67678,7 +67678,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-rules @ 48
@@ -67856,7 +67856,7 @@
     "truncated": false,
     "version": 5
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength @ 0
@@ -67941,7 +67941,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength @ 24
@@ -68026,7 +68026,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength @ 48
@@ -68111,7 +68111,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength count=built @ 0
@@ -68196,7 +68196,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength count=built @ 24
@@ -68281,7 +68281,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength count=built @ 48
@@ -68366,7 +68366,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength measure=territory @ 0
@@ -68444,7 +68444,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength measure=territory @ 24
@@ -68522,7 +68522,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength measure=territory @ 48
@@ -68600,7 +68600,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength rule=owned @ 0
@@ -68685,7 +68685,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength rule=owned @ 24
@@ -68770,7 +68770,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength rule=owned @ 48
@@ -68855,7 +68855,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength territoryMeasure=provinces @ 0
@@ -68940,7 +68940,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength territoryMeasure=provinces @ 24
@@ -69025,7 +69025,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.faction-strength territoryMeasure=provinces @ 48
@@ -69110,7 +69110,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.factions @ 0
@@ -69195,7 +69195,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.factions @ 24
@@ -69280,7 +69280,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.factions @ 48
@@ -69365,7 +69365,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupation-reserve @ 0
@@ -69443,7 +69443,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupation-reserve @ 24
@@ -69521,7 +69521,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupation-reserve @ 48
@@ -69599,7 +69599,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupied-states @ 0
@@ -69789,7 +69789,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupied-states @ 24
@@ -69979,7 +69979,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupied-states @ 48
@@ -70169,7 +70169,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupiers @ 0
@@ -70299,7 +70299,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupiers @ 24
@@ -70429,7 +70429,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.occupiers @ 48
@@ -70559,7 +70559,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.participants @ 0
@@ -70612,7 +70612,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.participants @ 24
@@ -70665,7 +70665,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.participants @ 48
@@ -70718,7 +70718,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.scoreboard @ 0
@@ -70900,7 +70900,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.scoreboard @ 24
@@ -71082,7 +71082,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.scoreboard @ 48
@@ -71264,7 +71264,7 @@
     "truncated": false,
     "version": 8
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.territory-transfers @ 0
@@ -71364,7 +71364,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.territory-transfers @ 24
@@ -71464,7 +71464,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.territory-transfers @ 48
@@ -71564,7 +71564,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.war-labels @ 0
@@ -71684,7 +71684,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.war-labels @ 24
@@ -71804,7 +71804,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == wars.war-labels @ 48
@@ -71924,7 +71924,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.countries @ 0
@@ -71996,7 +71996,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.countries @ 24
@@ -72068,7 +72068,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.countries @ 48
@@ -72140,7 +72140,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.factories @ 0
@@ -72734,7 +72734,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.factories @ 24
@@ -73328,7 +73328,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.factories @ 48
@@ -73922,7 +73922,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-score-multipliers @ 0
@@ -74015,7 +74015,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-score-multipliers @ 24
@@ -74108,7 +74108,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-score-multipliers @ 48
@@ -74201,7 +74201,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-scores @ 0
@@ -74327,7 +74327,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-scores @ 24
@@ -74453,7 +74453,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.game-scores @ 48
@@ -74579,7 +74579,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders @ 0
@@ -74678,7 +74678,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders @ 24
@@ -74777,7 +74777,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders @ 48
@@ -74876,7 +74876,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders appearance=history @ 0
@@ -74975,7 +74975,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders appearance=history @ 24
@@ -75074,7 +75074,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.holders appearance=history @ 48
@@ -75173,7 +75173,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-arsenal @ 0
@@ -75272,7 +75272,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-arsenal @ 24
@@ -75371,7 +75371,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-arsenal @ 48
@@ -75470,7 +75470,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-types @ 0
@@ -75544,7 +75544,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-types @ 24
@@ -75618,7 +75618,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.nuclear-types @ 48
@@ -75692,7 +75692,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.score @ 0
@@ -75987,7 +75987,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.score @ 24
@@ -76282,7 +76282,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.score @ 48
@@ -76577,7 +76577,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.tension @ 0
@@ -76695,7 +76695,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.tension @ 24
@@ -76813,7 +76813,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.tension @ 48
@@ -76931,7 +76931,7 @@
     "truncated": false,
     "version": 3
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory @ 0
@@ -77030,7 +77030,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory @ 24
@@ -77129,7 +77129,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory @ 48
@@ -77228,7 +77228,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory measure=provinces @ 0
@@ -77327,7 +77327,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory measure=provinces @ 24
@@ -77426,7 +77426,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory measure=provinces @ 48
@@ -77525,7 +77525,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory rule=owned @ 0
@@ -77624,7 +77624,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory rule=owned @ 24
@@ -77723,7 +77723,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory rule=owned @ 48
@@ -77822,7 +77822,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions @ 0
@@ -77963,7 +77963,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions @ 24
@@ -78082,7 +78082,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions @ 48
@@ -78201,7 +78201,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions measure=provinces @ 0
@@ -78342,7 +78342,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions measure=provinces @ 24
@@ -78461,7 +78461,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions measure=provinces @ 48
@@ -78580,7 +78580,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions rule=owned @ 0
@@ -78721,7 +78721,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions rule=owned @ 24
@@ -78862,7 +78862,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-regions rule=owned @ 48
@@ -79003,7 +79003,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share @ 0
@@ -79122,7 +79122,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share @ 24
@@ -79241,7 +79241,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share @ 48
@@ -79360,7 +79360,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share measure=provinces @ 0
@@ -79479,7 +79479,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share measure=provinces @ 24
@@ -79598,7 +79598,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share measure=provinces @ 48
@@ -79717,7 +79717,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share rule=owned @ 0
@@ -79836,7 +79836,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share rule=owned @ 24
@@ -79955,7 +79955,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.territory-share rule=owned @ 48
@@ -80074,7 +80074,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.threat-events @ 0
@@ -80235,7 +80235,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.threat-events @ 24
@@ -80336,7 +80336,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.threat-events @ 48
@@ -80437,7 +80437,7 @@
     "truncated": false,
     "version": 4
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather @ 0
@@ -80517,7 +80517,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather @ 24
@@ -80587,7 +80587,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather @ 48
@@ -80657,7 +80657,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifier-names @ 0
@@ -80744,7 +80744,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifier-names @ 24
@@ -80831,7 +80831,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifier-names @ 48
@@ -80918,7 +80918,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifiers @ 0
@@ -81145,7 +81145,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifiers @ 24
@@ -81292,7 +81292,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-modifiers @ 48
@@ -81439,7 +81439,7 @@
     "truncated": false,
     "version": 2
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-temperature @ 0
@@ -81503,7 +81503,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-temperature @ 24
@@ -81567,7 +81567,7 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 
 == world.weather-temperature @ 48
@@ -81631,6 +81631,6 @@
     "truncated": false,
     "version": 1
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 

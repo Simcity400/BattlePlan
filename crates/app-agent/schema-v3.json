@@ -1045,7 +1045,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -1119,9 +1118,6 @@
                 "args": {
                   "type": "object"
                 },
-                "confirm": {
-                  "type": "string"
-                },
                 "effect": {
                   "type": "string"
                 },
@@ -1188,7 +1184,6 @@
                 "name",
                 "summary",
                 "effect",
-                "confirm",
                 "args",
                 "positional",
                 "result",
@@ -1244,7 +1239,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -1388,7 +1382,6 @@
         ],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -1475,16 +1468,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "usage",
@@ -1748,7 +1731,6 @@
         ],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -1840,16 +1822,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "usage",
@@ -2059,7 +2031,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -2166,7 +2137,6 @@
         ],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -2451,7 +2421,6 @@
         ],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -2598,16 +2567,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "usage",
@@ -2892,10 +2851,6 @@
             },
             "type": "array"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "dataset": {
             "description": "a dataset name from `data datasets`",
             "type": "string"
@@ -2983,7 +2938,6 @@
         ],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "writes-file",
       "errors": [
         {
@@ -3040,11 +2994,6 @@
           "class": "failed",
           "code": "facts.notGiven",
           "meaning": "the recording was written without a fact this read needs"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "writing --out needs --confirm; ask the user first"
         },
         {
           "class": "refused",
@@ -3157,11 +3106,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
-        },
-        {
           "class": "usage",
           "code": "args.missing",
           "meaning": "a needed argument is missing"
@@ -3209,8 +3153,7 @@
         "--every",
         "24",
         "--out",
-        "countries.csv",
-        "--confirm"
+        "countries.csv"
       ],
       "exclusive": [
         [
@@ -3275,10 +3218,6 @@
           "camera": {
             "description": "map only: X,Z,HEIGHT camera",
             "type": "string"
-          },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
           },
           "crop": {
             "description": "map only: X,Y,W,H as fractions of that view",
@@ -3371,7 +3310,6 @@
         ],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "writes-file",
       "errors": [
         {
@@ -3403,11 +3341,6 @@
           "class": "failed",
           "code": "export.failed",
           "meaning": "the export stopped; the message says why"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "writing --out needs --confirm; ask the user first"
         },
         {
           "class": "refused",
@@ -3520,11 +3453,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
-        },
-        {
           "class": "usage",
           "code": "args.missing",
           "meaning": "a needed argument is missing"
@@ -3568,8 +3496,7 @@
         "--hour",
         "1939.9.1",
         "--out",
-        "map.png",
-        "--confirm"
+        "map.png"
       ],
       "name": "render",
       "notes": "Pages come from --data's saved pages, or from the session's pages with --session.",
@@ -3627,10 +3554,6 @@
           "camera": {
             "description": "map only: X,Z,HEIGHT camera",
             "type": "string"
-          },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
           },
           "country": {
             "description": "the country --follow follows",
@@ -3779,7 +3702,6 @@
         ],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "writes-file",
       "errors": [
         {
@@ -3811,11 +3733,6 @@
           "class": "failed",
           "code": "export.failed",
           "meaning": "the export stopped; the message says why"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "writing --out needs --confirm; ask the user first"
         },
         {
           "class": "refused",
@@ -3928,11 +3845,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
-        },
-        {
           "class": "usage",
           "code": "args.missing",
           "meaning": "a needed argument is missing"
@@ -3978,8 +3890,7 @@
         "--to",
         "1939.9.1",
         "--out",
-        "campaign.mp4",
-        "--confirm"
+        "campaign.mp4"
       ],
       "name": "export",
       "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
@@ -4077,7 +3988,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "sessions",
       "errors": [
         {
@@ -4237,7 +4147,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -4376,7 +4285,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "sessions",
       "errors": [
         {
@@ -4493,10 +4401,6 @@
             "description": "X,Z,HEIGHT map camera",
             "type": "string"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "hour": {
             "description": "open at this game hour or date",
             "type": [
@@ -4551,7 +4455,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -4640,11 +4543,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "join.invalid",
           "meaning": "--join requires a valid CHILD:PARENT history choice"
@@ -4658,11 +4556,6 @@
           "class": "usage",
           "code": "hour.outside",
           "meaning": "the hour is outside the history"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -4822,10 +4715,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "hoursPerSecond": {
             "description": "a custom speed in game hours a second",
             "type": "number"
@@ -4885,7 +4774,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "when an action flag is given and --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -4949,11 +4837,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "app.noRecording",
           "meaning": "no recording is open; `app open` one"
@@ -4967,11 +4850,6 @@
           "class": "usage",
           "code": "speed.invalid",
           "meaning": "the app has no such speed"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -5175,10 +5053,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -5215,7 +5089,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -5279,11 +5152,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "page.unknown",
           "meaning": "no page has that id or title"
@@ -5292,11 +5160,6 @@
           "class": "usage",
           "code": "section.unknown",
           "meaning": "Settings has no such section"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -5429,10 +5292,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "expand": {
             "description": "expand the widget",
             "type": "boolean"
@@ -5521,7 +5380,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when an action flag is given and --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -5585,11 +5443,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "widget.unknown",
           "meaning": "no widget matches"
@@ -5603,11 +5456,6 @@
           "class": "usage",
           "code": "widget.option",
           "meaning": "the widget has no such option or choice"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -5850,10 +5698,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "frame": {
             "description": "province:ID",
             "type": "string"
@@ -5900,7 +5744,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "when an action flag is given and --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -5964,11 +5807,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "map.notOpen",
           "meaning": "the map isn't showing; `app show map`"
@@ -5992,11 +5830,6 @@
           "class": "timeout",
           "code": "timeout",
           "meaning": "the map's layers didn't show the chosen mode in time"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -6445,10 +6278,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -6493,7 +6322,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -6585,16 +6413,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -6776,10 +6594,6 @@
             ],
             "type": "string"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "double": {
             "description": "double-click",
             "type": "boolean"
@@ -6828,7 +6642,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -6922,19 +6735,9 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "ui.notActionable",
           "meaning": "the node takes no click"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -7064,10 +6867,6 @@
             },
             "type": "array"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -7100,7 +6899,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -7164,11 +6962,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "key.unknown",
           "meaning": "no key has that name"
@@ -7177,11 +6970,6 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -7300,10 +7088,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -7340,7 +7124,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -7404,11 +7187,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "ui.notFocused",
           "meaning": "no text field has the focus"
@@ -7417,11 +7195,6 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -7545,10 +7318,6 @@
             "description": "vertical amount (negative scrolls down)",
             "type": "number"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "dx": {
             "description": "horizontal amount",
             "type": "number"
@@ -7607,7 +7376,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -7699,16 +7467,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -7836,10 +7594,6 @@
             "description": "DX,DY offset in logical pixels",
             "type": "string"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -7888,7 +7642,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -7980,16 +7733,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -8151,7 +7894,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -8215,11 +7957,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "timeout",
           "code": "timeout",
           "meaning": "the condition wasn't met in time"
@@ -8228,11 +7965,6 @@
           "class": "usage",
           "code": "map.notOpen",
           "meaning": "the map can't open, so it can never be pictured; the message says why"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -8323,10 +8055,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "scale": {
             "description": "pixels per point",
             "exclusiveMinimum": 0.0,
@@ -8347,7 +8075,6 @@
         ],
         "type": "object"
       },
-      "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
         {
@@ -8412,18 +8139,8 @@
         },
         {
           "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
           "code": "window.resizeRefused",
           "meaning": "the user owns the window's size"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -8534,7 +8251,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -8596,16 +8312,6 @@
           "class": "refused",
           "code": "window.stoppedByUser",
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -8720,7 +8426,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -8784,19 +8489,9 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "ui.notFound",
           "meaning": "nothing has the --within name"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -8906,7 +8601,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -8970,11 +8664,6 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "the command needs --confirm; ask the user first"
-        },
-        {
           "class": "usage",
           "code": "ui.notFound",
           "meaning": "nothing has that name"
@@ -9003,11 +8692,6 @@
           "class": "refused",
           "code": "window.popoutUnsupported",
           "meaning": "only headless sessions can capture a pop-out"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -9094,7 +8778,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -9424,10 +9107,6 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "timeout": {
             "description": "seconds to wait for recording to begin (default 120)",
             "maximum": 3600.0,
@@ -9438,14 +9117,8 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "records",
       "errors": [
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "recording needs --confirm; ask the user first"
-        },
         {
           "class": "failed",
           "code": "recorder.refused",
@@ -9460,11 +9133,6 @@
           "class": "timeout",
           "code": "timeout",
           "meaning": "recording didn't begin in time"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "failed",
@@ -9509,8 +9177,7 @@
       ],
       "example": [
         "record",
-        "start",
-        "--confirm"
+        "start"
       ],
       "name": "record start",
       "notes": "The tray app's own settings decide what is recorded and where.",
@@ -9789,12 +9456,8 @@
       "args": {
         "additionalProperties": false,
         "properties": {
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "discard": {
-            "description": "throw the unsaved recording away (also needs --confirm)",
+            "description": "throw the unsaved recording away",
             "type": "boolean"
           },
           "timeout": {
@@ -9807,14 +9470,8 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "records",
       "errors": [
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "stopping needs --confirm; ask the user first"
-        },
         {
           "class": "unavailable",
           "code": "recorder.notRunning",
@@ -9829,11 +9486,6 @@
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "unavailable",
@@ -9883,8 +9535,7 @@
       ],
       "example": [
         "record",
-        "stop",
-        "--confirm"
+        "stop"
       ],
       "name": "record stop",
       "positional": [],
@@ -10172,23 +9823,13 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
           }
         },
         "required": [],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "records",
       "errors": [
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "standalone recording needs --confirm; ask the user first"
-        },
         {
           "class": "usage",
           "code": "dev.outRequired",
@@ -10203,11 +9844,6 @@
           "class": "failed",
           "code": "dev.failed",
           "meaning": "the recorder failed; the message gives its words"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
         },
         {
           "class": "usage",
@@ -10250,8 +9886,7 @@
         "record",
         "--out",
         "C:\\captures\\run1",
-        "--once",
-        "--confirm"
+        "--once"
       ],
       "name": "dev record",
       "notes": "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--user-dir DIR] [--cache-dir DIR, default DIR\\cache] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nRefused while the tray app is recording, so it never fights the user's live session.",
@@ -10300,7 +9935,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10397,7 +10031,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10494,7 +10127,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10592,7 +10224,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10688,7 +10319,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10784,7 +10414,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10879,7 +10508,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -10976,7 +10604,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11072,7 +10699,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11168,7 +10794,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11264,7 +10889,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11363,7 +10987,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11460,7 +11083,6 @@
         "required": [],
         "type": "object"
       },
-      "confirm": "never",
       "effect": "read",
       "errors": [
         {
@@ -11563,10 +11185,6 @@
             "description": "a history number from `recording branches` (default the main history)",
             "type": "integer"
           },
-          "confirm": {
-            "description": "the user agreed to this command's effect; ask before adding it",
-            "type": "boolean"
-          },
           "country": {
             "description": "another header country by tag, pictured in default, hover and expanded",
             "items": {
@@ -11662,7 +11280,6 @@
         ],
         "type": "object"
       },
-      "confirm": "always",
       "effect": "writes-file",
       "errors": [
         {
@@ -11689,11 +11306,6 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
-        },
-        {
-          "class": "refused",
-          "code": "confirm.required",
-          "meaning": "writing --out needs --confirm; ask the user first"
         },
         {
           "class": "refused",
@@ -11746,11 +11358,6 @@
           "meaning": "the caller cancelled the run"
         },
         {
-          "class": "refused",
-          "code": "confirm.declined",
-          "meaning": "the user was asked and said no; don't retry"
-        },
-        {
           "class": "usage",
           "code": "args.missing",
           "meaning": "a needed argument is missing"
@@ -11788,8 +11395,7 @@
         "--out",
         "C:\\review\\widgets",
         "--country",
-        "ENG",
-        "--confirm"
+        "ENG"
       ],
       "name": "dev widgets",
       "notes": "Developer tool: no JSON stability promise; the reply is one envelope marked \"unstable\": true.\nEach widget gets <out>/<page>-<nn>-<title>/ holding <state>[-<frame>][-<view>]-<scheme>.png: default and compact (every widget at its least size) in each scheme, hover-a and hover-b (the pointer at 40%,30% and 50%,55% of the widget, with its card) in each scheme, expanded (the whole frame) and playing-a and playing-b (2.5 s into playback and 0.7 s later) in the first scheme. Each --country and --also-hour adds default, hover-a and expanded in the first scheme, named by the tag or the date. index.md says what each file shows; manifest.json lists every widget (page, placement, title, kind, view) and file (state, scheme, country, hour).\nA widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\nThe recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\nPages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090.",
@@ -11887,7 +11493,7 @@
     }
   ],
   "effects": {
-    "drives-app": "changes what the app shows; on the user's window it needs --confirm",
+    "drives-app": "changes what the app shows, in a headless session or the user's window",
     "read": "reads only; writes nothing outside BattlePlan's own caches and agent folder",
     "records": "starts or stops recording the game through the tray app",
     "sessions": "starts or stops headless session processes in the agent folder",
@@ -11897,7 +11503,7 @@
     "0": "done, perhaps with warnings",
     "1": "failed: could not complete: an unreadable recording, I/O, no usable GPU, the encoder failed",
     "2": "usage: the request is malformed or names something that doesn't exist",
-    "3": "refused: refused for safety: --confirm, --overwrite or --discard missing, a protected path, or the user pressed Stop",
+    "3": "refused: refused: --out exists and --overwrite is missing, a protected path, or the user pressed Stop",
     "4": "unavailable: the target isn't there: no window, session, tray app or game",
     "5": "busy: the target is held: another agent, the user's own input, a full session queue, another recorder",
     "6": "timeout: a wait didn't finish in time"
@@ -11928,5 +11534,5 @@
       "type": "integer"
     }
   },
-  "schemaVersion": 2
+  "schemaVersion": 3
 }

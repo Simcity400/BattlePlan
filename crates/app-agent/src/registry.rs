@@ -30,27 +30,9 @@ impl Effect {
         match self {
             Effect::Read => "reads only; writes nothing outside BattlePlan's own caches and agent folder",
             Effect::WritesFile => "writes the file named by --out",
-            Effect::DrivesApp => "changes what the app shows; on the user's window it needs --confirm",
+            Effect::DrivesApp => "changes what the app shows, in a headless session or the user's window",
             Effect::Records => "starts or stops recording the game through the tray app",
             Effect::Sessions => "starts or stops headless session processes in the agent folder",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Confirm {
-    Never,
-    Always,
-    OnWindow,
-}
-
-impl Confirm {
-    pub fn words(self, command: &Command) -> String {
-        match self {
-            Confirm::Never => "never".into(),
-            Confirm::Always => "always".into(),
-            Confirm::OnWindow if command.actions.is_empty() => "when --session is window".into(),
-            Confirm::OnWindow => "when an action flag is given and --session is window".into(),
         }
     }
 }
@@ -222,7 +204,6 @@ pub struct Command {
     pub group: Group,
     pub summary: &'static str,
     pub effect: Effect,
-    pub confirm: Confirm,
     pub runs: Runs,
     pub args: Vec<Arg>,
     pub actions: &'static [&'static str],
@@ -251,12 +232,8 @@ impl Command {
         self.args.iter().find(|arg| arg.key() == key || arg.name == key)
     }
 
-    pub fn needs_confirm(&self, window: bool, args: &serde_json::Map<String, Value>) -> bool {
-        match self.confirm {
-            Confirm::Never => false,
-            Confirm::Always => true,
-            Confirm::OnWindow => window && (self.actions.is_empty() || self.actions.iter().any(|action| args.get(&camel(action)).is_some_and(|value| !value.is_null() && value != &Value::Bool(false)))),
-        }
+    pub fn changes_the_app(&self, args: &serde_json::Map<String, Value>) -> bool {
+        self.effect == Effect::DrivesApp && (self.actions.is_empty() || self.actions.iter().any(|action| args.get(&camel(action)).is_some_and(|value| !value.is_null() && value != &Value::Bool(false))))
     }
 
     pub fn unstable(&self) -> bool {
@@ -279,9 +256,6 @@ impl Command {
 
     pub fn known_errors(&self) -> Vec<(&'static str, Class, &'static str)> {
         let mut all = self.errors.to_vec();
-        if all.iter().any(|(code, ..)| *code == "confirm.required") {
-            all.push(("confirm.declined", Class::Refused, "the user was asked and said no; don't retry"));
-        }
         if self.runs == Runs::App {
             all.extend_from_slice(&APP_ERRORS);
         }
@@ -297,18 +271,18 @@ impl Command {
     pub fn effect_line(&self) -> String {
         if self.unstable() {
             return match self.effect {
-                Effect::Records => "Effect: records the game standalone into --out (developer tool, unstable). Needs --confirm: ask the user before adding it; refused while the tray app is recording.".into(),
-                Effect::WritesFile => "Effect: writes into the --out folder (developer tool, unstable). Needs --confirm: ask the user before adding it.".into(),
+                Effect::Records => "Effect: records the game standalone into --out (developer tool, unstable). Refused while the tray app is recording.".into(),
+                Effect::WritesFile => "Effect: writes into the --out folder (developer tool, unstable).".into(),
                 _ => "Effect: a developer tool (unstable: no JSON stability promise).".into(),
             };
         }
-        match (self.effect, self.confirm) {
-            (Effect::Read, _) => "Effect: read-only.".into(),
-            (Effect::WritesFile, _) => "Effect: writes the --out file. Needs --confirm: ask the user before adding it.".into(),
-            (Effect::Records, _) => "Effect: records the game through the tray app. Needs --confirm: ask the user before adding it.".into(),
-            (Effect::Sessions, _) => "Effect: starts or stops headless session processes (BattlePlan's agent folder only).".into(),
-            (Effect::DrivesApp, _) if !self.actions.is_empty() => "Effect: changes the app when an action flag is given, else reads. On the user's window (--session window) an action needs --confirm: ask the user first.".into(),
-            (Effect::DrivesApp, _) => "Effect: changes the app. On the user's window (--session window) it needs --confirm: ask the user first.".into(),
+        match self.effect {
+            Effect::Read => "Effect: read-only.".into(),
+            Effect::WritesFile => "Effect: writes the --out file.".into(),
+            Effect::Records => "Effect: records the game through the tray app.".into(),
+            Effect::Sessions => "Effect: starts or stops headless session processes (BattlePlan's agent folder only).".into(),
+            Effect::DrivesApp if !self.actions.is_empty() => "Effect: changes the app when an action flag is given, else reads.".into(),
+            Effect::DrivesApp => "Effect: changes the app.".into(),
         }
     }
 }
@@ -325,7 +299,6 @@ pub const GLOBAL: [Arg; 6] = [
 const SECONDS: Range = Range::Between(0.0, 3600.0);
 const SESSION: Arg = Arg::flag("session", Kind::Text, "where to run: window, or a session id (default: the window when open, else the headless session default)");
 const SESSION_WARM: Arg = Arg::flag("session", Kind::Text, "run inside this running session, where readers and the GPU are warm");
-const CONFIRM: Arg = Arg::switch("confirm", "the user agreed to this command's effect; ask before adding it");
 const OVERWRITE: Arg = Arg::switch("overwrite", "replace --out if it exists (otherwise an existing file is refused)");
 const RECORDING: Arg = Arg::spot("recording", Kind::Path, "a .battleplan recording");
 const BRANCH: Arg = Arg::flag("branch", Kind::Int, "a history number from `recording branches` (default the main history)");
@@ -342,7 +315,7 @@ const WITHIN: Arg = Arg::flag("within", Kind::Text, "narrow a name to nodes insi
 const TARGET: Arg = Arg::spot("target", Kind::Text, "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z");
 
 fn act(mut args: Vec<Arg>) -> Vec<Arg> {
-    args.extend([SESSION, CONFIRM, TIMEOUT, NO_SETTLE, STATE, UI, SHOT]);
+    args.extend([SESSION, TIMEOUT, NO_SETTLE, STATE, UI, SHOT]);
     args
 }
 
@@ -562,7 +535,7 @@ const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
 
-const SESSION_ERRORS: [(&str, Class, &str); 13] = [
+const SESSION_ERRORS: [(&str, Class, &str); 12] = [
     ("session.ended", Class::Failed, "the session stopped while it ran this command; what it had open is gone, and details name its log"),
     ("session.pipe", Class::Failed, "the session's pipe has no name on this account"),
     ("agent.folder", Class::Failed, "BattlePlan's agent folder can't be used"),
@@ -575,7 +548,6 @@ const SESSION_ERRORS: [(&str, Class, &str); 13] = [
     ("window.notOpen", Class::Unavailable, "no BattlePlan window is open on the data folder"),
     ("window.otherAgent", Class::Busy, "another agent holds the window"),
     ("window.stoppedByUser", Class::Refused, "the user pressed Stop on the Agent chip; don't retry"),
-    ("confirm.required", Class::Refused, "the command needs --confirm; ask the user first"),
 ];
 
 macro_rules! errors {
@@ -589,8 +561,7 @@ macro_rules! errors {
     }};
 }
 
-const PATH_ERRORS: [(&str, Class, &str); 6] = [
-    ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
+const PATH_ERRORS: [(&str, Class, &str); 5] = [
     ("path.exists", Class::Refused, "--out exists; add --overwrite to replace it"),
     ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
     ("path.extension", Class::Refused, "--out has the wrong extension for this command"),
@@ -639,7 +610,6 @@ fn dev(name: &'static str, summary: &'static str, notes: &'static str, example: 
         group: Group::Dev,
         summary,
         effect: Effect::Read,
-        confirm: Confirm::Never,
         runs: Runs::Here,
         args: vec![Arg { name: "args", kind: Kind::Rest, repeat: true, required: false, positional: true, range: Range::Any, help: "the tool's own arguments, passed through unchanged" }],
         actions: &[],
@@ -660,12 +630,10 @@ fn widgets() -> Command {
         group: Group::Dev,
         summary: "Pictures every dashboard widget, or the ones named, in every state: one folder of crops per widget, an index and a manifest.",
         effect: Effect::WritesFile,
-        confirm: Confirm::Always,
         runs: Runs::Here,
         args: vec![
             RECORDING,
             Arg::flag("out", Kind::Path, "the folder to write: new or empty, or an earlier run's with --overwrite").required(),
-            CONFIRM,
             Arg::switch("overwrite", "replace the files an earlier run wrote into --out"),
             Arg::flag("hour", Kind::When, "the hour pictured in every state (default a week before the history's last, so playback has room)"),
             Arg::flag("also-hour", Kind::When, "another hour, pictured in default, hover and expanded").repeated(),
@@ -690,7 +658,6 @@ fn widgets() -> Command {
         errors: errors!(
             RECORDING_ERRORS,
             [
-                ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
                 ("path.exists", Class::Refused, "--out holds files; add --overwrite to replace an earlier run's"),
                 ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
                 ("path.isRecording", Class::Refused, "--out is a recording"),
@@ -711,7 +678,7 @@ tag or the date. index.md says what each file shows; manifest.json lists every w
 A widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\n\
 The recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\n\
 Pages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090.",
-        example: "dev widgets spain.battleplan --out C:\\review\\widgets --country ENG --confirm",
+        example: "dev widgets spain.battleplan --out C:\\review\\widgets --country ENG",
     }
 }
 
@@ -721,7 +688,6 @@ fn widgets_job() -> Command {
         group: Group::Hidden,
         summary: "One page of a `dev widgets` run, inside the headless session that pictures it.",
         effect: Effect::DrivesApp,
-        confirm: Confirm::Never,
         runs: Runs::App,
         args: vec![Arg::flag("plan", Kind::Text, "the job, as `dev widgets` writes it").required(), SESSION],
         actions: &[],
@@ -737,13 +703,10 @@ fn developer() -> Vec<Command> {
         "dev record",
         "Records the running game standalone into --out only (for development, smoke tests, benchmarks and oracle cases).",
         "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--user-dir DIR] [--cache-dir DIR, default DIR\\cache] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nRefused while the tray app is recording, so it never fights the user's live session.",
-        "dev record --out C:\\captures\\run1 --once --confirm",
+        "dev record --out C:\\captures\\run1 --once",
     );
     record.effect = Effect::Records;
-    record.confirm = Confirm::Always;
-    record.args.push(CONFIRM);
     record.errors = &[
-        ("confirm.required", Class::Refused, "standalone recording needs --confirm; ask the user first"),
         ("dev.outRequired", Class::Usage, "standalone recording writes only into --out, so --out is required"),
         ("recorder.trayRecording", Class::Busy, "the tray app is recording; standalone recording would fight the user's live session"),
         ("dev.failed", Class::Failed, "the recorder failed; the message gives its words"),
@@ -775,14 +738,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Discovery,
             summary: "Prints the machine-readable contract: every command, its arguments, result schema, errors and exit codes.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::spot("command", Kind::Text, "only these commands, e.g. `data read` (each as one argument or its words)").optional().repeated()],
             actions: &[],
             result: || obj(&[
                 ("schemaVersion", int()), ("build", s()), ("exitCodes?", json!({ "type": "object" })), ("cellStates?", strings()), ("effects?", json!({ "type": "object" })), ("globalArgs?", json!({ "type": "object" })), ("$defs?", json!({ "type": "object" })),
                 ("commands", arr(obj(&[
-                    ("name", s()), ("summary", s()), ("effect", s()), ("confirm", s()), ("args", json!({ "type": "object" })), ("positional", strings()), ("exclusive?", arr(strings())), ("result", json!({ "type": "object" })),
+                    ("name", s()), ("summary", s()), ("effect", s()), ("args", json!({ "type": "object" })), ("positional", strings()), ("exclusive?", arr(strings())), ("result", json!({ "type": "object" })),
                     ("errors", arr(obj(&[("code", s()), ("class", s()), ("meaning", s())]))), ("notes?", s()), ("example", strings()), ("unstable", boolean()),
                 ]))),
             ]),
@@ -795,7 +757,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Library,
             summary: "Lists the recordings in the library folder (names and headers only).",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::flag("folder", Kind::Path, "list this folder (default the folder the app's library lists)"), LIMIT, AFTER],
             actions: &[],
@@ -809,7 +770,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Library,
             summary: "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::SessionOptional,
             args: vec![RECORDING, Arg::flag("fields", Kind::List, "only these top-level fields"), SESSION_WARM],
             actions: &[],
@@ -829,7 +789,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Library,
             summary: "Lists a recording's histories (branches) with their spans, parents, candidate parents and unrecorded gaps.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::SessionOptional,
             args: vec![RECORDING, JOIN, SESSION_WARM],
             actions: &[],
@@ -851,7 +810,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Data,
             summary: "Lists the datasets a recording can be read through.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::flag("match", Kind::Text, "only names or titles containing this"), Arg::flag("kind", Kind::Choice(&["table", "series", "history", "log"]), "only this kind")],
             actions: &[],
@@ -865,7 +823,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Data,
             summary: "Describes one dataset: its key, parameters with their choices, and columns with kind, unit and decimals.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::spot("dataset", Kind::Text, "a dataset name from `data datasets`")],
             actions: &[],
@@ -883,7 +840,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Data,
             summary: "Reads one dataset from a recording, at one game hour or over a range.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::SessionOptional,
             args: [reading_args(true), vec![Arg::flag("format", Kind::Choice(&["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")]].concat(),
             actions: &[],
@@ -906,25 +862,23 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Data,
             summary: "Writes one dataset's whole reading (no paging) to a .json or .csv file.",
             effect: Effect::WritesFile,
-            confirm: Confirm::Always,
             runs: Runs::SessionOptional,
             args: {
                 let mut args = reading_args(false);
-                args.extend([Arg::flag("out", Kind::Path, "the .json or .csv file to write").required(), CONFIRM, OVERWRITE]);
+                args.extend([Arg::flag("out", Kind::Path, "the .json or .csv file to write").required(), OVERWRITE]);
                 args
             },
             actions: &[],
             result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s()), ("unmatchedKeys?", strings())]),
             errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
-            example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv --confirm",
+            example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv",
         },
         Command {
             name: "render",
             group: Group::Export,
             summary: "Renders a map frame, a page or a widget of a recording at one hour to a PNG.",
             effect: Effect::WritesFile,
-            confirm: Confirm::Always,
             runs: Runs::SessionOptional,
             args: {
                 let mut args = vec![
@@ -932,7 +886,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     Arg::flag("target", Kind::Text, "map, page:PAGE or widget:PAGE/N").required(),
                     Arg::flag("hour", Kind::When, "the game hour or date drawn; a fractional hour draws in-between map motion").required(),
                     Arg::flag("out", Kind::Path, "the .png file to write").required(),
-                    CONFIRM,
                     OVERWRITE,
                     Arg::flag("framing", Kind::Choice(&["full", "viewport"]), "for a page: the whole page or the viewport"),
                 ];
@@ -943,14 +896,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             result: || obj(&[("path", s()), ("bytes", int()), ("size", arr(int())), ("at", time()), ("target", s()), ("backend?", s())]),
             errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Pages come from --data's saved pages, or from the session's pages with --session.",
-            example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png --confirm",
+            example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png",
         },
         Command {
             name: "export",
             group: Group::Export,
             summary: "Exports a recording's map, page or widget over a range as an MP4 video, or a GIF or WebP loop.",
             effect: Effect::WritesFile,
-            confirm: Confirm::Always,
             runs: Runs::SessionOptional,
             args: {
                 let mut args = vec![
@@ -959,7 +911,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     Arg::flag("from", Kind::When, "the first game hour or date").required(),
                     Arg::flag("to", Kind::When, "the last game hour or date").required(),
                     Arg::flag("out", Kind::Path, "the .mp4, .gif or .webp file to write; the extension picks the format").required(),
-                    CONFIRM,
                     OVERWRITE,
                     Arg::flag("framing", Kind::Text, "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move").repeated(),
                     Arg::flag("fps", Kind::Int, "frames a second: 24, 30, 60 or 120 for video; 10, 15, 20 or 25 for a loop"),
@@ -981,14 +932,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s())]),
             errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
-            example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4 --confirm",
+            example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4",
         },
         Command {
             name: "session start",
             group: Group::Session,
             summary: "Starts a headless session process and waits until its app is ready.",
             effect: Effect::Sessions,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![
                 Arg::spot("id", Kind::Text, "the session id, [a-z0-9-] up to 32 (default `default`)").optional(),
@@ -1017,7 +967,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Session,
             summary: "Lists running and crashed headless sessions, and whether the user's window is open.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::spot("id", Kind::Text, "only this session").optional()],
             actions: &[],
@@ -1034,7 +983,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Session,
             summary: "Stops headless sessions and cleans up their folders (crashed ones too).",
             effect: Effect::Sessions,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::spot("id", Kind::Text, "the sessions to stop").optional().repeated(), Arg::switch("all", "stop every session"), Arg::switch("keep", "keep their folders")],
             actions: &[],
@@ -1048,7 +996,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Opens a recording in the app, at a history, hour and camera.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![RECORDING, BRANCH, Arg::flag("hour", Kind::When, "open at this game hour or date"), Arg::flag("camera", Kind::Text, "X,Z,HEIGHT map camera"), JOIN, Arg::switch("launch", "with --session window: start battleplan.exe when no window is open")]),
             actions: &[],
@@ -1062,7 +1009,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Moves through time: seek, step, play or pause, and set the speed. With no action, reads the playhead.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![
                 Arg::flag("seek", Kind::When, "go to this game hour or date"),
@@ -1083,7 +1029,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Shows the map, the analytics pages, one page, or Settings.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![Arg::spot("place", Kind::Text, "map, analytics, page:PAGE or settings[:SECTION]")]),
             actions: &[],
@@ -1097,7 +1042,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Reads or changes one widget: its view, options, menus, expansion and drill-down. With no action, lists its settings and choices.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![
                 Arg::spot("widget", Kind::Text, "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing"),
@@ -1123,7 +1067,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Moves the map camera, frames a province or picks the map mode. With no action, reads the camera; --report adds what the map shows.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![
                 Arg::flag("move", Kind::Text, "X,Z,HEIGHT camera"),
@@ -1175,7 +1118,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Hovers a UI node or map point and replies with the tooltip it shows.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![TARGET, ROLE, WITHIN]),
             actions: &[],
@@ -1189,7 +1131,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Clicks a UI node or point: presses buttons, opens menus, drills into rows.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("button", Kind::Choice(&["primary", "secondary"]), "which button (default primary)"), Arg::switch("double", "double-click"), ROLE, WITHIN]),
             actions: &[],
@@ -1203,7 +1144,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Presses keys or key combinations, e.g. ctrl+z, Escape, shift+Tab.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![Arg::spot("combo", Kind::Text, "a key or combination; several are pressed in turn").repeated()]),
             actions: &[],
@@ -1217,7 +1157,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Types text into the focused field.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![Arg::spot("text", Kind::Text, "the text")]),
             actions: &[],
@@ -1231,7 +1170,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Scrolls the wheel over a UI node or point.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("by", Kind::Number, "vertical amount (negative scrolls down)").required(), Arg::flag("dx", Kind::Number, "horizontal amount"), Arg::flag("unit", Kind::Choice(&["point", "line", "page"]), "the amount's unit (default line)"), ROLE, WITHIN]),
             actions: &[],
@@ -1245,7 +1183,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Drags from a UI node or point to another, or by an offset.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![TARGET, Arg::flag("to", Kind::Text, "where to drop: a target as for TARGET"), Arg::flag("by", Kind::Text, "DX,DY offset in logical pixels"), ROLE, WITHIN]),
             actions: &[],
@@ -1259,7 +1196,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Waits until a name shows or goes, the playhead is pictured, or some seconds pass.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::App,
             args: vec![
                 Arg::flag("shown", Kind::Text, "until a node with this name shows"),
@@ -1280,9 +1216,8 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Resizes a headless session's frame.",
             effect: Effect::DrivesApp,
-            confirm: Confirm::OnWindow,
             runs: Runs::App,
-            args: vec![Arg::spot("size", Kind::Size, "WxH in whole pixels"), Arg::flag("scale", Kind::Number, "pixels per point").within(Range::Above(0.0)), SESSION, CONFIRM],
+            args: vec![Arg::spot("size", Kind::Size, "WxH in whole pixels"), Arg::flag("scale", Kind::Number, "pixels per point").within(Range::Above(0.0)), SESSION],
             actions: &[],
             result: || obj(&[("size", arr(int())), ("scale", num())]),
             errors: errors!(SESSION_ERRORS, [("window.resizeRefused", Class::Refused, "the user owns the window's size")]),
@@ -1294,7 +1229,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Reads the app's compact state: location, recording, playhead, page and widgets, menus, map camera, notices.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::App,
             args: vec![Arg::flag("fields", Kind::List, "only these top-level fields"), Arg::switch("debug", "write the full, unstable debug snapshot to the session folder and reply with its path"), SESSION],
             actions: &[],
@@ -1308,7 +1242,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Lists what is on screen as accessible nodes with refs, roles, names, values, boxes and actions.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::App,
             args: vec![Arg::flag("within", Kind::Text, "only nodes inside this one"), ROLE, Arg::flag("match", Kind::Text, "only names or values containing this"), Arg::flag("depth", Kind::Int, "only nodes this deep or shallower").within(Range::AtLeast(0.0)), Arg::switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION],
             actions: &[],
@@ -1322,7 +1255,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::App,
             summary: "Draws the app's frame (or one widget, node or region) to a PNG in the session folder and replies with its path.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::App,
             args: vec![
                 Arg::flag("widget", Kind::Text, "only this widget"),
@@ -1344,7 +1276,6 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Record,
             summary: "Reads the tray app's recorder: whether it runs, the game, the current recording and its live size, set-aside sessions and settings.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![],
             actions: &[],
@@ -1358,45 +1289,40 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             group: Group::Record,
             summary: "Asks the tray app to record the loaded campaign (starting the tray app if needed) and waits until it records.",
             effect: Effect::Records,
-            confirm: Confirm::Always,
             runs: Runs::Here,
-            args: vec![CONFIRM, Arg::flag("timeout", Kind::Number, "seconds to wait for recording to begin (default 120)").within(Range::Between(1.0, 3600.0))],
+            args: vec![Arg::flag("timeout", Kind::Number, "seconds to wait for recording to begin (default 120)").within(Range::Between(1.0, 3600.0))],
             actions: &[],
             result: || recorder_state(vec![]),
             errors: &[
-                ("confirm.required", Class::Refused, "recording needs --confirm; ask the user first"),
                 ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
                 ("recorder.unreachable", Class::Unavailable, "the tray app didn't answer"),
                 ("timeout", Class::Timeout, "recording didn't begin in time"),
             ],
             notes: "The tray app's own settings decide what is recorded and where.",
-            example: "record start --confirm",
+            example: "record start",
         },
         Command {
             name: "record stop",
             group: Group::Record,
             summary: "Stops the tray app's current recording; it saves by the tray app's rules, or --discard throws it away.",
             effect: Effect::Records,
-            confirm: Confirm::Always,
             runs: Runs::Here,
-            args: vec![CONFIRM, Arg::switch("discard", "throw the unsaved recording away (also needs --confirm)"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)").within(Range::Between(1.0, 3600.0))],
+            args: vec![Arg::switch("discard", "throw the unsaved recording away"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)").within(Range::Between(1.0, 3600.0))],
             actions: &[],
             result: || recorder_state(vec![("discarded", boolean())]),
             errors: &[
-                ("confirm.required", Class::Refused, "stopping needs --confirm; ask the user first"),
                 ("recorder.notRunning", Class::Unavailable, "the tray app isn't running"),
                 ("recorder.notRecording", Class::Unavailable, "nothing is being recorded"),
                 ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
             ],
             notes: "",
-            example: "record stop --confirm",
+            example: "record stop",
         },
         Command {
             name: "mcp",
             group: Group::Hidden,
             summary: "Serves these commands as MCP tools over stdio.",
             effect: Effect::Read,
-            confirm: Confirm::Never,
             runs: Runs::Here,
             args: vec![Arg::flag("groups", Kind::ListOf(&Group::NAMES), "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")],
             actions: &[],

@@ -17,7 +17,7 @@ class CaptureGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             inside = str(Path(work) / "captures")
             dev.capture_guard(["python", "tools/map_golden.py", "--help"], Path(work))
-            dev.capture_guard(["battleplan-cli.exe", "dev", "record", "--out", inside, "--confirm"], Path(work))
+            dev.capture_guard(["battleplan-cli.exe", "dev", "record", "--out", inside], Path(work))
             dev.capture_guard(["battleplan-cli.exe", "data", "datasets"], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-CaptureRoot", inside], Path(work))
             dev.capture_guard(["powershell", "-File", "tools/smoke.ps1", "-GameExe", sys.executable, "-CaptureRoot", inside], Path(work))

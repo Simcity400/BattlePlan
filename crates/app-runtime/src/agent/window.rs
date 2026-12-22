@@ -195,11 +195,8 @@ pub fn stopped() -> Failure {
 pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<(), Failure> {
     let handoff = request.command.name == "app open" && value["handoff"].as_bool() == Some(true);
     let agent = value["agent"].as_str().unwrap_or("agent").to_owned();
-    if handoff || !request.command.needs_confirm(true, &request.args) {
+    if handoff || !request.command.changes_the_app(&request.args) {
         return Ok(());
-    }
-    if !request.flag("confirm") {
-        return Err(super::confirm_refusal(request.command, request));
     }
     if agents.stopped {
         return Err(stopped());

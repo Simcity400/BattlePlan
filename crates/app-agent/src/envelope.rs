@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -41,7 +41,7 @@ impl Class {
         match self {
             Class::Failed => "could not complete: an unreadable recording, I/O, no usable GPU, the encoder failed",
             Class::Usage => "the request is malformed or names something that doesn't exist",
-            Class::Refused => "refused for safety: --confirm, --overwrite or --discard missing, a protected path, or the user pressed Stop",
+            Class::Refused => "refused: --out exists and --overwrite is missing, a protected path, or the user pressed Stop",
             Class::Unavailable => "the target isn't there: no window, session, tray app or game",
             Class::Busy => "the target is held: another agent, the user's own input, a full session queue, another recorder",
             Class::Timeout => "a wait didn't finish in time",

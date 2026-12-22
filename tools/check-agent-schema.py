@@ -2,10 +2,10 @@
 
 usage: python tools/check-agent-schema.py [--against REF]
 
-crates/app-agent/schema-v2.json is the committed `battleplan-cli schema` document; the app's
+crates/app-agent/schema-v3.json is the committed `battleplan-cli schema` document; the app's
 command-line test (`agent_cli`) fails when the program prints anything else. This check fails when, against REF's copy
 of the same schema version, anything was taken away or changed rather than added:
-- a command (other than an unstable `dev` one) is gone, or its effect or confirm rule changed;
+- a command (other than an unstable `dev` one) is gone, or its effect changed;
 - an argument is gone or changed type, an optional argument became required, or the positional
   arguments were reordered;
 - a result field is gone or changed type (giving a type to a field that had none is an addition);
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_REL = "crates/app-agent/schema-v2.json"
+SCHEMA_REL = "crates/app-agent/schema-v3.json"
 
 
 def kinds(schema):
@@ -86,7 +86,7 @@ def compare(before, after):
             problems.append(f"{name}: the command was removed")
             continue
         head = now[name]
-        for key in ("effect", "confirm"):
+        for key in ("effect",):
             if command.get(key) != head.get(key):
                 problems.append(f"{name}: its {key} changed from {command.get(key)!r} to {head.get(key)!r}")
         args_before, args_after = command["args"].get("properties", {}), head["args"].get("properties", {})

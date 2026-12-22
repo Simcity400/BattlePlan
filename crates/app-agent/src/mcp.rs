@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -14,19 +13,16 @@ use crate::request::{self, Request};
 pub const PROTOCOL: &str = "2026-07-28";
 pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.
 Values that weren't recorded are objects naming why, never 0. A time is a game hour or a date YEAR.MONTH.DAY[.HOUR].
-Writing a file, recording, or changing the user's window needs the user's yes. Leave confirm out and BattlePlan asks them itself where the client can; pass confirm: true only when they have already agreed.
+App tools use the user's window when it is open, else a hidden session; session: \"default\" always means the hidden one.
 Start with library_list, recording_info and data_datasets. `schema` gives any tool's full contract: its reply, errors and notes.";
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER: &str = "io.modelcontextprotocol/serverInfo";
-const CONSENT: &str = "confirm";
 const NOTE_EVERY: Duration = Duration::from_millis(100);
-const ANSWER_WITHIN: u64 = 600;
 const LIST_KEPT_MS: u64 = 3_600_000;
 
-const BRIEF: [(&str, &str); 19] = [
-    ("confirm", "true once the user agreed; omit it to have them asked"),
+const BRIEF: [(&str, &str); 18] = [
     ("overwrite", "replace out if it exists"),
     ("session", "window, or a headless session id"),
     ("recording", "a .battleplan path"),
@@ -50,11 +46,11 @@ const BRIEF: [(&str, &str); 19] = [
 fn effect(command: &Command) -> &'static str {
     match command.effect {
         Effect::Read => "Read-only.",
-        Effect::WritesFile => "Writes --out once the user agrees.",
-        Effect::Records => "Records the game once the user agrees.",
+        Effect::WritesFile => "Writes --out.",
+        Effect::Records => "Records the game.",
         Effect::Sessions => "Starts or stops headless sessions.",
-        Effect::DrivesApp if command.actions.is_empty() => "Changes the app; the user's window only once they agree.",
-        Effect::DrivesApp => "Changes the app when an action is given; the user's window only once they agree.",
+        Effect::DrivesApp if command.actions.is_empty() => "Changes the app.",
+        Effect::DrivesApp => "Changes the app when an action is given.",
     }
 }
 
@@ -202,14 +198,6 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn can_ask(capabilities: &Value) -> bool {
-    capabilities["elicitation"].as_object().is_some_and(|modes| modes.is_empty() || modes.contains_key("form"))
-}
-
-fn declined() -> Reply {
-    Reply::failed(Failure::refused("confirm.declined", "The user was asked and said no.").hint("Don't ask again unless they bring it up."))
-}
-
 struct Server<W> {
     out: Out<W>,
     groups: Vec<String>,
@@ -217,9 +205,6 @@ struct Server<W> {
     build: String,
     cwd: PathBuf,
     data: Option<PathBuf>,
-    key: [u8; 32],
-    asked: AtomicU64,
-    answered: Mutex<HashMap<String, u64>>,
 }
 
 struct Worker {
@@ -231,10 +216,7 @@ struct Worker {
 struct Call {
     command: &'static Command,
     request: Request,
-    asks: bool,
     token: Value,
-    answer: Value,
-    state: Value,
 }
 
 enum Refused {
@@ -242,24 +224,9 @@ enum Refused {
     Command(&'static Command, Failure),
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
-}
-
-fn random_key() -> [u8; 32] {
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    let mut key = [0; 32];
-    for part in key.chunks_mut(8) {
-        part.copy_from_slice(&RandomState::new().build_hasher().finish().to_le_bytes());
-    }
-    key
-}
-
 impl<W: Write + Send + 'static> Server<W> {
     fn complete(&self, mut result: Value) -> Value {
-        if result.get("resultType").is_none() {
-            result["resultType"] = json!("complete");
-        }
+        result["resultType"] = json!("complete");
         result["_meta"] = json!({ SERVER: { "name": "battleplan", "title": "BattlePlan", "version": self.build } });
         result
     }
@@ -303,7 +270,7 @@ impl<W: Write + Send + 'static> Server<W> {
         let answered = match method {
             "server/discover" => reply(&id, self.kept(json!({ "supportedVersions": [PROTOCOL], "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS }))),
             "tools/list" => reply(&id, self.kept(tools(&self.groups))),
-            "tools/call" => match self.call(params, can_ask(capabilities)) {
+            "tools/call" => match self.call(params) {
                 Ok(call) => return self.start(id, call, workers),
                 Err(Refused::Protocol(message)) => error(&id, -32602, &message),
                 Err(Refused::Command(command, failure)) => reply(&id, self.complete(result(command, Reply::failed(failure)))),
@@ -313,7 +280,7 @@ impl<W: Write + Send + 'static> Server<W> {
         self.out.send(&answered);
     }
 
-    fn call(&self, params: &Value, asks: bool) -> Result<Call, Refused> {
+    fn call(&self, params: &Value) -> Result<Call, Refused> {
         let name = params["name"].as_str().unwrap_or_default();
         let offered = offered(&self.groups);
         let Some(command) = offered.iter().copied().find(|command| command.tool() == name) else {
@@ -331,7 +298,7 @@ impl<W: Write + Send + 'static> Server<W> {
             Refused::Command(command, failure)
         })?;
         request.data = request.data.or_else(|| self.data.clone());
-        Ok(Call { command, request, asks, token: params["_meta"]["progressToken"].clone(), answer: params["inputResponses"][CONSENT].clone(), state: params["requestState"].clone() })
+        Ok(Call { command, request, token: params["_meta"]["progressToken"].clone() })
     }
 
     fn start(self: &Arc<Self>, id: Value, call: Call, workers: &mut Vec<Worker>) {
@@ -349,7 +316,7 @@ impl<W: Write + Send + 'static> Server<W> {
         }
     }
 
-    fn run(&self, mut call: Call, cancel: &Arc<AtomicBool>) -> Value {
+    fn run(&self, call: Call, cancel: &Arc<AtomicBool>) -> Value {
         let noted: Mutex<Option<(Instant, f64)>> = Mutex::new(None);
         let progress = |value: Value| {
             if call.token.is_null() || cancel.load(Ordering::Acquire) {
@@ -370,48 +337,7 @@ impl<W: Write + Send + 'static> Server<W> {
             }
             self.out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": note }));
         };
-        let first = self.executor.execute(call.request.clone(), &progress, cancel);
-        let asked = match &first.result {
-            Err(failure) if failure.code == "confirm.required" && call.asks => failure.details.as_ref().and_then(|details| details["question"].as_str()).map(str::to_owned),
-            _ => None,
-        };
-        let Some(asked) = asked else { return result(call.command, first) };
-        let answer = call.answer["action"].as_str().filter(|_| call.state.as_str().is_some_and(|state| self.answers(state, &call.request)));
-        match answer {
-            Some("accept") => {
-                call.request.args.insert("confirm".into(), Value::Bool(true));
-                result(call.command, self.executor.execute(call.request.clone(), &progress, cancel))
-            }
-            Some("decline") => result(call.command, declined()),
-            Some(_) => result(call.command, first),
-            None => json!({
-                "resultType": "input_required",
-                "inputRequests": { CONSENT: { "method": "elicitation/create", "params": { "mode": "form", "message": asked, "requestedSchema": { "type": "object", "properties": {} } } } },
-                "requestState": self.question(&call.request),
-            }),
-        }
-    }
-
-    fn question(&self, request: &Request) -> String {
-        let (at, number) = (now(), self.asked.fetch_add(1, Ordering::Relaxed));
-        format!("{at}.{number}.{}", self.seal(at, number, request))
-    }
-
-    fn seal(&self, at: u64, number: u64, request: &Request) -> String {
-        blake3::keyed_hash(&self.key, format!("{at}.{number}.{}", request.wire()).as_bytes()).to_hex().to_string()
-    }
-
-    fn answers(&self, state: &str, request: &Request) -> bool {
-        let parts: Vec<&str> = state.split('.').collect();
-        let [at, number, seal] = parts[..] else { return false };
-        let (Ok(at), Ok(number)) = (at.parse::<u64>(), number.parse::<u64>()) else { return false };
-        let oldest = now().saturating_sub(ANSWER_WITHIN);
-        if at < oldest || blake3::Hash::from_hex(self.seal(at, number, request)).ok() != blake3::Hash::from_hex(seal).ok() {
-            return false;
-        }
-        let mut answered = self.answered.lock().unwrap_or_else(PoisonError::into_inner);
-        answered.retain(|_, asked| *asked >= oldest);
-        answered.insert(state.to_owned(), at).is_none()
+        result(call.command, self.executor.execute(call.request, &progress, cancel))
     }
 }
 
@@ -424,9 +350,6 @@ pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd:
         build: build.to_owned(),
         cwd: cwd.to_owned(),
         data,
-        key: random_key(),
-        asked: AtomicU64::new(1),
-        answered: Mutex::default(),
     });
     let mut workers: Vec<Worker> = Vec::new();
     let mut line = Vec::new();

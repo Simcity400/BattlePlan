@@ -586,7 +586,7 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);
     let help = program().args(["render", "--help"]).output().unwrap();
     assert!(help.status.success(), "help is not an error");
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Needs --confirm: ask the user"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Effect: writes the --out file."));
     let overview = String::from_utf8_lossy(&program().arg("--help").output().unwrap().stdout).into_owned();
     assert!(overview.contains("Developer (unstable"), "the overview lists the developer tools under their own heading");
     let (gone, reply) = cli(&root, &["export-video", "a.battleplan"]);
@@ -603,7 +603,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {
-        let params = crate::agent_contract::carried(&params, false);
+        let params = crate::agent_contract::carried(&params);
         writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).unwrap();
         loop {
             let line = lines.next().expect("a reply").unwrap();
@@ -1049,7 +1049,7 @@ fn a_data_export_protects_both_the_session_and_the_callers_folders() {
     ok(&root, &["session", "start", "guarded", "--data", source.to_str().unwrap(), "--from-profile"]);
     let export = |path: &std::path::Path| cli(&root, &[
         "data", "export", recording.to_str().unwrap(), "world.factories", "--hour", "20", "--out", path.to_str().unwrap(),
-        "--session", "guarded", "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
+        "--session", "guarded", "--data", caller.to_str().unwrap(), "--overwrite",
     ]).1;
     for protected in [session_game, caller_game, session_user, caller_user] {
         let dest = protected.join("prior.csv");
@@ -1103,7 +1103,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let csv = root.path.join("results.csv");
     let export = |path: &std::path::Path| cli(&root, &[
         "data", "export", path.to_str().unwrap(), &dataset, "--hour", "0", "--data", caller.to_str().unwrap(),
-        "--session", "guarded", "--out", csv.to_str().unwrap(), "--confirm", "--overwrite",
+        "--session", "guarded", "--out", csv.to_str().unwrap(), "--overwrite",
     ]).1;
     clear_caches();
     let guarded = user.join("stale.battleplan");
@@ -1162,7 +1162,7 @@ fn analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_a
     let rendered = root.path.join("overview.png");
     let render = |path: &std::path::Path, target: &str| cli(&root, &[
         "render", path.to_str().unwrap(), "--target", target, "--hour", "0", "--size", "640x360",
-        "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
+        "--out", rendered.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--overwrite",
     ]).1;
     clear_caches();
     let reply = render(&protected, "page:overview");
@@ -1197,7 +1197,7 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
     pages.pages[0].id = pages.shown.clone();
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
     let out = root.path.join("overview.png");
-    let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap(), "--confirm"];
+    let args = ["render", recording.to_str().unwrap(), "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", out.to_str().unwrap(), "--data", caller.to_str().unwrap()];
     let (_, direct) = cli(&root, &args);
     assert!(direct["error"]["message"].as_str().unwrap().contains(app_shell::export::NO_PAGE), "{direct}");
     ok(&root, &["session", "start", "render-profile", "--size", "960x600"]);
@@ -1247,7 +1247,7 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
         let target = format!("widget:overview/{widget}");
         let mut args = vec![
             "render", path.to_str().unwrap(), "--target", &target, "--hour", "10", "--size", "640x360",
-            "--out", out.to_str().unwrap(), "--overwrite", "--confirm", "--session", "default",
+            "--out", out.to_str().unwrap(), "--overwrite", "--session", "default",
         ];
         args.extend_from_slice(history);
         ok(&root, &args);
@@ -1282,7 +1282,7 @@ fn a_size_limited_export_reports_the_dimensions_encoded_in_the_file() {
     let data = root.path.join("data");
     let result = ok(&root, &[
         "export", recording.to_str().unwrap(), "--target", "page:overview", "--from", "20", "--to", "21",
-        "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(), "--confirm",
+        "--speed", "15", "--fps", "15", "--size-limit", "10", "--out", out.to_str().unwrap(), "--data", data.to_str().unwrap(),
     ]);
     let gif = std::fs::read(out).unwrap();
     let width = u16::from_le_bytes([gif[6], gif[7]]);
@@ -1427,7 +1427,6 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
             recording.to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
-            "--confirm",
             "--widget",
             "overview/1",
             "--widget",

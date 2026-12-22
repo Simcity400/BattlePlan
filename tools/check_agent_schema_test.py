@@ -16,13 +16,12 @@ BASE = {
         {
             "name": "data read",
             "effect": "read",
-            "confirm": "never",
             "args": {"type": "object", "properties": {"recording": {"type": "string"}, "limit": {"type": "integer"}, "format": {"type": "string", "enum": ["json", "csv"]}}, "required": ["recording"]},
             "positional": ["recording", "dataset"],
             "result": {"type": "object", "properties": {"rows": {"type": "array", "items": {"type": "integer"}}}},
             "errors": [{"code": "dataset.unknown", "class": "usage"}],
         },
-        {"name": "dev inspect", "unstable": True, "effect": "read", "confirm": "never", "args": {"properties": {}}, "result": {}, "errors": []},
+        {"name": "dev inspect", "unstable": True, "effect": "read", "args": {"properties": {}}, "result": {}, "errors": []},
     ],
 }
 
@@ -35,7 +34,7 @@ class AdditiveTest(unittest.TestCase):
         command["args"]["properties"]["format"]["enum"].append("jsonl")
         command["result"]["properties"]["next"] = {"type": "string"}
         command["errors"].append({"code": "column.unknown", "class": "usage"})
-        grown["commands"].append({"name": "data export", "effect": "writes-file", "confirm": "always", "args": {}, "result": {}, "errors": []})
+        grown["commands"].append({"name": "data export", "effect": "writes-file", "args": {}, "result": {}, "errors": []})
         grown["commands"] = [c for c in grown["commands"] if c["name"] != "dev inspect"]
         self.assertEqual(check.compare(BASE, grown), [], "additions and an unstable dev command's removal are allowed")
         nullable = copy.deepcopy(BASE)

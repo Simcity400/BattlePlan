@@ -93,13 +93,6 @@ fn status(host: &Host, snapshot: &Snapshot) -> Value {
     out
 }
 
-fn confirmed(request: &Value) -> Result<(), Failure> {
-    if request["args"]["confirm"].as_bool() == Some(true) {
-        return Ok(());
-    }
-    Err(Failure::refused("confirm.required", "Recording needs --confirm. Ask the user, then add --confirm.").details(json!({ "effect": "records" })))
-}
-
 fn refused(host: &Host, action: &str, snapshot: &Snapshot) -> Reply {
     let mut message = format!("BattlePlan Recorder didn't {action}.");
     if let Some(problem) = &snapshot.problem {
@@ -119,9 +112,6 @@ pub fn answer(host: &Host, request: &Value) -> Reply {
     match request["command"].as_str().unwrap_or_default() {
         "record status" => Reply::ok(current_status()),
         "record start" => {
-            if let Err(failure) = confirmed(request) {
-                return Reply::failed(failure);
-            }
             match host.recorder().record_and_wait(seconds(120.0)) {
                 Some(snapshot) if snapshot.live() => {
                     let mut reply = Reply::ok(status(host, &snapshot));
@@ -135,9 +125,6 @@ pub fn answer(host: &Host, request: &Value) -> Reply {
             }
         }
         "record stop" => {
-            if let Err(failure) = confirmed(request) {
-                return Reply::failed(failure);
-            }
             let discard = request["args"]["discard"].as_bool() == Some(true);
             let snapshot = host.recorder().snapshot();
             let (Phase::Recording, Some(key)) = (snapshot.phase, snapshot.session_key) else {

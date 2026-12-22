@@ -109,7 +109,7 @@ fn help_and_version_answer_for_groups_and_name_what_they_do_not_know() {
         assert!(code == Some(0) && text.contains("data read") && text.contains("data export") && !text.contains("app click"), "{args:?}: {text}");
     }
     let (code, text) = said(&["--version"]);
-    assert!(code == Some(0) && text.starts_with("battleplan-cli ") && text.contains("schema 2"), "{text}");
+    assert!(code == Some(0) && text.starts_with("battleplan-cli ") && text.contains("schema 3"), "{text}");
     let group = ok(&root, &["app", "--help", "--json"]);
     assert!(group["commands"].as_array().unwrap().iter().all(|command| command["name"].as_str().unwrap().starts_with("app ")));
     refused(&root, &["help", "bogus"], "command.unknown");
@@ -119,8 +119,8 @@ fn help_and_version_answer_for_groups_and_name_what_they_do_not_know() {
     assert_eq!(typo["details"]["nearest"], json!(["data read"]), "only names that are near are offered");
     let nothing = refused(&root, &["zzzzzzzzzz"], "command.unknown");
     assert_eq!(nothing["details"]["nearest"], json!([]));
-    refused(&root, &["schema", "--schema-version", "1"], "schema.older");
-    refused(&root, &["schema", "--schema-version", "3"], "schema.newer");
+    refused(&root, &["schema", "--schema-version", "2"], "schema.older");
+    refused(&root, &["schema", "--schema-version", "4"], "schema.newer");
     refused(&root, &["mcp", "--groups", "bogus"], "args.invalid");
     refused(&root, &["data.battleplan"], "command.unknown");
 }
@@ -300,35 +300,33 @@ fn a_log_says_how_many_occurrences_it_holds_back_and_how_to_see_them() {
 }
 
 #[test]
-fn files_are_written_only_where_and_when_the_user_agreed() {
+fn files_are_written_where_asked_and_never_over_what_must_not_change() {
     let root = dir("writes");
     let file = root.recording();
     let file = file.to_str().unwrap();
     let out = |name: &str| root.path.join(name).to_str().unwrap().to_owned();
     let export = |target: &str, more: &[&str]| -> Vec<String> { [&["data", "export", file, "world.factories", "--hour", "3", "--out", target], more].concat().into_iter().map(str::to_owned).collect() };
     let refuse = |args: Vec<String>, code: &str| refused(&root, &args.iter().map(String::as_str).collect::<Vec<_>>(), code);
-    let asked = refuse(export(&out("a.json"), &[]), "confirm.required");
-    assert!(asked["details"]["question"].as_str().unwrap().contains("a.json"));
     std::fs::write(out("kept.json"), "keep").unwrap();
-    refuse(export(&out("kept.json"), &["--confirm"]), "path.exists");
+    refuse(export(&out("kept.json"), &[]), "path.exists");
     assert_eq!(std::fs::read_to_string(out("kept.json")).unwrap(), "keep");
-    refuse(export(&out("a.txt"), &["--confirm"]), "path.extension");
-    refuse(export(&out("a.battleplan"), &["--confirm"]), "path.isRecording");
-    refuse(export(root.path.join("agent/sessions/a.json").to_str().unwrap(), &["--confirm"]), if root.path.join("agent/sessions").is_dir() { "path.protected" } else { "args.invalid" });
+    refuse(export(&out("a.txt"), &[]), "path.extension");
+    refuse(export(&out("a.battleplan"), &[]), "path.isRecording");
+    refuse(export(root.path.join("agent/sessions/a.json").to_str().unwrap(), &[]), if root.path.join("agent/sessions").is_dir() { "path.protected" } else { "args.invalid" });
     #[cfg(windows)]
     {
-        refuse(export(&out("a.json:hidden.json"), &["--confirm"]), "path.protected");
-        refuse(export(&out("con.json"), &["--confirm"]), "path.protected");
+        refuse(export(&out("a.json:hidden.json"), &[]), "path.protected");
+        refuse(export(&out("con.json"), &[]), "path.protected");
         use std::os::windows::fs::OpenOptionsExt;
         let held = std::fs::File::options().read(true).share_mode(0).open(out("kept.json")).unwrap();
-        refuse(export(&out("kept.json"), &["--confirm", "--overwrite"]), "write.failed");
+        refuse(export(&out("kept.json"), &["--overwrite"]), "write.failed");
         drop(held);
         assert_eq!(std::fs::read_to_string(out("kept.json")).unwrap(), "keep", "a write that fails keeps the file it would have replaced");
     }
     for name in ["a.json", "a.txt", "a.battleplan"] {
         assert!(!std::path::Path::new(&out(name)).exists(), "a refused write leaves nothing at {name}");
     }
-    let render = |more: &[&str]| -> Vec<String> { [&["render", file, "--hour", "3", "--out"], &[out("p.png").as_str()][..], &["--confirm"], more].concat().into_iter().map(str::to_owned).collect() };
+    let render = |more: &[&str]| -> Vec<String> { [&["render", file, "--hour", "3", "--out"], &[out("p.png").as_str()][..], more].concat().into_iter().map(str::to_owned).collect() };
     refuse(render(&["--target", "elsewhere"]), "target.invalid");
     refuse(render(&["--target", "page:nosuch"]), "target.invalid");
     refuse(render(&["--target", "widget:overview/9999"]), "target.invalid");
@@ -336,7 +334,7 @@ fn files_are_written_only_where_and_when_the_user_agreed() {
     refuse(render(&["--target", "page:overview", "--crop", "0,0,1,1"]), "options.invalid");
     refuse(render(&["--target", "map", "--follow-pinned"]), "options.invalid");
     refuse(render(&["--target", "map", "--size", "9000x9000"]), "options.invalid");
-    let video = |more: &[&str]| -> Vec<String> { [&["export", file, "--target", "map", "--from", "1", "--to", "2", "--out"], &[out("v.mp4").as_str()][..], &["--confirm"], more].concat().into_iter().map(str::to_owned).collect() };
+    let video = |more: &[&str]| -> Vec<String> { [&["export", file, "--target", "map", "--from", "1", "--to", "2", "--out"], &[out("v.mp4").as_str()][..], more].concat().into_iter().map(str::to_owned).collect() };
     refuse(video(&["--fps", "7"]), "options.invalid");
     refuse(video(&["--seam", "pingpong"]), "options.invalid");
     refuse(video(&["--follow", "front", "--follow-zoom", "2", "--quality", "max", "--cut-seconds", "0.5", "--interface-scale", "auto", "--preset", "16:9"]), "options.invalid");
@@ -344,7 +342,7 @@ fn files_are_written_only_where_and_when_the_user_agreed() {
     refuse(video(&["--framing", "full"]), "options.invalid");
     refuse(video(&["--audio"]), "options.invalid");
     let gif = out("steady.gif");
-    let made = ok(&root, &["export", file, "--target", "widget:overview/1", "--from", "20", "--to", "21", "--speed", "10", "--fps", "10", "--linear", "--date-stamp", "off", "--size", "320x180", "--data", root.path.join("profile").to_str().unwrap(), "--out", &gif, "--confirm"]);
+    let made = ok(&root, &["export", file, "--target", "widget:overview/1", "--from", "20", "--to", "21", "--speed", "10", "--fps", "10", "--linear", "--date-stamp", "off", "--size", "320x180", "--data", root.path.join("profile").to_str().unwrap(), "--out", &gif]);
     assert_eq!(made["format"], "gif");
     assert_eq!(&std::fs::read(&gif).unwrap()[..3], b"GIF");
 }
@@ -486,9 +484,8 @@ fn the_window_is_leased_to_one_agent_and_stop_ends_it() {
     use app_runtime::agent::window::{Agents, admit};
     let request = |name: &str, args: Value| app_agent::Request::new(registry::find(name).unwrap(), args.as_object().unwrap().clone());
     let mut agents = Agents::default();
-    let click = request("app click", json!({ "target": "Play", "confirm": true }));
+    let click = request("app click", json!({ "target": "Play" }));
     let by = |name: &str| json!({ "agent": name });
-    assert_eq!(admit(&mut agents, &request("app click", json!({ "target": "Play" })), &by("one")).unwrap_err().code, "confirm.required");
     admit(&mut agents, &click, &by("one")).unwrap();
     assert_eq!(admit(&mut agents, &click, &by("two")).unwrap_err().code, "window.otherAgent");
     admit(&mut agents, &request("app state", json!({})), &by("two")).expect("reading needs no lease");
@@ -498,9 +495,7 @@ fn the_window_is_leased_to_one_agent_and_stop_ends_it() {
     let data = root.path.join("data");
     std::fs::create_dir_all(&data).unwrap();
     let click = ["app", "click", "Play", "--session", "window", "--data", data.to_str().unwrap()];
-    let asked = refused(&root, &click, "confirm.required");
-    assert!(asked["details"]["question"].as_str().unwrap().contains("window"));
-    refused(&root, &[&click[..], &["--confirm"]].concat(), "window.notOpen");
+    refused(&root, &click, "window.notOpen");
     let known = registry::find("app click").unwrap().known_errors();
     assert!(known.iter().any(|(code, ..)| *code == "window.userActive"));
     assert!(registry::find("app open").unwrap().arg("--launch".trim_start_matches('-')).is_some());
@@ -522,23 +517,24 @@ fn recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing() {
         "settings": { "recordEveryCampaign": null, "autoSave": null, "saveFolder": null, "unread": ["The recorder's settings could not be read: damaged"] },
     });
     let stand_in = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let mut stream = tray.accept().unwrap();
             let request = read_frame(&mut stream).unwrap().unwrap();
             let command = request["command"].as_str().unwrap().to_owned();
-            write_frame(&mut stream, &json!({ "schemaVersion": 2, "ok": true, "command": command, "result": said })).unwrap();
+            write_frame(&mut stream, &json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "ok": true, "command": command, "result": said })).unwrap();
         }
         drop(tray.accept().unwrap());
     });
     let status = ok(&root, &["record", "status"]);
     assert_eq!(status["waiting"][0]["campaign"], "old");
-    let busy = root.command().args(["dev", "record", "--out", root.path.to_str().unwrap(), "--confirm"]).output().unwrap();
+    let busy = root.command().args(["dev", "record", "--out", root.path.to_str().unwrap()]).output().unwrap();
     let busy: Value = serde_json::from_slice(&busy.stdout).unwrap();
     assert_eq!(busy["error"]["code"], "recorder.trayRecording", "{busy}");
-    refused(&root, &["record", "start"], "confirm.required");
+    let started = ok(&root, &["record", "start", "--timeout", "5"]);
+    assert_eq!(started["recording"]["state"], "recording", "one command, no question: {started}");
     refused(&root, &["record", "status"], "recorder.unreachable");
     stand_in.join().unwrap();
-    refused(&root, &["record", "stop", "--discard", "--confirm"], "recorder.notRunning");
+    refused(&root, &["record", "stop", "--discard"], "recorder.notRunning");
 }
 
 struct Client {
@@ -572,7 +568,7 @@ impl Client {
     }
 
     fn ask(&mut self, id: u64, method: &str, params: Value) -> Value {
-        let params = if params.get("_meta").is_some() { params } else { carried(&params, false) };
+        let params = if params.get("_meta").is_some() { params } else { carried(&params) };
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let reply = self.next();
         assert_eq!(reply["id"], id, "{reply}");
@@ -589,11 +585,10 @@ fn envelope(reply: &Value) -> Value {
     serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no envelope: {reply}"))).unwrap()
 }
 
-pub(crate) fn carried(params: &Value, elicits: bool) -> Value {
+pub(crate) fn carried(params: &Value) -> Value {
     let mut params = params.clone();
-    let capabilities = if elicits { json!({ "elicitation": { "form": {}, "url": {} } }) } else { json!({}) };
     params["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2026-07-28");
-    params["_meta"]["io.modelcontextprotocol/clientCapabilities"] = capabilities;
+    params["_meta"]["io.modelcontextprotocol/clientCapabilities"] = json!({});
     params
 }
 
@@ -673,7 +668,7 @@ fn every_request_carries_its_protocol_version_and_an_older_client_is_told_which_
         assert!(reply["result"]["ttlMs"].is_number() && reply["result"]["cacheScope"].is_string());
         assert_eq!(reply["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "battleplan");
     }
-    let mut old = carried(&json!({}), false);
+    let mut old = carried(&json!({}));
     old["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("1900-01-01");
     let handshake = json!({ "protocolVersion": "1900-01-01", "capabilities": {}, "clientInfo": { "name": "old", "version": "0" }, "_meta": {} });
     for (id, method, params) in [(3, "tools/list", old), (4, "initialize", handshake)] {
@@ -688,43 +683,18 @@ fn every_request_carries_its_protocol_version_and_an_older_client_is_told_which_
 }
 
 #[test]
-fn the_user_is_asked_through_the_client_and_each_yes_covers_one_call() {
-    let root = state_only("mcp-consent");
+fn a_tool_that_writes_a_file_just_writes_it() {
+    let root = state_only("mcp-writes");
     let recording = root.recording();
     let mut client = Client::new(&root, &[]);
-    let (out, elsewhere) = (root.path.join("asked.json"), root.path.join("elsewhere.json"));
-    let call = |out: &std::path::Path| json!({ "name": "data_export", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 3, "out": out, "overwrite": true } });
-    let silent = client.ask(1, "tools/call", carried(&call(&out), false));
-    assert_eq!(envelope(&silent)["error"]["code"], "confirm.required", "a client that can't ask is told to");
-    let mut id = 1;
-    let mut send = |params: Value| {
-        id += 1;
-        client.ask(id, "tools/call", params)
-    };
-    let answer = |out: &std::path::Path, question: &Value, action: &str| {
-        let mut params = carried(&call(out), true);
-        params["inputResponses"] = json!({ "confirm": { "action": action } });
-        params["requestState"] = question["result"]["requestState"].clone();
-        params
-    };
-    let asked = |reply: &Value| reply["result"]["resultType"] == "input_required";
-    let question = send(carried(&call(&out), true));
-    assert!(asked(&question), "{question}");
-    let request = &question["result"]["inputRequests"]["confirm"];
-    assert_eq!(request["method"], "elicitation/create");
-    assert!(request["params"]["message"].as_str().unwrap().contains("asked.json"));
-    assert!(asked(&send(answer(&elsewhere, &question, "accept"))), "a yes to one file is not a yes to another");
-    let mut forged = answer(&out, &question, "accept");
-    forged["requestState"] = json!("1.1.00");
-    assert!(asked(&send(forged)), "a state this server didn't make is no answer");
-    for (action, code) in [("decline", "confirm.declined"), ("cancel", "confirm.required")] {
-        let question = send(carried(&call(&out), true));
-        assert_eq!(envelope(&send(answer(&out, &question, action)))["error"]["code"], code);
-    }
-    assert!(!out.exists() && !elsewhere.exists(), "nothing is written without a yes");
-    assert_eq!(envelope(&send(answer(&out, &question, "accept")))["ok"], true);
+    let out = root.path.join("written.json");
+    let export = json!({ "name": "data_export", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 3, "out": out } });
+    let first = client.ask(1, "tools/call", export.clone());
+    assert_eq!((first["result"]["resultType"].as_str(), envelope(&first)["ok"].as_bool()), (Some("complete"), Some(true)), "one call, no question: {first}");
     assert!(out.is_file());
-    assert!(asked(&send(answer(&out, &question, "accept"))), "a yes is spent once used");
+    assert_eq!(envelope(&client.ask(2, "tools/call", export))["error"]["code"], "path.exists");
+    let listed = client.ask(3, "tools/list", json!({}));
+    assert!(listed["result"]["tools"].as_array().unwrap().iter().all(|tool| tool["inputSchema"]["properties"].get("confirm").is_none()));
     client.close();
 }
 
@@ -734,14 +704,14 @@ fn a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_r
     let recording = root.recording();
     ok(&root, &["session", "start"]);
     let mut client = Client::new(&root, &[]);
-    client.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": carried(&json!({ "name": "app_wait", "arguments": { "shown": "Never shown", "timeout": 60, "session": "default" } }), false) }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": carried(&json!({ "name": "app_wait", "arguments": { "shown": "Never shown", "timeout": 60, "session": "default" } })) }));
     busy(&root, "default");
     client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } }));
-    client.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": carried(&json!({}), false) }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": carried(&json!({})) }));
     assert_eq!(client.next()["id"], 2, "a cancelled call is not answered");
     let (_, state) = cli(&root, &["app", "state", "--fields", "location", "--session", "default"]);
     assert_eq!(state["ok"], true, "the session is free again: {state}");
-    client.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": carried(&json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "from": 0, "to": 47, "limit": 0 }, "_meta": { "progressToken": "t" } }), false) }));
+    client.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": carried(&json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "from": 0, "to": 47, "limit": 0 }, "_meta": { "progressToken": "t" } })) }));
     let mut notes = Vec::new();
     let reply = loop {
         let message = client.next();

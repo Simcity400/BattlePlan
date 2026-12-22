@@ -1087,7 +1087,7 @@ impl Operator<'_> {
             "app widget" => {
                 use app_state::frame::FramesEvent;
                 use app_state::layout::Change;
-                let allow_navigation = !self.frames.window() || request.command.needs_confirm(true, &request.args);
+                let allow_navigation = !self.frames.window() || request.command.changes_the_app(&request.args);
                 let (at, placement) = self.widget(request.str("widget").unwrap_or_default(), allow_navigation)?;
                 let page = self.frames.view().app.pages().shown().clone();
                 let mut events = Vec::new();

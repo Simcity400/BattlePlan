@@ -251,9 +251,6 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
         let mut passed = Vec::new();
         for word in &words[taken..] {
             match word.as_str() {
-                "--confirm" if command.arg("confirm").is_some() => {
-                    request.args.insert("confirm".into(), Value::Bool(true));
-                }
                 "--pretty" => request.pretty = true,
                 _ => passed.push(Value::String(word.clone())),
             }
@@ -476,7 +473,6 @@ pub fn entry(command: &Command) -> Value {
         "name": command.name,
         "summary": command.summary,
         "effect": command.effect.name(),
-        "confirm": command.confirm.words(command),
         "args": args_schema(command),
         "positional": command.args.iter().filter(|arg| arg.positional).map(Arg::key).collect::<Vec<_>>(),
         "result": (command.result)(),
@@ -594,7 +590,7 @@ pub fn version(build: &str) -> String {
 
 pub fn overview() -> String {
     let mut out = String::from(
-        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":2,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":2,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
+        "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":3,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":3,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n",
     );
     for group in Group::SHOWN {
         out.push_str(&format!("{}:\n", group.title()));
@@ -605,8 +601,7 @@ pub fn overview() -> String {
     }
     out.push_str("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev only when named)\n\n");
     out.push_str(
-        "Commands that write a file, record, or change the user's window need --confirm: ask the user before adding it.\n\
-Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
+        "Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
 WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n\
 Exit: 0 done · 1 failed · 2 usage · 3 refused · 4 unavailable · 5 busy · 6 timeout\n\
 `battleplan-cli COMMAND --help` explains one command and `battleplan-cli GROUP --help` a group (data, app, session…); `battleplan-cli schema COMMAND` gives a command's full contract as JSON; `battleplan-cli --version` names this build.\n",

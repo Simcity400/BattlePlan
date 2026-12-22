@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app_agent::registry::{self, Effect, Runs};
+use app_agent::registry::{self, Runs};
 use app_agent::request::{self, Asked, Request, Topic};
 use app_agent::sessions::{self, Standing};
 use app_agent::{Failure, Reply, Warning};
@@ -66,10 +66,6 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
     let command = request.command;
     if ctx.cancel.load(Ordering::Acquire) {
         return Reply::failed(cancelled());
-    }
-    let window = matches!(request.session(), Some(sessions::WINDOW));
-    if command.runs != Runs::App && command.needs_confirm(window, &request.args) && !request.flag("confirm") {
-        return Reply::failed(confirm_refusal(command, request));
     }
     if ctx.local.is_none() && (command.runs == Runs::App || (command.runs == Runs::SessionOptional && request.session().is_some())) {
         return app_route(request, ctx);
@@ -156,30 +152,6 @@ fn dispatch_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot
         Ok(value) => Reply::ok(value),
         Err(failure) => Reply::failed(failure),
     }
-}
-
-fn consent_question(command: &registry::Command, request: &Request) -> String {
-    match (command.effect, command.name) {
-        (Effect::WritesFile, _) => {
-            let out = request.str("out").unwrap_or("a file");
-            if request.flag("overwrite") && Path::new(out).exists() { format!("Let the agent replace {out}?") } else { format!("Let the agent write {out}?") }
-        }
-        (_, "record stop") if request.flag("discard") => "Let the agent stop the recording and throw it away?".into(),
-        (_, "record stop") => "Let the agent stop the recording and save it?".into(),
-        (Effect::Records, _) => "Let the agent record the game?".into(),
-        _ => "Let the agent change your open BattlePlan window?".into(),
-    }
-}
-
-pub fn confirm_refusal(command: &registry::Command, request: &Request) -> Failure {
-    let what = match command.effect {
-        Effect::WritesFile => format!("This writes {}.", request.str("out").unwrap_or("a file")),
-        Effect::Records => "This starts or stops recording the game.".to_owned(),
-        Effect::DrivesApp => "This changes the user's visible BattlePlan window.".to_owned(),
-        Effect::Read | Effect::Sessions => "This changes something the user owns.".to_owned(),
-    };
-    let hint = if command.effect == Effect::DrivesApp { "Ask the user, then add --confirm; or give --session default to drive a headless session instead." } else { "Ask the user, then add --confirm." };
-    Failure::refused("confirm.required", format!("{what} It needs the user's yes.")).hint(hint).details(json!({ "effect": command.effect.name(), "question": consent_question(command, request) }))
 }
 
 fn schema(request: &Request) -> Result<Value, Failure> {
@@ -1006,9 +978,6 @@ fn app_route(request: &Request, ctx: &Ctx<'_>) -> Reply {
         None => sessions::DEFAULT.to_owned(),
     };
     if id == sessions::WINDOW {
-        if request.command.needs_confirm(true, &request.args) && !request.flag("confirm") {
-            return Reply::failed(confirm_refusal(request.command, request));
-        }
         return window(request, ctx);
     }
     remote(request, &id, ctx)
@@ -1030,7 +999,7 @@ fn window(request: &Request, ctx: &Ctx<'_>) -> Reply {
             Err(failure) => Reply::failed(failure),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Reply::failed(Failure::unavailable("window.notOpen", "No BattlePlan window is open on this data folder.").hint("Pass --session default for a headless session, or `app open FILE --session window --launch --confirm`."))
+            Reply::failed(Failure::unavailable("window.notOpen", "No BattlePlan window is open on this data folder.").hint("Pass --session default for a headless session, or `app open FILE --session window --launch`."))
         }
         Err(error) => Reply::failed(Failure::unavailable("window.notOpen", format!("The BattlePlan window didn't answer: {error}"))),
     }
@@ -1724,9 +1693,6 @@ fn dev_child(request: &Request, cancel: &AtomicBool) -> Reply {
     let Ok(exe) = std::env::current_exe() else { return Reply::failed(Failure::internal("this program's own path isn't known")) };
     let mut command = std::process::Command::new(exe.with_file_name(if cfg!(windows) { "battleplan-cli.exe" } else { "battleplan-cli" }));
     command.args(request.command.words()).args(request.list("args"));
-    if request.flag("confirm") {
-        command.arg("--confirm");
-    }
     match output_until(command.stdin(std::process::Stdio::null()), cancel) {
         Ok(None) => Reply::failed(cancelled()),
         Ok(Some(output)) => {
