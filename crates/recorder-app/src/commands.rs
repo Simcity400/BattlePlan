@@ -42,10 +42,6 @@ fn view(settings: RecorderSettings) -> Result<SettingsView, Fault> {
     })
 }
 
-fn update(change: impl FnOnce(&mut RecorderSettings)) -> Result<SettingsView, Fault> {
-    change_settings(None, change)
-}
-
 fn settings_fault(error: &std::io::Error) -> Fault {
     Fault::io(error, format!("{}: {error}", RecorderSettings::path().display()))
 }
@@ -108,16 +104,29 @@ pub fn recorder_settings() -> Result<SettingsView, Fault> {
         .and_then(view)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampaignPatch {
+    pub campaign: String,
+    pub record: Option<bool>,
+    pub next: Option<NextLoad>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsPatch {
     pub record_every_campaign: Option<bool>,
     pub auto_save: Option<bool>,
     pub show_after_save: Option<bool>,
     pub start_with_windows: Option<bool>,
     pub start_with_replay: Option<bool>,
+    pub campaigns: Vec<CampaignPatch>,
+}
+
+pub fn campaign_id(campaign: &str) -> Result<(), Fault> {
+    if is_campaign_uuid(campaign.as_bytes()) { Ok(()) } else { Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier"))) }
 }
 
 pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, Fault> {
+    patch.campaigns.iter().try_for_each(|choice| campaign_id(&choice.campaign))?;
     let recorder = host.recorder();
     let receipt = recorder.admit(What::Change)?;
     let view = receipt.carry(|| {
@@ -131,6 +140,11 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
             set(&mut settings.auto_save, patch.auto_save);
             set(&mut settings.show_after_save, patch.show_after_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
+            for CampaignPatch { campaign, record, next } in patch.campaigns {
+                let choice = settings.campaigns.entry(campaign).or_default();
+                choice.record = record.or(choice.record);
+                choice.next = next.unwrap_or(choice.next);
+            }
         })
     })?;
     recorder.settings_changed();
@@ -138,25 +152,7 @@ pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<Set
 }
 
 pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, Fault> {
-    if !is_campaign_uuid(campaign.as_bytes()) {
-        return Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier")));
-    }
-    let recorder = host.recorder();
-    let receipt = recorder.admit(What::Change)?;
-    let campaign = campaign.to_owned();
-    let view = receipt.carry(|| {
-        update(move |settings| {
-            let choice = settings.campaigns.entry(campaign).or_default();
-            if let Some(record) = record {
-                choice.record = Some(record);
-            }
-            if let Some(next) = next {
-                choice.next = next;
-            }
-        })
-    })?;
-    recorder.settings_changed();
-    Ok(view)
+    update_recorder_settings(host, SettingsPatch { campaigns: vec![CampaignPatch { campaign: campaign.to_owned(), record, next }], ..Default::default() })
 }
 
 pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
@@ -242,9 +238,7 @@ fn waiting_part(
     let session = PathBuf::from(session)
         .canonicalize()
         .map_err(|error| path_fault(&error, Path::new(session)))?;
-    if !is_campaign_uuid(campaign.as_bytes()) {
-        return Err(Fault::new(Cause::Gone, format!("{campaign:?} isn’t a campaign identifier")));
-    }
+    campaign_id(campaign)?;
     if let Some(target) = recorder.live_target(&session) {
         return Ok((session, Some(target)));
     }

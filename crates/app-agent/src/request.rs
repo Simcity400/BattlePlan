@@ -58,10 +58,11 @@ impl Request {
     }
 
     pub fn list(&self, key: &str) -> Vec<String> {
+        let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
         match self.get(key) {
-            Some(Value::Array(all)) => all.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect(),
-            Some(Value::String(one)) => vec![one.clone()],
-            _ => Vec::new(),
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.iter().map(text).collect(),
+            Some(one) => vec![text(one)],
         }
     }
 
@@ -168,7 +169,8 @@ fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, 
             return Err(bad("window or a session id ([a-z0-9-], up to 32 characters)"));
         }
         Kind::Text | Kind::When | Kind::Rest => Value::String(text.to_owned()),
-        Kind::Path => Value::String(absolute(Path::new(text), cwd).display().to_string()),
+        Kind::PathOr(word) if text == word => Value::String(text.to_owned()),
+        Kind::Path | Kind::PathOr(_) => Value::String(absolute(Path::new(text), cwd).display().to_string()),
         Kind::Size(largest) => {
             if size_of(text, largest).is_none() {
                 return Err(bad(&if largest == registry::LARGEST_FRAME { format!("WxH in whole pixels up to {}x{}", largest[0], largest[1]) } else { "WxH in whole pixels, such as 1920x1080".to_owned() }));
@@ -448,7 +450,7 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
 
 fn arg_schema(arg: &Arg) -> Value {
     let mut base = match arg.kind {
-        Kind::Text | Kind::Path | Kind::Rest => json!({ "type": "string" }),
+        Kind::Text | Kind::Path | Kind::PathOr(_) | Kind::Rest => json!({ "type": "string" }),
         Kind::Size(_) => json!({ "type": "string", "pattern": "^[0-9]+x[0-9]+$" }),
         Kind::When => json!({ "type": ["string", "integer"] }),
         Kind::Int => json!({ "type": "integer" }),
@@ -555,7 +557,7 @@ fn usage_line(command: &Command) -> String {
 
 fn value_name(arg: &Arg) -> &'static str {
     match arg.kind {
-        Kind::Path => "PATH",
+        Kind::Path | Kind::PathOr(_) => "PATH",
         Kind::Size(_) => "WxH",
         Kind::When => "WHEN",
         Kind::Int => "N",

@@ -623,6 +623,16 @@ impl Map {
         self.0.as_ref()?.viewer.mode_shown()
     }
 
+    pub fn has_province(&self, id: u32) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.has_province(id))
+    }
+
+    pub fn card(&self) -> Option<(Vec<String>, bool)> {
+        let (text, whole) = self.0.as_ref()?.viewer.card()?;
+        let lines = text.lines().map(|line| plain(line).trim().to_owned()).filter(|line| !line.chars().all(|c| c == '-'));
+        Some((lines.collect(), whole))
+    }
+
     pub fn report_ready(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.report_ready())
     }

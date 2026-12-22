@@ -528,6 +528,7 @@ pub(super) fn assemble(
         full_screen: None,
         agent: None,
         agent_stop: false,
+        agent_file: None,
         agent_refresh: BTreeMap::new(),
         overlaying: None,
         popout_central: egui::Rect::ZERO,

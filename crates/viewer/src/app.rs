@@ -524,6 +524,7 @@ pub struct Viewer {
     drawn_options: Option<dashboard_core::protocol::MapOptions>,
     hover: Option<String>,
     tooltip: Option<String>,
+    card: Option<String>,
     tooltip_delay_ms: Option<f32>,
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
@@ -1240,6 +1241,7 @@ impl Viewer {
             drawn_options: None,
             hover: None,
             tooltip: None,
+            card: None,
             tooltip_delay_ms: None,
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
@@ -2780,6 +2782,15 @@ impl Viewer {
         let furthest = self.live_map().and_then(|side| side.on_screen()).filter(|on| on.loading()).and_then(|on| on.furthest);
         let pending = self.scene.iter().flat_map(|scene| scene.pending_parts()).map(|part| part.name());
         furthest.into_iter().chain(pending).collect()
+    }
+
+    pub(crate) fn has_province(&self, id: u32) -> bool {
+        self.document.as_ref().is_some_and(|document| document.province_geometry.centroid(id).is_some())
+    }
+
+    pub(crate) fn card(&self) -> Option<(&str, bool)> {
+        let text = self.card.as_deref()?;
+        Some((text, self.combat.tooltip_whole() && !text.contains(viewer_counter_products::map::province_tooltips::READING)))
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
@@ -7129,6 +7140,7 @@ impl Viewer {
                 self.counter_view.hovered,
             );
             self.tooltip = None;
+            let card = self.card.take();
             self.tooltip_delay_ms = document
                 .icons
                 .combat
@@ -7176,6 +7188,7 @@ impl Viewer {
                             |province| format!("province:{province}"),
                         ),
                 );
+                self.card = card.filter(|held| held == text).or_else(|| Some(text.to_owned()));
                 let first = additions.quads.len();
                 let view = self.text_scale.tooltip(anchor, extent);
                 let refused = match self.prepared_overlay.as_ref() {

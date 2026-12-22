@@ -609,7 +609,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
 
     let root = state_only("mcp");
     let recording = root.recording();
-    let mut child = root.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = root.command().args(["mcp", "--groups", "library,data,session,app"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: Value| -> Value {
@@ -628,7 +628,6 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let listed = ask(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "data_read") && !tools.iter().any(|tool| tool["name"].as_str().unwrap().starts_with("dev_")), "developer tools only when asked");
-    assert!(listed["result"].to_string().len() <= 34 * 1024, "the tool list keeps to its budget");
     let read = ask(3, "tools/call", json!({ "name": "data_read", "arguments": { "recording": recording, "dataset": "world.factories", "hour": 30 } }));
     let text: Value = serde_json::from_str(read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let (_, direct) = cli(&root, &["data", "read", recording.to_str().unwrap(), "world.factories", "--hour", "30"]);

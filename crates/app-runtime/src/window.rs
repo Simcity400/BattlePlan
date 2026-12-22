@@ -911,6 +911,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             let (size, ppp, held_focus) = (state.size, pending.pixels_per_point, pending.focused);
             let user_active = || last_user.get().elapsed() < crate::agent::window::USER_QUIET;
             let cancel = Arc::clone(&control.cancel);
+            let popout_of = |popped: &Option<Popped>| popped.as_ref().map(|held| crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible: true, maximised: held.window.is_maximized(), events: Vec::new() });
+            let popout = std::cell::RefCell::new(popout_of(&popped));
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
                 for message in inputs.try_iter() {
                     let closing = matches!(message, Message::Close(FullScreen::Main));
@@ -953,6 +955,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     return Err("the graphics device was lost".to_owned());
                 }
                 after_frame(shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
+                popout.replace(popout_of(&popped));
                 if output.exit {
                     cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -965,7 +968,15 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.turn_offscreen(input, &shown, &target.texture);
                 target.shot(shell.gpu())
             };
-            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active: &user_active, lease: false };
+            let mut shoot_popout = |shell: &mut Shell| -> Result<Option<(app_capture::Shot, f32)>, String> {
+                let Some(frame) = popout.take() else { return Ok(None) };
+                let (target, scale) = (crate::headless::Offscreen::new(shell.gpu(), frame.size), frame.pixels_per_point * shell.interface_zoom());
+                if !shell.popout_turn(frame, Some(&target.texture)).drawn {
+                    return Err("the popped-out map wasn't drawn".to_owned());
+                }
+                target.shot(shell.gpu()).map(|shot| Some((shot, scale)))
+            };
+            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, shoot_popout: &mut shoot_popout, size, scale: ppp, user_active: &user_active, lease: false };
             crate::agent::window::answer(&mut agents, live, control);
             if std::mem::take(&mut shell.agent_stop) {
                 agents.stop();

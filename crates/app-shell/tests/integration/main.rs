@@ -33,6 +33,7 @@ pub mod export {
 
 mod common;
 mod acceptance;
+mod agent_changes;
 mod agent_cli;
 mod agent_contract;
 mod aircraft_picker;
