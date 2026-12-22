@@ -7235,6 +7235,24 @@ fn primary(config: &Path) -> app_shell::instance::Arrivals {
     }
 }
 
+fn asking(second: &mut Command, arrivals: &app_shell::instance::Arrivals, takes: impl Fn(usize) -> bool) -> (Vec<app_shell::instance::Arrival>, std::process::Output) {
+    let (ended, hears) = std::sync::mpsc::channel();
+    let woken = ended.clone();
+    arrivals.wake_with(move || drop(woken.send(None)));
+    let second = second.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    std::thread::spawn(move || ended.send(Some(second.wait_with_output().unwrap())));
+    let mut asked = Vec::new();
+    loop {
+        if let Some(output) = hears.recv().unwrap() {
+            return (asked, output);
+        }
+        for one in arrivals.take() {
+            asked.push(one.arrival.clone());
+            one.answer(takes(asked.len()));
+        }
+    }
+}
+
 #[test]
 fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
     app_shell::install();
@@ -7245,38 +7263,84 @@ fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
     let here = run.0.join("戦役 Ünïcødé with spaces");
     std::fs::create_dir_all(&here).unwrap();
     let relative = Path::new("the campaign ü.battleplan");
-    let second = run.command().arg("--data").arg(&data).arg("--recording").arg(relative).current_dir(&here).output().unwrap();
+    let (asked, second) = asking(run.command().arg("--data").arg(&data).arg("--recording").arg(relative).current_dir(&here), &arrivals, |_| true);
     assert!(second.status.success(), "the second launch hands over and exits: {:?} {}", second.status, spoken(&second.stderr));
-    assert_eq!(arrivals.take(), [Arrival::Open(here.join(relative))], "the running one receives the path resolved where the second was started");
+    assert_eq!(asked, [Arrival::Open(here.join(relative))], "the running one receives the path resolved where the second was started");
 
     let long = (0..3).fold(run.0.clone(), |folder, depth| folder.join(format!("{depth} {} 戦役", "a folder with spaces ".repeat(5)))).join("campaign.battleplan");
     assert!(long.as_os_str().len() > 260);
-    let positional = run.command().arg("--data").arg(&data).arg(&long).output().unwrap();
+    let (asked, positional) = asking(run.command().arg("--data").arg(&data).arg(&long), &arrivals, |_| true);
     assert!(positional.status.success(), "{}", spoken(&positional.stderr));
-    assert_eq!(arrivals.take(), [Arrival::Open(long)], "a file manager's positional path arrives unchanged");
+    assert_eq!(asked, [Arrival::Open(long)], "a file manager's positional path arrives unchanged");
 
-    let bare = run.command().arg("--data").arg(&data).output().unwrap();
+    let (asked, bare) = asking(run.command().arg("--data").arg(&data), &arrivals, |_| true);
     assert!(bare.status.success(), "{}", spoken(&bare.stderr));
-    assert_eq!(arrivals.take(), [Arrival::Activate], "a second launch without a recording raises the first");
+    assert_eq!(asked, [Arrival::Activate], "a second launch without a recording raises the first");
 
 }
 
 #[test]
-fn a_launch_while_the_running_one_closes_waits_for_it_instead_of_being_refused() {
+fn a_launch_while_the_running_one_closes_asks_again_until_it_is_taken() {
     app_shell::install();
     use app_shell::instance::Arrival;
     let run = CommandLine::new("closing");
     let data = run.0.join("data");
     let arrivals = primary(&run.config());
     let recording = run.0.join("campaign.battleplan");
-    for (extra, expected) in [(vec!["--recording".into(), recording.clone().into_os_string()], Arrival::Open(recording)), (Vec::new(), Arrival::Activate)] {
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = std::sync::Arc::clone(&asked);
-        arrivals.refuse_when(move || counted.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 3);
-        let second = run.command().arg("--data").arg(&data).args(&extra).output().unwrap();
+    let opened = asking(run.command().arg("--data").arg(&data).arg("--recording").arg(&recording), &arrivals, |time| time > 3);
+    let raised = asking(run.command().arg("--data").arg(&data), &arrivals, |time| time > 3);
+    for ((asked, second), wanted) in [(opened, Arrival::Open(recording)), (raised, Arrival::Activate)] {
         assert!(second.status.success(), "the second launch outlasts the closing one: {:?} {}", second.status, spoken(&second.stderr));
-        assert_eq!(asked.load(std::sync::atomic::Ordering::Acquire), 4, "it asked again until the first stopped closing");
-        assert_eq!(arrivals.take(), [expected]);
+        assert_eq!(asked, vec![wanted; 4], "it is asked again after each no, and never after the yes");
+    }
+}
+
+#[test]
+fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is() {
+    app_shell::install();
+    use std::io::BufRead;
+    for (answer, stays) in [("Stay", true), ("Discard", false)] {
+        let run = Run::new(&format!("closing-question-{answer}"));
+        let recording = run.recording("asked");
+        let (asked, ended) = (run.path("asked.json"), run.path("ended.json"));
+        let write = |name: &str, steps: Vec<Value>| {
+            let path = run.dir.join(name);
+            let steps: Vec<Value> = std::iter::once(json!({ "scratch": run.dir.to_string_lossy() })).chain(steps).collect();
+            std::fs::write(&path, serde_json::to_vec(&steps).unwrap()).unwrap();
+            path
+        };
+        let closing = || [app(json!({ "Leave": "Close" })), frames(2)];
+        let first = write("first.json", [
+            vec![frames(2), app(json!({ "Theme": { "Begin": { "base": null, "draft": named_theme("unsaved"), "half": "Dark" } } })), frames(2)],
+            closing().to_vec(),
+            vec![json!({ "say": "asking" }), json!({ "wait": 2500 }), json!({ "snapshot": asked }), app(json!({ "Leaving": answer })), json!({ "wait": 5000 }), json!({ "snapshot": ended })],
+            closing().to_vec(),
+            vec![app(json!({ "Leaving": "Discard" })), frames(2)],
+        ].concat());
+        let second = write("second.json", [vec![json!({ "wait": 4000 }), json!({ "snapshot": ended })], closing().to_vec()].concat());
+        let elsewhere = run.dir.join("elsewhere");
+        let start = |script: &Path, recording: Option<&str>| {
+            let mut command = Command::new(battleplan());
+            command.arg("--data").arg(run.data()).arg("--script").arg(script).arg("--size").arg("640x400");
+            command.args(recording.into_iter().flat_map(|path| ["--recording", path]));
+            for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+                command.env(name, &elsewhere);
+            }
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+        };
+        let mut first = start(&first, None);
+        let mut lines = std::io::BufReader::new(first.stdout.take().unwrap()).lines();
+        assert!(lines.by_ref().map_while(Result::ok).any(|line| line == "asking"), "the first asks before it closes");
+        let second = start(&second, Some(&recording)).wait_with_output().unwrap();
+        lines.for_each(drop);
+        let first = first.wait_with_output().unwrap();
+        assert!(first.status.success(), "{answer}: the first ends normally: {}", spoken(&first.stderr));
+        assert!(second.status.success(), "{answer}: the second launch succeeds: {}", spoken(&second.stderr));
+        let question = run.snapshot("asked.json");
+        assert_eq!(question["app"]["leaving"]["state"], "asking", "{answer}: {:#}", question["app"]["leaving"]);
+        assert!(question["app"]["campaigns"].as_array().is_none_or(Vec::is_empty), "{answer}: nothing opens behind the question");
+        let end = run.snapshot("ended.json");
+        assert_eq!(end["app"]["campaigns"][0]["path"].as_str().map(|path| path.replace('\\', "/")), Some(recording.replace('\\', "/")), "{answer}: the recording is open in {}", if stays { "the first" } else { "a window of its own" });
     }
 }
 

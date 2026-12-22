@@ -3,10 +3,11 @@ use std::process::ExitCode;
 
 use crate::args::{self, Args, Asked};
 use crate::console::{self, Stream};
+use crate::instance::Handed;
 use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
-const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
@@ -110,38 +111,45 @@ pub fn launch_request(args: &Args) -> Result<Option<serde_json::Value>, String> 
     Ok(Some(serde_json::json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "command": "app open", "args": launch, "handoff": true })))
 }
 
-fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::Path) -> Result<(), String> {
+fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::Path, deadline: std::time::Instant) -> Result<Handed, String> {
     if let Some(asked) = launch_request(args)? {
-        let name = crate::instance::control_name(config)?;
-        let reply = app_agent::channel::ask(&name, &asked, crate::instance::ACKNOWLEDGE_WITHIN).map_err(|error| format!("{}: {error}", crate::instance::NOT_ACKNOWLEDGED))?;
-        return match app_agent::Reply::from_envelope(&reply).map(|reply| reply.result) {
-            Some(Ok(_)) => Ok(()),
-            Some(Err(failure)) => Err(failure.message),
-            None => Err(crate::instance::NOT_ACKNOWLEDGED.to_owned()),
-        };
+        return Ok(crate::instance::ask_window(crate::instance::control_name(config)?, asked, deadline));
     }
     let arrival = match &args.recording {
         Some(path) => crate::instance::Arrival::Open(args::resolved(path)?),
         None => crate::instance::Arrival::Activate,
     };
-    running.hand_off(&arrival, crate::instance::ACKNOWLEDGE_WITHIN)
+    Ok(running.hand_off(&arrival, deadline))
 }
 
 fn own_or_hand_off(args: &Args, config: &std::path::Path) -> Result<Option<crate::instance::Owner>, String> {
-    use crate::instance::{CLOSING, Claimed, GONE, NOT_ACKNOWLEDGED};
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(crate::shell::FINISH_SECONDS);
-    let mut closing = false;
+    use crate::instance::Claimed;
+    let deadline = std::time::Instant::now() + crate::instance::ACKNOWLEDGE_WITHIN;
+    let mut waiting = false;
+    let mut unclear: Option<(u32, String)> = None;
     loop {
         let why = match crate::instance::claim(config) {
             Ok(Claimed::Owner(owner)) => return Ok(Some(owner)),
-            Ok(Claimed::Running(running)) => match hand_off(running, args, config) {
-                Ok(()) => return Ok(None),
-                Err(why) => why,
-            },
+            Ok(Claimed::Running(running)) => {
+                let owner = running.owner(deadline);
+                match unclear.as_ref().filter(|(asked, _)| owner == Some(*asked)) {
+                    Some((_, why)) => why.clone(),
+                    None => match hand_off(running, args, config, deadline)? {
+                        Handed::Took => return Ok(None),
+                        Handed::Refused(why) => return Err(why),
+                        Handed::Ending(why) => why,
+                        Handed::Unclear(why) => {
+                            unclear = owner.map(|owner| (owner, why.clone()));
+                            why
+                        }
+                    },
+                }
+            }
+            Err(why) if !waiting => return Err(why),
             Err(why) => why,
         };
-        closing |= why == CLOSING || why == GONE || why.starts_with(NOT_ACKNOWLEDGED);
-        if !closing || std::time::Instant::now() >= deadline {
+        waiting = true;
+        if std::time::Instant::now() >= deadline {
             return Err(why);
         }
         std::thread::sleep(CLOSING_POLL);

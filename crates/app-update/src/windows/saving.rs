@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
 };
 use windows_sys::Win32::{
@@ -18,6 +18,23 @@ const WIDTH: i32 = 420;
 const HEIGHT: i32 = 130;
 const UNSEEN: std::time::Duration = std::time::Duration::from_millis(300);
 const NOTICED: std::time::Duration = std::time::Duration::from_secs(4);
+
+pub fn shown_if_slow<T>(title: &str, text: &str, work: impl FnOnce() -> T) -> T {
+    let (working, done) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        let watching = thread::Builder::new().name("closing".into()).spawn_scoped(scope, move || {
+            if done.recv_timeout(UNSEEN) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _saving = Saving::show(title, text);
+                let _ = done.recv();
+            }
+        });
+        if let Err(error) = watching {
+            eprintln!("Couldn’t show that {title} is still closing: {error}");
+        }
+        let _working = working;
+        work()
+    })
+}
 
 pub fn wait_until_empty(
     title: &str,

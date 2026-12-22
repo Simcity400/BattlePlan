@@ -54,6 +54,7 @@ impl winit::raw_window_handle::HasDisplayHandle for Drawable {
     }
 }
 pub const LONGEST_WAIT: f64 = 1.0;
+const RAISE_AGAIN: Duration = Duration::from_secs(1);
 pub const STOPPED: &str = "BattlePlan stopped unexpectedly, so it closed";
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
@@ -254,6 +255,7 @@ enum Message {
     Redraw,
     Wake,
     Open(std::path::PathBuf),
+    Arrived(crate::instance::Asked),
     PopOutMade(app_state::Token, Drawable),
     PopOutNotMade(app_state::Token, String),
     PopOutMoved(app_state::Token, Result<(), String>),
@@ -357,22 +359,25 @@ struct Main {
     popout: Option<(Arc<Winit>, egui_winit::State)>,
     overlay: Option<(crate::overlay_window::OverlayWindow, egui_winit::State)>,
     arrivals: Option<crate::instance::Arrivals>,
+    asked_at: Option<Instant>,
 }
 
 impl Main {
-    fn arrived(&self) {
+    fn arrived(&mut self) {
         let (Some(arrivals), Some(sender), Some(window)) = (&self.arrivals, &self.sender, &self.window) else { return };
         for control in arrivals.take_controls() {
             drop(sender.send(Message::Control(control)));
         }
         let arrived = arrivals.take();
-        if arrived.is_empty() {
+        if arrived.is_empty() || self.close.takes_no_more() {
             return;
         }
-        for arrival in arrived {
-            if let crate::instance::Arrival::Open(path) = arrival {
-                drop(sender.send(Message::Open(path)));
-            }
+        for asked in arrived {
+            drop(sender.send(Message::Arrived(asked)));
+        }
+        let now = Instant::now();
+        if self.asked_at.replace(now).is_some_and(|last| now.duration_since(last) < RAISE_AGAIN) {
+            return;
         }
         window.set_minimized(false);
         window.focus_window();
@@ -780,6 +785,14 @@ pub fn ended(run: impl FnOnce() -> Result<(), String>) -> Option<String> {
     }
 }
 
+fn opening(path: std::path::PathBuf) -> AppEvent {
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
+        AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))
+    } else {
+        AppEvent::Open(path)
+    }
+}
+
 fn refresh_rate(window: &Winit) -> Option<f64> {
     window.current_monitor()?.refresh_rate_millihertz().map(|millihertz| f64::from(millihertz) / 1000.0)
 }
@@ -844,8 +857,14 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::Maximised(on) => shell.window_maximised(on),
             Message::FullScreen(at) => shell.set_full_screen(at),
             Message::Redraw | Message::Wake => pending.redraw = true,
-            Message::Open(path) if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) => pending.app.push(AppEvent::Files(app_state::files::FilesEvent::Start(app_state::files::Job::ImportTheme { from: path }))),
-            Message::Open(path) => pending.app.push(AppEvent::Open(path)),
+            Message::Open(path) => pending.app.push(opening(path)),
+            Message::Arrived(asked) => {
+                let takes = shell.takes_recordings() && !pending.app.iter().any(|event| matches!(event, AppEvent::Leave(_)));
+                if takes && let crate::instance::Arrival::Open(path) = &asked.arrival {
+                    shell.take_recording(opening(path.clone()));
+                }
+                asked.answer(takes);
+            }
             Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
             Message::PopOutMade(token, drawable) => {
                 let window = Arc::clone(&drawable.window);
@@ -926,6 +945,13 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             controls.clear();
         }
         if !agents.busy() && pending.events.is_empty() && pending.app.is_empty() && let Some(control) = controls.pop_front() {
+            if control.request["command"] == "app open" && !shell.takes_recordings() {
+                control.finish(crate::instance::closing_reply());
+                continue;
+            }
+            if control.request["handoff"] == true {
+                control.progress(crate::instance::taken());
+            }
             let (size, ppp, held_focus) = (state.size, pending.pixels_per_point, pending.focused);
             let user_active = || last_user.get().elapsed() < crate::agent::window::USER_QUIET;
             let cancel = Arc::clone(&control.cancel);
@@ -1124,10 +1150,23 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     };
     let turned = turns();
     close.leave();
-    let _ = proxy.send_event(Back::Hide);
-    drop(agents);
-    let ended = shell.end(pending.app, pending.events);
-    shell.shutdown();
+    drop((inputs, controls, agents));
+    let end = || {
+        let ended = shell.end(pending.app, pending.events);
+        shell.shutdown();
+        ended
+    };
+    #[cfg(windows)]
+    let ended = {
+        let _ = proxy.send_event(Back::Hide);
+        app_update::saving::shown_if_slow(crate::chrome::app_name(), app_state::leaving::CLOSING, end)
+    };
+    #[cfg(not(windows))]
+    let ended = {
+        let ended = end();
+        let _ = proxy.send_event(Back::Hide);
+        ended
+    };
     let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
@@ -1247,15 +1286,11 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
         arrivals.refuse_when(move || leaving.takes_no_more());
     }
-    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
+    let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals, asked_at: None };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();
-        for arrival in arrivals.take() {
-            if let crate::instance::Arrival::Open(path) = arrival {
-                eprintln!("BattlePlan closed before it could open {}, which a second launch handed it; open it again.", path.display());
-            }
-        }
+        drop((arrivals.take(), arrivals.take_controls()));
     }
     ran?;
     drop(main.sender.take());
