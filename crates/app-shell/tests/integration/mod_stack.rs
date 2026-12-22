@@ -350,7 +350,7 @@ fn the_header_names_a_country_again_once_the_game_is_back() {
 
 #[test]
 fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomplete_among_the_complete_results() {
-    use app_details::io::{Reader, attach_overlay_path, open_watched_immediate_in, refresh_analytics};
+    use app_details::io::{Reader, attach_shards, open_shard, open_watched_immediate_in, refresh_analytics};
     use dashboard_engine::live::{Ask, Generation};
     use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
     use replay::campaign::recorded::Threads;
@@ -399,9 +399,10 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
             cache_root: Some(cache.to_owned()),
             on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
                 let mut page = show.lock().unwrap();
-                *page = attach_overlay_path(&page, &path, &groups).expect("a finished file is shown");
+                let shard = open_shard(&page, &path, groups.clone()).expect("a finished file is shown");
+                *page = attach_shards(&page, std::slice::from_ref(&shard)).unwrap();
                 let rows: Vec<String> = groups.into_iter().filter(|name| by_row.contains(name)).collect();
-                page.native().keep_rows(&rows, &Generation::new(0));
+                page.native().keep_rows(shard.folder(), &rows, &Generation::new(0));
             })),
             ..OpenControl::default()
         };
@@ -424,7 +425,7 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
         let control = OpenControl { cache_root: Some(used.clone()), ..OpenControl::default() };
         let refreshed = refresh_analytics(&recording, &opened, &Default::default(), &control, true, || {}).unwrap();
         let Ok((_, page)) = refreshed else { panic!("the analytics are worked out again") };
-        page.native().keep_rows(&by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
+        page.native().keep_rows(page.native().results_folder().unwrap(), &by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
         assert_eq!(page.content_generation(), opened.content_generation() + 1, "it is another content");
         assert!(page.current_countries(branch).is_some(), "and its countries are read before it is shown");
         let shown = ask(&page, branch);

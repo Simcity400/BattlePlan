@@ -459,16 +459,17 @@ pub fn refresh_analytics(
     }
 }
 
-pub fn attach_overlay_path(
-    reader: &Reader,
-    shard_path: &Path,
-    groups: &[String],
-) -> Option<Reader> {
+pub fn open_shard(reader: &Reader, path: &Path, groups: Vec<String>) -> Option<crate::native::Shard> {
     off_frame();
-    let native = reader.native.attach_overlay_path(shard_path, groups)?;
+    reader.native.open_shard(path, groups)
+}
+
+pub fn attach_shards(reader: &Reader, shards: &[crate::native::Shard]) -> Option<Reader> {
+    off_frame();
+    let native = reader.native.attach_shards(shards)?;
     let countries = reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let idea_presets = reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let feed_counts = if groups.iter().any(|group| group == "politics.feed") {
+    let feed_counts = if shards.iter().flat_map(crate::native::Shard::groups).any(|group| group == "politics.feed") {
         std::collections::BTreeMap::new()
     } else {
         reader.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clone()

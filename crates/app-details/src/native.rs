@@ -218,6 +218,22 @@ pub fn show_hidden(shown: bool) {
 
 pub(crate) type HeaderKey = ([u8; 32], PathBuf);
 
+pub struct Shard {
+    overlay: Arc<recording::RecordingSource>,
+    folder: PathBuf,
+    groups: Vec<String>,
+}
+
+impl Shard {
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+}
+
 impl Native {
     pub fn shows_other_hidden_content(&self) -> bool {
         self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
@@ -255,17 +271,17 @@ impl Native {
         }
     }
 
-    pub fn attach_overlay_path(
-        &self,
-        shard_path: &Path,
-        groups: &[String],
-    ) -> Option<Self> {
-        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
-        let shard_in = shard_path.parent()?.to_owned();
-        let forms = Some(match self.forms.clone() {
-            Some(held) => recorder_forms::local_cache::shorter_lived(updated.reader().file()?, held, shard_in),
-            None => shard_in,
-        });
+    pub fn open_shard(&self, path: &Path, groups: Vec<String>) -> Option<Shard> {
+        let overlay = recorder_forms::recorded::open_overlay(self.recorded(), path, &groups)?;
+        Some(Shard { overlay, folder: path.parent()?.to_owned(), groups })
+    }
+
+    pub fn attach_shards(&self, shards: &[Shard]) -> Option<Self> {
+        let overlays = shards.iter().map(|shard| Arc::clone(&shard.overlay)).collect();
+        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlays(self.recorded(), overlays)?;
+        let file = updated.reader().file()?;
+        let folders = self.forms.iter().chain(shards.iter().map(|shard| &shard.folder)).cloned();
+        let forms = folders.reduce(|held, shard_in| recorder_forms::local_cache::shorter_lived(file, held, shard_in));
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
@@ -279,7 +295,7 @@ impl Native {
             }
         }
         let memberships = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let map_changed = groups.iter().any(|group| group == "map.engaged");
+        let map_changed = shards.iter().flat_map(|shard| &shard.groups).any(|group| group == "map.engaged");
         let map = if map_changed {
             None
         } else {
@@ -506,8 +522,11 @@ impl Native {
         made
     }
 
-    pub fn keep_rows(&self, forms: &[String], going: &recording::Generation) {
-        let Some(dir) = &self.forms else { return };
+    pub fn results_folder(&self) -> Option<&Path> {
+        self.forms.as_deref()
+    }
+
+    pub fn keep_rows(&self, dir: &Path, forms: &[String], going: &recording::Generation) {
         let reader = self.reader();
         let mut lines: Vec<Line> = self.lives.lock().unwrap_or_else(PoisonError::into_inner).values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader().line().clone()).collect();
         if let Some(line) = self.main.and_then(|main| reader.line(main, &self.choices).ok())

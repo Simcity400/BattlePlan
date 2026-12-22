@@ -6925,7 +6925,7 @@ impl Shell {
         let wanted_now = Arc::clone(&wanted_first);
         let content_changed = self.content_changed.contains(&role);
         let reader = Arc::clone(reader);
-        let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
+        let live_reader = Mutex::new(Arc::clone(&reader));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -6939,27 +6939,26 @@ impl Shell {
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
         let (going_shard, going_rows) = (going.clone(), going.clone());
-        let shard_reader = Arc::clone(&live_reader);
+        let opened_shards: Mutex<Vec<app_details::native::Shard>> = Mutex::default();
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            let sent = {
-                let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
-                    if !by_rows.is_empty() {
-                        next.native().keep_rows(&by_rows, &going_shard);
-                    }
-                    let next = Arc::new(next);
-                    *guard = Arc::clone(&next);
-                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
-                    true
-                } else {
-                    false
-                }
-            };
-            if sent {
+            let base = Arc::clone(&live_reader.lock().unwrap_or_else(PoisonError::into_inner));
+            let Some(shard) = io::open_shard(&base, &shard_path, groups) else { return };
+            let by_rows: Vec<String> = shard.groups().iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
+            if !by_rows.is_empty()
+                && let Some(alone) = io::attach_shards(&base, std::slice::from_ref(&shard))
+            {
+                alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
+            }
+            opened_shards.lock().unwrap_or_else(PoisonError::into_inner).push(shard);
+            let mut live = live_reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let shards = std::mem::take(&mut *opened_shards.lock().unwrap_or_else(PoisonError::into_inner));
+            if let Some(next) = io::attach_shards(&live, &shards).map(Arc::new) {
+                let groups = shards.iter().flat_map(|shard| shard.groups()).cloned().collect();
+                *live = Arc::clone(&next);
+                let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
                 (wake_shard)();
             }
         });
@@ -6985,9 +6984,9 @@ impl Shell {
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
             let result = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
-            if content_changed && let Ok(Ok((_, reader))) = &result {
+            if content_changed && let Ok(Ok((_, reader))) = &result && let Some(folder) = reader.native().results_folder() {
                 let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
-                reader.native().keep_rows(&by_rows, &going_rows);
+                reader.native().keep_rows(folder, &by_rows, &going_rows);
             }
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use recording::RecordingSource;
 use recording_format::{Codec, RecordingFile, Revision};
 use replay::campaign::file;
 use replay::campaign::refresh_lock::{self, check_cancelled};
@@ -79,10 +80,13 @@ pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting:
     }
 }
 
-pub fn attach_overlay_path_for_groups(recorded: &Recorded, path: &Path, groups: &[String]) -> Option<Viewed> {
+pub fn open_overlay(recorded: &Recorded, path: &Path, groups: &[String]) -> Option<Arc<RecordingSource>> {
     let primary = recorded.reader().primary_file()?;
-    let overlay = local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, groups)?;
-    let updated = recorded.with_overlays(vec![overlay])?;
+    local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, groups)
+}
+
+pub fn attach_overlays(recorded: &Recorded, overlays: Vec<Arc<RecordingSource>>) -> Option<Viewed> {
+    let updated = recorded.with_overlays(overlays)?;
     let missing = local_cache::missing_groups(updated.reader());
     let views = if missing.is_empty() {
         Views::Current
