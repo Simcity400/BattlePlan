@@ -187,9 +187,11 @@ struct Card<'a> {
     built_in: bool,
 }
 
-fn orb(theme: &Theme, mode: Mode, share: f32) -> Option<Orb> {
-    let derived = app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
-    let inputs = derived.inputs();
+fn orb(theme: &Theme, mode: Mode, share: f32, built_in: bool) -> Option<Orb> {
+    let (inputs, _) = app_state::look::inputs(theme.half(app_state::look::half(mode))?, mode).ok()?;
+    if !built_in {
+        app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).ok()?;
+    }
     let toward = if mode == Mode::Dark { Srgb8::new(0, 0, 0) } else { Srgb8::new(u8::MAX, u8::MAX, u8::MAX) };
     let solid = |srgb: Srgb8| Colour::opaque(srgb).into();
     let base = inputs.canvas.mixed(toward, 1.0 - share);
@@ -202,12 +204,12 @@ struct Orbs {
     dark: Option<Orb>,
 }
 
-fn orbs(ctx: &egui::Context, theme: &Theme, share: f32) -> Orbs {
-    let key = egui::Id::new(("theme orbs", share.to_bits(), format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
+fn orbs(ctx: &egui::Context, theme: &Theme, share: f32, built_in: bool) -> Orbs {
+    let key = egui::Id::new(("theme orbs", share.to_bits(), built_in, format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
     if let Some(held) = ctx.data(|data| data.get_temp::<Orbs>(key)) {
         return held;
     }
-    let made = Orbs { light: orb(theme, Mode::Light, share), dark: orb(theme, Mode::Dark, share) };
+    let made = Orbs { light: orb(theme, Mode::Light, share, built_in), dark: orb(theme, Mode::Dark, share, built_in) };
     ctx.data_mut(|data| data.insert_temp(key, made));
     made
 }
@@ -237,7 +239,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let chosen = settings.appearance.theme == theme.id;
     let id = egui::Id::new(("theme card", theme.id.clone()));
     let ctx = m.ctx();
-    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio);
+    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio, card.built_in);
     let pad = c.settings_theme_card_pad;
     let picked = chosen.then_some(m.kit.tokens.mode);
     let mut pressed = None;
