@@ -287,6 +287,10 @@ pub(crate) enum Reads {
     Ahead,
 }
 
+fn by_tag_alone(rows: &str) -> bool {
+    rows.strip_suffix('#').is_some_and(|tag| !tag.contains('#'))
+}
+
 fn from_the_country(key: &str) -> Option<&str> {
     let named = |part: &str| part.split('/').next().is_some_and(|first| first.contains('#'));
     std::iter::once(key).chain(key.split_once('/').map(|(_, rest)| rest)).find(|part| named(part))
@@ -303,7 +307,7 @@ fn of_one_country(whole: &State, asked: &Instance) -> Option<Arc<State>> {
             table.push(row.key.clone(), row.cells.clone()).ok()?;
         }
     }
-    Some(Arc::new(State { table, missing: whole.missing.clone(), population: whole.population.clone() }))
+    (!table.rows().is_empty()).then(|| Arc::new(State { table, missing: whole.missing.clone(), population: whole.population.clone() }))
 }
 
 pub struct OnReader {
@@ -813,7 +817,7 @@ impl OnReader {
         let may_wait = rayon::current_thread_index().is_none();
         let mut held = self.wholes();
         let shares = from_rows()
-            .filter(|&index| asks[index].instance.rows().is_some() && matches!(asks[index].instance.descriptor.shape, Shape::Countries(_)))
+            .filter(|&index| asks[index].instance.rows().is_some_and(by_tag_alone) && matches!(asks[index].instance.descriptor.shape, Shape::Countries(_)))
             .filter_map(|index| {
                 let whole = asks[index].instance.without_rows();
                 if let Some(beside) = from_rows().find(|&other| asks[other].instance == whole) {

@@ -46,9 +46,9 @@ pub struct Found {
     pub stopped: BTreeSet<String>,
 }
 
-struct Step {
-    before: i32,
-    after: i32,
+pub struct Step {
+    pub before: i32,
+    pub after: i32,
     changed: Vec<(TableId, &'static str)>,
 }
 
@@ -240,7 +240,7 @@ fn slots(columns: &BTreeMap<(TableId, usize), BTreeSet<&'static str>>) -> Vec<Ve
     slots.into_iter().map(|(held, _)| held).collect()
 }
 
-fn recording(path: &Path, registrations: &[Registration]) -> Vec<Step> {
+pub fn recording(path: &Path, registrations: &[Registration]) -> Vec<Step> {
     let first = RefCell::new(None);
     let scratch = path.with_extension("first");
     fixture_loads_with(&scratch, CAMPAIGN, &[(0..1, 0)], &|_, frame| {

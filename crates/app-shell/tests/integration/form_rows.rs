@@ -230,84 +230,102 @@ fn a_dashboard_answer_stepped_from_another_hour_of_a_finished_recording_is_the_a
 
 #[test]
 fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_beside_it_being_made_or_already_held() {
-    use dashboard_engine::live::{Ask, Generation};
+    use dashboard_engine::live::{Ask, Generation, Live};
+    use dataset::{Instance, Registration, Shape, Unplaced};
 
     let _readers = common::recording_readers();
     let folder = Folder(std::env::temp_dir().join(format!("bp-rows-beside-whole-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&folder.0);
     std::fs::create_dir_all(&folder.0).unwrap();
-    let path = folder.0.join("rich.battleplan");
-    common::rich::recording(&path, b"rows-beside-whole");
+    let path = folder.0.join("linked.battleplan");
+    let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
+    let mut by_country: Vec<(Registration, Unplaced)> = Vec::new();
+    for registration in catalogue::datasets().filter(|registration| registration.chain() && !formed(registration.name())) {
+        match registration.descriptor().shape {
+            Shape::Countries(unplaced) => by_country.push((registration, unplaced)),
+            _ => assert!(!catalogue::read_by_rows(registration.name()), "a view asks {} for one country, so it declares whose the rows are that it cannot place", registration.name()),
+        }
+    }
+    let steps = common::columns::recording(&path, &by_country.iter().map(|&(registration, _)| registration).collect::<Vec<_>>());
+    let (early, late) = (steps.first().unwrap().after, steps.last().unwrap().before);
     let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
     let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
     let live = opened.native.live(opened.recording.branches[0].id).unwrap();
-    let hour = live.reader().stretches().last().unwrap().2;
     let generation = Generation::new(0);
-    let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
-    let mut shared = Vec::new();
-    for registration in catalogue::datasets().filter(|registration| registration.chain() && !formed(registration.name())) {
-        let dataset::Shape::Countries(unplaced) = registration.descriptor().shape else {
-            assert!(!catalogue::read_by_rows(registration.name()), "a view asks {} for one country, so it declares whose the rows are that it cannot place", registration.name());
-            continue;
-        };
+    let read = |live: &Live, instance: &Instance, hour: i32, generation: &Generation| {
+        live.answer(&[Ask { instance: instance.clone(), at: live.at(hour) }], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))
+    };
+    let built = |live: &Live| live.reader().counts().work.built;
+    let read_new = |instance: &Instance, hour: i32| {
+        let new = live.apart();
+        let answer = read(&new, instance, hour, &generation);
+        assert!(built(&new) >= 1, "{instance}: the answer compared with is made by a fold begun for it");
+        answer
+    };
+    let mut nothing_to_share = Vec::new();
+    for &(registration, unplaced) in &by_country {
         for whole in recorder_forms::instances(registration.descriptor()) {
-            let ask = |instance: &dataset::Instance| Ask { instance: instance.clone(), at: live.at(hour) };
-            let read = |live: &dashboard_engine::Live, instance: &dataset::Instance, generation: &Generation| live.answer(&[ask(instance)], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"));
-            let read_new = |instance: &dataset::Instance| {
-                let new = live.apart();
-                let answer = read(&new, instance, &generation);
-                assert!(new.reader().counts().work.built >= 1, "{instance}: the answer compared with is made by a fold begun for it");
-                answer
+            let shown = match read_new(&whole, late) {
+                Ok(shown) => shown,
+                Err(why) => {
+                    nothing_to_share.push(format!("{whole} is refused: {why}"));
+                    continue;
+                }
             };
-            let new = live.apart();
-            let Ok(shown) = read(&new, &whole, &generation) else { continue };
-            let built = new.reader().counts().work.built;
-            let holding = live.apart();
-            for before in [hour - 25, hour - 3, hour - 2, hour - 1] {
-                let _ = holding.answer(&[Ask { instance: whole.clone(), at: live.at(before) }], &generation);
-            }
-            assert_eq!(read(&holding, &whole, &generation), Ok(shown.clone()), "{whole} at hour {hour}, reached step by step: the answer of a fold begun for it");
-            let held = holding.reader().counts().work.built;
-            let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find_map(|part| part.split_once('#')).map(|(tag, _)| tag)).collect();
+            let countries: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find(|part| part.contains('#'))).filter(|country| !country.starts_with('#')).collect();
+            let Some(&first) = countries.first() else {
+                nothing_to_share.push(format!("{whole} has no row of any country: {:?}", shown.0.missing));
+                continue;
+            };
             let population = &shown.0.population;
-            let shareable = unplaced == dataset::Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
-            for tag in &tags {
-                let only = whole.clone().only(&format!("{tag}#"));
-                let alone = read_new(&only);
-                assert_eq!(read(&holding, &only, &generation), alone, "{only} at hour {hour}: asked while the whole table is held, it is the answer read by itself");
-                assert_eq!(holding.reader().counts().work.built > held, !shareable, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
-                if !shareable {
-                    break;
+            let shareable = unplaced == Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
+            let holding = live.apart();
+            for step in &steps {
+                for hour in [step.before, step.after].into_iter().filter(|&hour| hour < late) {
+                    let _ = read(&holding, &whole, hour, &generation);
                 }
             }
-            let Some(only) = tags.first().map(|tag| whole.clone().only(&format!("{tag}#"))) else { continue };
-            let alone = read_new(&only);
+            assert_eq!(read(&holding, &whole, late, &generation), Ok(shown.clone()), "{whole} at hour {late}, reached step by step: the answer of a fold begun for it");
+            let tag = |country: &str| country.split_once('#').unwrap().0.to_owned();
+            let asked = countries.iter().flat_map(|country| [(format!("{}#", tag(country)), true), (format!("{country}#"), false)]).chain([("QQQ#".to_owned(), false)]);
+            for (rows, by_tag) in asked {
+                let (only, held) = (whole.clone().only(&rows), built(&holding));
+                let alone = read_new(&only, late);
+                assert!(rows == "QQQ#" || alone.as_ref().is_ok_and(|(state, _)| !state.table.rows().is_empty()), "{only} at hour {late}: a country with rows in the whole table has them when it is asked for alone");
+                assert_eq!(read(&holding, &only, late, &generation), alone, "{only} at hour {late}: asked while the whole table is held, it is the answer read by itself");
+                assert_eq!(built(&holding) == held, by_tag && shareable, "{only}: the whole table held answers a country asked for by its tag, and nothing else");
+                assert_eq!(read(&holding, &only, early, &generation), read_new(&only, early), "{only} at hour {early}, the other end of a range, where the whole table is not held");
+            }
+            let only = whole.clone().only(&format!("{}#", tag(first)));
+            let (alone, begun) = (read_new(&only, late), {
+                let new = live.apart();
+                let _ = read(&new, &whole, late, &generation);
+                built(&new)
+            });
+            let ask = |instance: &Instance| Ask { instance: instance.clone(), at: live.at(late) };
             for asks in [[ask(&only), ask(&whole)], [ask(&whole), ask(&only)]] {
                 let beside = live.apart();
                 let at = asks.iter().position(|ask| ask.instance == only).unwrap();
                 let mut answers: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))).collect();
                 assert_eq!(answers.remove(at), alone, "{only} asked beside the whole table is the answer read by itself");
                 assert_eq!(answers.remove(0), Ok(shown.clone()), "{whole} reads the same with {only} beside it");
-                assert_eq!(beside.reader().counts().work.built > built, !shareable, "{whole} asked with {only} beside it");
+                assert_eq!(built(&beside) == begun, shareable, "{whole} asked with {only} beside it");
             }
             let (meanwhile, left) = (live.apart(), Generation::new(0));
             std::thread::scope(|scope| {
-                let making = scope.spawn(|| read(&meanwhile, &whole, &generation));
+                let making = scope.spawn(|| read(&meanwhile, &whole, late, &generation));
                 while meanwhile.reader().making() == 0 && !making.is_finished() {
                     std::hint::spin_loop();
                 }
-                let leaving = scope.spawn(|| read(&meanwhile, &only, &left));
+                let leaving = scope.spawn(|| read(&meanwhile, &only, late, &left));
                 left.move_to(1);
-                assert_eq!(read(&meanwhile, &only, &generation), alone, "{only} asked while the whole table is being made is the answer read by itself");
+                assert_eq!(read(&meanwhile, &only, late, &generation), alone, "{only} asked while the whole table is being made is the answer read by itself");
                 let left = leaving.join().unwrap();
                 assert!(left == alone || left.as_ref().is_err_and(|why| why == "Cancelled"), "{only}: a question nobody waits for any more ends there: {left:?}");
                 assert_eq!(making.join().unwrap(), Ok(shown.clone()));
             });
-            assert_eq!(meanwhile.reader().counts().work.built > built, !shareable, "{only}: asked while the whole table is being made");
-            shared.push(whole.to_string());
+            assert_eq!(built(&meanwhile) == begun, shareable, "{only}: asked while the whole table is being made");
         }
     }
-    for name in ["production.designs", "production.produced-models"] {
-        assert!(shared.iter().any(|whole| whole.starts_with(name)), "{name} was asked for one country beside its whole table: {shared:?}");
-    }
+    assert!(nothing_to_share.is_empty(), "these tables can be asked for one country, but the recording gives them nothing to share, so nothing was checked:\n{}", nothing_to_share.join("\n"));
 }

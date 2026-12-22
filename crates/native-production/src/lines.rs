@@ -526,9 +526,9 @@ impl ProductionLines {
         let lost = self.missed.then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         let entries: Vec<(u64, LineRow)> = self.line_rows.iter().map(|(&h, &r)| (h, r)).collect();
         for (handle, row) in entries {
-            if let Some(ref prefix) = self.only_prefix {
-                match self.designs.slot(at, row.country).ok().and_then(|s| holders.country(s)) {
-                    Some(country) if !country.key.as_str().starts_with(prefix.as_str()) => continue,
+            if self.only_prefix.is_some() {
+                match self.designs.slot(at, row.country).ok().filter(|&slot| holders.country(slot).is_some()) {
+                    Some(slot) if !holders.shows(slot, self.only_prefix.as_deref()) => continue,
                     None => {
                         self.unplaced.insert(handle);
                         continue;

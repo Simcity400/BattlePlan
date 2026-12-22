@@ -739,12 +739,8 @@ impl ProducedModels {
         }
         for slot in slots {
             if let Some(ref prefix) = self.only_prefix {
-                let matched = holders.country(slot).is_some_and(|c| {
-                    let k = c.key.as_str();
-                    k.starts_with(prefix.as_str())
-                        || prefix.strip_prefix("C/").is_some_and(|p| k.starts_with(p))
-                        || prefix.strip_prefix("M/").is_some_and(|p| k.starts_with(p))
-                });
+                let country = prefix.strip_prefix("C/").or_else(|| prefix.strip_prefix("M/")).unwrap_or(prefix);
+                let matched = holders.shows(slot, Some(country));
                 if !matched {
                     continue;
                 }
