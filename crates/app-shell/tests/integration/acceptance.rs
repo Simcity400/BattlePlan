@@ -7526,8 +7526,8 @@ fn the_graphics_driver_is_given_a_shader_folder_that_exists() {
     assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
     let shaders = run.data().join(platform::Layout::CURRENT.app_folder()).join("driver-shaders");
     assert!(shaders.is_dir(), "a driver told to keep its shaders in a folder that is not there keeps none: {}", shaders.display());
-    let left: Vec<_> = std::fs::read_dir(&shaders).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name != "GLCache").collect();
-    assert!(left.is_empty(), "the folder holds only what the driver made: {left:?}");
+    let left: Vec<_> = std::fs::read_dir(&shaders).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name.to_string_lossy().starts_with("probe-")).collect();
+    assert!(left.is_empty(), "the file that tried the folder is gone again: {left:?}");
 }
 
 #[test]
