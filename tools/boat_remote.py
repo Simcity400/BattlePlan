@@ -275,7 +275,16 @@ def prepare(mode):
         subprocess.run(['rustup', 'toolchain', 'install', channel, '--profile', 'minimal', '--component', 'clippy'], check=True)
 
 
-def run_job(mode, args, artifacts, result):
+def recorder_command(args):
+    """The build of the recorder app-shell's tests start, in the tests' profile; None for tests of other crates."""
+    flags = args[:args.index('--')] if '--' in args else args
+    if ('-p', 'app-shell') not in zip(flags, flags[1:]) or not hasattr(ci, 'RECORDER_BUILD'):
+        return None
+    profile = ['--release'] if '--release' in flags else flags[flags.index('--profile'):][:2] if '--profile' in flags else []
+    return boat_xwin.cargo_command('artifacts', [*ci.RECORDER_BUILD[1:], *profile])
+
+
+def run_job(mode, args, artifacts, result, recorder):
     command = boat_xwin.cargo_command(mode, args)
     if mode == 'headless':
         command = ['cargo', 'run', '--release', '-p', 'app-shell', '--bin', 'battleplan', '--',
@@ -286,25 +295,29 @@ def run_job(mode, args, artifacts, result):
         if ci.stage_shader_compiler([HEADLESS_TARGET / 'release'], log, root=SRC):
             raise RuntimeError(log.read_text(errors='replace'))
     runtime = boat_xwin.rust_runtime(SRC) if mode == 'artifacts' else []
-    print('Remote command: ' + ' '.join(command), flush=True)
-    process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
+    recorder = recorder_command(args) if mode == 'test' and recorder == 'build' else None
     events = []
     outputs = []
-    try:
-        for line in process.stdout:
-            if mode in {'test', 'artifacts'}:
-                event = json.loads(line)
-                if mode == 'test':
-                    if event['reason'] in {'compiler-artifact', 'build-script-executed'}:
-                        events.append(event)
-                    continue
-                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET, runtime))
-            else:
-                print(line, end='', flush=True)
-        code = process.wait()
-    finally:
-        if not drain(process):
-            STRANDED.write_text(f'{token}\n{boot_id()}')
+    for command in filter(None, (recorder, command)):
+        print('Remote command: ' + ' '.join(command), flush=True)
+        process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
+        try:
+            for line in process.stdout:
+                if mode in {'test', 'artifacts'}:
+                    event = json.loads(line)
+                    if mode == 'test':
+                        if event['reason'] in {'compiler-artifact', 'build-script-executed'}:
+                            events.append(event)
+                        continue
+                    outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET, runtime))
+                else:
+                    print(line, end='', flush=True)
+            code = process.wait()
+        finally:
+            if not drain(process):
+                STRANDED.write_text(f'{token}\n{boot_id()}')
+        if code:
+            break
     if not code and mode == 'test':
         listing = subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--offline'], cwd=SRC)
         packages = {p['id']: p for p in json.loads(listing)['packages']}
@@ -373,7 +386,7 @@ elif mode == 'outcome':
         sys.exit(1)
     print(path.read_text())
 elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
-    token, job, source, *args = sys.argv[2:]
+    token, job, source, recorder, *args = sys.argv[2:]
     with (ROOT / 'running.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not owned(token):
@@ -394,7 +407,7 @@ elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
             import ci
             prepare(mode)
             with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
-                code, outputs = run_job(mode, args, Path(scratch), result)
+                code, outputs = run_job(mode, args, Path(scratch), result, recorder)
                 if not code and outputs:
                     if len({path.name for path in outputs}) != len(set(outputs)):
                         raise RuntimeError('The selected Cargo targets produce duplicate artifact names')
