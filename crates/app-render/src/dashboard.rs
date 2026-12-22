@@ -1164,16 +1164,8 @@ impl Dashboard {
     }
 
     pub fn wanted_art(&self) -> Vec<(std::sync::Arc<str>, scene_marks::ArtSize)> {
-        let mut out: Vec<(std::sync::Arc<str>, scene_marks::ArtSize)> = Vec::new();
-        for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
-            let Some((page, index)) = self.page_of(&widget.drawn) else { continue };
-            for want in page.hosted(index).wants() {
-                if !out.contains(want) {
-                    out.push(want.clone());
-                }
-            }
-        }
-        out
+        let hosted = self.widgets.iter().filter(|widget| !widget.hidden).filter_map(|widget| self.page_of(&widget.drawn));
+        hosted.flat_map(|(page, index)| page.hosted(index).wants()).cloned().collect()
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
@@ -2087,16 +2079,8 @@ impl Export {
     }
 
     pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
-        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
-        for widget in &self.widgets {
-            let Drawn::Engine(index) = widget.drawn else { continue };
-            for want in self.page.hosted(index).wants() {
-                if !out.contains(want) {
-                    out.push(want.clone());
-                }
-            }
-        }
-        out
+        let drawn = self.widgets.iter().filter_map(|widget| if let Drawn::Engine(index) = widget.drawn { Some(index) } else { None });
+        drawn.flat_map(|index| self.page.hosted(index).wants()).cloned().collect()
     }
 
     pub fn body(&self, key: u64) -> Option<&Body> {
@@ -2146,7 +2130,7 @@ impl Export {
         let mut art = Vec::new();
         for widget in &self.widgets {
             let Drawn::Engine(index) = widget.drawn else { continue };
-            for (handle, _) in self.page.hosted(index).wants().iter().filter(|(handle, size)| cx.art.sprite(handle, *size).is_none()) {
+            for (handle, _) in self.page.hosted(index).wants().iter().filter(|(handle, size)| !cx.art.settled(handle, *size)) {
                 art.push(readiness::Waiting { placement: PlacementKey(widget.key), on: Wait::Art(Arc::clone(handle)) });
             }
         }

@@ -1597,7 +1597,11 @@ impl Shell {
     }
 
     pub(crate) fn still(&self) -> bool {
-        !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
+        !self.redraw && !self.dashboard.turning() && !self.chrome.moving() && !self.awaits_art()
+    }
+
+    pub(crate) fn awaits_art(&self) -> bool {
+        self.wanted_art().iter().any(|(handle, size)| !widget_core::ArtAtlas::settled(&self.art, handle, *size))
     }
 
     pub fn settle(&mut self) {
@@ -2530,13 +2534,18 @@ impl Shell {
         self.load_wanted_art();
     }
 
+    fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut wanted = self.dashboard.wanted_art();
+        wanted.extend(self.frame_wants.iter().cloned());
+        wanted.extend(self.leaders.wanted_art());
+        wanted.extend(self.details.wanted_art());
+        wanted.extend(self.battles.wanted_art());
+        wanted
+    }
+
     fn load_wanted_art(&mut self) {
-        let mut wanted_handles = self.dashboard.wanted_art();
-        wanted_handles.extend(self.frame_wants.iter().cloned());
-        wanted_handles.extend(self.leaders.wanted_art());
-        wanted_handles.extend(self.details.wanted_art());
-        wanted_handles.extend(self.battles.wanted_art());
-        let wanted = self.art.wanted(wanted_handles);
+        let wanted = self.wanted_art();
+        let wanted = self.art.wanted(wanted);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
         let loader = self.art.loader();
@@ -5034,7 +5043,7 @@ impl Shell {
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
         let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
-        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
+        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| !widget_core::ArtAtlas::settled(&self.art, handle, *size)).count();
         if art > 0 {
             out.push(format!("{art} pictures in a window are loading"));
         }
