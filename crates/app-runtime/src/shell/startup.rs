@@ -437,6 +437,7 @@ pub(super) fn assemble(
         export_preview_gen: 0,
         export_preview_render_ms: None,
         paused_analytics: false,
+        content_changed: std::collections::BTreeSet::new(),
         backdrop_pixels: Vec::new(),
         main_rect: None,
         map_still: None,
