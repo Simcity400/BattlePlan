@@ -16,7 +16,7 @@ pub const SINCE: &str = "since";
 pub const BANKED: &str = "banked:";
 pub const DECIMALS: u8 = 5;
 const UNREAD: &str = "The rate was not recorded at some hours, so the total is at least what was counted";
-const TOO_LARGE: &str = "The total is too large to show";
+pub const TOO_LARGE: &str = "The total is too large to show";
 
 pub fn banked(key: &str) -> String {
     format!("{BANKED}{key}")
@@ -60,7 +60,7 @@ fn id_of(key: &str) -> Option<(Option<u32>, u32, u64)> {
     Some((from, to, design))
 }
 
-fn raw5(value: &Value) -> Option<i128> {
+pub fn raw5(value: &Value) -> Option<i128> {
     let v = value.measured()?;
     match DECIMALS.checked_sub(v.scale()) {
         Some(up) => v.units().checked_mul(10_i128.pow(u32::from(up))),

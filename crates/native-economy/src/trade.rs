@@ -219,6 +219,15 @@ impl Pairs {
         }
         if let Some(keys) = self.of.get_mut(&pair) {
             keys.remove(&key);
+            let buyer = buyer_of(key);
+            if !keys.iter().any(|&other| buyer_of(other) == buyer)
+                && let Some(bought) = self.bought.get_mut(&buyer)
+            {
+                bought.remove(&pair);
+                if bought.is_empty() {
+                    self.bought.remove(&buyer);
+                }
+            }
             if keys.is_empty() {
                 self.of.remove(&pair);
             }
@@ -535,9 +544,9 @@ impl Fold for Trade {
         }
         if stale_all {
             stale = self.pairs.of.keys().copied().collect();
-            stale.extend(self.shown.ids().map(|key| ((key >> 32) as u32, key as u32)).filter(|&(_, to)| to != u32::MAX));
+            stale.extend(self.shown.ids().map(|key| ((key >> 32) as u32, key as u32)));
         }
-        for pair in stale {
+        for pair in stale.into_iter().filter(|&(_, to)| to != TagHolderRow::NONE) {
             self.show_pair(&links_in, pair);
         }
 
