@@ -514,6 +514,11 @@ impl PartialEq for Given {
 }
 
 impl Given {
+    pub fn bytes(&self) -> usize {
+        let cold: usize = self.cold.iter().map(|chunk| chunk.compressed.capacity() + chunk.filter.as_ref().map_or(0, |filter| filter.0.capacity() * size_of::<u64>())).sum();
+        self.hot.len() * size_of::<(u128, u128)>() + self.cold.capacity() * size_of::<GivenChunk>() + cold
+    }
+
     pub fn holds(&self, key: u128) -> bool {
         if self.hot.range(..=key).next_back().is_some_and(|(_, &end)| key <= end) {
             return true;

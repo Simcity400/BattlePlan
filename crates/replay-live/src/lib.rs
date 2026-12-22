@@ -750,6 +750,7 @@ impl LiveWriter {
             ("store".to_owned(), store.total() as u64),
             ("of the store, strings".to_owned(), store.strings as u64),
             ("writers' definitions".to_owned(), self.writers.definitions().bytes() as u64),
+            ("past log keys".to_owned(), (self.adapter.past_key_bytes() + self.writers.past_key_bytes()) as u64),
         ]
     }
 
