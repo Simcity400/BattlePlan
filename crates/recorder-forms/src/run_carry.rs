@@ -617,7 +617,7 @@ pub fn carry_for(
     }
 
     let result = produced.last().and_then(|(_, rec)| rec.clone());
-    let saved_in = cache_dir.as_deref().filter(|_| recording_facts::content_told(facts) == told);
+    let saved_in = cache_dir.as_deref().filter(|_| !facts.definitions.is_unsound() && recording_facts::content_told(facts) == told);
     {
         let mut map = ctx.cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
         for (run_id, rec) in produced {

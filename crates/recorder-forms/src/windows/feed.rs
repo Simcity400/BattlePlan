@@ -696,6 +696,7 @@ pub fn feed_page_cached(
                     None => {
                         let seen = read.seen(all, ask.filter.as_ref())?;
                         if seen.iter().all(|seen| seen.certain)
+                            && cache_dir.and_then(|now| now()).is_some_and(|now| now == dir)
                             && let Some(encoded) = encode_seen(&seen)
                         {
                             crate::local_cache::write_verified_blob(&dir, "feed", &key, &encoded);

@@ -467,9 +467,13 @@ impl Native {
         self.held(branch).map(|(_, facts)| facts)
     }
 
+    pub fn cached_memberships(&self, branch: u64) -> Option<crate::groups::Held> {
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
+    }
+
     pub fn memberships(&self, branch: u64) -> crate::groups::Held {
-        if let Some(held) = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch) {
-            return held.clone();
+        if let Some(held) = self.cached_memberships(branch) {
+            return held;
         }
         use crate::details::reader::Source;
 

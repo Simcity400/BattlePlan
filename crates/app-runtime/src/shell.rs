@@ -7091,9 +7091,10 @@ impl Shell {
                 if stale.is_none() {
                     self.dashboard.set_analytics_updating(role, None);
                     if content_changed {
-                        if let Some((_, _, branch, _)) = self.groups.get(&role) {
-                            let branch = *branch;
-                            self.groups.insert(role, (Arc::downgrade(&new_reader), new_reader.content_generation(), branch, new_reader.groups(branch)));
+                        if let Some((_, content_gen, branch, groups)) = self.groups.get_mut(&role)
+                            && let Some(read) = new_reader.native().cached_memberships(*branch)
+                        {
+                            (*content_gen, *groups) = (new_reader.content_generation(), read);
                         }
                         self.show_content(role);
                     } else {

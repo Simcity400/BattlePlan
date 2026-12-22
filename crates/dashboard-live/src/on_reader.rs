@@ -254,7 +254,8 @@ impl OnReader {
     }
 
     pub fn told_in(&self) -> Option<std::path::PathBuf> {
-        Some(recorder_forms::local_cache::dir_told(&self.reader, self.rows_in.as_deref()?, &self.facts))
+        let dir = self.rows_in.as_deref().filter(|_| !self.facts.definitions.is_unsound())?;
+        Some(recorder_forms::local_cache::dir_told(&self.reader, dir, &self.facts))
     }
 
     pub fn keeping_rows_of(self, other: &OnReader) -> Self {

@@ -351,8 +351,8 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let (recording, game, away) = (root.0.join("page.battleplan"), root.0.join("game"), root.0.join("away"));
-    let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
-    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, first..first + 48);
+    let month = dataset::definitions::game_start_hour("1936.2.1").unwrap();
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, month - 2..month + 2);
     let complete = recorder_forms::local_cache::recording_fingerprint(&replay::campaign::file::open_reading(&recording).unwrap(), None);
     let saved = |cache: &Path| -> BTreeMap<String, Vec<u8>> {
         let files = std::fs::read_dir(cache.join(&complete)).into_iter().flatten().map(|entry| entry.unwrap().path());
@@ -373,7 +373,7 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
             let live = page.native().live(branch).unwrap();
             let instances = LOOKED_UP.iter().chain(&["land.losses-month-totals"]).flat_map(|dataset| recorder_forms::instances(catalogue::dataset(dataset).unwrap().descriptor()));
             instances
-                .map(|instance| match live.answer(&[Ask { instance: instance.clone(), at: live.at(first + 47) }], &Generation::new(0)).remove(0) {
+                .map(|instance| match live.answer(&[Ask { instance: instance.clone(), at: live.at(month + 1) }], &Generation::new(0)).remove(0) {
                     Ok(answer) => format!("{instance}: {:?}", answer.state.table.rows().iter().map(|row| (row.key.as_str(), &row.cells)).collect::<Vec<_>>()),
                     Err(why) => format!("{instance}: {why:?}"),
                 })
@@ -419,11 +419,14 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
         let shown = ask(&page, branch);
         let (branch, opened) = open(&always);
         assert_eq!(shown, worked_out(&always, branch, opened).0, "the open page shows what one that always had the game shows");
+        let (branch, again) = open(&always);
+        assert!(again.countries(branch).is_ok());
+        assert_eq!(shown, ask(&again, branch), "and what that one shows when it is opened again");
     });
     let (used, always) = (saved(&used), saved(&always));
     assert!(used.keys().any(|name| name.ends_with(".form")) && always.keys().any(|name| name.ends_with(".rows")), "complete results are saved: {:?} {:?}", used.keys(), always.keys());
-    let wrong: Vec<_> = used.iter().filter(|(name, bytes)| always.get(*name) != Some(bytes)).map(|(name, _)| name).collect();
-    assert_eq!(wrong, Vec::<&String>::new(), "each is what a page that always had the game saves");
+    let wrong: Vec<_> = used.iter().filter(|(name, bytes)| always.get(*name) != Some(bytes)).map(|(name, _)| (name, always.contains_key(name))).collect();
+    assert!(wrong.is_empty(), "each is what a page that always had the game saves: {wrong:?} of {:?}", always.keys());
     assert!(used.keys().any(|name| name.ends_with(".rows")), "rows are kept beside them: {:?}", used.keys());
 }
 

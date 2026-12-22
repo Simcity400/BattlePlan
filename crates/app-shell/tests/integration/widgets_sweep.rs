@@ -4242,9 +4242,9 @@ fn a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the
         let mut page = opened();
         assert_eq!(answered(&mut page, false), before);
         page.renew();
-        assert_eq!(shown(&mut page), before, "the picture stays while nothing is answered");
         let mut requests = page.requests(&clock);
         assert_eq!(requests.len(), inputs, "everything is asked again");
+        assert_eq!(shown(&mut page), before, "the picture stays while nothing is answered");
         requests.rotate_left((last + 1) % inputs);
         for (at, request) in requests.into_iter().enumerate() {
             let found = answer(page.engine().instance(request.source), request.hour, true);

@@ -642,7 +642,7 @@ fn get_or_build(
         return Ok(disk);
     }
     let built = build_timeline(reader, line, facts, registration, instance, generation)?;
-    if file_name == cache_file_name(identity, line.id, registration, instance, facts) {
+    if !facts.definitions.is_unsound() && file_name == cache_file_name(identity, line.id, registration, instance, facts) {
         save_disk_cache(cache_dir, &file_name, &built);
     }
     cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&built));
