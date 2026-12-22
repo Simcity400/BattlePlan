@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use content_reader_layers::content::facts::Pack;
-use content_reader_layers::{install_dirs, with_install_dirs};
+use content_reader_layers::{install_dirs, with_install_dirs, without_install_dirs};
 use dashboard_base::products::equipment_icon::{NOT_MOUNTED, recorded_pictures};
 use dashboard_engine::given::{self, cell_reason, not_given};
 use dashboard_engine::{Content, Found, Live, OnReader, Request};
@@ -71,7 +71,7 @@ pub struct Reading {
 }
 
 fn alone<T>(carried: bool, work: impl FnOnce() -> T) -> T {
-    if carried { with_install_dirs(PathBuf::new(), PathBuf::new(), work) } else { work() }
+    if carried { without_install_dirs(work) } else { work() }
 }
 
 fn asking_the_installation(facts: Facts, installed: Facts) -> Facts {

@@ -138,7 +138,6 @@ impl Campaign {
         let quiet = |hour| {
             let mut frame = named_frame(hour, &COUNTRIES);
             for rows in [
-                TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.as_bytes().to_vec(), start: Default::default() }]),
                 TableRows::LocalPlayer(vec![LocalPlayerRow { country: COUNTRIES[0].id, observer_country: 0 }]),
                 TableRows::Players(Vec::new()),
                 TableRows::OrdersGroups(Vec::new()),
@@ -153,7 +152,10 @@ impl Campaign {
         self.showing(path, hours.map(quiet).collect());
     }
 
-    pub fn showing(&self, path: &Path, frames: Vec<DecodedFrame>) {
+    pub fn showing(&self, path: &Path, mut frames: Vec<DecodedFrame>) {
+        for frame in &mut frames {
+            frame.tables[TableId::Campaign.index()] = TableView::Complete(TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.as_bytes().to_vec(), start: Default::default() }])).into();
+        }
         let mut records = dashboard_base::test_fixtures::records(1, frames);
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")

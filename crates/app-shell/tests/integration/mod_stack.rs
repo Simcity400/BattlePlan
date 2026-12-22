@@ -119,6 +119,8 @@ fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     let (recording, game) = (root.0.join("pictures.battleplan"), root.0.join("game"));
     let pools = format!("default = {{ zz_scout_frame = {{ pool = {{ icons = {{ \"{PICTURE}\" }} }} }} }}");
     let files = [
+        ("map/default.map", "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt"),
+        ("map/continent.txt", "continents={zz_continent}"),
         ("common/units/equipment/zz_planes.txt", "equipments = { zz_scout_frame = { is_archetype = yes } zz_scout_frame_1 = { archetype = zz_scout_frame } }"),
         ("gfx/interface/equipmentdesigner/graphic_db/00_zz_planes.txt", pools.as_str()),
         (PICTURE, "a picture"),
@@ -154,8 +156,9 @@ fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
         reply["result"]["readings"][0]["rows"].to_string()
     };
     let (installed, removed) = (design(&game, "with"), design(&root.0.join("removed"), "without"));
-    assert!(installed.contains(PICTURE), "the game's file is found: {installed}");
-    assert!(removed.contains("Kestrel") && !removed.contains(PICTURE), "without the game the design is still read, and its picture is not guessed: {removed}");
+    let found = format!("/path/{PICTURE}");
+    assert!(installed.contains(&found), "the game's file is found: {installed}");
+    assert!(removed.contains("Kestrel") && !removed.contains(&found), "without the game the design is still read, and its picture is not guessed: {removed}");
 }
 
 #[test]
