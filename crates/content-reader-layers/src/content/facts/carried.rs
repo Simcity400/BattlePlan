@@ -275,9 +275,8 @@ impl Spool {
         crate::disk_cache::clear_left_behind(cache_dir);
         let mut last = None;
         for folder in [cache_dir, &std::env::temp_dir()] {
-            let path = crate::disk_cache::temporary_path(folder);
-            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-                Ok(file) => return Ok(Self { path, file: Arc::new(Mutex::new(file)), length: 0 }),
+            match crate::disk_cache::create_temporary(folder) {
+                Ok((path, file)) => return Ok(Self { path, file: Arc::new(Mutex::new(file)), length: 0 }),
                 Err(error) => last = Some(error),
             }
         }

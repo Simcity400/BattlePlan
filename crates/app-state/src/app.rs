@@ -784,7 +784,11 @@ impl App {
             crate::files::Files::Failed { job, .. } => Some((crate::files::job_name(job), Pending::Failed)),
             crate::files::Files::Busy { .. } | crate::files::Files::Idle => None,
         };
-        let edit = if let crate::library::Task::Running { job, .. } = self.edits.task() { Some((job.named(), Pending::InFlight)) } else { None };
+        let edit = match self.edits.task() {
+            crate::library::Task::Running { job, .. } => Some((job.named(), Pending::InFlight)),
+            crate::library::Task::Failed { job, .. } => Some((job.named(), Pending::Failed)),
+            crate::library::Task::Idle | crate::library::Task::Warned { .. } => None,
+        };
         items.extend(file.into_iter().chain(edit).map(|(job, state)| Item::File { job, state }));
         items.extend(match self.export.state() {
             Exporting::Running { .. } | Exporting::Saving { .. } => Some(Item::Export { failed: false }),
@@ -1911,6 +1915,10 @@ impl App {
         for effect in effects {
             match effect {
                 LeavingEffect::Exit => out.push(AppEffect::Exit),
+                LeavingEffect::NotRestarted(open) => {
+                    let why = format!("{} {}. {}", crate::leaving::NOT_RESTARTED, open.unfinished(), crate::leaving::RESTART_LATER);
+                    self.notices.step(NoticeEvent::Raise(Notice::refusal("leaving", why)));
+                }
                 LeavingEffect::CancelExport => out.extend(self.export.step(ExportEvent::Cancel).effects().into_iter().map(AppEffect::Export)),
                 LeavingEffect::Restart => match self.update.step(UpdateEvent::Install) {
                     Outcome::Applied(effects) => out.extend(effects.into_iter().map(AppEffect::Update)),

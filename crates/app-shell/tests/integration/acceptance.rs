@@ -7888,6 +7888,25 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
 }
 
 #[test]
+fn what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start() {
+    app_shell::install();
+    let run = Run::new("cut-off-list");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    synthetic_of(&library.join("alpha.battleplan"), b"campaign-alpha");
+    let mut ended = Command::new(battleplan()).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    ended.wait().unwrap();
+    let folder = run.data().join(platform::Layout::CURRENT.app_folder());
+    std::fs::create_dir_all(&folder).unwrap();
+    let (cut_off, other) = (folder.join(format!(".tmp.{}.3", ended.id())), folder.join(format!(".tmp.{}.3.txt", ended.id())));
+    std::fs::write(&cut_off, b"cut off").unwrap();
+    std::fs::write(&other, b"not ours").unwrap();
+    run.play(script([vec![frames(1), json!("settle"), frames(1)]]), &["--library", library.to_str().unwrap()]);
+    assert!(folder.join("library-index.json").exists(), "the library was listed and saved");
+    assert!(!cut_off.exists() && other.exists(), "only the half-written file is cleared away");
+}
+
+#[test]
 fn the_graphics_driver_is_given_a_shader_folder_that_exists() {
     app_shell::install();
     let run = Run::new("driver-shaders");
