@@ -276,7 +276,7 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     Ok((hasher.finalize().as_bytes() == &header[44..]).then_some(copied))
 }
 
-pub(crate) fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
@@ -394,7 +394,7 @@ enum WriteJob {
 
 type Framed = (Vec<u8>, Vec<u8>);
 
-pub(crate) fn run_on_writer(work: impl FnOnce() + Send + 'static) {
+fn run_on_writer(work: impl FnOnce() + Send + 'static) {
     send_write_job(WriteJob::Run(Box::new(work)));
 }
 

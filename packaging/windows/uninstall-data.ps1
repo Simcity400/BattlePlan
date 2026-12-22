@@ -36,7 +36,7 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
             continue
         }
         $owned = $Rules.Files -and $item.Name -match "^($($Rules.Files))$"
-        if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.\d+\.\d+\.tmp)?$") {
+        if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.[0-9]+\.[0-9]+\.tmp)?$") {
             $owned = $RemoveSettings -eq '1' -or $item.Extension -eq '.tmp'
         }
         if ($owned -or ($Rules.MapEntries -and $item.Extension -eq '.bin' -and (Test-MapCache $item))) {
@@ -48,12 +48,12 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
     }
 }
 
-$contentFiles = 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.\d+\.\d+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|\d+-\d+\.tmp)'
-$savedMapData = @{ '(?!stacks$)[\w-]+' = @{ Files = '\.tmp\.\d+\.\d+'; MapEntries = $true } }
+$contentFiles = 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
+$savedMapData = @{ '(?!stacks$)[\w-]+' = @{ Files = '\.tmp\.[0-9]+\.[0-9]+'; MapEntries = $true } }
 $contentFolders = @{
-    'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.\d+\.tmp)?' }
+    'fact-chunks' = @{ Files = '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
     'form-cache' = @{ Children = @{
-        '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.\d+\.\d+\.tmp)?' }
+        '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.[0-9]+\.[0-9]+\.tmp)?' }
     } }
     'map-cache' = @{ Children = $savedMapData + @{
         'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
@@ -61,12 +61,12 @@ $contentFolders = @{
         } } }
     } }
 }
-$desktopFiles = 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.\d+'
+$desktopFiles = 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'
 $desktopFolders = @{
     'viewer' = @{ Files = $contentFiles; Children = $contentFolders }
-    'artwork' = @{ Files = '[a-f0-9]{32}\.png(\.\d+-\d+\.part)?' }
+    'artwork' = @{ Files = '[a-f0-9]{32}\.png(\.[0-9]+-[0-9]+\.part)?' }
     'shader-cache' = @{ Children = @{
-        'v[12]' = @{ Files = '[a-f0-9]{64}\.bin|\.tmp\.\d+\.\d+' }
+        'v[12]' = @{ Files = '[a-f0-9]{64}\.bin|\.tmp\.[0-9]+\.[0-9]+' }
     } }
     'driver-shaders' = @{ Children = @{
         'GLCache' = @{ Children = @{ '[a-f0-9]{32}' = @{ Children = @{
@@ -76,7 +76,7 @@ $desktopFolders = @{
 }
 
 Clear-Folder (Join-Path $Local 'BattlePlan') @{
-    Files = "$desktopFiles|folders\.json\.lock|map-settings\.lock|reopen-after-update\.json(\.\d+\.\d+\.tmp)?"
+    Files = "$desktopFiles|folders\.json\.lock|map-settings\.lock|reopen-after-update\.json(\.[0-9]+\.[0-9]+\.tmp)?"
     Settings = 'folders|map-settings|updates|recorder'
     Children = $desktopFolders + @{
         'recorder' = @{
@@ -89,7 +89,7 @@ Clear-Folder (Join-Path $Local 'BattlePlan') @{
         } }
         'update-stage' = @{
             Files = 'stage\.lock'
-            Children = @{ 'run-\d+-\d+' = @{ Files = 'battleplan-[a-z0-9.-]+-setup\.exe' } }
+            Children = @{ 'run-[0-9]+-[0-9]+' = @{ Files = 'battleplan-[a-z0-9.-]+-setup\.exe' } }
         }
         'captures' = @{ Filter = 'recording-names.lock'; Files = 'recording-names\.lock' }
     }
@@ -97,13 +97,13 @@ Clear-Folder (Join-Path $Local 'BattlePlan') @{
 Clear-Folder (Join-Path $Roaming 'BattlePlan') @{
     Files = '(instance|settings|pages|campaign-notes|content|export|video)\.lock'
     Settings = 'settings|pages|campaign-notes|content|export|video'
-    Children = @{ 'export-stages' = @{ Files = 'job-\d+-\d+\.stage' } }
+    Children = @{ 'export-stages' = @{ Files = 'job-[0-9]+-[0-9]+\.stage' } }
 }
 
 if ($RemoveSettings -eq '1') {
-    $levelDb = @{ Files = 'CURRENT|LOCK|LOG(\.old)?|MANIFEST-\d+|\d+\.(ldb|sst|log|dbtmp)' }
+    $levelDb = @{ Files = 'CURRENT|LOCK|LOG(\.old)?|MANIFEST-[0-9]+|[0-9]+\.(ldb|sst|log|dbtmp)' }
     $backdrops = @{ Children = @{
-        '\d+' = @{ Children = @{ '[a-f0-9]{2}' = @{ Files = '[a-f0-9]+' } } }
+        '[0-9]+' = @{ Children = @{ '[a-f0-9]{2}' = @{ Files = '[a-f0-9]+' } } }
     } }
     $stores = @{
         'Local Storage' = @{ Children = @{ 'leveldb' = $levelDb } }

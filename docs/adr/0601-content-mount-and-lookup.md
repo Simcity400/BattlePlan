@@ -38,13 +38,11 @@ Only NTFS and ReFS on this computer are known to move a folder's dates when a fi
 
 ## Keep saved map data for each recorded stack, and only for the files installed now
 
-What is saved from the game's and mods' files has two names: the recorded stack (the pack's fingerprint and the layers as they were loaded) and the installed files (every layer's content). A recording's stack never changes and comes back each time it is opened, so campaigns with different versions of one mod each keep their own folder, and campaigns with the same one share it. "Not installed" is a state of its own, because the command line reads recordings without the game's folder. What a recording settles on its own, such as its packed text, lies beside those states. Layers of no recording, such as the recorder's own, keep one replaceable place, because nothing would ever remove more.
+What is saved from the game's and mods' files has two names: the recorded stack (the pack's fingerprint and the layers as they were loaded) and the installed files (every layer's content). A recording's stack never changes and comes back each time it is opened, so campaigns with different versions of one mod each keep their own folder, and campaigns with the same one share it. "Not installed" is a state of its own, because the command line reads recordings without the game's folder. What a recording settles on its own, such as its packed text, lies beside those states. Layers of no recording, such as the recorder's own, keep one replaceable place.
 
-Installed files change with a game or mod update and do not come back. So at the end of a load that stood, the other installed states of that stack go, unless a map that is open in this program still uses them, and so does what the layout before this one left. Data of recordings that no longer exist stays for now. Borders are read again when the picture's quality changes, and are traced again if they are gone.
+BattlePlan removes none of it yet: states for files that were installed before an update, data of recordings that no longer exist and what the layout before this one left all stay. The uninstaller removes them. It looks only into the folders BattlePlan makes, takes a file only when its first bytes or its temporary name say it is ours and a folder only once it is empty, and passes by every link it meets on the way down. Borders are read again when the picture's quality changes, and are traced again if they are gone.
 
-The clean-up removes a file only when its first bytes say it is one of our entries or its name is that of our temporary files, only at the depth where we write, and a folder only once it is empty. It finds everything before it removes anything, and removes nothing at all when the cache folder or anything it looks at below is a junction or symbolic link. The uninstaller follows the same rule.
-
-[Folders and clean-up](../../crates/content-reader-layers/src/saved.rs)
+[Folders](../../crates/content-reader-layers/src/saved.rs)
 
 ## Resolve and verify the same archive member the game would open
 

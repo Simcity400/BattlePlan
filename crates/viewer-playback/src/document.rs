@@ -3809,9 +3809,6 @@ impl Document {
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
                 content.layers.end_load()?;
             }
-            if let Some(saved) = content.layers.saved() {
-                saved.tidy_after_load();
-            }
             let content = Content {
                 scene: SceneContent {
                     tables,

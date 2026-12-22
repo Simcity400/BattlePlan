@@ -751,72 +751,40 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
     }
 }
 
-const OURS: &[u8] = b"BPCACHE\x02data";
-const FOREIGN: &[u8] = b"original";
-
-fn put(file: PathBuf, bytes: &[u8]) -> PathBuf {
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, bytes).unwrap();
-    file
-}
-
 #[test]
-fn campaigns_with_other_versions_of_a_mod_keep_their_saved_data_and_only_our_own_outdated_files_go() {
+fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
     const IDEAS: &str = "common/ideas/zz_ideas.txt";
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-saved-{}", std::process::id())));
     let files = mod_files(&root.0);
     let files = files.each_ref().map(|(file, text)| (*file, text.as_str()));
     let old = Installed::new(&root.0, &files, |_| {});
     let game = root.0.join("game");
-    let loaded = |campaign: &Installed| {
-        let content = campaign.mount();
+    let loaded = |campaign: &Installed, game: &Path| {
+        let content = campaign.mount_from(game);
         let mut built = false;
         let text = content.layers.cached_content("zz", "ideas", 1, |layers| {
             built = true;
-            Ok(String::from_utf8(layers.read(IDEAS)?.to_vec()).unwrap())
+            Ok(layers.read(IDEAS).map(|text| String::from_utf8(text.to_vec()).unwrap()).unwrap_or_default())
         });
-        content.layers.saved().unwrap().tidy_after_load();
+        content_reader_layers::disk_cache::flush_async();
         (text.unwrap(), built)
     };
-    let map_cache = old.options.cache_dir.join("map-cache");
-    let outdated = [put(map_cache.join("gui/spriteset.bin"), OURS), put(map_cache.join("focus/tree-0123456789abcdef.bin"), OURS), put(map_cache.join("focus/.tmp.12.3"), FOREIGN)];
-    let mut untouched = vec![put(map_cache.join("shaders/pipeline.bin"), OURS), put(map_cache.join("gui/own.bin"), FOREIGN), put(map_cache.join("gui/mine/deeper.bin"), OURS), put(map_cache.join("own.txt"), FOREIGN)];
 
     let (first, second) = ("ideas = { zz_a = { } }".to_owned(), "ideas = { zz_b = { } }".to_owned());
-    assert_eq!(loaded(&old), (first, true));
-    let kept = old.kept("zz");
-    assert_eq!(outdated.iter().filter(|file| file.exists()).count(), 0, "what the older layout left goes");
-    assert!(!map_cache.join("focus").exists(), "with its folder, once that is empty");
-    let [data] = &kept[..] else { panic!("one entry is saved: {kept:?}") };
-    let state = data.parent().unwrap().parent().unwrap();
-    untouched.extend([put(state.join("zz/own.bin"), FOREIGN), put(state.join("own.txt"), FOREIGN), put(state.parent().unwrap().join("own.txt"), FOREIGN)]);
-
-    let open = old.mount();
+    assert_eq!(loaded(&old, &game), (first, true));
     let_the_file_clock_move_on(&root.0);
     std::fs::write(game.join(MOD_IDEAS), &second).unwrap();
     let new = Installed::of(&game, &files, false);
-    let ideas = || old.kept("zz").iter().filter(|file| file.file_name().unwrap().to_string_lossy().starts_with("ideas-")).count();
-    assert_eq!(loaded(&new), (second.clone(), true));
-    assert_eq!(ideas(), 2, "a campaign on another version of the mod has its own");
-    assert_eq!(loaded(&old), (second.clone(), true), "the mod was updated under the old campaign");
-    assert_eq!(ideas(), 3, "what an open map still uses stays");
-    drop(open);
+    assert_eq!(loaded(&new, &game), (second.clone(), true), "a campaign on another version of the mod has its own");
+    assert_eq!(loaded(&old, &game), (second.clone(), true), "the mod was updated under the old campaign");
+    let nowhere = root.0.join("nowhere");
+    let without_the_game = loaded(&old, &nowhere).0;
+    assert_ne!(without_the_game, second, "a reader without the game has what it can read");
     for _ in 0..2 {
-        assert_eq!(loaded(&new), (second.clone(), false), "opened in turns, neither builds again");
-        assert_eq!(loaded(&old), (second.clone(), false));
+        assert_eq!(loaded(&new, &game), (second.clone(), false), "opened in turns, none builds again");
+        assert_eq!(loaded(&old, &game), (second.clone(), false));
+        assert_eq!(loaded(&old, &nowhere), (without_the_game.clone(), false));
     }
-    assert_eq!(ideas(), 2, "and what was saved for the files before the update is gone");
-    assert!(!data.exists());
-    for file in &untouched {
-        assert!(file.exists(), "{} is not ours to remove", file.display());
-    }
-
-    let away = old.mount_from(&root.0.join("nowhere"));
-    away.layers.cached_content("zz", "ideas", 1, |_| Ok(String::new())).unwrap();
-    away.layers.saved().unwrap().tidy_after_load();
-    assert_eq!(ideas(), 3, "a reader without the game removes nothing");
-    assert_eq!(loaded(&old), (second, false));
-    assert_eq!(ideas(), 3, "and keeps its own");
 }
 
 #[test]
@@ -834,38 +802,6 @@ fn layers_of_no_recording_keep_one_replaceable_place() {
     let_the_file_clock_move_on(&root.0);
     std::fs::write(root.0.join("game").join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
     assert_eq!(packed(), before, "after a mod's update too, since nothing would ever remove more");
-}
-
-#[test]
-fn nothing_is_cleaned_where_a_link_leads_elsewhere() {
-    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-links-{}", std::process::id())));
-    let files = mod_files(&root.0);
-    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
-    let cache = installed.options.cache_dir.clone();
-    for (round, level) in ["map-cache/gui", "map-cache", ""].into_iter().enumerate() {
-        let _ = std::fs::remove_dir_all(cache.join("map-cache"));
-        let link = if level.is_empty() { cache.clone() } else { cache.join(level) };
-        let elsewhere = root.0.join(format!("elsewhere-{round}"));
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        if level.is_empty() {
-            std::fs::rename(&cache, &elsewhere).unwrap();
-        } else {
-            std::fs::create_dir_all(&elsewhere).unwrap();
-        }
-        crate::acceptance::link_folder(&link, &elsewhere);
-        let through = [put(cache.join("map-cache/gui/spriteset.bin"), OURS), put(cache.join("map-cache/focus/tree.bin"), OURS)];
-        let content = installed.mount();
-        content.layers.cached_content("zz", "ideas", 1, |_| Ok(String::new())).unwrap();
-        content.layers.saved().unwrap().tidy_after_load();
-        assert!(!installed.kept("zz").is_empty(), "{level:?}: it still saves");
-        for file in through {
-            assert!(file.exists(), "a link at {level:?}: {} stays", file.display());
-        }
-        #[cfg(windows)]
-        std::fs::remove_dir(&link).unwrap();
-        #[cfg(not(windows))]
-        std::fs::remove_file(&link).unwrap();
-    }
 }
 
 #[test]
