@@ -76,10 +76,14 @@ fn a_development_build_recording_is_refused_by_name() {
     layout.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(RecordingFile::open(Arc::new(layout)).err(), Some(Refused::DevelopmentBuild));
 
-    let mut older = MAGIC.to_vec();
-    older.extend_from_slice(&1_u32.to_le_bytes());
-    older.extend_from_slice(&[0; 64]);
-    assert_eq!(RecordingFile::open(Arc::new(older)).err(), Some(Refused::DevelopmentBuild));
+    for (format, says) in [(1_u32, "0.1.1-nightly.20261216.5436"), (4, "older BattlePlan test build"), (5, "0.1.1-nightly.20261217.5470")] {
+        let mut older = MAGIC.to_vec();
+        older.extend_from_slice(&format.to_le_bytes());
+        older.extend_from_slice(&[0; 64]);
+        let refused = RecordingFile::open(Arc::new(older)).err().expect("an older format is refused");
+        assert_eq!(refused, Refused::OlderFormat { format });
+        assert!(refused.to_string().contains(says) && crate::refused::is_older_format(&refused.to_string()), "{refused}");
+    }
 
     let mut newer = MAGIC.to_vec();
     newer.extend_from_slice(&(FORMAT + 1).to_le_bytes());

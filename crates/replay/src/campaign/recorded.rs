@@ -72,7 +72,7 @@ pub fn is_development_build(error: &io::Error) -> bool {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
-        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild))
+        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild | recording_format::Refused::OlderFormat { .. }))
 }
 
 struct Upto {
