@@ -255,6 +255,50 @@ fn a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found
     assert!(bare["hint"].as_str().unwrap().contains("YEAR.MONTH.DAY"), "a bare year is a game hour, and the hint says so: {bare}");
 }
 
+struct HidesTheSecondOfThree(i32);
+
+impl app_runtime::data::Reads for HidesTheSecondOfThree {
+    fn ask(&mut self, instance: &dataset::Instance, request: &dashboard_engine::Request) -> dashboard_engine::Found {
+        use dataset::log::Occurrence;
+        use dataset::log_read::{Page, Row};
+        let HidesTheSecondOfThree(born) = *self;
+        let asked = request.window.as_ref().and_then(|scope| scope.log.as_ref()).expect("a log is read by the page");
+        let total: u64 = if request.hour < born { 0 } else { 3 };
+        let end = total.saturating_sub(u64::from(asked.offset));
+        let rows = (end.saturating_sub(u64::from(asked.limit))..end).filter(|position| *position != 1).map(|position| {
+            let cells = vec![widget_core::model::Cell::Int(7); instance.descriptor.columns.len()];
+            Row { position, occurrence: Occurrence { born, id: position, index: Vec::new(), cells, children: Vec::new(), amended: None } }
+        });
+        let page = Page { hour: request.hour, ask: Default::default(), total, bounded: false, rows: rows.collect(), gaps: Vec::new(), light: None, cost: Default::default() };
+        let window = views::Window::new(views::Base::Log(Box::new(page)), 0, request.hour, Vec::new());
+        dashboard_engine::Found::Reading { shows: request.hour, quality: timeline::Quality::Exact, content: dashboard_engine::Content::Window(views::Slice { window, through: request.hour }) }
+    }
+}
+
+#[test]
+fn a_log_says_how_many_occurrences_it_holds_back_and_how_to_see_them() {
+    use app_runtime::data::{self, Ask, Header, PageAsk};
+    app_shell::install();
+    let instance = data::instance("politics.feed", &[]).unwrap();
+    let head = Header { recording: "c.battleplan".into(), branch: 0, warnings: Vec::new() };
+    let ask = || Ask { from: 5, to: 5, ..Default::default() };
+    let still = |_: usize, _: usize| {};
+    let mut store = HidesTheSecondOfThree(5);
+    let mut streamed = Vec::new();
+    data::stream_json(&mut store, &instance, &ask(), &head, PageAsk::default(), None, false, &mut streamed, &still).unwrap();
+    for read in [data::read_paged(&mut store, &instance, &ask(), &head, PageAsk::default(), &still).unwrap(), serde_json::from_slice(&streamed).unwrap()] {
+        assert_eq!((&read["count"], read["occurrences"].as_array().unwrap().len(), &read["hidden"]["count"]), (&json!(3), 2, &json!(1)), "{read}");
+        let why = read["reasons"][read["hidden"]["reason"].as_u64().unwrap() as usize].as_str().unwrap();
+        assert!(why.contains("hidden content") && !why.contains("--"), "{why}");
+        app_agent::validate::check(&read, &(registry::find("data read").unwrap().result)(), &registry::defs()).unwrap();
+    }
+    let first = data::read_paged(&mut store, &instance, &ask(), &head, PageAsk { limit: 1, after: 0 }, &still).unwrap();
+    assert!(first.get("hidden").is_none(), "a page counts only what it holds back itself: {first}");
+    let mut csv = Vec::new();
+    data::stream_csv(&mut store, &instance, &ask(), PageAsk::default(), &mut csv, &still).unwrap();
+    assert!(String::from_utf8(csv).unwrap().lines().any(|line| line.starts_with("hidden,") && line.contains(",occurrences,1,")));
+}
+
 #[test]
 fn files_are_written_only_where_and_when_the_user_agreed() {
     let root = dir("writes");
@@ -376,6 +420,7 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     run(&["app", "state", "--debug"]);
     run(&["app", "ui", "--depth", "2", "--match", "Map"]);
     run(&["app", "show", "map", "--timeout", "30"]);
+    refuse(&["app", "wait", "--pictured", "--timeout", "3000"], "map.notOpen");
     refuse(&["app", "map", "--mode", "nosuch"], "map.notOpen");
     refuse(&["app", "map", "--frame", "front:1"], "map.frameUnsupported");
 }

@@ -97,6 +97,14 @@ fn every_dataset_answers_and_answers_the_same_as_last_time() {
     assert!(unread.is_empty(), "listed datasets not read at hours {at:?}: {unread:?}");
     let failed: Vec<String> = sections.iter().filter_map(|(title, body)| failure(body).map(|why| format!("{}: {why}", title_of(title)))).collect();
     assert!(failed.is_empty(), "{} reads failed; the document is at {}:\n{}", failed.len(), written.display(), failed.join("\n"));
+    let unsaid: Vec<String> = sections.iter().filter_map(|(title, body)| {
+        let log = &body["result"];
+        let returned = log["occurrences"].as_array()?.len() as u64;
+        let counted = log["count"].as_u64().or_else(|| log["count"]["atLeast"].as_u64())?;
+        let hidden = log["hidden"]["count"].as_u64().unwrap_or(0);
+        (log["truncated"] == false && counted != returned + hidden).then(|| format!("{}: counts {counted}, returns {returned} and says {hidden} are hidden", title_of(title)))
+    }).collect();
+    assert!(unsaid.is_empty(), "a log leaves out occurrences without saying so:\n{}", unsaid.join("\n"));
     let valued: BTreeSet<&str> = sections.iter().filter(|(_, body)| holds_value(body)).map(|((name, _, _), _)| name.as_str()).collect();
     println!("{} of {} datasets returned at least one row with a recorded value", valued.len(), names.len());
 

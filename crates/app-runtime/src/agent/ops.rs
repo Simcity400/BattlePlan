@@ -514,6 +514,14 @@ impl Operator<'_> {
         Ok(())
     }
 
+    fn map_closed(&self) -> Option<String> {
+        let shell = self.frames.view();
+        (shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading()).then(|| {
+            let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+            failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned())
+        })
+    }
+
     fn settle(&mut self, request: &Request) -> Result<Settled, Failure> {
         if request.flag("noSettle") {
             self.turn(0.0, Vec::new(), Vec::new())?;
@@ -535,9 +543,7 @@ impl Operator<'_> {
                 if pictured && !moving {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
-                if !pictured && !scrolling && shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
-                    let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
-                    let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
+                if !pictured && !scrolling && let Some(why) = this.map_closed() {
                     return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
                 }
                 if Instant::now() >= deadline {
@@ -1305,6 +1311,9 @@ impl Operator<'_> {
             };
             if met {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
+            }
+            if request.flag("pictured") && let Some(why) = this.map_closed() {
+                return Err(Failure::usage("map.notOpen", why).hint("`app show analytics` leaves the map; `app state --fields map` says what it is."));
             }
             if Instant::now() >= deadline {
                 return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": this.pictured().1 })));

@@ -27,6 +27,7 @@ pub const UNREADABLE: &str = "cannot be read";
 pub const PAGE: u32 = 256;
 pub const SERIES_ROW: &str = "A series row holds one measure; its other measure columns are null.";
 
+pub const HELD_BACK: &str = "The game never shows these to a player, so they are left out unless hidden content is asked for";
 const NO_NAME: &str = "This dataset holds no name column, so its rows are named by their key only.";
 
 pub fn when(text: &str) -> Result<i32, Failure> {
@@ -802,6 +803,7 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
     let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
     let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
     let mut occurrences = Vec::new();
+    let mut hidden = 0;
     let mut at = bounds.start_pos;
     while at < bounds.end_pos {
         let end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -810,6 +812,7 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
         let read = log_page(store, instance, to, bounds.total - end, limit, bounds.generation)?;
         let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < end).collect();
         rows.sort_by_key(|row| row.position);
+        hidden += (end - at).saturating_sub(rows.len() as u64);
         for row in rows {
             let o = &row.occurrence;
             let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, reasons) })).collect();
@@ -823,6 +826,9 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
     out.insert("occurrences".into(), Value::Array(occurrences));
     out.insert("gaps".into(), log_gaps_json(&bounds.gaps, reasons));
     out.insert("count".into(), count);
+    if hidden > 0 {
+        out.insert("hidden".into(), json!({ "count": hidden, "reason": reasons.index(HELD_BACK) }));
+    }
     Ok(bounds.cut)
 }
 
@@ -976,6 +982,7 @@ pub fn stream_json(
             open_json_array(&mut writer, &mut comma, "occurrences").map_err(|e| StreamError::MidStream(write_failure(e)))?;
 
             let mut first_item = true;
+            let mut hidden = 0;
             let mut at = bounds.start_pos;
             while at < bounds.end_pos {
                 let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -984,6 +991,7 @@ pub fn stream_json(
                 let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
                 let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
                 rows.sort_by_key(|row| row.position);
+                hidden += (chunk_end - at).saturating_sub(rows.len() as u64);
                 for row in rows {
                     let o = &row.occurrence;
                     let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, &mut reasons) })).collect();
@@ -1002,6 +1010,9 @@ pub fn stream_json(
             let gaps_val = log_gaps_json(&bounds.gaps, &mut reasons);
             write_json_field(&mut writer, &mut comma, "gaps", &gaps_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             write_json_field(&mut writer, &mut comma, "count", &count_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            if hidden > 0 {
+                write_json_field(&mut writer, &mut comma, "hidden", &json!({ "count": hidden, "reason": reasons.index(HELD_BACK) }), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
             bounds.cut
         }
         Shape::History => {
@@ -1186,6 +1197,7 @@ pub fn stream_csv(
             let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
             let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
             writeln!(writer, "record,position,born,id,hour,date,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let mut hidden = 0;
             let mut at = bounds.start_pos;
             while at < bounds.end_pos {
                 let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -1194,6 +1206,7 @@ pub fn stream_csv(
                 let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
                 let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
                 rows.sort_by_key(|row| row.position);
+                hidden += (chunk_end - at).saturating_sub(rows.len() as u64);
                 for row in rows {
                     let o = &row.occurrence;
                     let born_date = date_text(o.born);
@@ -1226,6 +1239,9 @@ pub fn stream_csv(
                 (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
             };
             writeln!(writer, "count,*,*,*,{to},{},occurrences,{},{}", csv_field(&date_text(to)), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            if hidden > 0 {
+                writeln!(writer, "hidden,*,*,*,{to},{},occurrences,{hidden},{}", csv_field(&date_text(to)), csv_field(&format!("notShown: {HELD_BACK}"))).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
             bounds.cut
         }
         Shape::History => {
@@ -1394,6 +1410,9 @@ pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
             }
             let (count, state) = csv_cell(&value["count"], &reasons);
             writeln!(out, "count,*,*,*,{},{},occurrences,{},{}", value["asOf"]["hour"], csv_field(&date_of(&value["asOf"]["date"])), csv_field(&count), csv_field(&state))?;
+            if let Some(hidden) = value["hidden"]["count"].as_u64() {
+                writeln!(out, "hidden,*,*,*,{},{},occurrences,{hidden},{}", value["asOf"]["hour"], csv_field(&date_of(&value["asOf"]["date"])), csv_field(&format!("notShown: {HELD_BACK}")))?;
+            }
         }
         Some("runs") => {
             writeln!(out, "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state")?;
