@@ -36,7 +36,9 @@ impl Drop for Dir {
 }
 
 pub(crate) fn dir(name: &str) -> Dir {
-    let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}", std::process::id()));
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}-{made}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     Dir { path: root, draw: true }

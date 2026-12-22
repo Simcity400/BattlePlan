@@ -12,6 +12,7 @@ mod host;
 mod kit;
 mod model;
 mod panel;
+mod reach;
 mod recordings;
 mod snapshot;
 mod startup;
