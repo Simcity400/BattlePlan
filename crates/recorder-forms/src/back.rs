@@ -107,7 +107,8 @@ pub(crate) struct Rowed<'r> {
 
 impl Rowed<'_> {
     fn slot(&self, ordinal: u32) -> Option<u32> {
-        number_of(&self.slots.as_ref()?.values.at(ordinal)).and_then(|slot| u32::try_from(slot).ok())
+        let Some(slots) = &self.slots else { return Some(ordinal) };
+        number_of(&slots.values.at(ordinal)).and_then(|slot| u32::try_from(slot).ok())
     }
 }
 
@@ -191,6 +192,7 @@ pub struct Work {
     pub batches: u64,
     pub tables_read: u64,
     pub built: u64,
+    pub rebuilt: u64,
     pub stepped: u64,
     pub reused: u64,
     pub hours_fed: u64,
@@ -204,6 +206,7 @@ impl std::ops::AddAssign for Work {
         self.batches += other.batches;
         self.tables_read += other.tables_read;
         self.built += other.built;
+        self.rebuilt += other.rebuilt;
         self.stepped += other.stepped;
         self.reused += other.reused;
         self.hours_fed += other.hours_fed;
@@ -774,7 +777,7 @@ impl Followed {
         if let Some(mut kept) = kept {
             match kept.step_to(before, read, true, work) {
                 Ok(true) => return Ok((kept, false)),
-                Ok(false) => {}
+                Ok(false) => work.rebuilt += 1,
                 Err(error) => return Err(refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}"))),
             }
         }
@@ -994,6 +997,7 @@ struct Plan<'r> {
     registration: Registration,
     instance: Instance,
     kept: Option<Followed>,
+    held: bool,
     way: Way,
     before: Option<(i32, Vec<TableAsk<'r>>)>,
     at: Option<Vec<TableAsk<'r>>>,
@@ -1032,6 +1036,7 @@ impl<'r> Rows<'r> {
                     Some(kept) if kept.steppable && (!forward_only || hour > kept.hour) && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
+                let held = matches!(way, Way::Fresh) && same.is_some_and(|kept| kept.hour < hour && kept.store.is_some());
                 let kept = match way {
                     Way::Fresh => kept.filter(|kept| kept.revision == at.revision && kept.store.is_none() && !needs_before && registration.seed() != Seed::RunCarried),
                     Way::Reuse | Way::Step { .. } => kept,
@@ -1054,7 +1059,7 @@ impl<'r> Rows<'r> {
                     _ => None,
                 };
                 let at = (!matches!(way, Way::Reuse)).then(|| ask_tables(batch, at, &tables));
-                Plan { registration, instance, kept, way, before, at }
+                Plan { registration, instance, kept, held, way, before, at }
             })
             .collect();
         Rows { plans, revision: at.revision, line: at.line, run, before, hour }
@@ -1191,7 +1196,8 @@ impl<'r> ReadyRows<'r> {
         let ReadyRows { jobs, revision, line, run, before, hour } = self;
         let made = reader.spread(jobs, |(plan, read)| {
             let mut spent = Work::default();
-            let Plan { registration, instance, kept, way, .. } = plan;
+            let Plan { registration, instance, kept, held, way, .. } = plan;
+            spent.rebuilt += u64::from(held);
             let made = Rows::made(reader, generation, deadline, facts, carries, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
             if let Ok(ref followed) = made {
                 if let Folding::Chain(fold) = &followed.fold
@@ -1262,6 +1268,7 @@ impl<'r> Rows<'r> {
                 match kept.step_to(hour, read, false, work).map_err(assembled)? {
                     true => kept,
                     false => {
+                        work.rebuilt += 1;
                         let needs_before = match registration {
                             Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
                             Registration::Stream(dataset) => dataset.kind != Kind::Series,

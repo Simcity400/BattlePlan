@@ -186,3 +186,44 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn a_dashboard_answer_stepped_from_another_hour_of_a_finished_recording_is_the_answer_read_afresh_and_no_fold_starts_over_to_make_it() {
+    use dashboard_engine::live::{Ask, Generation};
+    use dataset::Registration;
+
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-stepped-answers-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("rich.battleplan");
+    common::rich::recording(&path, b"stepped-answers");
+    let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
+    let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+    let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+    let (_, first, last) = live.reader().stretches()[0];
+    assert!(last - first >= 8, "the recording's first stretch holds hours {first} to {last}");
+    let ahead = [first + 2, first + 3, first + 4, first + 7, last];
+    let hours: Vec<Hour> = ahead.into_iter().chain([last - 1, first + 3, first + 4, first + 2, last]).collect();
+    let generation = Generation::new(0);
+    let logged = |registration: Registration| registration.inputs().iter().any(|input| replay_data::rows::LOGS.contains(&input.table));
+    let (mut answers, mut started_over) = (0usize, Vec::new());
+    for registration in catalogue::datasets().filter(|registration| !logged(*registration)) {
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        let read = |live: &dashboard_engine::Live, hour: Hour| {
+            live.answer(&[Ask { instance: instance.clone(), at: live.at(hour) }], &generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))
+        };
+        for (at, &hour) in hours.iter().enumerate() {
+            let before = live.reader().counts().work.rebuilt;
+            let stepped = read(&live, hour);
+            assert_eq!(stepped, read(&live.apart(), hour), "{instance} at hour {hour}, reached from {:?}: the answer read afresh", at.checked_sub(1).map(|at| hours[at]));
+            answers += usize::from(stepped.is_ok());
+            if at < ahead.len() && live.reader().counts().work.rebuilt > before {
+                started_over.push(format!("{instance} at hour {hour}"));
+            }
+        }
+    }
+    let work = live.reader().counts().work;
+    assert!(answers >= 200 && work.stepped >= 100, "{answers} answers, {} of their folds stepped", work.stepped);
+    assert!(started_over.is_empty(), "a fold already held at an earlier hour started over: {started_over:?}");
+}
