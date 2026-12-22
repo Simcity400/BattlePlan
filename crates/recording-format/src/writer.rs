@@ -411,7 +411,6 @@ impl ColdBloom {
     }
 }
 
-const HOT_TOUCHED: Ordinal = 1u32 << 31;
 const HOT_KEYS_SWEPT: usize = 4_096;
 
 #[derive(Debug)]
@@ -476,10 +475,16 @@ impl WarmIndex {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Hot {
+    ordinal: Ordinal,
+    touched: bool,
+}
+
 #[derive(Debug)]
 enum HotKeys {
-    U64(HashMap<u64, Ordinal, FastKeyHash>),
-    U128(HashMap<Key, Ordinal, FastKeyHash>),
+    U64(HashMap<u64, Hot, FastKeyHash>),
+    U128(HashMap<Key, Hot, FastKeyHash>),
 }
 
 impl Default for HotKeys {
@@ -491,51 +496,39 @@ impl Default for HotKeys {
 impl HotKeys {
     #[inline]
     fn get_touch(&mut self, key: Key) -> Option<Ordinal> {
-        match self {
-            HotKeys::U64(m) => {
-                let k = u64::try_from(key).ok()?;
-                let slot = m.get_mut(&k)?;
-                let ord = *slot & !HOT_TOUCHED;
-                *slot = ord | HOT_TOUCHED;
-                Some(ord)
-            }
-            HotKeys::U128(m) => {
-                let slot = m.get_mut(&key)?;
-                let ord = *slot & !HOT_TOUCHED;
-                *slot = ord | HOT_TOUCHED;
-                Some(ord)
-            }
-        }
+        let hot = match self {
+            HotKeys::U64(m) => m.get_mut(&u64::try_from(key).ok()?)?,
+            HotKeys::U128(m) => m.get_mut(&key)?,
+        };
+        hot.touched = true;
+        Some(hot.ordinal)
     }
 
     #[inline]
-    fn insert(&mut self, key: Key, slot: Ordinal) {
+    fn insert(&mut self, key: Key, ordinal: Ordinal) {
+        let hot = Hot { ordinal, touched: true };
         match self {
             HotKeys::U64(m) => {
                 if let Ok(k) = u64::try_from(key) {
-                    m.insert(k, slot);
+                    m.insert(k, hot);
                 } else {
                     let mut wide = HashMap::with_capacity_and_hasher(m.len() + 1, FastKeyHash);
                     for (k, v) in m.drain() {
                         wide.insert(u128::from(k), v);
                     }
-                    wide.insert(key, slot);
+                    wide.insert(key, hot);
                     *self = HotKeys::U128(wide);
                 }
             }
             HotKeys::U128(m) => {
-                m.insert(key, slot);
+                m.insert(key, hot);
             }
         }
     }
 
     fn sweep_touched(&mut self, chunks: &[KeyChunk]) {
-        fn sweep<K: Eq + std::hash::Hash>(held: &mut HashMap<K, Ordinal, FastKeyHash>, chunks: &[KeyChunk]) {
-            held.retain(|_, slot| {
-                let touched = *slot & HOT_TOUCHED != 0;
-                *slot &= !HOT_TOUCHED;
-                touched && matches!(chunks.get((*slot as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. }))
-            });
+        fn sweep<K: Eq + std::hash::Hash>(held: &mut HashMap<K, Hot, FastKeyHash>, chunks: &[KeyChunk]) {
+            held.retain(|_, hot| std::mem::take(&mut hot.touched) && matches!(chunks.get((hot.ordinal as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. })));
             if held.is_empty() {
                 *held = HashMap::with_hasher(FastKeyHash);
             } else if held.capacity() > held.len().saturating_mul(2).saturating_add(64) {
@@ -557,8 +550,8 @@ impl HotKeys {
 
     fn memory_bytes(&self) -> usize {
         match self {
-            HotKeys::U64(m) => m.capacity() * (size_of::<(u64, Ordinal)>() + 1),
-            HotKeys::U128(m) => m.capacity() * (size_of::<(Key, Ordinal)>() + 1),
+            HotKeys::U64(m) => m.capacity() * (size_of::<(u64, Hot)>() + 1),
+            HotKeys::U128(m) => m.capacity() * (size_of::<(Key, Hot)>() + 1),
         }
     }
 }
@@ -577,6 +570,7 @@ fn unpacked_key(chunks: &[KeyChunk], ordinal: Ordinal) -> Option<Key> {
 #[derive(Debug, Default)]
 struct NearKeys {
     slots: Vec<Ordinal>,
+    touched: Vec<u64>,
     held: usize,
 }
 
@@ -586,68 +580,65 @@ impl NearKeys {
         let mask = self.slots.len().checked_sub(1)?;
         let mut at = hash_key_u64(key) as usize & mask;
         loop {
-            let slot = self.slots[at];
-            if slot == NEAR_EMPTY {
+            let ordinal = self.slots[at];
+            if ordinal == NEAR_EMPTY {
                 return None;
             }
-            let ordinal = slot & !HOT_TOUCHED;
             if unpacked_key(chunks, ordinal) == Some(key) {
-                self.slots[at] = slot | HOT_TOUCHED;
+                self.touched[at / 64] |= 1 << (at % 64);
                 return Some(ordinal);
             }
             at = (at + 1) & mask;
         }
     }
 
-    fn insert(&mut self, slot: Ordinal, chunks: &[KeyChunk]) {
+    fn insert(&mut self, ordinal: Ordinal, touched: bool, chunks: &[KeyChunk]) {
         if (self.held + 1) * 4 > self.slots.len() * 3 {
-            let slots = std::mem::take(&mut self.slots);
-            self.fill(slots, chunks);
+            self.refill(chunks);
         }
-        self.put(slot, chunks);
+        self.put(ordinal, touched, chunks);
     }
 
-    fn fill(&mut self, slots: Vec<Ordinal>, chunks: &[KeyChunk]) {
-        let kept = || slots.iter().copied().filter(|&slot| slot != NEAR_EMPTY && unpacked_key(chunks, slot & !HOT_TOUCHED).is_some());
-        let room = kept().count();
-        self.held = 0;
-        self.slots = vec![NEAR_EMPTY; (room * 2).next_power_of_two().max(16)];
-        for slot in kept() {
-            self.put(slot, chunks);
+    fn refill(&mut self, chunks: &[KeyChunk]) {
+        let kept: Vec<(Ordinal, bool)> = self.entries().filter(|&(ordinal, _)| unpacked_key(chunks, ordinal).is_some()).collect();
+        let room = (kept.len() * 2).next_power_of_two().max(16);
+        *self = NearKeys { slots: vec![NEAR_EMPTY; room], touched: vec![0; room.div_ceil(64)], held: 0 };
+        for (ordinal, touched) in kept {
+            self.put(ordinal, touched, chunks);
         }
     }
 
-    fn put(&mut self, slot: Ordinal, chunks: &[KeyChunk]) {
-        let key = unpacked_key(chunks, slot & !HOT_TOUCHED).expect("an unpacked key");
+    fn entries(&self) -> impl Iterator<Item = (Ordinal, bool)> + '_ {
+        self.slots.iter().enumerate().filter(|&(_, &ordinal)| ordinal != NEAR_EMPTY).map(|(at, &ordinal)| (ordinal, self.touched[at / 64] >> (at % 64) & 1 != 0))
+    }
+
+    fn put(&mut self, ordinal: Ordinal, touched: bool, chunks: &[KeyChunk]) {
+        let key = unpacked_key(chunks, ordinal).expect("an unpacked key");
         let mask = self.slots.len() - 1;
         let mut at = hash_key_u64(key) as usize & mask;
         while self.slots[at] != NEAR_EMPTY {
             at = (at + 1) & mask;
         }
-        self.slots[at] = slot;
+        self.slots[at] = ordinal;
+        self.touched[at / 64] |= u64::from(touched) << (at % 64);
         self.held += 1;
     }
 
     fn touched(&self) -> Vec<Ordinal> {
-        let mut touched: Vec<Ordinal> = self.slots.iter().filter(|&&slot| slot != NEAR_EMPTY && slot & HOT_TOUCHED != 0).map(|slot| slot & !HOT_TOUCHED).collect();
+        let mut touched: Vec<Ordinal> = self.entries().filter(|&(_, touched)| touched).map(|(ordinal, _)| ordinal).collect();
         touched.sort_unstable();
         touched
     }
 
     fn sweep(&mut self, chunks: &[KeyChunk]) {
-        let mut slots = std::mem::take(&mut self.slots);
-        for slot in slots.iter_mut().filter(|slot| **slot != NEAR_EMPTY) {
-            *slot &= !HOT_TOUCHED;
-        }
-        if slots.iter().any(|&slot| slot != NEAR_EMPTY && unpacked_key(chunks, slot).is_none()) {
-            self.fill(slots, chunks);
-        } else {
-            self.slots = slots;
+        self.touched.fill(0);
+        if self.entries().any(|(ordinal, _)| unpacked_key(chunks, ordinal).is_none()) {
+            self.refill(chunks);
         }
     }
 
     fn memory_bytes(&self) -> usize {
-        self.slots.capacity() * size_of::<Ordinal>()
+        self.slots.capacity() * size_of::<Ordinal>() + self.touched.capacity() * size_of::<u64>()
     }
 }
 
@@ -1039,7 +1030,7 @@ impl KeyStore {
                 if self.hot.len() >= self.hot_sweep_at {
                     self.sweep_hot();
                 }
-                self.hot.insert(key, ord | HOT_TOUCHED);
+                self.hot.insert(key, ord);
                 return Some(ord);
             }
         }
@@ -1050,7 +1041,7 @@ impl KeyStore {
         if let Some(ord) = self.get(key) {
             return (ord, false);
         }
-        let ordinal = Ordinal::try_from(self.len).expect("fewer than 2^32 keys in one table of one run");
+        let ordinal = Ordinal::try_from(self.len).ok().filter(|&ordinal| ordinal != NEAR_EMPTY).expect("fewer than 2^32 - 1 keys in one table of one run");
         let need_new = match self.chunks.last() {
             None => true,
             Some(last) => last.len() == KEY_CHUNK_LEN,
@@ -1068,12 +1059,12 @@ impl KeyStore {
             if matches!(last, KeyChunk::Cold { .. }) {
                 last.unpack(base, self.disk.as_ref(), &self.disk_blocks);
                 for held in base..ordinal {
-                    self.near.insert(held, &self.chunks);
+                    self.near.insert(held, false, &self.chunks);
                 }
             }
             self.chunks.last_mut().expect("non-empty chunks").push(key);
         }
-        self.near.insert(ordinal | HOT_TOUCHED, &self.chunks);
+        self.near.insert(ordinal, true, &self.chunks);
         self.len += 1;
         (ordinal, true)
     }
@@ -1237,7 +1228,7 @@ impl KeyStore {
                         .collect();
                     if let Some(max_k) = chunk.try_freeze() {
                         for (key, ordinal) in used {
-                            self.hot.insert(key, ordinal | HOT_TOUCHED);
+                            self.hot.insert(key, ordinal);
                         }
                         if !self.has_cold || max_k > self.cold_max_key {
                             self.cold_max_key = max_k;
@@ -1289,7 +1280,7 @@ impl KeyStore {
             }
             if !matches!(self.chunks.last(), Some(KeyChunk::Cold { .. })) {
                 for held in offset..offset + slice.len() {
-                    self.near.insert(held as Ordinal, &self.chunks);
+                    self.near.insert(held as Ordinal, false, &self.chunks);
                 }
             }
             offset += slice.len();
