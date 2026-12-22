@@ -1,4 +1,5 @@
 
+use recorder_derive_framework::maps::{HashMap, HashSet};
 use recorder_derive_framework::framework::{Columns, Definition, Hour, Output, Read, Rows, Uses, Value, Watch, Writer};
 use engine_reference_values::native_values::dlc_feature::EQUIPMENT_LOSSES_MASK;
 use game_values::calendar::month_bucket;
@@ -11,10 +12,7 @@ use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCoverage, EquipmentLossCoverageRow as Coverage, EquipmentLossTotalRow as Total, Recorded, RowCodec, ShipLossRow, SunkShipEntry,
     TableId,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-};
+use std::io;
 
 mod inputs;
 
@@ -339,7 +337,7 @@ impl EquipmentLosses {
     }
 
     fn moved_slots(&self, aliases: &HashMap<u32, Vec<u32>>, identities: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
-        let mut moved = HashSet::new();
+        let mut moved = HashSet::default();
         for (before, now) in [(aliases, &self.aliases), (identities, &self.identities)] {
             moved.extend(before.iter().filter(|(slot, held)| now.get(*slot) != Some(*held)).map(|(&slot, _)| slot));
             moved.extend(now.iter().filter(|(slot, held)| before.get(*slot) != Some(*held)).map(|(&slot, _)| slot));
@@ -372,7 +370,7 @@ impl EquipmentLosses {
         let held = |key: u128| dropped.slot(key).map(|slot| dropped_amount(&dropped, slot));
         let after = |key: u128| now(key).or_else(|| deleted.get(key).map(|gone| gone.amount)).or_else(|| held(key));
         let release: Vec<u128> = freed.iter().copied().filter(|&key| dropped.slot(key).is_some()).collect();
-        let mut unresolved = HashSet::new();
+        let mut unresolved = HashSet::default();
         if !matches!(recount, Recount::All) {
             let before = combat_before(hour);
             let inserted: HashSet<u32> = hour.changes(table).inserted.iter().copied().collect();
@@ -387,7 +385,7 @@ impl EquipmentLosses {
             };
             let written = hour.written_rows(table, Columns::These(&COMBAT_AMOUNT));
             let touched = written.iter().filter_map(|&slot| live.key(slot)).chain(deleted.keys());
-            let mut groups: HashSet<(u32, u128)> = HashSet::new();
+            let mut groups: HashSet<(u32, u128)> = HashSet::default();
             for key in touched {
                 let Some(&slot) = self.links.get(&combat_country(key)) else {
                     unresolved.insert(combat_country(key));
@@ -433,7 +431,7 @@ impl EquipmentLosses {
 
     fn free(&self, freed: &[u128], after: &impl Fn(u128) -> Option<Option<i64>>, pending: &mut Pending) -> io::Result<()> {
         let without = |key: u128| if freed.binary_search(&key).is_ok() { None } else { after(key) };
-        let mut groups: HashSet<(u32, u128)> = HashSet::new();
+        let mut groups: HashSet<(u32, u128)> = HashSet::default();
         for &key in freed {
             let Some(&slot) = self.links.get(&combat_country(key)) else { continue };
             let suffix = combat_suffix(key);
@@ -469,7 +467,7 @@ impl EquipmentLosses {
 
     fn combat_levels(&self, totals: &TableView<'_>, live: &TableView<'_>, dropped: &TableView<'_>, deleted: &Deleted<'_>, recount: &Recount, pending: &mut Pending, unresolved: &mut HashSet<u32>) -> io::Result<()> {
         let present = |key: u128| live.slot(key).is_some() || deleted.get(key).is_some() || dropped.slot(key).is_some();
-        let mut levels: HashMap<(u32, u8, u32), Option<i128>> = HashMap::new();
+        let mut levels: HashMap<(u32, u8, u32), Option<i128>> = HashMap::default();
         {
             let mut take = |key: u128, amount: Option<i64>| {
                 let raw = combat_country(key);
@@ -508,7 +506,7 @@ impl EquipmentLosses {
                 }
             }
         }
-        let mut freed: HashMap<(u32, u8, u32), Option<i128>> = HashMap::new();
+        let mut freed: HashMap<(u32, u8, u32), Option<i128>> = HashMap::default();
         let mut baseline = Vec::new();
         for row in totals.rows() {
             let Some(key) = totals.key(row) else { continue };
@@ -584,7 +582,7 @@ impl EquipmentLosses {
         }
         let mut supplemental = None;
         let mut unresolved = false;
-        let mut sums: HashMap<(u32, u8, u32), i128> = HashMap::new();
+        let mut sums: HashMap<(u32, u8, u32), i128> = HashMap::default();
         for row in &rows {
             if row.coverage == Recorded::Value(EquipmentDestructionCoverage::SupplementalUnavailable) {
                 supplemental = Some(match &row.unavailable_reason {
@@ -646,7 +644,7 @@ impl EquipmentLosses {
 
     fn sunk(&mut self, hour: &Hour<'_>) -> io::Result<Option<Vec<Listed>>> {
         let Some(entries) = sunk_ships(hour)? else { return Ok(None) };
-        let mut counts: HashMap<(u32, u64), Listed> = HashMap::new();
+        let mut counts: HashMap<(u32, u64), Listed> = HashMap::default();
         for entry in &entries {
             let Some(&slot) = self.links.get(&entry.victim_country) else {
                 self.note_unresolved(entry.victim_country);

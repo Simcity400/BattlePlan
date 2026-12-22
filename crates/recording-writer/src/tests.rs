@@ -586,6 +586,42 @@ fn what_the_recorder_held_each_hour_reads_back_from_the_recording_exactly() {
     }
 }
 
+#[test]
+fn a_row_that_takes_a_read_row_s_slot_is_marked_read_too() {
+    let first = 100;
+    let key = |number: u128| 1 << 64 | number;
+    let cells: Vec<Option<Value>> = vec![Some(Value::I32(1)), None, None, None];
+    let partly = Status::Truncated { missing: 1 };
+    let hours: [(Vec<u128>, Vec<u128>, Status, Vec<u128>); 3] = [
+        (Vec::new(), vec![key(1), key(2), key(3)], Status::Complete, Vec::new()),
+        (Vec::new(), Vec::new(), partly, vec![key(1), key(2)]),
+        (vec![key(1)], vec![key(9)], partly, vec![key(9), key(2)]),
+    ];
+    let mut truth = Steps::new(1, first).truth;
+    let mut history = History { first, steps: Vec::new(), truth: Vec::new() };
+    for (at, (gone, born, status, read)) in hours.into_iter().enumerate() {
+        let hour = first + at as Hour;
+        let mut ops: Vec<Op> = gone.iter().map(|&key| Op::Delete { table: 0, key }).collect();
+        ops.extend(born.iter().map(|&key| Op::Insert { table: 0, key, cells: cells.clone() }));
+        ops.push(Op::Status { table: 0, status, read: read.clone() });
+        if at == 0 {
+            ops.extend([1, LOG].map(|table| Op::Status { table, status: Status::Complete, read: Vec::new() }));
+        }
+        ops.extend((0..OWNERS).map(|owner| Op::Slice { owner }));
+        gone.iter().for_each(|key| drop(truth.tables[0].remove(key)));
+        truth.tables[0].extend(born.iter().map(|&key| (key, Row { born: hour, cells: cells.iter().map(|cell| expected(cell.as_ref(), &[])).collect() })));
+        truth.status[0] = status;
+        truth.read = read;
+        truth.slices = vec![Some(hour); OWNERS as usize];
+        let reads = [0, 1, SLICE_READS, SLICED, BUSY].map(|table| (table, if table == 0 { status } else { Status::Complete }, true)).to_vec();
+        history.steps.push(Step { strings: Vec::new(), ops, reads });
+        history.truth.push(truth.clone());
+    }
+    let (sink, result) = record(Vec::new(), &history, &settings(Cadence { hours: 1, bytes: u64::MAX }, RULES[1]));
+    result.expect("an unbroken recording");
+    check_every_hour(sink.expect("the recording's bytes"), &history);
+}
+
 #[derive(Clone, Debug, Default)]
 struct Tape {
     bytes: Vec<u8>,

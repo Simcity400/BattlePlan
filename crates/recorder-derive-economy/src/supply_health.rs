@@ -1,6 +1,6 @@
 
 use recorder_derive_framework::{
-    deployed::{Identity, invalid, row},
+    deployed::{Identity, invalid, number, row},
     framework::{
         Columns, Hour, Output, Read, Rows, Uses, Value, Watch, Writer, columns,
         definitions::{Define, Definition, Form},
@@ -156,6 +156,10 @@ fn transfer(hour: &Hour<'_>, id: u64) -> Option<bool> {
 fn supply(hour: &Hour<'_>, id: u64, grace: i32) -> io::Result<Option<([i64; 2], i64, [i64; 2])>> {
     let view = hour.table(TableId::DivisionStatus);
     let Some(at) = view.slot(u128::from(id)) else { return Ok(None) };
+    let [_, maximum, _, ratio, remaining] = SUPPLY.map(|column| number(&view, column, at));
+    if let (Some(maximum), Some(ratio), Some(remaining)) = (maximum, ratio, remaining) {
+        return Ok(Some(([ratio as i64; 2], maximum as i64, [remaining as i64; 2])));
+    }
     let status: DivisionStatusRow = row(&view, at, &SUPPLY)?;
     Ok(match (status.recorded_supply_ratio_bounds(), status.supply_grace_maximum, status.recorded_supply_grace_bounds(grace)) {
         (Some(received), Recorded::Value(maximum), Some(remaining)) => Some((received, maximum, remaining)),

@@ -122,11 +122,12 @@ pub struct Everything {
     pub paced: Option<Instant>,
     pub taken: Rc<Cell<u64>>,
     pub last: Option<Hour>,
+    pub last_hour_at: Option<Instant>,
 }
 
 impl Everything {
     pub fn new(facts: Option<Vec<u8>>, pace: Option<(f64, u64)>) -> Self {
-        Self { facts, revisions: 0, committed: false, blocks: 0, pace, hours: 0, paced: None, taken: Rc::default(), last: None }
+        Self { facts, revisions: 0, committed: false, blocks: 0, pace, hours: 0, paced: None, taken: Rc::default(), last: None, last_hour_at: None }
     }
 }
 
@@ -151,6 +152,7 @@ impl Host for Everything {
         }
         self.taken.set(self.hours);
         self.last = Some(applied.hour);
+        self.last_hour_at = Some(Instant::now());
         let Some((rate, from)) = self.pace else { return };
         if self.hours < from {
             return;

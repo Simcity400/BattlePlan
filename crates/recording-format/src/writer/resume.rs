@@ -140,7 +140,7 @@ impl Place<'_> {
             if disk.is_some() {
                 table.columns[column].spill_all_on_resume(&entry, self.through);
             } else {
-                table.columns[column].trim_chunks(true, true, Some(self.through));
+                table.columns[column].trim_chunks();
             }
         }
         let live = table.live();
@@ -237,7 +237,6 @@ impl<S: Sink> FileWriter<S> {
             finished_list: root.finished,
             finished_dirty: false,
             parallel_compression: true,
-            tight_memory: false,
             facts_floor,
             runs,
         })
