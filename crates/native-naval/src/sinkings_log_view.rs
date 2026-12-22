@@ -18,7 +18,7 @@ pub const DETAIL: &str = "battle:sinking";
 
 const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No Ships Sunk";
+pub const EMPTY: &str = "No Sinkings";
 const MISSING_CELL: &str = "The sinkings log holds no text here";
 pub const FIRST_RECORDED: &str = "First recorded";
 pub const SUNK_BY_OWNER: &str = "Sunk By \u{2192} Owner";
@@ -100,7 +100,7 @@ pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) 
             .detail(DETAIL, "Ship Sunk", &subject);
     }
 
-    t.counted(page.total, "Sunk", "Sunk");
+    t.counted(page.total, "Sinking", "Sinkings");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY);
@@ -111,7 +111,7 @@ pub fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) 
 pub static SHIPS_SUNK: View = View {
     kind: "ships-sunk",
     view: "default",
-    title: "Ships Sunk",
+    title: "Ships Sunk & Lost",
     label: "Log",
     family: Family::Table,
     reads: READS,

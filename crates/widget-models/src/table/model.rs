@@ -284,6 +284,22 @@ pub struct Empty {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SummaryPart {
+    pub label: Arc<str>,
+    pub paint: Paint,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Summary {
+    pub first: i32,
+    pub last: i32,
+    pub unit: Arc<str>,
+    pub total: Value,
+    pub parts: Vec<SummaryPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TableSpec {
     pub looks: Arc<[Look]>,
     pub sort: Option<(u16, Direction)>,
@@ -306,6 +322,7 @@ pub struct TableSpec {
     pub refused: Option<widget_data::missing::Missing>,
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
+    pub summary: Option<Arc<Summary>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
     pub foot_unit: Option<Arc<str>>,
@@ -346,6 +363,7 @@ impl Default for TableSpec {
             refused: None,
             end_note: None,
             title: None,
+            summary: None,
             paged: None,
             noun: None,
             foot_unit: None,
@@ -1049,6 +1067,12 @@ impl TableModel {
         self.spec.0.drill = Some(drill);
         self.spec.0.total = Some(total);
         self
+    }
+
+    pub fn row_drill(&self, row: usize) -> Option<&widget_data::drill::Into> {
+        let drill = self.spec().drill.as_ref()?;
+        let key = self.rows.key(row).as_str();
+        drill.part(key).filter(|_| self.column(key).is_none())
     }
 
     pub fn totalled(mut self, total: widget_data::frame::Total) -> Self {

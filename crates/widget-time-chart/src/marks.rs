@@ -308,13 +308,10 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
             }
         }
     });
-    let notes = [("month-so-far", 0, m.so_far.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
-    for (key, i, note) in notes {
-        if let Some(note) = note {
-            let y = (l.y_px(note.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + note.shaped.ascent).round();
-            let at = Point::new((note.centre - f32::midpoint(note.shaped.width, 0.0)).max(l.plot.x0).round(), y);
-            out.b.text(Key::of((l.stacked.ns, key, i)), at, &note.shaped, cx.ink(st.month_so_far_ink));
-        }
+    for (i, total) in m.totals.iter().enumerate() {
+        let y = (l.y_px(total.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + total.shaped.ascent).round();
+        let at = Point::new((total.centre - f32::midpoint(total.shaped.width, 0.0)).max(l.plot.x0).round(), y);
+        out.b.text(Key::of((l.stacked.ns, "month-total", i)), at, &total.shaped, cx.ink(st.month_so_far_ink));
     }
     legend_entries(out, l, cx);
     month_semantics(model, l, m, out);

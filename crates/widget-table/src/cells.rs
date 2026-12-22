@@ -324,6 +324,22 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     }
     let mut cursor = left;
     let mut printed = String::new();
+    if let Some(summary) = &cc.model.spec().summary && !f.split.is_empty() && kind == Kind::Figure {
+        let width = (room - cc.col.slot - st.bar_gap).floor();
+        if width >= st.track_min_width {
+            let height = st.track_open_height.min(cc.height);
+            let y = (cc.mid() - f32::midpoint(height, 0.0)).round();
+            let track = Rect::from_size(left, y, width, height);
+            cc.marks.push(Mark::Fill { rect: Tween::from(track), colour: cc.ink(st.head_rule), radius: 0.0, is_bar: false });
+            let mut segments = f.split.to_vec();
+            for (segment, paint) in segments.iter_mut().zip(crate::summary::paints(summary, cc.cx)) {
+                segment.paint = paint;
+            }
+            segments.retain(|segment| !segment.share.is_zero());
+            cc.split(left, width, y, height, &segments);
+            cursor += width + st.bar_gap;
+        }
+    }
     if let Some(icon) = f.art {
         let size = st.icon_size.min(room - cc.col.slot - st.icon_gap);
         if size > 0.0 {
@@ -424,7 +440,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         }
         _ => {}
     }
-    if !f.split.is_empty() && kind == Kind::Figure && available >= st.track_width {
+    if !f.split.is_empty() && kind == Kind::Figure && available >= st.track_width && cc.model.spec().summary.is_none() {
         let y = (cc.mid() - f32::midpoint(st.track_height, 0.0)).round();
         cc.split(bar_x, st.track_width, y, st.track_height, f.split);
     }

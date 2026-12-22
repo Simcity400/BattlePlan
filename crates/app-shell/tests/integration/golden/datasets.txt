@@ -28254,21 +28254,21 @@
         "decimals": 0,
         "key": "ground",
         "kind": "value",
-        "label": "Ground",
+        "label": "Enemy Ground Forces",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "air",
         "kind": "value",
-        "label": "Air",
+        "label": "Enemy Aircraft",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "navy",
         "kind": "value",
-        "label": "Navy",
+        "label": "Enemy Navy",
         "unit": "Casualties"
       },
       {
@@ -28434,21 +28434,21 @@
         "decimals": 0,
         "key": "ground",
         "kind": "value",
-        "label": "Ground",
+        "label": "Enemy Ground Forces",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "air",
         "kind": "value",
-        "label": "Air",
+        "label": "Enemy Aircraft",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "navy",
         "kind": "value",
-        "label": "Navy",
+        "label": "Enemy Navy",
         "unit": "Casualties"
       },
       {
@@ -28614,21 +28614,21 @@
         "decimals": 0,
         "key": "ground",
         "kind": "value",
-        "label": "Ground",
+        "label": "Enemy Ground Forces",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "air",
         "kind": "value",
-        "label": "Air",
+        "label": "Enemy Aircraft",
         "unit": "Casualties"
       },
       {
         "decimals": 0,
         "key": "navy",
         "kind": "value",
-        "label": "Navy",
+        "label": "Enemy Navy",
         "unit": "Casualties"
       },
       {
@@ -63913,6 +63913,13 @@
         "kind": "text",
         "label": "Folder",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "bank-limit",
+        "kind": "value",
+        "label": "Bank Limit",
+        "unit": "Days"
       }
     ],
     "dataset": "research.slots",
@@ -63945,7 +63952,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }
@@ -64026,6 +64033,13 @@
         "kind": "text",
         "label": "Folder",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "bank-limit",
+        "kind": "value",
+        "label": "Bank Limit",
+        "unit": "Days"
       }
     ],
     "dataset": "research.slots",
@@ -64058,7 +64072,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }
@@ -64139,6 +64153,13 @@
         "kind": "text",
         "label": "Folder",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "bank-limit",
+        "kind": "value",
+        "label": "Bank Limit",
+        "unit": "Days"
       }
     ],
     "dataset": "research.slots",
@@ -64171,7 +64192,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }

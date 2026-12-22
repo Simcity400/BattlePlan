@@ -19,6 +19,7 @@ pub const COL_ART: &str = "art";
 pub const COL_PROGRESS: &str = "progress";
 pub const COL_DAYS_LEFT: &str = "days-left";
 pub const COL_BANKED_DAYS: &str = "banked-days";
+pub const COL_BANK_LIMIT: &str = "bank-limit";
 pub const COL_READ_HOUR: &str = "read-hour";
 pub const COL_TOKEN: &str = "token";
 pub const COL_FOLDER_KEY: &str = "folder-key";
@@ -43,7 +44,7 @@ const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
 
 pub static SLOTS: Descriptor = Descriptor {
     name: "research.slots",
-    version: 2,
+    version: 3,
     title: "Research slots",
     shape: Shape::Table,
     key: "The country's TAG#slot and slot index (TAG#slot/s/{index}), or TAG#slot when the country's research read is unavailable at the hour",
@@ -59,6 +60,7 @@ pub static SLOTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token while researching; empty when idle").label("Token"),
         ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions; empty when idle or unplaced").label("Folder Key"),
         ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The localised research folder name from the recording's content definitions; empty when idle or unplaced").label("Folder"),
+        ColumnSpec::new(COL_BANK_LIMIT, CellKind::Value, "Base research days saved per slot from the recording's NTechnology.BASE_RESEARCH_POINTS_SAVED").label("Bank Limit").unit("Days").decimals(5),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -137,7 +139,7 @@ pub fn table_columns() -> Vec<Column> {
         .map(|c| match c.key {
             COL_SLOT | COL_DAYS_LEFT | COL_READ_HOUR => Column::new(c.key, c.label).format(Format::Integer),
             COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent(PROGRESS_GAME_DECIMALS)),
-            COL_BANKED_DAYS => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            COL_BANKED_DAYS | COL_BANK_LIMIT => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             _ => Column::new(c.key, c.label),
         })
         .collect()
@@ -703,6 +705,7 @@ enum RowId {
 pub struct Slots {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    bank_limit: Value,
     folder_order: HashMap<String, usize>,
     tech_cache: RefCell<HashMap<String, HashMap<Option<u32>, TechResolution>>>,
     shown: Shown<RowId>,
@@ -731,9 +734,12 @@ pub struct Slots {
 impl Slots {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let folder_order = folder_ordinals(&definitions);
+        let bank_limit = definitions.define_fixed5("NTechnology", "BASE_RESEARCH_POINTS_SAVED")
+            .map_or_else(|why| Value::NotRecorded(reason(&why)), dataset::modifier_values::fixed5);
         Self {
             names,
             definitions,
+            bank_limit,
             folder_order,
             tech_cache: RefCell::new(HashMap::new()),
             shown: Shown::new(table_columns()),
@@ -1409,6 +1415,7 @@ impl Slots {
                 Cell::Empty,
                 Cell::Empty,
                 Cell::Empty,
+                Cell::Value(self.bank_limit.clone()),
             ];
         }
         let token = std::str::from_utf8(&input.token).unwrap_or("");
@@ -1436,6 +1443,7 @@ impl Slots {
             Cell::Text(known_text(token)),
             tech.folder_key,
             tech.folder_name,
+            Cell::Value(self.bank_limit.clone()),
         ]
     }
 }

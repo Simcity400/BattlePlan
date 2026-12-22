@@ -23,6 +23,9 @@ pub const RANK_CHANGES: OptionSpec = OptionSpec { name: "rankChanges", label: "R
 pub const NAMES: OptionSpec = OptionSpec { name: "countryNames", label: "Country Names", kind: OptionKind::Toggle { default: true } };
 pub const COUNTRIES: OptionSpec = OptionSpec { name: "countries", label: "Countries", kind: OptionKind::Countries };
 pub const COUNTRY: OptionSpec = OptionSpec { name: "country", label: "Country", kind: OptionKind::Country };
+pub const ONE_COUNTRY: OptionSpec = OptionSpec { name: "oneCountry", label: "Single Country", kind: OptionKind::Toggle { default: false } };
+pub const SINGLE: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(crate::When::on(ONE_COUNTRY.name)), ..COUNTRY };
+pub const MULTIPLE: OptionSpec = OptionSpec { kind: COUNTRIES.kind.shown_when(crate::When::off(ONE_COUNTRY.name)), ..COUNTRIES };
 
 pub const SELECTED: &str = "selected";
 pub const EVERY: &str = "every";
@@ -35,10 +38,12 @@ pub const SCOPE: OptionSpec = OptionSpec {
 
 pub const COUNTRY_ABSENT: &str = "Country Not Present";
 
+pub const BANKED_DAYS_NOT_RECORDED: &str = "Banked days were not recorded";
+
 pub fn banked_days(value: Option<&Value>) -> TextValue {
     let days = value.and_then(Value::exact).and_then(|n| format_shown(n, &Format::Amount).ok());
     let Some(days) = days else {
-        let why = value.and_then(Value::reason).cloned().unwrap_or_else(|| dataset::rows::reason("Banked days were not recorded"));
+        let why = value.and_then(Value::reason).cloned().unwrap_or_else(|| dataset::rows::reason(BANKED_DAYS_NOT_RECORDED));
         return TextValue::NotRecorded(why);
     };
     let unit = if days == "1" { "Day" } else { "Days" };

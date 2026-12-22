@@ -128,8 +128,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     if researched.is_empty() {
         b.empty(EMPTY);
     }
-    let researching = (done < researched.len()).then(|| b.group(RESEARCHING_GROUP, said(RESEARCHING.to_owned()), 0));
-    let researched_group = (done > 0).then(|| b.group(COMPLETED_GROUP, said(COMPLETED_WORD.to_owned()), 1));
+    let researched_group = (done > 0).then(|| b.group(COMPLETED_GROUP, said(COMPLETED_WORD.to_owned()), 0));
+    let researching = (done < researched.len()).then(|| b.group(RESEARCHING_GROUP, said(RESEARCHING.to_owned()), 1));
     for r in researched {
         let (name, paint, art) = tech_labels.who(r.tech);
         let mut named = Who::new(name);

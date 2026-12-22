@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 13;
+const DEFAULTS_VERSION: u32 = 24;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2..=12, id) => matches_saved_default(version, id, placements),
+                (2..=23, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -924,17 +924,32 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (7, "country-overview") => "9747d06c4c66b63f025571c670296142b2b34587987897fa407c326c5125ea4f",
         (8, "country-overview") => "a2cd79983b3226e5fec7692096c61bdff8b43f728f26cbc231c066e223196386",
         (9, "country-overview") => "9a45d29a983e575f2b5e2f053019479706005f3434d8e34564cdfbb549f1777e",
+        (10..=15, "country-overview") => "eab74c950fa1d13a4eff03241a001a9902ad8abc07313cb57562d82fc0ce25b9",
         (4..=10, "politics") => "e7c50fa6251c52ac9db656d8e193b2506ca142dc720ee1de596fcb9e40ed0ae8",
         (11 | 12, "politics") => "d52202133dc8f728be073b6fdd4e0cf64edf0de0e9a3be92f1e1bb32687f606a",
+        (6..=13, "diplomacy") if placements.iter().any(|p| p.view.kind == "event-feed" && p.options.contains_key("oneCountry")) => "9d30379697f7031aaf809566bf51b02ff6e18c12bad17fa2c04bd15cb66e8528",
+        (4..=13, "diplomacy") => "908925d2094c03f4cbb13cea200f0873207a6d64874784e616aeb3311399ede8",
         (4 | 5, "economy") => "400308e669e23a386b7ba09df05332c09c6e335bda388d802cebc8837c64bcac",
+        (6..=14, "economy") => "da59ee204dfb71ab0b38e3797027d5563ea6f5598c76c6da7177c8b5ff9963fd",
+        (4..=15, "research") => "73486e81b6d0375c9c95245c0344d670fe6beebb5f0bb5f77c3a02490efb82ed",
         (4 | 5, "army") => "7133b46b10b52ddf5b8204589bcea3b8ef27c3b24789167deae5fa6054d4b25d",
         (4 | 5, "air") => "a652b6ffc3fff57ff876b9adb99fe68edae4d50cf3c2bb2db4fdfb235d6210cb",
+        (6..=19, "air") => "0c5053d2e796c98249079e9011ae967476abf90704adea52357fdf5e83f73844",
+        (20, "air") => "d908d61e112d51a7d7b4a9fe367f3903f4e66508de2e4fdea87f88afcc0fe708",
         (4 | 5, "navy") if placements.iter().any(|p| p.view.kind == "naval-battles" && !p.options.contains_key("sort")) => "a92986b674f9b4e4dc637f4f6bc63bd6d6ddee0988bc9f296dec358ed5f7cc05",
         (4 | 5, "navy") => "792bf0ee1d80097176a92ff3166b09f89d10f3ee1d1afc1926d5e2afa43d2d7f",
+        (6..=21, "navy") => "7984a60465b009def81aeb5854c52d04cabb4696903193434718efc7df3b62d3",
         (4 | 5, "occupation") => "d6feaf2b308dbb6bab824b2cefd73917e031893aa1f534628e3683950ac55240",
         (6 | 7, "army") => "2d3dc36c9b59fcd89b1e9e6da28e42c75ccdd9bc1b54933c425aeddfa411e6c4",
         (8..=11, "army") => "db16c2cc8d016dd9a24528a49cdad4ee189d3f864eb2b4b88f4f1e0cc62dd548",
+        (12..=15, "army") => "8d42eeab2ed888e4bdac315ce02ac848bb20a625501781dce22d968d4ddb01f4",
+        (16, "army") => "e2ad2d756562d6afa129d5a56d3c01d4100ab3a727e693edd648e490f977d44b",
+        (17, "army") => "2b91b4c734fdb9e48966b680e931ac3a2d9d2cb1b0c7a6af7bf6a10002c99640",
+        (18, "army") => "3409b8878a371e8d56f8784fde88911f02d3a43e700c764fa9e030a3fa6ff3b8",
         (6 | 7, "occupation") => "35db904c473b3c7f8fa3c861cdef168d0fc905377571920b07139635fa2b89af",
+        (8..=22, "occupation") => "c08525b3ee4841eb1b805b1a734f411b5974f05474f507a44f365b090413a3bc",
+        (23, "intelligence") if placements.iter().any(|p| p.view.kind == "occupied-states" && p.options.contains_key("oneCountry")) => "346635690a2d79d5db4f97b212a7201b42ad7f3e616ae7b70a32251ed2ff2fbe",
+        (4..=23, "intelligence") => "8fb5e300d0beff042c07337adc9f8940898d60ad01c4524c2d1a57b01f50f29a",
         _ => return false,
     };
     let Ok(bytes) = serde_json::to_vec(placements) else { return false };

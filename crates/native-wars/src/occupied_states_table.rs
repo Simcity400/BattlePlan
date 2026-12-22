@@ -1,7 +1,7 @@
 use dataset::State;
-use views::common::COUNTRIES;
+use views::common::{COUNTRIES, COUNTRY, MULTIPLE, ONE_COUNTRY, SINGLE};
 use views::table::{Shown, TableLook, tipped};
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, CountryScope, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Table, Valid};
 use widget_data::{Direction, TextValue};
 use widget_models::table::{TableModel, Tone};
@@ -41,35 +41,33 @@ pub const ROLE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("occupier", "Occupier"), ("occupied", "Occupied Country")], default: "occupier" },
 };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
+const OPTIONS: &[OptionSpec] = &[ONE_COUNTRY, SINGLE, MULTIPLE, ROLE];
 
-fn matches(key: &TextValue, chosen: &str) -> bool {
-    key.text().is_some_and(|key| {
-        let key = key.as_str();
-        key == chosen || key.strip_prefix(chosen).is_some_and(|rest| rest.starts_with('#'))
-    })
-}
-
-pub fn chosen(options: &Options, state: &State) -> Result<State, String> {
-    let only = options.countries(COUNTRIES.name);
-    if only.is_empty() {
-        return Ok(state.clone());
-    }
+fn chosen(options: &Options, state: &State) -> Result<State, views::Blocked> {
+    let scope = if options.toggle(ONE_COUNTRY.name) {
+        CountryScope::One(options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?)
+    } else {
+        let only = options.countries(COUNTRIES.name);
+        if only.is_empty() {
+            return Ok(state.clone());
+        }
+        CountryScope::Among(only)
+    };
     let t = &state.table;
     let role = if options.choice(ROLE.name) == "occupied" { "occupied-key" } else { "occupier-key" };
-    let column = t.column(role).ok_or_else(|| LOOK.missing.to_owned())?;
+    let column = t.column(role).ok_or_else(|| views::not_recorded(LOOK.missing.to_owned()))?;
     let mut kept = Table::new(t.columns().to_vec());
     for (at, row) in t.rows().iter().enumerate() {
-        let held = t.cell(at, column).text().is_some_and(|key| only.iter().any(|tag| matches(key, tag)));
+        let held = t.cell(at, column).text().and_then(TextValue::text).is_some_and(|key| scope.holds(key.as_str()));
         if held {
-            kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}"))?;
+            kept.push(row.key.clone(), row.cells.clone()).map_err(|e| views::not_recorded(format!("{e:?}")))?;
         }
     }
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
 
 fn states(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    tipped(&LOOK, TIPS, options, &chosen(options, state).map_err(views::not_recorded)?, population, beside, hour)
+    tipped(&LOOK, TIPS, options, &chosen(options, state)?, population, beside, hour)
 }
 
 pub static TABLE: View = View {

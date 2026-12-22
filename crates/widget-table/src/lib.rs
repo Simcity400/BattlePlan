@@ -5,6 +5,7 @@ mod feed;
 mod fit;
 mod layout;
 mod marks;
+mod summary;
 
 pub(crate) use widget_models::table::{facts, model, order};
 

@@ -22,9 +22,9 @@ use views::history::data_paint;
 pub const NOT_READ: &str = "This country's casualties were not read at this hour";
 pub const UNHELD: &str = "This country was not held at this hour.";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
-pub const NO_OPPONENT: &str = "No Casualties Yet";
-pub const TAKEN_SIDE: &str = "Taken From Them";
-pub const DEALT_SIDE: &str = "Dealt To Them";
+pub const NO_OPPONENT: &str = "No War Casualties Yet";
+pub const TAKEN_SIDE: &str = "Taken";
+pub const DEALT_SIDE: &str = "Dealt";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
@@ -43,7 +43,7 @@ const MATRIX_READS: &[Read] = &[
     Read { dataset: &crate::casualty_breakdown::CASUALTY_BREAKDOWN, params: &[] },
 ];
 const TOTAL: &str = "Total";
-const TITLE: &str = "Casualties Between Countries";
+const TITLE: &str = "War Casualties By Opponent";
 const CASUALTIES: &str = "Casualties";
 const WAR_LABEL: &str = "War";
 const NONE: &str = "None";
@@ -392,7 +392,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
 pub static MATRIX: View = View {
     kind: "casualties-between",
     view: "matrix",
-    title: "Casualties Between Countries",
+    title: TITLE,
     label: "Matrix",
     family: Family::HeatMatrix,
     reads: MATRIX_READS,
@@ -404,8 +404,8 @@ pub static MATRIX: View = View {
 pub static OPPONENTS: View = View {
     kind: "casualties-between",
     view: "opponents",
-    title: "Casualties Between Countries",
-    label: "By Opponent",
+    title: TITLE,
+    label: "Butterfly",
     family: Family::Bars,
     reads: OPPONENT_READS,
     options: &[COUNTRY],

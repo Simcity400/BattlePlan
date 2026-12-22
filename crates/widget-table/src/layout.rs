@@ -456,7 +456,7 @@ pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot 
 fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Phrase, Scope};
     let spec = model.spec();
-    if model.is_empty() || crate::feed::of(model).is_some() {
+    if model.is_empty() || crate::feed::of(model).is_some() || spec.summary.is_some() {
         return Foot::total(spec.total.clone());
     }
     let rows = if spec.picks.is_some() {
@@ -1077,7 +1077,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
 
     let noticed = notice(model, &order);
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
-    let mut y = body.y0;
+    let mut y = body.y0 + crate::summary::height(model, body, cx);
     let notice = noticed.map(|words| {
         let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
         y += st.gap_row_height;
@@ -1619,7 +1619,7 @@ pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
 }
 
 pub fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
-    opens(model, row, cx)
+    opens(model, row, cx) || model.row_drill(row).is_some()
 }
 
 fn any_acts(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> bool {

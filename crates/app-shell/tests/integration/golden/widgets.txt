@@ -1289,6 +1289,72 @@ body: picture
   button: Restore Air Superiority
   button: Configure Air Superiority
   status: No Air Activity
+## army-casualties/default | least | middle
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Expand Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
+## army-casualties/default | least | last
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Expand Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
+## army-casualties/default | normal | middle
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Expand Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
+## army-casualties/default | normal | last
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Expand Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
+## army-casualties/default | expanded | middle
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Restore Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
+## army-casualties/default | expanded | last
+title: Army Casualties
+body: not-recorded
+reason: Which countries the game logged battles for was not recorded at an hour of this month, so battles may be missing
+  region: Army Casualties
+  image: Army Casualties
+  button: Army Casualties: choose countries = Zedland
+  button: Army Casualties: time, Live
+  button: Restore Army Casualties
+  button: Configure Army Casualties
+  status: Not Recorded
 ## army-losses-by-month/default | least | middle
 title: Army Losses
 body: picture
@@ -1298,7 +1364,7 @@ body: picture
   button: Army Losses: time, Live
   button: Expand Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/default | least | last
 title: Army Losses
 body: picture
@@ -1308,7 +1374,7 @@ body: picture
   button: Army Losses: time, Live
   button: Expand Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/default | normal | middle
 title: Army Losses
 body: picture
@@ -1319,7 +1385,7 @@ body: picture
   button: Army Losses: time, Live
   button: Expand Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/default | normal | last
 title: Army Losses
 body: picture
@@ -1330,7 +1396,7 @@ body: picture
   button: Army Losses: time, Live
   button: Expand Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/default | expanded | middle
 title: Army Losses
 body: picture
@@ -1341,7 +1407,7 @@ body: picture
   button: Army Losses: time, Live
   button: Restore Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/default | expanded | last
 title: Army Losses
 body: picture
@@ -1352,7 +1418,7 @@ body: picture
   button: Army Losses: time, Live
   button: Restore Army Losses
   button: Configure Army Losses
-  status: 
+  status: Not Recorded
 ## army-losses-by-month/equipment | least | middle
 title: Army Losses
 body: not-recorded
@@ -2458,482 +2524,478 @@ reason: Player commands were not recorded in this recording.
   button: Configure Campaign Clock
   status: Not Recorded
 ## casualties-between/matrix | least | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/matrix | least | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/matrix | normal | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Top 10
-  button: Casualties Between Countries view: Matrix
-  button: Casualties Between Countries: time, Live
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Top 10
+  button: War Casualties By Opponent view: Matrix
+  button: War Casualties By Opponent: time, Live
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/matrix | normal | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Top 10
-  button: Casualties Between Countries view: Matrix
-  button: Casualties Between Countries: time, Live
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Top 10
+  button: War Casualties By Opponent view: Matrix
+  button: War Casualties By Opponent: time, Live
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/matrix | expanded | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Top 10
-  button: Casualties Between Countries view: Matrix
-  button: Casualties Between Countries: time, Live
-  button: Restore Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Top 10
+  button: War Casualties By Opponent view: Matrix
+  button: War Casualties By Opponent: time, Live
+  button: Restore War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/matrix | expanded | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Top 10
-  button: Casualties Between Countries view: Matrix
-  button: Casualties Between Countries: time, Live
-  button: Restore Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Top 10
+  button: War Casualties By Opponent view: Matrix
+  button: War Casualties By Opponent: time, Live
+  button: Restore War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | least | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | least | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | normal | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
-  button: Casualties Between Countries view: By Opponent
-  button: Casualties Between Countries: time, Live
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Zedland
+  button: War Casualties By Opponent view: Butterfly
+  button: War Casualties By Opponent: time, Live
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | normal | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
-  button: Casualties Between Countries view: By Opponent
-  button: Casualties Between Countries: time, Live
-  button: Expand Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Zedland
+  button: War Casualties By Opponent view: Butterfly
+  button: War Casualties By Opponent: time, Live
+  button: Expand War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | expanded | middle
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
-  button: Casualties Between Countries view: By Opponent
-  button: Casualties Between Countries: time, Live
-  button: Restore Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Zedland
+  button: War Casualties By Opponent view: Butterfly
+  button: War Casualties By Opponent: time, Live
+  button: Restore War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-between/opponents | expanded | last
-title: Casualties Between Countries
+title: War Casualties By Opponent
 body: not-recorded
 reason: Casualties between countries are not available at this hour
-  region: Casualties Between Countries
-  image: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
-  button: Casualties Between Countries view: By Opponent
-  button: Casualties Between Countries: time, Live
-  button: Restore Casualties Between Countries
-  button: Configure Casualties Between Countries
+  region: War Casualties By Opponent
+  image: War Casualties By Opponent
+  button: War Casualties By Opponent: choose countries = Zedland
+  button: War Casualties By Opponent view: Butterfly
+  button: War Casualties By Opponent: time, Live
+  button: Restore War Casualties By Opponent
+  button: Configure War Casualties By Opponent
   status: Not Recorded
 ## casualties-breakdown/mosaic | least | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/mosaic | least | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/mosaic | normal | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Mosaic
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Mosaic
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/mosaic | normal | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Mosaic
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Mosaic
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/mosaic | expanded | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Mosaic
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Mosaic
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/mosaic | expanded | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Mosaic
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Mosaic
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | least | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | least | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | normal | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Parts
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Parts
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | normal | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Parts
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Parts
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | expanded | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Parts
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Parts
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/parts | expanded | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Parts
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Parts
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | least | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | least | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | normal | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Ring
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Ring
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | normal | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Ring
-  button: Casualties Breakdown: time, Live
-  button: Expand Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Ring
+  button: War Casualty Breakdown: time, Live
+  button: Expand War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | expanded | middle
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Ring
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Ring
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties-breakdown/ring | expanded | last
-title: Casualties Breakdown
+title: War Casualty Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
-  region: Casualties Breakdown
-  image: Casualties Breakdown
-  button: Casualties Breakdown: measure, Casualties Taken = Casualties Taken
-  button: Casualties Breakdown: choose countries = Zedland
-  button: Casualties Breakdown view: Ring
-  button: Casualties Breakdown: time, Live
-  button: Restore Casualties Breakdown
-  button: Configure Casualties Breakdown
+  region: War Casualty Breakdown
+  image: War Casualty Breakdown
+  button: War Casualty Breakdown: measure, Casualties Taken = Casualties Taken
+  button: War Casualty Breakdown: choose countries = Zedland
+  button: War Casualty Breakdown view: Ring
+  button: War Casualty Breakdown: time, Live
+  button: Restore War Casualty Breakdown
+  button: Configure War Casualty Breakdown
   status: Not Recorded
 ## casualties/butterfly | least | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/butterfly | least | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/butterfly | normal | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Butterfly
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Butterfly
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/butterfly | normal | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Butterfly
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Butterfly
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/butterfly | expanded | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Butterfly
-  button: Casualties: time, Live
-  button: Restore Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Butterfly
+  button: War Casualties: time, Live
+  button: Restore War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/butterfly | expanded | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Butterfly
-  button: Casualties: time, Live
-  button: Restore Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Butterfly
+  button: War Casualties: time, Live
+  button: Restore War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | least | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | least | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | normal | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Race
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Race
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | normal | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Race
-  button: Casualties: time, Live
-  button: Expand Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Race
+  button: War Casualties: time, Live
+  button: Expand War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | expanded | middle
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Race
-  button: Casualties: time, Live
-  button: Restore Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Race
+  button: War Casualties: time, Live
+  button: Restore War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## casualties/race | expanded | last
-title: Casualties
+title: War Casualties
 body: not-recorded
 reason: Casualties are not available at this hour
-  region: Casualties
-  image: Casualties
-  button: Casualties: choose countries = Top 10
-  button: Casualties view: Race
-  button: Casualties: time, Live
-  button: Restore Casualties
-  button: Configure Casualties
+  region: War Casualties
+  image: War Casualties
+  button: War Casualties: choose countries = Top 10
+  button: War Casualties view: Race
+  button: War Casualties: time, Live
+  button: Restore War Casualties
+  button: Configure War Casualties
   status: Not Recorded
 ## civil-wars/default | least | middle
 title: Civil Wars
@@ -4331,7 +4393,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/months | least | last
 title: Dockyard Spending
 body: picture
@@ -4340,7 +4402,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/months | normal | middle
 title: Dockyard Spending
 body: picture
@@ -4351,7 +4413,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/months | normal | last
 title: Dockyard Spending
 body: picture
@@ -4362,7 +4424,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/months | expanded | middle
 title: Dockyard Spending
 body: picture
@@ -4373,7 +4435,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/months | expanded | last
 title: Dockyard Spending
 body: picture
@@ -4384,7 +4446,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  status: 
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | least | middle
 title: Dockyard Spending
 body: picture
@@ -4393,7 +4455,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | least | last
 title: Dockyard Spending
 body: picture
@@ -4402,7 +4464,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | normal | middle
 title: Dockyard Spending
 body: picture
@@ -4413,7 +4475,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | normal | last
 title: Dockyard Spending
 body: picture
@@ -4424,7 +4486,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | expanded | middle
 title: Dockyard Spending
 body: picture
@@ -4435,7 +4497,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/mosaic | expanded | last
 title: Dockyard Spending
 body: picture
@@ -4446,7 +4508,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | least | middle
 title: Dockyard Spending
 body: picture
@@ -4455,7 +4517,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | least | last
 title: Dockyard Spending
 body: picture
@@ -4464,7 +4526,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | normal | middle
 title: Dockyard Spending
 body: picture
@@ -4475,7 +4537,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | normal | last
 title: Dockyard Spending
 body: picture
@@ -4486,7 +4548,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | expanded | middle
 title: Dockyard Spending
 body: picture
@@ -4497,7 +4559,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/parts | expanded | last
 title: Dockyard Spending
 body: picture
@@ -4508,7 +4570,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | least | middle
 title: Dockyard Spending
 body: picture
@@ -4517,7 +4579,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | least | last
 title: Dockyard Spending
 body: picture
@@ -4526,7 +4588,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | normal | middle
 title: Dockyard Spending
 body: picture
@@ -4537,7 +4599,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | normal | last
 title: Dockyard Spending
 body: picture
@@ -4548,7 +4610,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Expand Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | expanded | middle
 title: Dockyard Spending
 body: picture
@@ -4559,7 +4621,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @24
+  status: No Dockyard Spending Recorded
 ## dockyard-spending/ring | expanded | last
 title: Dockyard Spending
 body: picture
@@ -4570,7 +4632,7 @@ body: picture
   button: Dockyard Spending: time, Live
   button: Restore Dockyard Spending
   button: Configure Dockyard Spending
-  list: Dockyard Spending @48
+  status: No Dockyard Spending Recorded
 ## dockyards-and-repairs/default | least | middle
 title: Dockyards & Repairs
 body: picture
@@ -5176,7 +5238,7 @@ body: picture
   button: Equipment Produced: choose countries = Zedland
   button: Expand Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/country | least | last
 title: Equipment Produced
 body: picture
@@ -5184,7 +5246,7 @@ body: picture
   button: Equipment Produced: choose countries = Zedland
   button: Expand Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/country | normal | middle
 title: Equipment Produced
 body: picture
@@ -5196,7 +5258,7 @@ body: picture
   button: Equipment Produced: time, Live
   button: Expand Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/country | normal | last
 title: Equipment Produced
 body: picture
@@ -5208,7 +5270,7 @@ body: picture
   button: Equipment Produced: time, Live
   button: Expand Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/country | expanded | middle
 title: Equipment Produced
 body: picture
@@ -5220,7 +5282,7 @@ body: picture
   button: Equipment Produced: time, Live
   button: Restore Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/country | expanded | last
 title: Equipment Produced
 body: picture
@@ -5232,7 +5294,7 @@ body: picture
   button: Equipment Produced: time, Live
   button: Restore Equipment Produced
   button: Configure Equipment Produced
-  status: No Production
+  status: No Equipment Produced
 ## equipment-produced/lines | least | middle
 title: Equipment Produced
 body: picture
@@ -5449,6 +5511,76 @@ body: picture
   label: 1 Country
   list:  @48
   list-item: Zedland =  @48
+## equipment-produced/ring | least | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  button: Equipment Produced: choose countries = Zedland
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
+## equipment-produced/ring | least | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  button: Equipment Produced: choose countries = Zedland
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
+## equipment-produced/ring | normal | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: Ring
+  button: Equipment Produced: time, Live
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
+## equipment-produced/ring | normal | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: Ring
+  button: Equipment Produced: time, Live
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
+## equipment-produced/ring | expanded | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: Ring
+  button: Equipment Produced: time, Live
+  button: Restore Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
+## equipment-produced/ring | expanded | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: Ring
+  button: Equipment Produced: time, Live
+  button: Restore Equipment Produced
+  button: Configure Equipment Produced
+  label: Total = Total 0 IC
+  status: No Equipment Produced
 ## equipment-produced/table | least | middle
 title: Equipment Produced
 body: picture
@@ -9303,7 +9435,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/months | least | last
 title: Military Factory IC
 body: picture
@@ -9312,7 +9444,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/months | normal | middle
 title: Military Factory IC
 body: picture
@@ -9324,7 +9456,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/months | normal | last
 title: Military Factory IC
 body: picture
@@ -9336,7 +9468,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/months | expanded | middle
 title: Military Factory IC
 body: picture
@@ -9348,7 +9480,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/months | expanded | last
 title: Military Factory IC
 body: picture
@@ -9360,7 +9492,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  status: 
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | least | middle
 title: Military Factory IC
 body: picture
@@ -9369,7 +9501,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | least | last
 title: Military Factory IC
 body: picture
@@ -9378,7 +9510,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | normal | middle
 title: Military Factory IC
 body: picture
@@ -9390,7 +9522,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | normal | last
 title: Military Factory IC
 body: picture
@@ -9402,7 +9534,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | expanded | middle
 title: Military Factory IC
 body: picture
@@ -9414,7 +9546,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/mosaic | expanded | last
 title: Military Factory IC
 body: picture
@@ -9426,7 +9558,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | least | middle
 title: Military Factory IC
 body: picture
@@ -9435,7 +9567,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | least | last
 title: Military Factory IC
 body: picture
@@ -9444,7 +9576,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | normal | middle
 title: Military Factory IC
 body: picture
@@ -9456,7 +9588,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | normal | last
 title: Military Factory IC
 body: picture
@@ -9468,7 +9600,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | expanded | middle
 title: Military Factory IC
 body: picture
@@ -9480,7 +9612,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/parts | expanded | last
 title: Military Factory IC
 body: picture
@@ -9492,7 +9624,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | least | middle
 title: Military Factory IC
 body: picture
@@ -9501,7 +9633,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | least | last
 title: Military Factory IC
 body: picture
@@ -9510,7 +9642,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | normal | middle
 title: Military Factory IC
 body: picture
@@ -9522,7 +9654,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | normal | last
 title: Military Factory IC
 body: picture
@@ -9534,7 +9666,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Expand Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | expanded | middle
 title: Military Factory IC
 body: picture
@@ -9546,7 +9678,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @24
+  status: No Military Factory IC Recorded
 ## military-factory-spending/ring | expanded | last
 title: Military Factory IC
 body: picture
@@ -9558,7 +9690,7 @@ body: picture
   button: Military Factory IC: time, Live
   button: Restore Military Factory IC
   button: Configure Military Factory IC
-  list: Military Factory IC @48
+  status: No Military Factory IC Recorded
 ## minefields/default | least | middle
 title: Minefields
 body: picture
@@ -13352,7 +13484,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Expand Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/country | least | last
 title: Ships Produced
 body: picture
@@ -13362,7 +13494,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Expand Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/country | normal | middle
 title: Ships Produced
 body: picture
@@ -13373,7 +13505,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Expand Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/country | normal | last
 title: Ships Produced
 body: picture
@@ -13384,7 +13516,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Expand Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/country | expanded | middle
 title: Ships Produced
 body: picture
@@ -13395,7 +13527,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Restore Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/country | expanded | last
 title: Ships Produced
 body: picture
@@ -13406,7 +13538,7 @@ body: picture
   button: Ships Produced: time, Live
   button: Restore Ships Produced
   button: Configure Ships Produced
-  status: No Production
+  status: No Ships Produced
 ## ships-produced/lines | least | middle
 title: Ships Produced
 body: picture
@@ -13722,65 +13854,63 @@ body: picture
   row: Zedland =  @48
   cell: Country = Zedland @48
 ## ships-sunk/default | least | middle
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Expand Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Expand Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## ships-sunk/default | least | last
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Expand Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Expand Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## ships-sunk/default | normal | middle
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Expand Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  image: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Expand Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## ships-sunk/default | normal | last
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Expand Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  image: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Expand Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## ships-sunk/default | expanded | middle
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Restore Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  image: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Restore Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## ships-sunk/default | expanded | last
-title: Ships Sunk
+title: Ships Sunk & Lost
 body: picture
-  region: Ships Sunk
-  image: Ships Sunk
-  button: Ships Sunk: choose countries = Zedland
-  button: Ships Sunk: time, Live
-  button: Restore Ships Sunk
-  button: Configure Ships Sunk
-  status: No Ships Sunk
+  region: Ships Sunk & Lost
+  image: Ships Sunk & Lost
+  button: Ships Sunk & Lost: choose countries = Zedland
+  button: Ships Sunk & Lost: time, Live
+  button: Restore Ships Sunk & Lost
+  button: Configure Ships Sunk & Lost
+  status: No Sinkings
 ## special-projects/history | least | middle
 title: Special Projects
 body: picture

@@ -179,6 +179,8 @@ pub struct Map {
     generation: u64,
     feedback: ViewerFeedback,
     kept: Kept,
+    occupation: bool,
+    other_mode: String,
     parked: Option<Token>,
 }
 
@@ -217,7 +219,16 @@ impl Event for MapEvent {
 
 impl Default for Map {
     fn default() -> Self {
-        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default(), kept: Kept::default(), parked: None }
+        Map {
+            state: MapView::Closed { camera: Camera::default(), showing: None },
+            mint: Mint::default(),
+            generation: 0,
+            feedback: ViewerFeedback::default(),
+            kept: Kept::default(),
+            occupation: false,
+            other_mode: "resistance".into(),
+            parked: None,
+        }
     }
 }
 
@@ -236,6 +247,16 @@ impl Map {
 
     pub fn kept(&self) -> &Kept {
         &self.kept
+    }
+
+    pub(crate) fn show_occupation(&mut self, occupation: bool) {
+        if self.occupation == occupation {
+            return;
+        }
+        self.occupation = occupation;
+        let options = self.kept.options.get_or_insert_with(ViewerOptions::default);
+        std::mem::swap(options.map_mode.get_or_insert_with(|| "default".into()), &mut self.other_mode);
+        self.feedback.options = None;
     }
 
     pub fn camera(&self) -> &Camera {
@@ -300,6 +321,8 @@ impl Map {
         let live: Vec<MapEffect> = self.awaiting().into_iter().chain(parked).map(|token| MapEffect::Destroy { token }).collect();
         if !self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_campaign(next)) {
             self.kept = Kept::default();
+            self.occupation = false;
+            self.other_mode = "resistance".into();
         }
         match (&mut self.state, next) {
             (MapView::Closed { showing, .. }, next) => {

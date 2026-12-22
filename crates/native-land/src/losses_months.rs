@@ -27,25 +27,25 @@ const NAVY_NOT_RECORDED: &str = "Navy manpower losses were not recorded at this 
 pub const GROUND_COL: ColumnSpec = ColumnSpec::new(
     "ground",
     CellKind::Value,
-    "Manpower lost to ground combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
+    "Army manpower lost to enemy ground forces in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
-.label("Ground")
+.label("Enemy Ground Forces")
 .unit("Casualties");
 
 pub const AIR_COL: ColumnSpec = ColumnSpec::new(
     "air",
     CellKind::Value,
-    "Manpower lost to air combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
+    "Army manpower lost to enemy aircraft in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
-.label("Air")
+.label("Enemy Aircraft")
 .unit("Casualties");
 
 pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "navy",
     CellKind::Value,
-    "Manpower lost to naval combat in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
+    "Army manpower lost to the enemy navy in the current calendar month across surviving armies (32-bit wrapping sum as the game computes it)",
 )
-.label("Navy")
+.label("Enemy Navy")
 .unit("Casualties");
 
 pub static LOSSES_MONTHS: Descriptor = Descriptor {

@@ -648,6 +648,17 @@ pub fn format_whole_percent(fraction: f64) -> String {
     percent_text(format_args!("{:.0}", (fraction * 100.0).clamp(0.0, 999.0)))
 }
 
+pub fn format_tenth_percent(fraction: f64) -> String {
+    let percent = fraction * PERCENT_POINTS;
+    if percent > 0.0 && percent < 0.1 {
+        percent_text("<0.1")
+    } else if percent > 99.9 && percent < PERCENT_POINTS {
+        percent_text(">99.9")
+    } else {
+        percent_text(format_args!("{percent:.1}"))
+    }
+}
+
 
 fn progress_points(points: &Decimal) -> String {
     if points.negative || points.digits == "0" {

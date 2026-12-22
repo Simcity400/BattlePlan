@@ -2045,6 +2045,7 @@ impl App {
             self.map.set_aircraft(aircraft.clone());
         }
         effects.extend(self.map.step(MapEvent::Shows(Some(showing))).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+        self.map.show_occupation(matches!(key, MapSurface::Widget(_)) && self.pages.shown().0 == "occupation");
         if let Some((_, launch)) = self.launch.take_if(|(role, _)| self.campaigns.shown_role() == Some(*role))
             && let Some(place) = launch.camera
         {

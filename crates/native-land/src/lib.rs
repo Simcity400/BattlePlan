@@ -16,6 +16,7 @@ pub mod training_view;
 pub mod experience;
 pub mod experience_view;
 pub mod army_parts_view;
+mod army_casualties;
 pub mod supply;
 pub mod supply_view;
 pub mod losses_months;
@@ -79,6 +80,7 @@ pub static VIEWS: &[&views::View] = &[
     &supply_view::DEFAULT,
     &losses_months_view::DEFAULT,
     &losses_months_view::EQUIPMENT,
+    &army_casualties::DEFAULT,
     &division_log_view::DEFAULT,
     &battles_log_view::DEFAULT,
     &career_views::TIMELINE,
