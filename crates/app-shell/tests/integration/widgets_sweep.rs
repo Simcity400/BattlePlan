@@ -713,7 +713,8 @@ fn air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded() {
         ("scope".into(), views::OptionValue::Choice("air".into())),
     ]).unwrap();
     let first = first_hour_of_month(1942, 12).unwrap();
-    let hour = first + 24;
+    let january = first_hour_of_month(1943, 1).unwrap();
+    let hour = january + 24;
     let read = dataset::chart_read::Read::assembled(0, i64::from(first), Default::default(), BTreeMap::new(), first, hour);
     let window = views::Window::new(views::Base::Series(Box::new(read)), first, hour, vec![]);
     let slice = views::Slice { window, through: hour };
@@ -733,13 +734,29 @@ fn air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded() {
         let mut month = vec![Cell::Empty; totals.columns().len()];
         month[totals.column("slot").unwrap()] = number(1);
         month[totals.column("month").unwrap()] = number(1942 * 12 + 11);
-        month[totals.column("amount").unwrap()] = Cell::Value(amount);
+        month[totals.column("amount").unwrap()] = Cell::Value(amount.clone());
         totals.push(RowKey::from("s1/m23315/"), month).unwrap();
-        let sides = [country.clone(), views::Side::Read(dataset::State::new(totals).into())];
-        let model = (chart.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), hour).unwrap();
+        let project = |table| {
+            let sides = [country.clone(), views::Side::Read(dataset::State::new(table).into())];
+            (chart.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), hour).unwrap()
+        };
+        let model = project(totals.clone());
         let expected = if complete { "No Air Military Factory IC" } else { "No Air Military Factory IC Recorded" };
         assert_eq!(model.spec().empty.as_ref().unwrap().label(), expected);
         assert_eq!(model.spec().months.as_ref().unwrap().quiet.is_some(), complete);
+
+        let mut next = vec![Cell::Empty; totals.columns().len()];
+        next[totals.column("slot").unwrap()] = number(1);
+        next[totals.column("month").unwrap()] = number(1943 * 12);
+        next[totals.column("part").unwrap()] = Cell::Text(TextValue::Known(Text::new("new").unwrap()));
+        next[totals.column("amount").unwrap()] = number(50);
+        totals.push(RowKey::from("s1/m23316/new"), next).unwrap();
+        let series = project(totals);
+        let reading = series.answer(&RowKey::from("new"), january - 1);
+        let Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) = reading else {
+            panic!("expected a December reading, got {reading:?}");
+        };
+        assert_eq!(value, amount);
     }
 }
 
@@ -1008,6 +1025,20 @@ fn drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories
         assert_eq!(layout.level.parts.len(), 1);
         assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, value, .. } if name.ends_with("Convoys") && value.contains("Dockyard IC"))));
     }
+
+    let mut builder = BreakdownBuilder::new(0, Form::Ring, "Lost", Format::Integer);
+    builder.whole(Value::known(Fixed::from(2400))).unit("IC");
+    builder.part("combat", Who::plain("Combat"), amount.clone());
+    builder.part("destruction-garrison", Who::plain("Resistance Attacks On Garrisons"), amount.clone());
+    builder.child("destruction-garrison", "rifles", Who::plain("Infantry Equipment"), amount.clone());
+    builder.child(&child_key("destruction-garrison", "rifles"), "design", Who::plain("Rifle Design"), amount.clone());
+    let model = builder.build().unwrap();
+    let pinned = Breakdown::rooted(&BreakdownState::default(), &["r:destruction-garrison".into(), "n:Resistance Attacks On Garrisons".into()]);
+    let layout = Breakdown::layout(&model, None, &pinned, body, &cx, None);
+    assert!(layout.missing_root.is_none());
+    assert_eq!(layout.level.whole, amount);
+    assert_eq!(layout.level.parts.len(), 1);
+    assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, .. } if name.ends_with("Rifle Design"))));
 }
 
 #[test]
@@ -1016,7 +1047,7 @@ fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_ye
     use dataset::log_read::{Page, Row};
     use widget_core::date::first_hour_of_month;
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_core::{Bound, Fixed, Text, TextValue, Value};
     use widget_table::{FlagList, TableCell};
 
     app_shell::install();
@@ -1050,14 +1081,18 @@ fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_ye
     let window = views::Window::new(views::Base::Log(Box::new(page)), start, hour, vec![]);
     let windows = [views::WindowSide::Read(views::Slice { window, through: hour })];
     let beside = views::Beside::with_windows(&view.reads[1..2], &sides, &view.reads[2..], &windows);
+    let add_loss = |losses: &mut Table, month, cause: Option<&str>, amount| {
+        let mut row = vec![Cell::Empty; losses.columns().len()];
+        row[losses.column("slot").unwrap()] = number(1);
+        row[losses.column("month").unwrap()] = number(month);
+        row[losses.column("part").unwrap()] = cause.map_or(Cell::Empty, word);
+        row[losses.column("amount").unwrap()] = Cell::Value(amount);
+        losses.push(RowKey::new(format!("{month}/{}", cause.unwrap_or_default())), row).unwrap();
+    };
     let mut losses = table(0);
     let december = 1942 * 12 + 11;
     for (month, cause, amount) in [(december - 1, "ground", 25), (december, "ground", 70), (december, "air", 5), (december + 1, "air", 20)] {
-        let mut row = vec![Cell::Empty; losses.columns().len()];
-        for (key, value) in [("slot", number(1)), ("month", number(month)), ("part", word(cause)), ("amount", number(amount))] {
-            row[losses.column(key).unwrap()] = value;
-        }
-        losses.push(RowKey::new(format!("{month}/{cause}")), row).unwrap();
+        add_loss(&mut losses, month, Some(cause), Value::known(Fixed::from(amount)));
     }
     let options = view.options([("country".into(), views::OptionValue::Country(Some("AAA".into())))]).unwrap();
     let read = |state: &dataset::State, options: &views::Options| project(options, state, &state.population, &beside, hour).unwrap();
@@ -1079,14 +1114,30 @@ fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_ye
     assert_eq!(flags.len(), 2);
     assert!(flags.iter().all(|flag| flag.note.as_ref().unwrap().as_str() == "1 recorded battle"));
 
-    let mut missing = vec![Cell::Empty; losses.columns().len()];
-    missing[losses.column("slot").unwrap()] = number(1);
-    missing[losses.column("month").unwrap()] = number(december - 2);
-    missing[losses.column("amount").unwrap()] = Cell::Value(Value::NotRecorded(dataset::rows::reason("No combat log")));
-    losses.push(RowKey::from("missing"), missing).unwrap();
+    add_loss(&mut losses, december - 2, None, Value::NotRecorded(dataset::rows::reason("No combat log")));
     let partial = read(&dataset::State::new(losses), &drilled);
     assert!(partial.rows().cell(0, partial.column("lost").unwrap()).value().unwrap().measured().is_none());
     assert!(partial.spec().summary.as_ref().unwrap().total.exact().is_none());
+
+    let why = dataset::rows::reason("Only battles involving players were recorded");
+    let lower_bound = |n| Value::partial(Fixed::from(n), why.clone(), Bound::AtLeast);
+    let mut incomplete = table(0);
+    for (cause, count) in [("ground", 100), ("air", 0), ("navy", 0)] {
+        add_loss(&mut incomplete, december, Some(cause), lower_bound(count));
+    }
+    let model = read(&dataset::State::new(incomplete), &drilled);
+    let summary = model.spec().summary.as_ref().unwrap();
+    assert_eq!(summary.total, lower_bound(100));
+    assert_eq!(summary.parts[1].value, Value::NotRecorded(why.clone()));
+    let TableCell::Figure(lost) = model.rows().cell(0, model.column("lost").unwrap()) else { panic!("expected casualties") };
+    assert_eq!(lost.value, lower_bound(100));
+    assert_eq!(lost.split[0].share, Fixed::from(1));
+    assert_eq!(model.rows().cell(0, model.column("share").unwrap()).value(), Some(&Value::partial(Fixed::from(1), why, Bound::Partial)));
+
+    let mut quiet = table(0);
+    add_loss(&mut quiet, december - 1, None, Value::Zero);
+    let model = read(&dataset::State::new(quiet), &drilled);
+    assert!(matches!(model.rows().cell(0, model.column("share").unwrap()).value(), Some(Value::NotApplicable(_))));
 }
 
 #[test]

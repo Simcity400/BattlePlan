@@ -19,7 +19,6 @@ use crate::losses_months_view::{MANPOWER, PROMPT};
 
 const CAUSES: [(&str, &str); 3] = [("ground", "Ground Forces"), ("air", "Aircraft"), ("navy", "Navy")];
 const TITLE: &str = "Army Casualties";
-const MISSING: &str = "The combat log does not cover this month.";
 const NO_BATTLES: &str = "The land battle log is unavailable.";
 const NO_OPPONENTS: &str = "No opposing countries were identified in the recorded land battles for this period.";
 
@@ -36,10 +35,14 @@ pub static DEFAULT: View = View {
 };
 
 fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
-    match Value::sum(values) {
-        Ok(Value::Partial { value, reason, .. }) if value.is_zero() => Value::NotRecorded(reason),
-        Ok(total) => total,
-        Err(_) => Value::NotRecorded(reason("The total is too large to display.")),
+    Value::sum(values).unwrap_or_else(|_| Value::NotRecorded(reason("The total is too large to display.")))
+}
+
+// Keep a lower bound of zero through addition. It conveys no count on its own.
+fn shown_count(count: Value) -> Value {
+    match count {
+        Value::Partial { value, reason, .. } if value.is_zero() => Value::NotRecorded(reason),
+        _ => count,
     }
 }
 
@@ -120,9 +123,19 @@ fn year_step(year: i32) -> DrillInto {
     DrillInto { ids: vec![name.clone()], title: Arc::from(TITLE), name, view: None }
 }
 
-fn fraction(part: &Value, total: &Value) -> Option<Fixed> {
-    let ratio = part.share(total).ok()?.exact()?;
-    Fixed::new(ratio.numerator().checked_mul(1_000_000_000)? / ratio.denominator(), 9).ok()
+fn fraction(part: &Value, total: &Value) -> Value {
+    let overflow = || Value::NotRecorded(reason("The share is too large to display."));
+    let Ok(share) = part.share(total) else { return overflow() };
+    let ratio = match share.reading() {
+        Ok(ratio) => ratio,
+        Err(absent) => return absent.into(),
+    };
+    let Some(scaled) = ratio.numerator().checked_mul(1_000_000_000) else { return overflow() };
+    let Ok(value) = Fixed::new(scaled / ratio.denominator(), 9) else { return overflow() };
+    match share {
+        Value::Partial { reason, bound, .. } => Value::partial(value, reason, bound),
+        _ => Value::known(value),
+    }
 }
 
 fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, Blocked> {
@@ -175,12 +188,12 @@ fn project(options: &Options, state: &dataset::State, _: &Population, beside: &B
         record_opponents(&mut periods, page, slot, monthly);
     }
     let totals = std::array::from_fn::<_, 3, _>(|i| sum(periods.values().map(|p| &p.losses[i])));
-    let total = sum(&totals);
+    let total = shown_count(sum(&totals));
     let summary = Summary {
         first, last, unit: "Casualties".into(), total: total.clone(),
-        parts: totals.into_iter().enumerate().map(|(i, value)| SummaryPart { label: CAUSES[i].1.into(), value, paint: paint(i) }).collect(),
+        parts: totals.into_iter().enumerate().map(|(i, value)| SummaryPart { label: CAUSES[i].1.into(), value: shown_count(value), paint: paint(i) }).collect(),
     };
-    let peak = periods.values().filter_map(|p| p.total().exact()).max().map(Value::known).unwrap_or(Value::Zero);
+    let peak = periods.values().filter_map(|p| p.total().measured()).max().map(Value::known).unwrap_or(Value::Zero);
     let labels = Labels::of(beside);
     let mut rows = periods.into_iter().peekable();
     while let Some((key, mut p)) = rows.next() {
@@ -191,18 +204,16 @@ fn project(options: &Options, state: &dataset::State, _: &Population, beside: &B
         } else if !monthly {
             drill.parts.push((key.to_string().into(), year_step(key)));
         }
-        let amount = p.total();
-        let segments = if amount.exact().is_some() {
+        let amount = shown_count(p.total());
+        let segments = if amount.measured().is_some() {
             p.losses.iter().enumerate().map(|(i, value)| {
-                Segment { share: fraction(value, &peak).unwrap_or(Fixed::ZERO), paint: paint(i), hatched: false }
+                Segment { share: fraction(value, &peak).measured().unwrap_or(Fixed::ZERO), paint: paint(i), hatched: false }
             }).collect()
         } else {
             Vec::new()
         };
-        let tips = p.losses.iter().enumerate().map(|(i, value)| TipLine::value(CAUSES[i].1, value.clone(), Format::Integer)).collect();
-        let ratio = fraction(&amount, &total).map_or_else(|| {
-            if total.is_zero() { Value::Zero } else { Value::NotRecorded(total.reason().cloned().unwrap_or_else(|| reason(MISSING))) }
-        }, Value::known);
+        let tips = p.losses.iter().enumerate().map(|(i, value)| TipLine::value(CAUSES[i].1, shown_count(value.clone()), Format::Integer)).collect();
+        let ratio = fraction(&amount, &total);
         let row = table.row(&key.to_string())
             .label(period, &p.label(monthly))
             .figure(lost, Figure::of(amount).strong().split(segments))

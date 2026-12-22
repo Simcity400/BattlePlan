@@ -62,7 +62,7 @@ pub fn draw(model: &TableModel, body: Rect, cx: &Ctx<'_>, out: &mut Out<TableTar
     for (i, (part, paint)) in summary.parts.iter().zip(paints(summary, cx)).enumerate() {
         let value = formatted(&part.value, &Format::Integer).drawn;
         let colour = paint.resolve(cx.tokens);
-        let ratio = part.value.share(&summary.total).ok().and_then(|v| v.exact()).map(|r| r.to_f64());
+        let ratio = part.value.share(&summary.total).ok().and_then(|v| v.measured()).map(|r| r.to_f64());
         let label = format!("{} {value}", part.label);
         let detailed = match ratio {
             Some(r) if r > 0.0 => format!("{label}  {}", widget_core::format::format_tenth_percent(r)),

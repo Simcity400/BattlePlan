@@ -89,7 +89,7 @@ pub fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32,
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut months: Vec<i32> = Vec::new();
     let mut unread: BTreeMap<i32, Value> = BTreeMap::new();
-    let mut partial_month = None;
+    let mut partial = BTreeMap::new();
     for state in states {
         let t = &state.table;
         let col = |key: &str| t.column(key);
@@ -106,7 +106,7 @@ pub fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32,
                 if amount.is_absent() {
                     unread.entry(month).or_insert(amount);
                 } else if matches!(amount, Value::Partial { .. }) {
-                    partial_month = Some(amount);
+                    partial.entry(month).or_insert(amount);
                 }
                 continue;
             };
@@ -122,7 +122,6 @@ pub fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32,
     }
     months.sort_unstable();
     months.dedup();
-    let zero = Value::known(Fixed::ZERO);
     let mut ordered: Vec<Part> = match spec.fixed {
         Some(keys) => keys.iter().filter_map(|key| parts.remove(*key)).collect(),
         None => {
@@ -134,13 +133,13 @@ pub fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32,
     };
     for part in &mut ordered {
         for &month in &months {
-            part.months.entry(month).or_insert_with(|| zero.clone());
+            part.months.entry(month).or_insert_with(|| partial.get(&month).cloned().unwrap_or(Value::Zero));
         }
         for (&month, why) in &unread {
             part.months.insert(month, why.clone());
         }
     }
-    let why = unread.values().next_back().or(partial_month.as_ref()).and_then(Value::reason).map(|reason| reason.as_str().to_owned());
+    let why = unread.values().next_back().or_else(|| partial.values().next_back()).and_then(Value::reason).map(|reason| reason.as_str().to_owned());
     (ordered, months, why)
 }
 

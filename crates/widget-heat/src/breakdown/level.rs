@@ -200,9 +200,12 @@ pub fn has_detail(m: &BreakdownModel, i: usize) -> bool {
     m.spec.0.detail(Some(&m.rows.rows()[i].key)).is_some()
 }
 
+fn has_contents(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
+    !tree.kids[i].is_empty() || has_detail(m, i)
+}
+
 pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
-    let end = chain_end(m, tree, i);
-    !tree.kids[end].is_empty() || has_detail(m, end)
+    has_contents(m, tree, chain_end(m, tree, i))
 }
 
 pub fn sole(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
@@ -226,7 +229,7 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
     let &[only] = tree.under(parent) else { return None };
-    if tree.kids[only].is_empty() && !has_detail(m, only) {
+    if !has_contents(m, tree, only) {
         return None;
     }
     match parent {
@@ -346,7 +349,8 @@ pub fn resolve(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Resolved {
                     Some((_, from)) => members(t, tree.under(here), usize::from(*from)),
                     None => tree.under(here).to_vec(),
                 };
-                if !level.contains(&i) || !drills(m, tree, i) {
+                // A saved branch still resolves when its children collapse to one visible leaf.
+                if !level.contains(&i) || !has_contents(m, tree, i) {
                     break;
                 }
                 parent = Some(i);
