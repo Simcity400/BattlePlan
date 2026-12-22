@@ -804,7 +804,7 @@ fn campaigns_with_other_versions_of_a_mod_keep_their_saved_data_and_only_what_is
     away.layers.cached_content("zz", "ideas", 2, |_| Ok(String::new())).unwrap();
     away.layers.saved().unwrap().tidy_after_load();
     assert_eq!(old.kept("zz").len(), 3, "a reader without the game removes nothing");
-    assert_eq!(loaded(&old, "old.battleplan", 2), (second.clone(), false));
+    assert_eq!(loaded(&old, "old.battleplan", 2), (second, false));
     assert_eq!(old.kept("zz").len(), 3, "and keeps its own");
 
     std::fs::remove_file(root.0.join("old.battleplan")).unwrap();
@@ -869,6 +869,7 @@ fn a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_lo
     let (mut cancelled, mut good) = (shared.clone(), shared.clone());
     let load = cancelled.layers.enter_load();
     save(&cancelled.layers, "cancelled");
+    save(&shared.layers, "inside");
     std::thread::scope(|scope| scope.spawn(|| save(&shared.layers, "window")).join().unwrap());
     assert_eq!(kept().last().map(String::as_str), Some("window"), "what a window saves beside the load does not wait for it");
     let (hold, held) = std::sync::mpsc::channel::<()>();
@@ -877,10 +878,11 @@ fn a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_lo
         let key = content_reader_layers::disk_cache::Digest::of([1; 32]);
         layers.cached_bytes_lazy("zz", name, 1, key, |_| Ok(()), |()| Some(encode), |_| None).unwrap();
     };
-    lazily(&shared.layers, "slow", Box::new(move || {
+    let slow = Box::new(move || {
         held.recv().unwrap();
         Some(Vec::new())
-    }));
+    });
+    std::thread::scope(|scope| scope.spawn(|| lazily(&shared.layers, "slow", slow)).join().unwrap());
     let seen = std::sync::Arc::clone(&encoded);
     lazily(&cancelled.layers, "waiting", Box::new(move || {
         seen.store(true, std::sync::atomic::Ordering::Release);
@@ -889,7 +891,7 @@ fn a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_lo
     drop(load);
     hold.send(()).unwrap();
     save(&cancelled.layers, "after");
-    assert_eq!(kept(), ["slow", "window"], "the cancelled load leaves nothing, and takes nothing of others with it");
+    assert_eq!(kept(), ["slow", "window"], "the cancelled load leaves nothing, not even what its own thread saved through other layers, and takes nothing of other threads with it");
     assert!(!encoded.load(std::sync::atomic::Ordering::Acquire), "what still waited is not even encoded");
 
     let load = good.layers.enter_load();
