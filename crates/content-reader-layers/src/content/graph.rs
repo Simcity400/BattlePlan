@@ -316,6 +316,10 @@ impl Graph {
             self.scoped.store(true, Ordering::Release);
             self.loading.store(true, Ordering::Release);
         }
+        self.arm_watches();
+    }
+
+    pub(super) fn arm_watches(&self) {
         if !self.watches_ready.load(Ordering::Acquire) {
             self.arm_pending_watches_with(|root, subtree| self.changes.watch_root(root, subtree));
         }

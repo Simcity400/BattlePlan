@@ -2527,6 +2527,14 @@ mod source {
             self.content.lacking()
         }
 
+        fn watch(&self) {
+            self.content.watch();
+        }
+
+        fn is_as_read(&self) -> bool {
+            self.content.is_as_read()
+        }
+
         fn digest(&self, hash: &mut Hasher) {
             let language = self.content.language();
             hash.update(b"recording-facts/definitions/v3");

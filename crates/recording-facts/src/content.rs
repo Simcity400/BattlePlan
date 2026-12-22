@@ -3,12 +3,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::thread::JoinHandle;
 
 use content_reader_events::events::LazyEvents;
 use content_reader_key_names::characters::{self, StaticCharacters};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackLayer, PackSource};
-use content_reader_layers::content::{LayerRole, Loading, ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_layers::content::{FoldersSeen, LayerRole, Loading, ResolveOptions, ResolvedContent, playback_shared};
 use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaContent, IdeaTags, StaticIdeas};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
@@ -123,6 +124,7 @@ struct Mounted {
     epoch: u64,
     install_backed: AtomicBool,
     opened: OnceLock<Result<Arc<Opened>, String>>,
+    first_look: OnceLock<Option<(FoldersSeen, JoinHandle<()>)>>,
     localisation: OnceLock<Result<Arc<Localisation>, String>>,
     idea_tags: OnceLock<Result<Arc<IdeaTags>, String>>,
     heavy: RwLock<Arc<Heavy>>,
@@ -135,6 +137,7 @@ impl Mounted {
             epoch,
             install_backed: AtomicBool::new(false),
             opened: OnceLock::new(),
+            first_look: OnceLock::new(),
             localisation: OnceLock::new(),
             idea_tags: OnceLock::new(),
             heavy: RwLock::default(),
@@ -323,16 +326,26 @@ impl Content {
     }
 
     pub(crate) fn watch(&self) {
-        if let Some(Ok(opened)) = self.current_mounted().opened.get() {
-            drop(opened.content.layers.loading());
-        }
+        let mounted = self.current_mounted();
+        let Some(Ok(opened)) = mounted.opened.get() else { return };
+        mounted.first_look.get_or_init(|| {
+            let content = Arc::clone(&opened.content);
+            let armed = content.layers.watch_folders();
+            let look = move || drop(content.layers.admit_generation());
+            Some((armed, std::thread::Builder::new().name("battleplan content look".into()).spawn(look).ok()?))
+        });
     }
 
     pub(crate) fn is_as_read(&self) -> bool {
-        match self.current_mounted().opened.get() {
+        let mounted = self.current_mounted();
+        match mounted.opened.get() {
             None => true,
             Some(Err(_)) => false,
-            Some(Ok(opened)) => opened.content.as_recorded().is_ok() && opened.content.layers.admit_generation().is_ok(),
+            Some(Ok(opened)) => {
+                let layers = &opened.content.layers;
+                let looking = mounted.first_look.get().and_then(Option::as_ref).is_some_and(|(armed, look)| !look.is_finished() && !layers.folders_may_have_changed_since(armed));
+                opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
+            }
         }
     }
 

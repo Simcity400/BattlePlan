@@ -109,6 +109,34 @@ fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
     assert_eq!(months("used"), with_the_mod, "nor is what was saved without it, once it is back");
 }
 
+#[test]
+fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-server-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("server.battleplan"), root.0.join("game"));
+    let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
+    recorder::Campaign::relying_on_the_installation(&root.0).without_a_fight(&recording, first..first + 48);
+    common::save_folders(&root.0.join("elsewhere"), &game, &game.join("user"));
+    let server = common::served::Served::start(recorder::command(&root.0));
+    let (path, hour) = (recording.display().to_string(), (first + 47).to_string());
+    let months = || {
+        let reply = server.ask(&["data", "read", &path, "land.losses-month-totals", "--hour", &hour]);
+        assert_eq!(reply["ok"], true, "the months are read: {reply}");
+        reply["result"]["readings"][0]["rows"].clone()
+    };
+    let after = |before: &Value| (0..1000).map(|_| months()).find(|now| now != before).expect("the server's answer changes");
+
+    let with_the_mod = months();
+    assert_eq!(months(), with_the_mod, "nothing changed in between");
+    let (installed, removed) = (game.join("mods").join(recorder::MOD), root.0.join("removed"));
+    std::fs::rename(&installed, &removed).unwrap();
+    let without_it = after(&with_the_mod);
+    std::fs::rename(&removed, &installed).unwrap();
+    assert_eq!(after(&without_it), with_the_mod, "and once it is back");
+}
+
 const LOOKED_UP: [&str; 6] = ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"];
 
 #[test]
@@ -120,9 +148,9 @@ fn what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back() {
     let (recording, game, away) = (root.0.join("returns.battleplan"), root.0.join("game"), root.0.join("away"));
     recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
     let answers = |game: &Path, data: &str| {
+        common::save_folders(&root.0.join(data), game, &game.join("user"));
         LOOKED_UP.map(|dataset| {
             let mut read = recorder::command(&root.0);
-            read.env("BATTLEPLAN_GAME_DIR", game).env("BATTLEPLAN_USER_DIR", game.join("user"));
             read.args(["data", "read"]).arg(&recording).args([dataset, "--hour", "1", "--data"]).arg(root.0.join(data));
             let reply = recorder::envelope(&read.output().expect("the program starts"));
             reply["result"]["readings"].to_string()
@@ -132,7 +160,16 @@ fn what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back() {
     let with = answers(&game, "new");
     assert_ne!(without, with, "some of these need the game");
     assert_eq!(answers(&game, "used"), with, "what was worked out without the game does not stay");
-    assert_eq!(answers(&away, "used"), with, "what was worked out with it does");
+    let saved = || {
+        let mut files = common::files_in(&root.0.join("used"));
+        files.retain(|file| file.extension().is_some_and(|kind| kind == "form"));
+        files.sort();
+        files
+    };
+    let kept = saved();
+    assert!(!kept.is_empty(), "the analytics are saved");
+    answers(&away, "used");
+    assert_eq!(saved(), kept, "what was worked out with it is not worked out again when it is gone");
 }
 
 #[test]

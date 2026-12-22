@@ -890,6 +890,12 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
+    fn watch(&self) {}
+
+    fn is_as_read(&self) -> bool {
+        true
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -1367,6 +1373,16 @@ impl Definitions {
             Backing::Unavailable(reason) => Some(*blake3::hash(reason.as_bytes()).as_bytes()),
             Backing::Source(source) => source.lacking(),
         }
+    }
+
+    pub fn watch(&self) {
+        if let Ok(source) = self.source() {
+            source.watch();
+        }
+    }
+
+    pub fn is_as_read(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::is_as_read) || matches!(self.backing, Backing::Unavailable(_))
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {

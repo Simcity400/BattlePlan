@@ -789,6 +789,9 @@ impl EffectiveList {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FoldersSeen(u64);
+
 #[derive(Clone, Debug)]
 pub struct ResolvedLayer {
     content_digest: [u8; 32],
@@ -3495,6 +3498,15 @@ impl ResolvedLayers {
         self.validate_generation_in(false)
     }
 
+
+    pub fn watch_folders(&self) -> FoldersSeen {
+        self.generation.arm_watches();
+        FoldersSeen(self.generation.changes.seen())
+    }
+
+    pub fn folders_may_have_changed_since(&self, seen: &FoldersSeen) -> bool {
+        self.generation.changes.may_have_changed_since(seen.0)
+    }
 
     pub fn is_generation_scoped(&self) -> bool {
         self.generation.is_scoped()

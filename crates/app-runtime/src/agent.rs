@@ -461,7 +461,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
         readers.held.iter().position(|(held, _)| *held == key).map(|at| readers.held.remove(at).1)
     };
     let mut opened = match held.filter(|opened| {
-        !opened.needs_refresh(&instance) && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
+        !opened.needs_refresh(&instance) && opened.reading.is_as_read() && replay::campaign::file::newest(path).is_ok_and(|current| current.saved == Some(opened.revision) && current.damaged_roots == 0)
     }) {
         Some(opened) => opened,
         None => {
@@ -517,6 +517,7 @@ fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Op
             Some(out) => export_data(request, ctx, &mut prepared, out, protection),
             None => read_data(request, ctx, &mut prepared, reply_bytes),
         };
+        prepared.opened.reading.watch();
         return_reader(prepared.key, prepared.opened);
         result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })
     });

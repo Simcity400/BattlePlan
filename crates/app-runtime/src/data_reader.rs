@@ -11,7 +11,7 @@ use dashboard_engine::{Content, Found, Live, OnReader, Request};
 use dataset::chart_read;
 use dataset::level::Held;
 use dataset::stream::Kind;
-use dataset::definitions::VariantIconQuery;
+use dataset::definitions::{Definitions, VariantIconQuery};
 use dataset::{Facts, Instance, State};
 use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
@@ -67,6 +67,7 @@ fn not_read_yet(text: &str) -> Option<&'static str> {
 pub struct Reading {
     live: Live,
     carried: Option<Arc<Pack>>,
+    read_from: Vec<Arc<Definitions>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -139,6 +140,14 @@ fn held_at(slice: &views::Slice, hour: i32) -> Result<BTreeMap<u64, Held>, &'sta
 }
 
 impl Reading {
+    pub(crate) fn watch(&self) {
+        self.read_from.iter().for_each(|definitions| definitions.watch());
+    }
+
+    pub(crate) fn is_as_read(&self) -> bool {
+        self.read_from.iter().all(|definitions| definitions.is_as_read())
+    }
+
     fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
         if request.window.is_some() || !written_as_window(instance) {
             return self.live.found(instance, request);
@@ -302,8 +311,11 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
     let read = || recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::clone(&records)));
     let mut facts = alone(carried.is_some(), read);
+    let mut read_from = vec![Arc::clone(&facts.definitions)];
     if carried.is_some() {
-        facts = asking_the_installation(facts, read());
+        let installed = read();
+        read_from.push(Arc::clone(&installed.definitions));
+        facts = asking_the_installation(facts, installed);
     }
     facts.show_hidden = asked.show_hidden;
     let forms_dir = recorded.reader().primary_file().map(|p| match control.cache_root.as_deref() {
@@ -312,5 +324,5 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, carried, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
+    Ok(Opened { reading: Reading { live, carried, read_from, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }
