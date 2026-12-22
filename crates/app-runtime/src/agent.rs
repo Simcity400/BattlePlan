@@ -433,6 +433,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
     };
     let branch = request.int("branch").map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
     let cache_root = cache_root_for(request);
+    let text_cache = cache_root.as_deref().filter(|_| ctx.local.is_none()).and_then(Path::parent).map(Path::to_owned);
     let key = ReaderKey {
         path,
         branch,
@@ -459,7 +460,7 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 cache_root,
                 ..Default::default()
             };
-            let asked = data::reader::Asked { instance: &instance, hours: [from, to], show_hidden: key.show_hidden };
+            let asked = data::reader::Asked { instance: &instance, hours: [from, to], show_hidden: key.show_hidden, text_cache: text_cache.as_deref() };
             let opened = data::reader::open(path, branch, &key.joins, &asked, &control, &|| {
                 (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
             });

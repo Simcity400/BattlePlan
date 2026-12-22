@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use content_reader_layers::content::facts::Pack;
+use content_reader_layers::content::{ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_localisation::localisation::{self, Localisation};
 use dashboard_engine::given::{self, cell_reason, not_given};
 use dashboard_engine::{Content, Found, Live, OnReader, Request};
 use dataset::chart_read;
@@ -63,12 +65,32 @@ fn not_read_yet(text: &str) -> Option<&'static str> {
 
 pub struct Reading {
     live: Live,
-    own_content: Option<Arc<Pack>>,
+    own_content: Option<OwnContent>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
-fn own_content(recorded: &Recorded) -> Option<Arc<Pack>> {
-    recording_facts::session_pack(recorded.reader()).ok().filter(|pack| !pack.is_install_backed())
+struct OwnContent {
+    pack: Arc<Pack>,
+    text: Option<(Arc<ResolvedContent>, Arc<Localisation>)>,
+}
+
+impl OwnContent {
+    fn of(recorded: &Recorded) -> Option<Self> {
+        recording_facts::session_pack(recorded.reader()).ok().filter(|pack| !pack.is_install_backed()).map(|pack| Self { pack, text: None })
+    }
+
+    fn keep_text(&mut self, identity: &replay_recording::identity::Identity, cache: &Path) {
+        if self.pack.binding_differs(identity).is_some() {
+            return;
+        }
+        let (game_dir, user_dir) = content_reader_layers::install_dirs();
+        let Ok(content) = playback_shared(identity, Ok(Arc::clone(&self.pack)), &ResolveOptions { game_dir, user_dir, cache_dir: PathBuf::new() }) else { return };
+        let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language);
+        let text = engine_executable::executable_tables::scope(self.pack.tables().ok(), || {
+            localisation::read_shared(&content.layers, language, |layers, language| localisation::read_cached(layers, language, cache))
+        });
+        self.text = text.ok().map(|text| (content, text));
+    }
 }
 
 fn in_content<T>(own: bool, work: impl FnOnce() -> T) -> T {
@@ -234,6 +256,7 @@ pub struct Asked<'a> {
     pub instance: &'a Instance,
     pub hours: [i32; 2],
     pub show_hidden: bool,
+    pub text_cache: Option<&'a Path>,
 }
 
 fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<(u64, Line, timeline::Span), Unread> {
@@ -283,9 +306,12 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     };
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-    let own_content = own_content(&recorded);
+    let mut own_content = OwnContent::of(&recorded);
     let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
     let mut facts = in_content(own_content.is_some(), || {
+        if let (Some(own), Some(cache), None) = (&mut own_content, asked.text_cache, &withheld) {
+            own.keep_text(&recorded.identity, cache);
+        }
         dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), records))
     });
     facts.show_hidden = asked.show_hidden;
