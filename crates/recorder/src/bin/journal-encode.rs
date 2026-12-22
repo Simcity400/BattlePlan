@@ -12,13 +12,41 @@ engine_allocation::counting_system_allocator!();
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
+    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file> | journal-encode --from-recording <recording> <run, from 0> <first hour, or start> <hours> <session directory to make> <facts file to make> | journal-encode --compare <recording> <run> <recording> <run> | journal-encode --tighten <copy of a recording>");
     if let [flag, directory, capture, block, file] = args.as_slice()
         && flag == "--preroll"
     {
         let started = Instant::now();
         replay_journal::multiplied::preroll(Path::new(directory), capture.parse().map_err(|_| usage())?, block.parse().map_err(|_| usage())?, Path::new(file))?;
         eprintln!("{}", json!({ "preroll": file, "seconds": started.elapsed().as_secs_f64(), "bytes": std::fs::metadata(file)?.len() }));
+        return Ok(());
+    }
+    if let [flag, recording, run, from, hours, directory, facts] = args.as_slice()
+        && flag == "--from-recording"
+    {
+        let started = Instant::now();
+        let from = if from == "start" { None } else { Some(from.parse().map_err(|_| usage())?) };
+        let stretch = replay_live::recorded_journal::write(Path::new(recording), run.parse().map_err(|_| usage())?, from, hours.parse().map_err(|_| usage())?, Path::new(directory), Path::new(facts))?;
+        println!("{}", json!({ "journal": directory, "first_hour": stretch.first, "hours": stretch.hours, "bytes": stretch.bytes, "cells": stretch.cells, "seconds": started.elapsed().as_secs_f64() }));
+        return Ok(());
+    }
+    if let [flag, left, left_run, right, right_run] = args.as_slice()
+        && flag == "--compare"
+    {
+        let run = |text: &String| text.parse::<usize>().map_err(|_| usage());
+        let compared = replay_live::recorded_journal::compare((Path::new(left), run(left_run)?), (Path::new(right), run(right_run)?))?;
+        for what in &compared.differ {
+            println!("{what}");
+        }
+        println!("{}", json!({ "tables": compared.tables, "changed_cells": compared.cells, "log_rows": compared.rows, "differences": compared.differ.len() }));
+        return if compared.differ.is_empty() { Ok(()) } else { Err(io::Error::other("the recordings differ")) };
+    }
+    if let [flag, recording] = args.as_slice()
+        && flag == "--tighten"
+    {
+        let started = Instant::now();
+        let outcome = replay::campaign::tighten::tighten(Path::new(recording), &std::sync::atomic::AtomicBool::new(false))?;
+        println!("{}", json!({ "tightened": format!("{outcome:?}"), "seconds": started.elapsed().as_secs_f64() }));
         return Ok(());
     }
     let [directory, capture, out, rest @ ..] = args.as_slice() else {
@@ -85,7 +113,8 @@ fn main() -> io::Result<()> {
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
     let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
-    writer.set_cadence(168, 32 << 20);
+    writer.set_cadence(168, 24 << 20);
+    writer.set_parallel_compression(false);
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
         return Err(io::Error::other("--times and --start need a build with the feature recorder-replay/multiplied"));
@@ -156,6 +185,7 @@ fn main() -> io::Result<()> {
     }
     eprintln!("{}", encode_report::unwritten_line(&writer));
     let mut line = encode_report::written(&writer, out, host.revisions, host.hours, started, timed)?;
+    line.insert("finalize_s".into(), json!(host.last_hour_at.map(|at| at.elapsed().as_secs_f64())));
     line.insert("build".into(), json!({ "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled }));
     println!("{}", serde_json::Value::Object(line));
     Ok(())

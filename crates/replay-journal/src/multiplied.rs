@@ -455,6 +455,113 @@ impl Decoded {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldCell {
+    Unrecorded,
+    Missing,
+    Number(i64),
+    Text(u32),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Debug, Default)]
+pub struct RowsOfHour {
+    pub read: Option<Vec<u32>>,
+    pub deleted: Vec<u32>,
+    pub inserted: Vec<(u32, u128)>,
+    pub inserts: Vec<Vec<HeldCell>>,
+    pub written: Vec<(usize, Vec<(u32, HeldCell)>)>,
+}
+
+impl Col {
+    fn of_cells<'c>(kind: Kind, cells: impl Iterator<Item = &'c HeldCell>) -> Self {
+        macro_rules! plain {
+            ($variant:ident, $number:ty) => {
+                Col::$variant(cells.map(|cell| match cell { HeldCell::Number(value) => *value as $number, _ => 0 }).collect())
+            };
+        }
+        macro_rules! optional {
+            ($variant:ident, $number:ty) => {
+                Col::$variant(cells.map(|cell| match cell {
+                    HeldCell::Number(value) => Some(*value as $number),
+                    HeldCell::Bytes(bytes) => <[u8; 8]>::try_from(bytes.as_slice()).ok().map(|bytes| u64::from_le_bytes(bytes) as $number),
+                    _ => None,
+                }).collect())
+            };
+        }
+        macro_rules! list {
+            ($variant:ident, $item:ty) => {{
+                let (mut ends, mut items) = (Vec::new(), Vec::new());
+                for cell in cells {
+                    if let HeldCell::Bytes(bytes) = cell {
+                        items.extend(bytes.chunks_exact(size_of::<$item>()).map(|item| <$item>::from_le_bytes(item.try_into().expect("a whole item"))));
+                    }
+                    ends.push(items.len() as u32);
+                }
+                Col::$variant(ends, items)
+            }};
+        }
+        match kind {
+            Kind::U8 => plain!(U8, u8),
+            Kind::I8 => plain!(I8, i8),
+            Kind::U16 => plain!(U16, u16),
+            Kind::I16 => plain!(I16, i16),
+            Kind::U32 => plain!(U32, u32),
+            Kind::I32 => plain!(I32, i32),
+            Kind::U64 => plain!(U64, u64),
+            Kind::I64 => plain!(I64, i64),
+            Kind::Bool => plain!(Bool, u8),
+            Kind::Bytes => Col::Bytes(cells.map(|cell| match cell { HeldCell::Text(id) => *id, _ => 0 }).collect()),
+            Kind::OptionalI32 => optional!(OI32, i32),
+            Kind::OptionalU32 => optional!(OU32, u32),
+            Kind::OptionalI64 => optional!(OI64, i64),
+            Kind::OptionalU64 => optional!(OU64, u64),
+            Kind::U32List => list!(L32, u32),
+            Kind::U64List => list!(L64, u64),
+            Kind::Opaque => list!(Opaque, u8),
+        }
+    }
+}
+
+pub fn section_of(kinds: &[Kind], hour: &RowsOfHour) -> io::Result<Vec<u8>> {
+    let mut changed: Vec<u32> = hour.written.iter().flat_map(|(_, cells)| cells.iter().map(|(slot, _)| *slot)).collect();
+    changed.sort_unstable();
+    changed.dedup();
+    let mut unrecorded: Vec<Vec<u32>> = vec![Vec::new(); kinds.len()];
+    let mut runs = Vec::new();
+    for (column, cells) in &hour.written {
+        let held: Vec<&(u32, HeldCell)> = cells.iter().filter(|(_, cell)| *cell != HeldCell::Unrecorded).collect();
+        unrecorded[*column].extend(cells.iter().filter(|(_, cell)| *cell == HeldCell::Unrecorded).map(|(slot, _)| *slot));
+        if held.is_empty() {
+            continue;
+        }
+        runs.push(OwnedRun {
+            column: *column,
+            op: Op::Set,
+            positions: held.iter().map(|(slot, _)| changed.binary_search(slot).expect("a changed slot") as u32).collect(),
+            values: Some(Col::of_cells(kinds[*column], held.iter().map(|(_, cell)| cell))),
+            except: Vec::new(),
+            patches: None,
+        });
+    }
+    for (column, cells) in hour.inserts.iter().enumerate() {
+        unrecorded[column].extend(hour.inserted.iter().zip(cells).filter(|(_, cell)| **cell == HeldCell::Unrecorded).map(|((slot, _), _)| *slot));
+        unrecorded[column].sort_unstable();
+    }
+    Decoded {
+        read: hour.read.clone(),
+        changed,
+        deleted: hour.deleted.clone(),
+        inserted: hour.inserted.iter().map(|&(slot, _)| slot).collect(),
+        keys: hour.inserted.iter().map(|&(_, key)| key).collect(),
+        inserts: hour.inserts.iter().zip(kinds).map(|(cells, &kind)| Col::of_cells(kind, cells.iter())).collect(),
+        runs,
+        unrecorded: unrecorded.into_iter().enumerate().filter(|(_, slots)| !slots.is_empty()).collect(),
+        touched: Vec::new(),
+    }
+    .write(kinds)
+}
+
 pub struct Factors {
     pub factor: Vec<u32>,
     pub in_phase: Vec<bool>,
