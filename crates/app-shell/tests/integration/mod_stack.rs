@@ -465,6 +465,9 @@ fn an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_afte
     assert_eq!((months(&held), months(&free)), (None, None), "the figure is the mod's to say");
     held.native().hold_content(&before);
     content_reader_layers::set_install_dirs(game.clone(), game.join("user"));
+    for page in [&held, &free] {
+        page.native().facts(opened.branches[0].id).unwrap().definitions.release_caches();
+    }
     assert_eq!((months(&held), months(&free)), (None, Some(7)), "only the page that is not held takes the new folders");
 }
 
