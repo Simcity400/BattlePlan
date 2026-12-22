@@ -1021,7 +1021,7 @@ impl PowerSpending {
             scripted,
             definitions,
             fields: Fields::new(),
-            shown: Shown::compact(state_columns()),
+            shown: Shown::full(state_columns()),
             holders: BTreeMap::new(),
             dirty_meta: BTreeSet::new(),
             dirty_cats: BTreeSet::new(),

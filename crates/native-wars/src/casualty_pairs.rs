@@ -126,7 +126,7 @@ pub(crate) struct CasualtyPairs {
 impl CasualtyPairs {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::compact(table_columns()),
+            shown: Shown::full(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             lives: BranchLives::new(),

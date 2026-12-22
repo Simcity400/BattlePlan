@@ -102,7 +102,7 @@ impl Section {
         }
     }
 
-    pub(crate) fn saved_key(self, kind: BattleKind) -> String {
+    pub fn saved_key(self, kind: BattleKind) -> String {
         let side = match kind {
             BattleKind::Land => "land",
             BattleKind::Naval => "naval",
@@ -110,7 +110,17 @@ impl Section {
         format!("{side}.{self:?}")
     }
 
-    pub(crate) fn open_at_first(self) -> bool {
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Section::Course => &["Casualties", "PerDay", "Men", "Divisions", "Progress"],
+            Section::Forces | Section::Fleet => &["Organisation", "Strength"],
+            Section::Ships => &["Engaged", "Sunk"],
+            Section::Damage => &["ToAttacker", "ToDefender"],
+            Section::Equipment | Section::Reinforcements | Section::Tactics | Section::Sources | Section::Sunk | Section::Damaged | Section::Weather => &[],
+        }
+    }
+
+    pub fn open_at_first(self) -> bool {
         matches!(self, Section::Course | Section::Forces | Section::Damage | Section::Fleet)
     }
 }
@@ -758,20 +768,21 @@ impl Held {
         }
     }
 
-    pub fn saved(&self, base: &BattleView) -> BattleView {
+    pub fn saved(&self, base: &BattleView, hit: Hit) -> Option<BattleView> {
         let mut next = base.clone();
-        match self.kind {
-            BattleKind::Land => next.land = self.side.saved(),
-            BattleKind::Naval => next.naval = self.side.saved(),
+        match hit {
+            Hit::Side(_) if self.kind == BattleKind::Land => next.land = self.side.saved(),
+            Hit::Side(_) => next.naval = self.side.saved(),
+            Hit::Panel => next.collapsed = self.collapsed,
+            Hit::Fold(section) => {
+                next.folds.insert(section.saved_key(self.kind), self.is_open(section));
+            }
+            Hit::Segment(section, _) => {
+                next.choices.insert(section.saved_key(self.kind), self.chosen(section));
+            }
+            _ => return None,
         }
-        next.collapsed = self.collapsed;
-        for (&section, &open) in &self.open {
-            next.folds.insert(section.saved_key(self.kind), open);
-        }
-        for (&section, &at) in &self.choice {
-            next.choices.insert(section.saved_key(self.kind), at);
-        }
-        next
+        Some(next)
     }
 
     pub fn is_open(&self, section: Section) -> bool {
@@ -990,10 +1001,6 @@ impl Held {
             }
             _ => menu.is_some(),
         }
-    }
-
-    pub fn saves(hit: Hit) -> bool {
-        matches!(hit, Hit::Side(_) | Hit::Panel | Hit::Fold(_) | Hit::Segment(..))
     }
 
     pub fn key(&mut self, key: egui::Key, shift: bool, play: bool) -> bool {

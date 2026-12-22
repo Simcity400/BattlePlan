@@ -170,6 +170,10 @@ pub trait PreparedPass {
     );
 
     fn render_base(&mut self, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView) {}
+
+    fn page_dimmed(&self) -> bool {
+        false
+    }
 }
 
 pub enum Layer<'a> {

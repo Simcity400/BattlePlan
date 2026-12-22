@@ -82,7 +82,7 @@ pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room
 pub use app_base::ui_types::Folder;
 
 pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::Widgets, "Widgets"), (Section::KeyBindings, "Key Bindings"), (Section::About, "About & Data")];
-pub(crate) const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
+pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
 
 pub(crate) fn same_section(a: Section, b: Section) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)

@@ -518,6 +518,10 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn typing(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.typing())
+    }
+
     pub fn holds_playback_keys(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.holds_playback_keys())
     }

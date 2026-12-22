@@ -1,11 +1,10 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime,
 };
 
 thread_local! { static COLLECT: RefCell<Option<Arc<Witnesses>>> = const { RefCell::new(None) }; }
@@ -13,6 +12,16 @@ thread_local! { static CURRENT: RefCell<Option<Arc<super::graph::Graph>>> = cons
 
 pub(super) fn current() -> Option<Arc<super::graph::Graph>> {
     CURRENT.with(|current| current.borrow().clone())
+}
+
+static DOUBTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn doubt(path: PathBuf) {
+    DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).insert(path);
+}
+
+pub(super) fn doubted() -> BTreeSet<PathBuf> {
+    DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).clone()
 }
 
 pub(super) type Snapshot = Arc<SettingsSnapshot>;
@@ -108,7 +117,11 @@ impl Generation {
     }
 
     pub(super) fn attach(graph: Arc<super::graph::Graph>) -> Self {
-        Self::resume(Some(graph))
+        let load = graph.load.clone().or_else(|| graph.current_load());
+        Self::resume(Some(match load {
+            Some(load) if graph.load.is_none() => Arc::new(graph.shared(Some(load))),
+            _ => graph,
+        }))
     }
 
     pub fn derive<T: Clone + Send + Sync + 'static>(
@@ -154,7 +167,7 @@ impl Generation {
     ) -> io::Result<Arc<T>> {
         use sha2::{Digest as _, Sha256};
         let graph = current().unwrap_or_else(|| Arc::new(super::graph::Graph::fresh()));
-        let source = metadata_in(&graph, path, None, None)?;
+        let source = metadata_in(&graph, path)?;
         let bytes = source.value::<super::Bytes>()?;
         let mut hash = Sha256::new();
         hash.update(bytes.digest());
@@ -291,27 +304,35 @@ pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
 
 pub(super) fn metadata(path: &Path) -> io::Result<super::Bytes> {
     let graph = current().unwrap_or_else(|| Arc::new(super::graph::Graph::fresh()));
-    source(&graph, path, None, None)
-}
-
-pub(super) fn source(
-    graph: &super::graph::Graph,
-    path: &Path,
-    file: Option<File>,
-    parent: Option<&Arc<super::graph::Node>>,
-) -> io::Result<super::Bytes> {
-    metadata_in(graph, path, file, parent)
+    metadata_in(&graph, path)
         .and_then(|product| product.value::<super::Bytes>())
         .map(|bytes| bytes.as_ref().clone())
 }
 
-fn metadata_in(
+pub(super) fn source(
     graph: &super::graph::Graph,
-    path: &Path,
-    file: Option<File>,
-    parent: Option<&Arc<super::graph::Node>>,
-) -> io::Result<Arc<super::graph::Product>> {
-    use sha2::{Digest as _, Sha256};
+    opened: super::OpenedFile,
+    watched: bool,
+    parent: &Arc<super::graph::Node>,
+) -> io::Result<super::Bytes> {
+    let super::OpenedFile { mut file, real } = opened;
+    if !watched && let Some(parent) = real.parent() {
+        graph.watch_root(parent, true);
+    }
+    source_bytes(graph, b"physical-content-source/v1", &real, Some(parent), || {
+        let before = graph.witnesses.record_file_stamp(&real, &file)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(before.length).unwrap_or_default());
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        if Stamp::file(&file)? != before {
+            return Err(changed(&real));
+        }
+        Ok(bytes)
+    })
+    .and_then(|product| product.value::<super::Bytes>())
+    .map(|bytes| bytes.as_ref().clone())
+}
+
+fn metadata_in(graph: &super::graph::Graph, path: &Path) -> io::Result<Arc<super::graph::Product>> {
     let path = match path.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -322,54 +343,46 @@ fn metadata_in(
         }
         Err(error) => return Err(error),
     };
-    let context = Sha256::digest(if file.is_some() {
-        b"physical-content-source/v1".as_slice()
-    } else {
-        b"standalone-content-source/v1".as_slice()
-    })
-    .into();
     if let Some(parent) = path.parent() {
         graph.watch_root(parent, true);
     }
+    source_bytes(graph, b"standalone-content-source/v1", &path, None, || {
+        graph.witnesses.directory(&path)?;
+        let mut file = File::open(&path)?;
+        graph.witnesses.file(&path, &file)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        graph.witnesses.file(&path, &file)?;
+        Ok(bytes)
+    })
+}
+
+fn source_bytes(
+    graph: &super::graph::Graph,
+    kind: &[u8],
+    path: &Path,
+    parent: Option<&Arc<super::graph::Node>>,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> io::Result<Arc<super::graph::Product>> {
+    use sha2::{Digest as _, Sha256};
+    let name = path.to_string_lossy();
     let key = super::graph::Key {
-        context,
+        context: Sha256::digest(kind).into(),
         parser: "source bytes",
         schema: 1,
-        parameters: path.to_string_lossy().as_bytes().to_vec(),
+        parameters: name.as_bytes().to_vec(),
     };
     let (product, _) = graph.product(key, parent, |_| {
         let (result, diagnostics) = super::diagnostics::capture(|| {
-            let (mut file, before) = match file {
-                Some(file) => {
-                    let before = graph.witnesses.record_file_stamp(&path, &file)?;
-                    (file, Some(before))
-                }
-                None => {
-                    graph.witnesses.directory(&path)?;
-                    let file = File::open(&path)?;
-                    graph.witnesses.file(&path, &file)?;
-                    (file, None)
-                }
-            };
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut file, &mut bytes)?;
-            match before {
-                Some(before) => {
-                    if Stamp::file(&file)? != before {
-                        return Err(changed(&path));
-                    }
-                }
-                None => graph.witnesses.file(&path, &file)?,
-            }
-            let bytes = super::Bytes::from(bytes);
-            super::io_counts::external_digest(&path, bytes.digest(), bytes.len() as u64);
+            let bytes = super::Bytes::from(read()?);
+            super::io_counts::external_digest(path, bytes.digest(), bytes.len() as u64);
             io::Result::Ok(bytes)
         });
         let reads = result
             .as_ref()
             .map(|bytes| {
                 vec![super::ContentRead {
-                    path: path.to_string_lossy().as_bytes().to_vec(),
+                    path: name.as_bytes().to_vec(),
                     purpose: String::new(),
                     layer: None,
                     outcome: super::ReadOutcome::Bytes {
@@ -384,17 +397,22 @@ fn metadata_in(
     Ok(product)
 }
 
-pub(super) fn digest_file(path: &Path) -> io::Result<([u8; 32], u64)> {
-    let Some(graph) = current() else {
-        return super::digest_reader(&mut File::open(path)?);
-    };
-    graph.witnesses.directory(path)?;
+pub(super) fn digest_file(path: &Path) -> io::Result<([u8; 32], Stamp)> {
+    let graph = current();
+    if let Some(graph) = &graph {
+        graph.witnesses.directory(path)?;
+    }
     let mut file = File::open(path)?;
-    graph.witnesses.file(path, &file)?;
+    let stamp = Stamp::file(&file)?;
     let (hash, size) = super::digest_reader(&mut file)?;
-    graph.witnesses.file(path, &file)?;
+    if size != stamp.length || Stamp::file(&file)? != stamp {
+        return Err(super::invalid(format!("content file changed while hashing: {}", path.display())));
+    }
+    if let Some(graph) = &graph {
+        graph.witnesses.file(path, &file)?;
+    }
     super::io_counts::external_digest(path, hash, size);
-    Ok((hash, size))
+    Ok((hash, stamp))
 }
 
 pub(super) fn document(path: &Path) -> io::Result<super::Document> {
@@ -425,81 +443,170 @@ impl Drop for Collect {
     }
 }
 
-pub(super) fn listing(path: &Path) -> io::Result<()> {
-    COLLECT.with(|current| {
-        if let Some(witnesses) = current.borrow().as_ref() {
-            witnesses.directory(path)
-        } else if let Some(graph) = self::current() {
-            graph.changes.watch_listing(path);
-            graph.witnesses.directory(path)
-        } else {
-            Ok(())
-        }
-    })
+pub(super) fn listing<T>(path: &Path, read: impl FnOnce() -> io::Result<(Stamp, T)>) -> io::Result<T> {
+    let collected = COLLECT.with(|current| current.borrow().clone());
+    let graph = if collected.is_none() { current() } else { None };
+    if let Some(graph) = &graph {
+        graph.changes.watch_listing(path);
+    }
+    let read = read();
+    let stamp = match &read {
+        Ok((stamp, _)) => Some(stamp.clone()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return read.map(|(_, names)| names),
+    };
+    if let Some(witnesses) = collected.as_deref().or(graph.as_ref().map(|graph| &*graph.witnesses)) {
+        witnesses.0.lock().unwrap_or_else(|error| error.into_inner()).entry(path.to_owned()).or_insert(stamp);
+    }
+    read.map(|(_, names)| names)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
     directory: bool,
     length: u64,
-    modified: SystemTime,
+    one_name: bool,
     identity: Vec<u64>,
+    files: Option<[u8; 32]>,
+}
+
+#[cfg(windows)]
+pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
+    let ticks = raw.checked_sub(116_444_736_000_000_000)?;
+    Some((ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
+}
+
+#[cfg(not(windows))]
+pub(super) fn dated(raw: u64) -> Option<(u64, u32)> {
+    let nanos = u64::try_from(raw as i64).ok()?;
+    Some((nanos / 1_000_000_000, (nanos % 1_000_000_000) as u32))
 }
 
 impl Stamp {
-    fn file(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        #[cfg(windows)]
-        let identity = {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::{
-                BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo,
-                GetFileInformationByHandle, GetFileInformationByHandleEx,
-            };
-            let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
-            let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-            let handle = file.as_raw_handle();
-            if unsafe { GetFileInformationByHandle(handle, &raw mut information) } == 0
-                || unsafe {
-                    GetFileInformationByHandleEx(
-                        handle,
-                        FileBasicInfo,
-                        (&raw mut basic).cast(),
-                        size_of::<FILE_BASIC_INFO>() as u32,
-                    )
-                } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            vec![
+    #[cfg(windows)]
+    pub(super) fn file(file: &File) -> io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FileBasicInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx,
+        };
+        // SAFETY: both structures are plain integers, for which all zeroes is a valid value.
+        let (mut basic, mut information): (FILE_BASIC_INFO, BY_HANDLE_FILE_INFORMATION) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        let handle = file.as_raw_handle();
+        // SAFETY: the handle is borrowed from an open file, and each call fills one live local structure of the size it is told.
+        if unsafe { GetFileInformationByHandle(handle, &raw mut information) } == 0
+            || unsafe {
+                GetFileInformationByHandleEx(
+                    handle,
+                    FileBasicInfo,
+                    (&raw mut basic).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
+                )
+            } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            length: u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow),
+            one_name: information.nNumberOfLinks == 1,
+            identity: vec![
                 u64::from(information.dwVolumeSerialNumber),
                 u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow),
                 basic.LastWriteTime as u64,
                 basic.ChangeTime as u64,
-            ]
-        };
+            ],
+            files: None,
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn file(file: &File) -> io::Result<Self> {
+        Self::of(&file.metadata()?)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn of(metadata: &std::fs::Metadata) -> io::Result<Self> {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
+            let nanos = |seconds: i64, part: i64| seconds.wrapping_mul(1_000_000_000).wrapping_add(part) as u64;
             vec![
                 metadata.dev(),
                 metadata.ino(),
-                metadata.ctime() as u64,
-                metadata.ctime_nsec() as u64,
+                nanos(metadata.mtime(), metadata.mtime_nsec()),
+                nanos(metadata.ctime(), metadata.ctime_nsec()),
             ]
         };
-        #[cfg(not(any(windows, unix)))]
+        #[cfg(not(unix))]
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "content generation cannot verify file identities on this platform",
         ));
-        #[cfg(any(windows, unix))]
+        #[cfg(unix)]
         Ok(Self {
             directory: metadata.is_dir(),
             length: metadata.len(),
-            modified: metadata.modified()?,
+            one_name: !metadata.is_dir() && std::os::unix::fs::MetadataExt::nlink(metadata) == 1,
             identity,
+            files: None,
         })
+    }
+
+    pub(super) fn is_directory(&self) -> bool {
+        self.directory
+    }
+
+    pub(super) fn existing(path: &Path) -> io::Result<Self> {
+        Self::path(path)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+    }
+
+    pub(super) fn has_one_name(&self) -> bool {
+        self.one_name
+    }
+
+    pub(super) fn length(&self) -> u64 {
+        self.length
+    }
+
+    pub(super) fn words(&self) -> [u64; 5] {
+        let [volume, identity, modified, changed] = self.own();
+        [self.length, volume, identity, modified, changed]
+    }
+
+    pub(super) fn own(&self) -> [u64; 4] {
+        self.identity[..4].try_into().expect("a stamp names its volume, identity and two dates")
+    }
+
+    pub(super) fn with_files(mut self, files: [u8; 32]) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    #[cfg(windows)]
+    pub(super) fn listing_vouches(&self) -> bool {
+        self.identity.len() == 4
+    }
+
+    pub(super) fn folder(folder: &File, path: &Path) -> io::Result<Self> {
+        #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows volumes may lack folder change times"))]
+        let mut stamp = Self::file(folder)?;
+        #[cfg(windows)]
+        if stamp.directory {
+            let moves = directory_change_time(folder, stamp.identity[0]);
+            #[cfg(feature = "test-support")]
+            let moves = moves && !on_an_unknown_drive(path);
+            if !moves {
+                stamp.identity.extend(
+                    directory_digest(path)?
+                        .chunks_exact(8)
+                        .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        Ok(stamp)
     }
 
     pub(super) fn path(path: &Path) -> io::Result<Option<Self>> {
@@ -516,28 +623,51 @@ impl Stamp {
                 .access_mode(FILE_READ_ATTRIBUTES);
         }
         match options.open(path) {
-            Ok(file) => {
-                let mut stamp = Self::file(&file)?;
-                #[cfg(windows)]
-                if file.metadata()?.is_dir() && !directory_change_time(&file) {
-                    stamp.identity.extend(
-                        directory_digest(path)?
-                            .chunks_exact(8)
-                            .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
-                    );
-                }
-                Ok(Some(stamp))
-            }
+            Ok(file) => Self::folder(&file, path).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 }
 
+#[cfg(feature = "test-support")]
+static UNKNOWN_DRIVES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "test-support")]
+pub fn take_for_an_unknown_drive(folder: &Path) -> io::Result<()> {
+    UNKNOWN_DRIVES.lock().unwrap_or_else(|error| error.into_inner()).push(folder.canonicalize()?);
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+fn on_an_unknown_drive(path: &Path) -> bool {
+    UNKNOWN_DRIVES.lock().unwrap_or_else(|error| error.into_inner()).iter().any(|drive| path.starts_with(drive))
+}
+
 #[cfg(windows)]
-fn directory_change_time(file: &File) -> bool {
+fn directory_change_time(file: &File, volume: u64) -> bool {
+    static VOLUMES: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+    *VOLUMES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(volume)
+        .or_insert_with(|| dates_folder_changes(file))
+}
+
+#[cfg(windows)]
+fn dates_folder_changes(file: &File) -> bool {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_REMOTE_PROTOCOL_INFO, FileRemoteProtocolInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: the handle is borrowed from an open file, and the call fills one live local structure of the size it is told.
+    let shared = unsafe {
+        GetFileInformationByHandleEx(file.as_raw_handle(), FileRemoteProtocolInfo, (&raw mut remote).cast(), size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32)
+    };
+    if shared != 0 {
+        return false;
+    }
     let mut name = [0_u16; 32];
     if unsafe {
         GetVolumeInformationByHandleW(
@@ -622,22 +752,6 @@ impl Witnesses {
         canonical
     }
 
-    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .map(|(path, stamp)| (path.clone(), stamp.clone()))
-            .collect()
-    }
-
-    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
-        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        for (path, stamp) in entries {
-            held.entry(path).or_insert(stamp);
-        }
-    }
-
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {
         let mut prefix_end = prefix.len();
         while prefix_end > 0 && prefix[prefix_end - 1] == b'/' {
@@ -704,7 +818,7 @@ impl Witnesses {
         }
     }
 
-    pub(super) fn adopt(&self, path: &Path, inventory: &Self) -> io::Result<()> {
+    pub(super) fn adopt(&self, path: &Path, inventory: &Self, now: impl FnOnce() -> io::Result<Option<Stamp>>) -> io::Result<()> {
         if self
             .0
             .lock()
@@ -713,30 +827,19 @@ impl Witnesses {
         {
             return Ok(());
         }
-        let current = Stamp::path(path)?;
-        let expected = {
-            let inventory = inventory
-                .0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            inventory
-                .get(path)
-                .cloned()
-                .or_else(|| {
-                    let identity = &current.as_ref()?.identity[..2];
-                    if identity[1] == 0 {
-                        return None;
-                    }
-                    inventory
-                        .values()
-                        .find(|stamp| {
-                            stamp
-                                .as_ref()
-                                .is_some_and(|stamp| &stamp.identity[..2] == identity)
-                        })
-                        .cloned()
-                })
-                .unwrap_or(current)
+        let known = inventory.0.lock().unwrap_or_else(|error| error.into_inner()).get(path).cloned();
+        let expected = match known {
+            Some(stamp) => stamp,
+            None => {
+                let current = now()?;
+                let same_folder = |stamp: &&Option<Stamp>| {
+                    current.as_ref().zip(stamp.as_ref()).is_some_and(|(current, stamp)| {
+                        current.identity[1] != 0 && current.identity[..2] == stamp.identity[..2]
+                    })
+                };
+                let inventory = inventory.0.lock().unwrap_or_else(|error| error.into_inner());
+                inventory.values().find(same_folder).cloned().unwrap_or(current)
+            }
         };
         self.0
             .lock()
@@ -805,7 +908,9 @@ impl Witnesses {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         for (path, expected) in &witnesses {
-            if Stamp::path(path)?.as_ref() != expected.as_ref() {
+            let listed = expected.as_ref().is_some_and(|stamp| stamp.files.is_some());
+            let now = if listed { super::folder::stamped(path)? } else { Stamp::path(path)? };
+            if now.as_ref() != expected.as_ref() {
                 return Err(changed(path));
             }
         }

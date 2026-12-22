@@ -194,7 +194,7 @@ impl Default for AgencyUpgrades {
 impl AgencyUpgrades {
     pub fn new() -> Self {
         Self {
-            shown: Shown::new(columns()),
+            shown: Shown::full(columns()),
             held: Kept::new(),
             work: Kept::new(),
             lexicon: Lexicon::default(),

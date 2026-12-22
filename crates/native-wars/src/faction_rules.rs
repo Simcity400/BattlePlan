@@ -435,7 +435,7 @@ impl FactionRules {
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
         };
         Self {
-            shown: Shown::new(columns(&FACTION_RULES)),
+            shown: Shown::full(columns(&FACTION_RULES)),
             fields,
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),

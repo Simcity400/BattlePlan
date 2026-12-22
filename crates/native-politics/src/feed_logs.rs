@@ -405,8 +405,6 @@ fn unanswered_cells(occurrence: &mut Occurrence) {
     if state == Unanswered::Awaiting {
         occurrence.cells[choice::RESOLVED] = Cell::Value(lost.map_or_else(|| Value::NotApplicable(label(AWAITING)), |why| Value::NotRecorded(reason(why))));
     }
-    occurrence.cells[choice::OPTION] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
-    occurrence.cells[choice::LETTER] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
     if let NameKey::List(named) = &mut occurrence.named
         && let Some(option) = named.get_mut(1)
     {
@@ -1070,8 +1068,6 @@ struct Occurrence {
 pub(crate) struct FeedLog {
     which: Which,
     out: LogOut,
-    names: Arc<Names>,
-    scripted: Arc<Scripted>,
     definitions: Arc<Definitions>,
     holding: Holding,
     look: LookTracker,
@@ -1384,8 +1380,6 @@ impl FeedLog {
                 Which::Decisions => &DECISIONS,
                 Which::Choices => &CHOICES,
             }),
-            names: Arc::clone(&facts.names),
-            scripted: Arc::clone(&facts.scripted),
             definitions: Arc::clone(&facts.definitions),
             holding: Holding::default(),
             look: LookTracker::new(),
@@ -1502,7 +1496,6 @@ impl FeedLog {
                 let aimed = edge.country_target.map(|id| self.slot(None, Some(id), NO_TARGET).1.and_then(|slot| u32::try_from(slot).ok()));
                 let scope = decision_scope(&self.definitions, edge.token.as_deref(), actor_u32, aimed, edge.numeric_target);
                 let named = NameKey::List(vec![decision_key(edge.token.as_deref(), look.as_ref()), place_key(edge), occurrence::decision_key(edge.hour, scope), occurrence::country_key(edge.hour, actor_u32)]);
-                let [name, category, art, place, token, price] = decision_named_cells(&self.definitions, &self.names, &self.scripted, &named).expect("a decision key the fold just made reads");
                 let target = match edge.country_target {
                     Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
                     _ => match (edge.target_slot, edge.target) {
@@ -1514,8 +1507,8 @@ impl FeedLog {
                 (
                     vec![
                         int(i64::from(edge.hour)),
-                        name,
-                        category,
+                        Cell::Empty,
+                        Cell::Empty,
                         actor,
                         target,
                         Cell::Empty,
@@ -1524,10 +1517,10 @@ impl FeedLog {
                         Cell::Empty,
                         cost_cell(CurrencyCost::NoSelectionCost),
                         cost_cell(CurrencyCost::NoSelectionCost),
-                        art,
-                        place,
-                        token,
-                        price,
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
                     ],
                     slot,
                     named,
@@ -1553,31 +1546,25 @@ impl FeedLog {
                     absent(NO_SENDER)
                 };
                 let fired = occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding);
-                let held = occurrence::fired_ref(&fired).flatten();
-                let naming = Naming::fired(&self.names, &self.scripted, held);
-                let (name, description, art) = event_cells(&self.definitions, naming, edge.token.as_deref());
                 let window = window_decided(edge.window);
-                let description = described_cell(&self.definitions, edge.token.as_deref(), description, &window);
                 let offers = edge.token.as_deref().is_none_or(|token| !matches!(self.definitions.event(token), Ok(Some(event)) if event.option_keys.is_empty()));
                 let state = if offers { Unanswered::Unseen } else { Unanswered::NoOptions };
                 let unanswered = state.key();
-                let option = option_cell(&self.definitions, naming, &unanswered).expect("a state key reads");
-                let letter = letter_cell(&unanswered).expect("a state key reads");
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
                 (
                     vec![
                         int(i64::from(edge.hour)),
-                        name,
+                        Cell::Empty,
                         kind,
                         receiver,
-                        option,
+                        Cell::Empty,
                         state.hour(),
                         Cell::Empty,
                         sender,
-                        description,
-                        art,
-                        letter,
-                        token_cell(edge.token.as_deref()),
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
                         state.hour(),
                     ],
                     slot,
@@ -1716,27 +1703,23 @@ impl FeedLog {
             }
             Which::Choices => {
                 let token = edge.token.as_deref().or(occurrence.token.as_deref());
-                let (child_option, child_key) = if edge.kind == EVENT_OPTION {
+                let child_key = if edge.kind == EVENT_OPTION {
                     let key = option_key(token, edge.option);
                     let fired = match occurrence.named.list() {
                         [_, _, fired, ..] => fired.clone(),
                         _ => occurrence::event_key(edge.hour, edge.scopes.as_deref(), &self.holding),
                     };
-                    let held = occurrence::fired_ref(&fired).flatten();
-                    let chosen = option_cell(&self.definitions, Naming::fired(&self.names, &self.scripted, held), &key).expect("an option key the fold just made reads");
-                    occurrence.cells[choice::LETTER] = letter_cell(&key).expect("an option key the fold just made reads");
                     let child_key = NameKey::List(key.list().iter().cloned().chain([fired]).collect());
                     if let NameKey::List(named) = &mut occurrence.named
                         && let Some(option) = named.get_mut(1)
                     {
                         *option = key;
                     }
-                    occurrence.cells[choice::OPTION] = chosen.clone();
                     occurrence.cells[choice::RESOLVED] = int(i64::from(edge.hour));
                     occurrence.card_status = Some(CardStatus::Completed);
-                    (chosen, Some(child_key))
+                    Some(child_key)
                 } else {
-                    (absent(NOT_AN_OCCURRENCE), None)
+                    None
                 };
                 let blank = || absent(NOT_AN_OCCURRENCE);
                 occurrence.children.push(Child {
@@ -1746,7 +1729,7 @@ impl FeedLog {
                         words(if refired { FIRED_AGAIN } else { edge_word(edge.kind) }),
                         blank(),
                         blank(),
-                        child_option,
+                        if child_key.is_some() { Cell::Empty } else { blank() },
                         blank(),
                         Cell::Empty,
                         blank(),
@@ -1868,8 +1851,6 @@ impl FeedLog {
                     (_, Some(status)) => Cell::Text(card_status_text(status)),
                     (_, None) => Cell::Text(TextValue::NotRecorded(reason(OPENED_BEFORE))),
                 };
-            } else if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
-                cells[choice::NAME] = opened_before_title(&cells[choice::NAME]);
             }
             let named = match (which, occurrence.named.list()) {
                 (Which::Choices, [event, option, fired, rest @ ..]) => NameKey::List(
@@ -1911,11 +1892,9 @@ impl FeedLog {
             return;
         }
         let Some(window) = window_shown(shown, occurrence.token.as_deref()) else { return };
-        let description = described_cell(&self.definitions, occurrence.token.as_deref(), occurrence.cells[choice::DESCRIPTION].clone(), &window);
         let mut parts = parts.clone();
         parts[3] = window;
         occurrence.named = NameKey::List(parts);
-        occurrence.cells[choice::DESCRIPTION] = description;
         occurrence.touched = true;
     }
 
@@ -1953,6 +1932,9 @@ impl FeedLog {
 
     fn pending(&mut self, hour: i32, history: &In<'_>) {
         if history.complete() && history.touched().is_empty() && !(history.whole && !history.resumed) {
+            return;
+        }
+        if self.joined.is_none() && self.open.is_empty() && !self.occurrences.iter().any(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none()) {
             return;
         }
         let pack = self.history.decode_pack(history);

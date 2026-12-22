@@ -1006,7 +1006,7 @@ const TALLIES_PART: u8 = handover::OWN + 18;
 impl TerritoryTransfers {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             identities: Arc::clone(&facts.identities),
             joins: HistoricalJoins::new(),
             span_cols: SPAN_COLUMNS.map(|name| fold::column(TableId::PeaceConferenceSpans, name)),

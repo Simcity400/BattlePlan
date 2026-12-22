@@ -2,7 +2,6 @@
 #[path = "province_graph/terrain_cost.rs"]
 mod terrain_cost;
 
-use crate::movement::geometry::native_line;
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -10,8 +9,8 @@ use std::{
 };
 
 pub use crate::adjacencies::{IMPASSABLE, SEA_CROSSING};
-use content_reader_layers::ResolvedLayers;
-use crate::{adjacencies::{self, Adjacency}, adjacency_rules::AdjacencyRule, province_geometry::{EngineMap, ProvinceGeometry, engine_map}};
+use content_reader_layers::{ResolvedLayers, content::normalize_relative};
+use crate::{adjacencies::{self, Adjacency}, adjacency_rules::AdjacencyRule, movement::geometry, province_geometry::{EngineMap, ProvinceGeometry, engine_map}};
 use content_reader_parser::fields::invalid;
 use content_reader_script::key_names::KeyNamesSource;
 use terrain_cost::TerrainCosts;
@@ -68,8 +67,10 @@ impl ProvinceGraph {
                 )
                 .map_err(|error| invalid(format!("{path}: {error}")))?;
                 let geometry = ProvinceGeometry::from_map(&map);
-                let terrain = TerrainCosts::read(layers, &files)?;
-                let mut graph = derive(&map, &geometry, &rows, &terrain)?;
+                let terrain_path = normalize_relative(&files.file("terrain")?)?;
+                let terrain_bytes = layers.read(&terrain_path)?;
+                let terrain = TerrainCosts::read(layers, &terrain_path, &terrain_bytes)?;
+                let mut graph = derive(&map, &rows, &terrain)?;
                 graph.crossings = authored_crossings(&rows, &rules)
                     .map_err(|error| invalid(format!("{path}: {error}")))?;
                 Ok(CachedGraph {
@@ -147,71 +148,6 @@ impl ProvinceGraph {
             None => Some(100_000),
         }
     }
-}
-
-fn append_target(
-    targets: &mut BTreeMap<u32, Vec<u32>>,
-    source: u32,
-    target: u32,
-) -> io::Result<()> {
-    let list = targets
-        .get_mut(&source)
-        .ok_or_else(|| invalid("native adjacency template identity unavailable"))?;
-    if !list.contains(&target) {
-        list.push(target);
-    }
-    Ok(())
-}
-
-fn append_pair(targets: &mut BTreeMap<u32, Vec<u32>>, source: u32, target: u32) -> io::Result<()> {
-    if target == 0 || source == target {
-        return Ok(());
-    }
-    if !targets
-        .get(&source)
-        .ok_or_else(|| invalid("native adjacency template identity unavailable"))?
-        .contains(&target)
-    {
-        append_target(targets, target, source)?;
-        append_target(targets, source, target)?;
-    }
-    Ok(())
-}
-
-fn at(map: &EngineMap, x: i32, y: i32) -> u32 {
-    if x < 0 || y < 0 || x as usize >= map.width || y as usize >= map.height {
-        return 0;
-    }
-    map.ids[(map.height - 1 - y as usize) * map.width + x as usize] as u16 as u32
-}
-
-fn ordered_bitmap_targets(map: &EngineMap) -> io::Result<BTreeMap<u32, Vec<u32>>> {
-    let (width, height) = (map.width as i32, map.height as i32);
-    let mut targets: BTreeMap<_, _> = map.defined.iter().map(|&id| (id, Vec::new())).collect();
-    for y in 0..height {
-        for x in 0..width {
-            let source = at(map, x, y);
-            if source == 0 {
-                continue;
-            }
-            let east = if x + 1 == width { 0 } else { x + 1 };
-            let right = at(map, east, y);
-            let down = at(map, x, y + 1);
-            let left = at(map, if x == 0 { width - 1 } else { x - 1 }, y);
-            let up = at(map, x, y - 1);
-            for target in [right, down, left, up] {
-                append_pair(&mut targets, source, target)?;
-            }
-            let diagonal = at(map, east, y + 1);
-            let four = [source, right, down, diagonal];
-            if four.iter().all(|&id| id != 0)
-                && (0..4).all(|a| (a + 1..4).all(|b| four[a] != four[b]))
-            {
-                append_pair(&mut targets, source, diagonal)?;
-            }
-        }
-    }
-    Ok(targets)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -418,228 +354,22 @@ fn sift_down(heap: &mut [(i64, u32)]) {
     }
 }
 
-fn add_authored_targets(
-    targets: &mut BTreeMap<u32, Vec<u32>>,
-    rows: &[Adjacency],
-) -> io::Result<()> {
+fn add_authored_targets(targets: &mut [Vec<u32>], rows: &[Adjacency]) -> io::Result<()> {
+    let defined = 1..targets.len();
     for row in rows {
-        let (source, target) = (row.from, row.to);
-        if target == 0 || !targets.contains_key(&source) || !targets.contains_key(&target) {
+        let (source, target) = (row.from as usize, row.to as usize);
+        if !defined.contains(&source) || !defined.contains(&target) {
             return Err(invalid(format!(
                 "authored adjacency {source};{target} names an unavailable province"
             )));
         }
-        append_target(targets, source, target)?;
-        append_target(targets, target, source)?;
+        for (from, to) in [(source, row.to), (target, row.from)] {
+            if !targets[from].contains(&to) {
+                targets[from].push(to);
+            }
+        }
     }
     Ok(())
-}
-
-fn border_pixels(
-    map: &EngineMap,
-    targets: &BTreeMap<u32, Vec<u32>>,
-) -> HashMap<(u32, u32), Vec<[i32; 2]>> {
-    let mut borders: HashMap<(u32, u32), Vec<[i32; 2]>> = targets
-        .iter()
-        .flat_map(|(&source, neighbours)| {
-            neighbours
-                .iter()
-                .filter(move |&&target| source < target)
-                .map(move |&target| ((source, target), Vec::new()))
-        })
-        .collect();
-    let width = map.width as i32;
-    for y in 0..map.height {
-        let row = &map.ids[(map.height - 1 - y) * map.width..(map.height - y) * map.width];
-        let mut x = 0;
-        while x < map.width {
-            let start = x;
-            let id = row[x];
-            while x < map.width && row[x] == id {
-                x += 1;
-            }
-            let source = id as u16 as u32;
-            for dx in 0..(x - start) as u16 {
-                let p = [i32::from(start as u16) + i32::from(dx), i32::from(y as u16)];
-                let mut seen = [0_u32; 4];
-                for (slot, d) in [[0, -1], [-1, 0], [1, 0], [0, 1]].iter().enumerate() {
-                    let target = at(map, (p[0] + d[0]).rem_euclid(width), p[1] + d[1]);
-                    seen[slot] = target;
-                    if target <= source || seen[..slot].contains(&target) {
-                        continue;
-                    }
-                    if let Some(border) = borders.get_mut(&(source, target)) {
-                        border.push(p);
-                    }
-                }
-            }
-        }
-    }
-    borders
-}
-
-fn first_largest_component(pixels: &[[i32; 2]]) -> Vec<[i32; 2]> {
-    let mut by_coordinate: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
-    for (index, &point) in pixels.iter().enumerate() {
-        by_coordinate.entry(point).or_default().push(index);
-    }
-    let mut seen = vec![false; pixels.len()];
-    let mut best = Vec::new();
-    let mut candidates = Vec::new();
-    for seed in 0..pixels.len() {
-        if seen[seed] {
-            continue;
-        }
-        seen[seed] = true;
-        let mut pending = vec![seed];
-        let mut component = Vec::new();
-        while let Some(index) = pending.pop() {
-            let p = pixels[index];
-            component.push(p);
-            candidates.clear();
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if let Some(indices) =
-                        by_coordinate.get(&[p[0].wrapping_add(dx), p[1].wrapping_add(dy)])
-                    {
-                        candidates.extend(
-                            indices
-                                .iter()
-                                .copied()
-                                .filter(|&next| next > seed && !seen[next]),
-                        );
-                    }
-                }
-            }
-            candidates.sort_unstable();
-            for &next in &candidates {
-                if !seen[next] {
-                    seen[next] = true;
-                    pending.push(next);
-                }
-            }
-        }
-        if component.len() > best.len() {
-            best = component;
-        }
-    }
-    best
-}
-
-fn component_crossing(component: &[[i32; 2]]) -> io::Result<[i32; 2]> {
-    let divisor = i64::try_from(component.len())
-        .ok()
-        .and_then(|count| count.checked_mul(100_000))
-        .ok_or_else(|| invalid("adjacency border divisor overflows"))?;
-    let mut sums = [0_i64; 2];
-    for point in component {
-        for axis in 0..2 {
-            let contribution = i64::from(point[axis])
-                .checked_mul(10_000_000_000)
-                .ok_or_else(|| invalid("adjacency border coordinate overflows"))?
-                / divisor;
-            sums[axis] = sums[axis]
-                .checked_add(contribution)
-                .ok_or_else(|| invalid("adjacency border sum overflows"))?;
-        }
-    }
-    Ok(sums.map(|value| ((value + if value < 0 { -50_000 } else { 50_000 }) / 100_000) as i32))
-}
-
-fn crossings(
-    map: &EngineMap,
-    geometry: &ProvinceGeometry,
-    targets: &BTreeMap<u32, Vec<u32>>,
-) -> io::Result<BTreeMap<(u32, u32), [i32; 2]>> {
-    let width = map.width as i32;
-    let borders = border_pixels(map, targets);
-    let mut out = BTreeMap::new();
-    for (&source, neighbours) in targets {
-        for &target in neighbours {
-            if source > target {
-                continue;
-            }
-            let anchor = |id: u32| {
-                geometry
-                    .centroids
-                    .get(&id)
-                    .copied()
-                    .ok_or_else(|| invalid("adjacency anchor unavailable"))
-            };
-            let (a, b) = (anchor(source)?, anchor(target)?);
-            let border = borders
-                .get(&(source, target))
-                .map_or(&[][..], Vec::as_slice);
-            let component = first_largest_component(border);
-            let crossing = if component.is_empty() {
-                let mut bx = b[0];
-                if bx.wrapping_sub(a[0]).wrapping_abs() > width / 2 && bx > width / 2 {
-                    bx = bx.wrapping_sub(width);
-                }
-                [bx.wrapping_add(a[0]) / 2, b[1].wrapping_add(a[1]) / 2]
-            } else {
-                component_crossing(&component)?
-            };
-            out.insert((source, target), crossing);
-        }
-    }
-    Ok(out)
-}
-
-fn route_points(
-    a: [i32; 2],
-    mut b: [i32; 2],
-    crossing: [i32; 2],
-    width: usize,
-    height: usize,
-) -> io::Result<Vec<[i32; 2]>> {
-    let width_i = width as i32;
-    let capacity = width + height;
-    if b[0].wrapping_sub(a[0]).wrapping_abs() > width_i / 2 {
-        b[0] = b[0].wrapping_add(if a[0] < width_i / 2 {
-            -width_i
-        } else {
-            width_i
-        });
-    }
-    let mut points = native_line(a, crossing, capacity);
-    if points.is_empty() {
-        return Err(invalid("movement line has no source point"));
-    }
-    if points[0] == crossing {
-        let last = points.len() - 1;
-        points.swap(0, last);
-    }
-    points.pop();
-    points.extend(native_line(crossing, b, capacity));
-    if points.len() > capacity {
-        return Err(invalid("movement line exceeds native capacity"));
-    }
-    Ok(points)
-}
-
-fn scale(sum: i64) -> i64 {
-    if (sum as u64).wrapping_add(0x7fff_ffff_ffff_fffe) <= 0xffff_ffff_ffff_fffc {
-        sum.wrapping_mul(100_000) / 300_000
-    } else {
-        0xffff_ffff
-    }
-}
-
-fn edge_distance(
-    a: [i32; 2],
-    b: [i32; 2],
-    crossing: [i32; 2],
-    map: &EngineMap,
-    terrain: &TerrainCosts,
-) -> io::Result<i64> {
-    let width = map.width as i32;
-    let mut sum = 0_i64;
-    for [x, y] in route_points(a, b, crossing, map.width, map.height)? {
-        let index = terrain.index(x.wrapping_add(width) % width, y)?;
-        sum = sum.wrapping_add(terrain.cost(index));
-    }
-    Ok(scale(sum))
 }
 
 fn authored_crossings(
@@ -676,46 +406,42 @@ fn authored_crossings(
     Ok(out)
 }
 
-fn derive(
-    map: &EngineMap,
-    geometry: &ProvinceGeometry,
-    rows: &[Adjacency],
-    terrain: &TerrainCosts,
-) -> io::Result<ProvinceGraph> {
-    let mut targets = ordered_bitmap_targets(map)?;
+fn derive(map: &EngineMap, rows: &[Adjacency], terrain: &TerrainCosts<'_>) -> io::Result<ProvinceGraph> {
+    let raster = &map.raster;
+    let (width, height) = (raster.runs.width, raster.runs.height);
+    let anchors = raster.anchors();
+    let mut targets = raster.neighbours().to_vec();
     add_authored_targets(&mut targets, rows)?;
-    let crossings = crossings(map, geometry, &targets)?;
-    let mut distances: BTreeMap<(u32, u32), Result<i64, String>> = BTreeMap::new();
-    for (&(a, b), &crossing) in &crossings {
-        let distance = edge_distance(
-            geometry.centroids[&a],
-            geometry.centroids[&b],
-            crossing,
-            map,
-            terrain,
-        )
-        .map_err(|error| error.to_string());
-        distances.insert((a, b), distance);
+    let mut points = Vec::new();
+    let mut distance = |a: u32, b: u32| -> io::Result<i64> {
+        let (from, to) = (anchors[a as usize], anchors[b as usize]);
+        let crossing = raster.crossing(a, b).unwrap_or_else(|| geometry::midpoint(from, to, width as i32));
+        geometry::route_points(from, to, crossing, width, height, &mut points)?;
+        points
+            .iter()
+            .try_fold(0_i64, |sum, &[x, y]| {
+                Ok(sum.wrapping_add(terrain.cost(x.wrapping_add(width as i32) % width as i32, y)?))
+            })
+            .map(geometry::native_distance_scale)
+    };
+    let mut unavailable = BTreeMap::new();
+    let mut edges: Vec<Vec<(u32, Option<i64>)>> = Vec::with_capacity(targets.len());
+    for (source, neighbours) in (0..).zip(&targets) {
+        let entries = neighbours
+            .iter()
+            .map(|&to| {
+                if to < source {
+                    let known = edges[to as usize].iter().find(|(id, _)| *id == source).expect("neighbours are mutual");
+                    return (to, known.1);
+                }
+                let found = distance(source, to).map_err(|error| unavailable.insert((source, to), error.to_string()));
+                (to, found.ok())
+            })
+            .collect();
+        edges.push(entries);
     }
-    let edges = targets
-        .into_iter()
-        .map(|(source, neighbours)| {
-            let entries = neighbours
-                .into_iter()
-                .map(|to| {
-                    let distance = &distances[&(source.min(to), source.max(to))];
-                    (to, distance.as_ref().ok().copied())
-                })
-                .collect();
-            (source, entries)
-        })
-        .collect();
-    let unavailable = distances
-        .into_iter()
-        .filter_map(|(pair, result)| result.err().map(|reason| (pair, reason)))
-        .collect();
     Ok(ProvinceGraph {
-        edges,
+        edges: (0..).zip(edges).skip(1).collect(),
         unavailable,
         ..ProvinceGraph::default()
     })

@@ -1884,9 +1884,13 @@ impl Viewer {
         self.export_projection.is_some() || self.exported.is_some()
     }
 
+    pub(crate) fn typing(&self) -> bool {
+        !self.picker.hidden && self.picker.find.typing()
+    }
+
     pub(crate) fn holds_playback_keys(&self) -> bool {
         self.map_keys.holds()
-            || (!self.picker.hidden && self.picker.find.typing())
+            || self.typing()
             || self.input.captured()
             || self.camera_mode == dashboard_core::protocol::CameraMode::Walk
     }

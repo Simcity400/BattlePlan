@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
@@ -59,6 +60,7 @@ pub const LEND_LEASE_RECEIVED: usize = 10;
 pub const SCORE: usize = 11;
 
 const ACTIVE_COL: usize = 8;
+const AS_OF_COL: usize = 9;
 
 pub(crate) static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
@@ -179,6 +181,7 @@ pub(crate) struct WarContributions {
     participation: [usize; 12],
     history: [usize; 4],
     refused: Option<widget_data::missing::Missing>,
+    listed: Option<Arc<Seen>>,
     told: Scalars,
 }
 
@@ -200,7 +203,7 @@ fn rows_of(r: &mut WireReader<'_>) -> Result<Vec<(u64, u32)>, CodecError> {
 impl WarContributions {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             reader: Reader::default(),
             follow: Follow::default(),
             active_wars: Kept::new(),
@@ -208,6 +211,7 @@ impl WarContributions {
             participation: PARTICIPATION_COLUMNS.map(|name| fold::column(TableId::WarParticipation, name)),
             history: HISTORY_COLUMNS.map(|name| fold::column(TableId::WarLendLeaseHistories, name)),
             refused: None,
+            listed: None,
             told: Scalars::default(),
         }
     }
@@ -403,6 +407,13 @@ impl Fold for WarContributions {
                 return;
             }
         };
+        if self.listed.as_ref().is_some_and(|listed| Arc::ptr_eq(listed, &seen)) && self.refused.is_none() && at.all_inputs_quiet() {
+            let hour = integer(at.hour);
+            for &id in self.active_wars.iter().flat_map(|(_, ids)| ids) {
+                self.shown.set_cell(id, AS_OF_COL, hour.clone());
+            }
+            return;
+        }
         let inputs = self.inputs(at);
         if self.refused.take().is_some() {
             self.shown.refuse(None);
@@ -429,6 +440,7 @@ impl Fold for WarContributions {
                 self.active_wars.insert(war_id, ids);
             }
         }
+        self.listed = Some(seen);
         self.shown.populate(Population { refused: held.holding().unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
     }
 
@@ -475,6 +487,7 @@ impl Fold for WarContributions {
         parts.extend(Follow::parts(FOLLOW_PART));
         handover::claimed(records, &parts)?;
         self.refused = one_record(records, FIELDS_PART, "war contributions' fields", why_of)?;
+        self.listed = None;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.active_wars.import(ACTIVE_PART, records, rows_of)?;

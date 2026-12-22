@@ -62,7 +62,7 @@ pub(crate) struct FindState {
     index: Option<(Key, Result<Built, String>)>,
     searched: Option<(String, u64)>,
     generation: u64,
-    results: Vec<(String, Target)>,
+    results: Vec<(String, String, Target)>,
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
@@ -78,7 +78,11 @@ impl FindState {
     }
 
     pub fn results(&self) -> Vec<String> {
-        self.results.iter().map(|(text, _)| text.clone()).collect()
+        self.results.iter().map(|(_, text, _)| text.clone()).collect()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.results.iter().map(|(name, ..)| name.clone()).collect()
     }
 
     pub fn fingerprint(&self) -> u64 {
@@ -122,13 +126,13 @@ impl FindState {
     pub fn click(&mut self, control: Control) {
         match control {
             Control::Result(index) => {
-                if let Some((_, target)) = self.results.get(index) {
+                if let Some((.., target)) = self.results.get(index) {
                     self.pending = Some(*target);
                     self.close();
                 }
             }
             Control::Find => {
-                if let Some((_, target)) = self.results.first() {
+                if let Some((.., target)) = self.results.first() {
                     self.pending = Some(*target);
                     self.close();
                 }
@@ -178,7 +182,7 @@ impl FindState {
         self.results = match built.index.search(&query, built.fold) {
             Ok(found) => found
                 .into_iter()
-                .map(|entry| (entry.display.clone(), entry.target))
+                .map(|entry| (entry.name.clone(), entry.display.clone(), entry.target))
                 .collect(),
             Err(why) => {
                 self.refused.insert(why.to_owned(), 1);

@@ -302,7 +302,7 @@ pub(crate) struct DecryptionFold {
 impl DecryptionFold {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::full(table_columns()),
             defines: CipherDefines::read(&facts.definitions).map_err(|_| "The game's cipher rules could not be read from the recording".to_owned()),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             crypto_cols: CRYPTO_FIELDS.map(|name| fold::column(TableId::Cryptology, name)),

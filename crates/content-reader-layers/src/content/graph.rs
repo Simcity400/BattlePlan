@@ -196,26 +196,15 @@ pub(super) struct Graph {
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
+    pub(super) listings: Arc<super::folder::Shared>,
+    pub(super) load: Option<Arc<super::listed::Load>>,
+    loads: Arc<Mutex<Vec<std::sync::Weak<super::listed::Load>>>>,
     users: Arc<Mutex<usize>>,
 }
 
 impl Default for Graph {
     fn default() -> Self {
-        super::generation::current().map_or_else(Self::fresh, |current| Self {
-            state: Arc::clone(&current.state),
-            product_selection: Arc::clone(&current.product_selection),
-            witnesses: Arc::clone(&current.witnesses),
-            changes: Arc::clone(&current.changes),
-            watches: Arc::clone(&current.watches),
-            arming_lock: Arc::clone(&current.arming_lock),
-            watches_ready: Arc::clone(&current.watches_ready),
-            inventories: Arc::clone(&current.inventories),
-            loading: Arc::clone(&current.loading),
-            scoped: Arc::clone(&current.scoped),
-            stale: Arc::clone(&current.stale),
-            snapshots: Arc::clone(&current.snapshots),
-            users: Arc::clone(&current.users),
-        })
+        super::generation::current().map_or_else(Self::fresh, |current| current.shared(None))
     }
 }
 
@@ -255,6 +244,44 @@ pub struct Counts {
 }
 
 impl Graph {
+    pub(super) fn shared(&self, load: Option<Arc<super::listed::Load>>) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            product_selection: Arc::clone(&self.product_selection),
+            witnesses: Arc::clone(&self.witnesses),
+            changes: Arc::clone(&self.changes),
+            watches: Arc::clone(&self.watches),
+            arming_lock: Arc::clone(&self.arming_lock),
+            watches_ready: Arc::clone(&self.watches_ready),
+            inventories: Arc::clone(&self.inventories),
+            loading: Arc::clone(&self.loading),
+            scoped: Arc::clone(&self.scoped),
+            stale: Arc::clone(&self.stale),
+            snapshots: Arc::clone(&self.snapshots),
+            listings: Arc::clone(&self.listings),
+            load,
+            loads: Arc::clone(&self.loads),
+            users: Arc::clone(&self.users),
+        }
+    }
+
+    pub(super) fn begin(&self, load: super::listed::Load) -> Self {
+        let load = Arc::new(load);
+        let mut loads = self.loads.lock().unwrap_or_else(|error| error.into_inner());
+        loads.retain(|load| load.strong_count() > 0);
+        loads.push(Arc::downgrade(&load));
+        drop(loads);
+        self.shared(Some(load))
+    }
+
+    pub(super) fn open_load(&self) -> Option<Arc<super::listed::Load>> {
+        self.current_load().or_else(|| self.loads.lock().unwrap_or_else(|error| error.into_inner()).iter().rev().find_map(std::sync::Weak::upgrade))
+    }
+
+    pub(super) fn current_load(&self) -> Option<Arc<super::listed::Load>> {
+        super::generation::current().filter(|current| Arc::ptr_eq(&current.state, &self.state))?.load.clone()
+    }
+
     pub(super) fn fresh() -> Self {
         Self {
             state: Arc::default(),
@@ -269,6 +296,9 @@ impl Graph {
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
+            listings: Arc::default(),
+            load: None,
+            loads: Arc::default(),
             users: Arc::default(),
         }
     }

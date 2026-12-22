@@ -384,6 +384,11 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     assert_eq!(unknown["warnings"][0]["code"], "session.unknown", "an unknown id is said, not shown as an empty list");
     run(&["app", "open", recording.to_str().unwrap(), "--hour", "20", "--camera", "100,100,600"]);
     run(&["app", "show", "page:overview", "--state", "--ui", "--shot"]);
+    let hour = || run(&["app", "playback"])["playhead"]["hour"].as_i64().unwrap();
+    let before = hour();
+    run(&["app", "click", "Campaign Timeline"]);
+    assert_ne!(hour(), before, "a click on the timeline goes to that hour");
+    run(&["app", "playback", "--seek", "20"]);
     refuse(&["app", "click", "at:-50,-50"], "ui.offScreen");
     refuse(&["app", "scroll", "at:99999,10", "--by", "1"], "ui.offScreen");
     refuse(&["app", "click", "Scorebord"], "ui.notFound");
