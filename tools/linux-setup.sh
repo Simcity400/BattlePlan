@@ -45,6 +45,11 @@ if [[ ${GITHUB_ACTIONS:-} == true && -f /etc/apt/sources.list.d/ubuntu.sources ]
   apt+=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
 fi
 sudo_if_needed "${apt[@]}" update
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  for _ in 1 2 3 4; do
+    sudo_if_needed timeout --kill-after=10 60 "${apt[@]}" install --download-only --no-install-recommends --no-upgrade -y "${PACKAGES[@]}" && break
+  done
+fi
 sudo_if_needed "${apt[@]}" install --fix-broken --no-install-recommends -y
 sudo_if_needed "${apt[@]}" install --no-install-recommends --no-upgrade -y "${PACKAGES[@]}"
 
