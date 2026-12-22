@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
@@ -18,7 +18,9 @@ use viewer_window_host::{
 use super::leaders::contains;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
+use crate::io::Reader;
 use app_kit::draw_pass::PixelClip;
+use content_reader_layers::ResolveOptions;
 use playback_frames::Frames;
 
 pub const READING: &str = crate::missing::BUSY;
@@ -219,6 +221,10 @@ impl TipClock {
 
     pub fn due(&self, now: Instant, timing: [f32; 3]) -> Option<Duration> {
         self.hover.next_change(now, timing)
+    }
+
+    pub fn waits(&self) -> bool {
+        self.hover.waits()
     }
 }
 
@@ -569,6 +575,17 @@ impl Held {
     fn changed(&mut self) {
         self.epoch += 1;
         self.drawn = None;
+    }
+
+    fn restart(&mut self) {
+        if let Some(asking) = self.asked.take() {
+            asking.cancel.store(true, Ordering::SeqCst);
+        }
+        self.answered = None;
+        self.refused = None;
+        self.unnamed = false;
+        self.frames = None;
+        self.changed();
     }
 
     pub fn own_close(&self) -> bool {
@@ -975,7 +992,9 @@ pub struct Games {
     held: BTreeMap<DetailId, Held>,
     viewport: Option<Rect>,
     service: Option<Arc<Service>>,
-    art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
+    scopes: Vec<Arc<Scope>>,
+    scopes_made: u64,
+    shown: Option<Arc<Scope>>,
     unlocked_only: bool,
 }
 
@@ -996,7 +1015,7 @@ pub struct Pane<'a> {
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, art: Arc::new(Mutex::new(None)), unlocked_only: true }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, scopes: Vec::new(), scopes_made: 0, shown: None, unlocked_only: true }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {
@@ -1018,10 +1037,61 @@ impl Games {
         }
     }
 
-    pub fn release_unused(&mut self) {
-        if self.held.is_empty() {
-            self.service = None;
-            *self.art.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    pub fn scope(&self) -> Option<&Arc<Scope>> {
+        self.shown.as_ref()
+    }
+
+    pub fn keeps_any(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    pub fn service(&self) -> Option<&Arc<Service>> {
+        self.service.as_ref()
+    }
+
+    pub fn keep<'a>(&mut self, open: impl Iterator<Item = &'a Arc<Reader>> + Clone, folders: Option<(&Path, &Path)>) {
+        let (service, shown) = (self.service.as_deref(), self.shown.as_ref());
+        self.scopes.retain(|scope| {
+            let Campaign { reader, content, resolve, .. } = &scope.of;
+            let current = !scope.retired()
+                && open.clone().any(|open| Arc::as_ptr(open) == reader.as_ptr() && open.content_generation() == *content)
+                && folders == Some((resolve.game_dir.as_path(), resolve.user_dir.as_path()))
+                && (shown.is_some_and(|shown| Arc::ptr_eq(shown, scope)) || scope.is_empty() || service.is_some_and(|service| service.holds(&scope.source)));
+            if !current {
+                scope.retired.store(true, Ordering::SeqCst);
+                if let Some(service) = service {
+                    service.forget(&scope.source);
+                }
+            }
+            current
+        });
+        if self.shown.as_ref().is_some_and(|scope| scope.retired()) {
+            self.point_at(None);
+        }
+    }
+
+    pub fn show(&mut self, campaign: Option<Campaign>, service: impl FnOnce() -> Service) {
+        let next = campaign.map(|of| {
+            self.service.get_or_insert_with(|| Arc::new(service()));
+            match self.scopes.iter().find(|scope| scope.of.reader.ptr_eq(&of.reader) && scope.of.content == of.content) {
+                Some(scope) => Arc::clone(scope),
+                None => {
+                    self.scopes_made += 1;
+                    let scope = Arc::new(Scope { of, source: self.scopes_made.to_string(), art: Mutex::default(), retired: AtomicBool::new(false) });
+                    self.scopes.push(Arc::clone(&scope));
+                    scope
+                }
+            }
+        });
+        if next.as_ref().map(Arc::as_ptr) != self.shown.as_ref().map(Arc::as_ptr) {
+            self.point_at(next);
+        }
+    }
+
+    fn point_at(&mut self, next: Option<Arc<Scope>>) {
+        self.shown = next;
+        for held in self.held.values_mut() {
+            held.restart();
         }
     }
 
@@ -1037,20 +1107,10 @@ impl Games {
         self.held.get_mut(&id)
     }
 
-    pub fn bind(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Arc<Service> {
-        Arc::clone(self.service.get_or_insert_with(|| Arc::new(Service::in_frame(device.clone(), queue.clone(), format))))
-    }
-
-    pub fn art(&self) -> Arc<Mutex<Option<(ArtKey, Arc<Art>)>>> {
-        Arc::clone(&self.art)
-    }
-
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>, designs: &[CustomDesign]) -> Vec<Step> {
-        let mut steps = Vec::new();
-        let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
-        let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
-        for id in gone {
-            if let Some(held) = self.held.remove(&id) {
+    pub fn close_gone(&mut self, details: &Details, renderer: &mut Renderer) {
+        let gone: Vec<DetailId> = self.held.keys().filter(|id| !details.windows().iter().any(|window| window.id == **id)).copied().collect();
+        for id in &gone {
+            if let Some(held) = self.held.remove(id) {
                 if let Some(asking) = &held.asked {
                     asking.cancel.store(true, Ordering::SeqCst);
                 }
@@ -1059,6 +1119,17 @@ impl Games {
                 }
             }
         }
+        if !gone.is_empty()
+            && self.held.is_empty()
+            && let Some(scope) = self.shown.as_ref().filter(|scope| !scope.is_whole())
+        {
+            scope.retired.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn follow(&mut self, details: &Details, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>, designs: &[CustomDesign]) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
         let kinds = self.kinds;
         for (old, new, (dx, dy)) in handovers(details, |endpoint| kinds.iter().any(|kind| kind.spec.endpoint == endpoint)) {
             steps.push(Step::Close(old));
@@ -1101,7 +1172,7 @@ impl Games {
                 asked: Asked {
                     kind: kind.spec.endpoint.to_owned(),
                     subject: held.subject.clone(),
-                    recording: recording.to_owned(),
+                    source_id: self.shown.as_ref().map_or_else(String::new, |scope| scope.source.clone()),
                     revision: revision.to_owned(),
                     branch,
                     hour,
@@ -1220,6 +1291,16 @@ impl Games {
 
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.asked.is_some())
+    }
+
+    pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.held.values().filter_map(|held| match &held.shown {
+            _ if held.asked.is_some() => Some("a game window is being composed"),
+            Some(_) if held.clock.waits() => Some("the game's own delay before a tooltip"),
+            None if held.refused.is_none() && held.failed.is_none() => Some("a game window has no picture"),
+            Some(shown) if shown.composition.lazy.busy() => Some("a game window's art is still decoding"),
+            _ => None,
+        })
     }
 
     pub fn due(&self) -> Option<Duration> {
@@ -1369,7 +1450,7 @@ impl Games {
         census
     }
 
-    pub fn forget(&mut self) {
+    pub fn forget(&mut self) -> Option<Arc<Service>> {
         for held in self.held.values_mut() {
             held.widget = None;
             held.front = None;
@@ -1377,12 +1458,11 @@ impl Games {
             held.drawn = None;
             held.scene = Scene::new();
             held.front_scene = Scene::new();
-            if let Some(shown) = held.shown.as_mut() {
-                shown.panel = None;
-                shown.tip_panel = None;
-            }
+            held.shown = None;
+            held.note = Some(READING.to_owned());
+            held.restart();
         }
-        self.service = None;
+        self.service.take()
     }
 
     pub fn drop_all(&mut self, renderer: &mut Renderer) {
@@ -1550,68 +1630,93 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     (hooks().lay)(look, size)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArtKey {
-    pub recording: String,
+pub const CONTENT_CHANGING: &str = "The game’s files changed while the window was reading them. Open it again.";
+
+pub struct Campaign {
+    pub reader: Weak<Reader>,
+    pub content: u64,
     pub revision: String,
-    pub game: PathBuf,
-    pub user: PathBuf,
+    pub resolve: ResolveOptions,
 }
 
-pub struct Inputs {
-    pub reading: Arc<playback_frames::on_reader::OnReader>,
-    pub game: PathBuf,
-    pub user: PathBuf,
-    pub cache: PathBuf,
-    pub service: Arc<Service>,
-    pub art: Arc<Mutex<Option<(ArtKey, Arc<Art>)>>>,
-    pub definitions: Option<Arc<dataset::definitions::Definitions>>,
+pub struct Scope {
+    of: Campaign,
+    source: String,
+    art: Mutex<Option<Arc<Art>>>,
+    retired: AtomicBool,
 }
 
-fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> {
-    let key = ArtKey { recording: job.asked.recording.clone(), revision: job.asked.revision.clone(), game: inputs.game.clone(), user: inputs.user.clone() };
-    if let Some((held, art)) = inputs.art.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
-        && *held == key
-    {
-        return Ok(Arc::clone(art));
+impl Scope {
+    fn is_whole(&self) -> bool {
+        self.art.try_lock().map_or(true, |kept| kept.as_ref().is_none_or(|art| art.is_whole()))
     }
-    let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
-    let on = &inputs.reading;
-    let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-    let identity = on.recorded().identity();
-    let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
-        identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
-    let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
-    let art = Arc::new(Art::resolve(
-        games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
-        &[],
-        &job.cancel,
-    )?);
-    *inputs.art.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, Arc::clone(&art)));
-    Ok(art)
+
+    pub fn retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.art.try_lock().map_or(true, |kept| kept.is_none())
+    }
+
+    fn art(&self, reader: &Reader) -> Result<Arc<Art>, GameWindowError> {
+        let mut kept = self.art.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(art) = kept.as_ref() {
+            if !art.is_current() {
+                self.retired.store(true, Ordering::SeqCst);
+                return Err(GameWindowError::Cancelled);
+            }
+            return Ok(Arc::clone(art));
+        }
+        for _ in 0..2 {
+            let art = Arc::new(self.resolved(reader)?);
+            if art.is_current() {
+                *kept = Some(Arc::clone(&art));
+                return Ok(art);
+            }
+        }
+        Err(GameWindowError::refused(CONTENT_CHANGING))
+    }
+
+    fn resolved(&self, reader: &Reader) -> Result<Art, GameWindowError> {
+        let Campaign { revision, resolve, .. } = &self.of;
+        let reading = reader.native().on_reader().map_err(GameWindowError::refused)?;
+        let content = reading.content_shared(resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
+        let identity = reading.recorded().identity();
+        let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
+            identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
+        let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
+        Art::resolve(
+            games::facts::Recorded { source_id: &self.source, revision, content, resolve: resolve.clone(), mods: &mods, language },
+            &[],
+            &self.retired,
+        )
+    }
 }
 
 pub fn naval_battle(shown: &games::naval_battle::Shown, service: &Service, art: &Art, scale: f32, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
     crate::pool::off_frame();
-    let asked = Asked { kind: "naval battle".into(), subject: String::new(), recording: art.source_id.clone(), revision: art.revision.clone(), branch: 0, hour: 0 };
+    let Some(_working) = service.enter() else { return Err(GameWindowError::Cancelled) };
+    let asked = Asked { kind: "naval battle".into(), subject: String::new(), source_id: art.source_id.clone(), revision: art.revision.clone(), branch: 0, hour: 0 };
     let (window, facts) = (hooks().open)(Subject::NavalBattle(shown), &Reading { asked: &asked, frames: None, definitions: None })?;
     window.compose(service, art, &facts, &View { scale, ..View::default() }, cancel)
 }
 
-pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, GameWindowError> {
+pub fn run(job: &Job, service: &Service, scope: &Scope, reader: &Reader, definitions: Option<&Arc<dataset::definitions::Definitions>>, kind: &Kind) -> Result<Arc<Composition>, GameWindowError> {
     crate::pool::off_frame();
-    if job.cancel.load(Ordering::SeqCst) {
+    let Some(_working) = service.enter() else { return Err(GameWindowError::Cancelled) };
+    if job.cancel.load(Ordering::SeqCst) || scope.retired() {
         return Err(GameWindowError::Cancelled);
     }
-    let art = resolve_art(job, inputs)?;
+    let art = scope.art(reader)?;
     let subject = match &job.refused {
         Some(why) => Subject::Refused { title: kind.title, why },
         None => kind.subject,
     };
-    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions: inputs.definitions.as_ref() };
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions };
     let (window, facts) = (hooks().open)(subject, &reading)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
     }
-    window.compose(&inputs.service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
+    window.compose(service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
 }

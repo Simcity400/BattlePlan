@@ -1,4 +1,8 @@
-use std::{ffi::c_void, ops::Range};
+use std::{
+    ffi::c_void,
+    ops::Range,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GetLastError, HANDLE, HMODULE,
@@ -31,6 +35,20 @@ unsafe extern "system" {
     ) -> i32;
 }
 const THREAD_START_ADDRESS: u32 = 9;
+
+pub fn outlasting(
+    patience: Duration,
+    mut running: impl FnMut() -> Result<Vec<u32>, String>,
+) -> Result<Vec<u32>, String> {
+    let deadline = Instant::now() + patience;
+    loop {
+        let threads = running()?;
+        if threads.is_empty() || Instant::now() >= deadline {
+            return Ok(threads);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 pub fn started_in(module: HMODULE) -> Result<Vec<u32>, String> {
     let image = image(module);
@@ -139,5 +157,37 @@ mod tests {
             "{failed}"
         );
         assert!(alive(7, WAIT_ABANDONED, 0).is_err());
+    }
+
+    #[test]
+    fn a_thread_that_ends_late_is_waited_for_and_one_that_never_ends_is_reported() {
+        let module = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null())
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            tell.send(unsafe { GetCurrentThreadId() }).unwrap();
+            let _ = released.recv();
+        });
+        let id = told.recv().unwrap();
+        let running = || -> Result<Vec<u32>, String> {
+            Ok(started_in(module)?
+                .into_iter()
+                .filter(|&found| found == id)
+                .collect())
+        };
+        assert_eq!(outlasting(Duration::from_millis(50), running), Ok(vec![id]));
+        let mut release = Some(release);
+        let ends_after_the_first_look = || {
+            let threads = running();
+            drop(release.take());
+            threads
+        };
+        assert_eq!(
+            outlasting(Duration::from_secs(60), ends_after_the_first_look),
+            Ok(vec![])
+        );
+        thread.join().unwrap();
     }
 }

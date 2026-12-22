@@ -635,7 +635,7 @@ fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
         planes: vec![Planes { icons: vec!["GFX_navalcombat_ship_icon_zz_cruiser".into()], flying: 1, full: 1, title: "planes".into() }],
     };
     let shown = Shown { title: "Facing".into(), terrain: "zz_deeps".into(), night: false, weather: Vec::new(), balance: 50, sides: [side(), side()] };
-    let asked = Asked { kind: "naval battle".into(), subject: String::new(), recording: "facing".into(), revision: "1".into(), branch: 0, hour: 0 };
+    let asked = Asked { kind: "naval battle".into(), subject: String::new(), source_id: "facing".into(), revision: "1".into(), branch: 0, hour: 0 };
     let facts = Facts::new(asked, None, shown, Vec::new());
     let (view, cancel) = (View { scale: 1.0, ..View::default() }, std::sync::atomic::AtomicBool::new(false));
     let window = viewer_game_windows::naval_battle::NAVAL_BATTLE.compose(&Default::default(), &art, &facts, &view, &cancel).unwrap_or_else(|why| panic!("the window is laid out: {why}"));

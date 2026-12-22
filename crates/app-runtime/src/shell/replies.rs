@@ -419,7 +419,10 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         }
         Done::BattleBackdrop { id, key, result } => match result {
             Ok(shot) => shell.backdrop_drawn(id, key, &shot),
-            Err(why) => crate::missing::met("Battle backdrop", &why, None),
+            Err(why) => {
+                shell.battles.backdrop_failed(id, key);
+                crate::missing::met("Battle backdrop", &why, None);
+            }
         },
         Done::MapStill { work, result } => {
             if shell.map_still.as_mut().is_some_and(|held| held.finish(work, result, shell.chrome.context())) {

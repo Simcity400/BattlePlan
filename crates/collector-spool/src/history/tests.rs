@@ -788,7 +788,10 @@ fn resident_history_lease_never_blocks_recorder_append_or_rollback() {
 
 #[test]
 fn the_history_load_leaves_no_thread_it_started_running() {
-    use replay_data::{rows::CampaignRow, rows::TableId, rows::TableRows};
+    use replay_data::{
+        politics::PoliticsCaptureCoverageRow, rows::CampaignRow, rows::TableId,
+        rows::TableRows,
+    };
     use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     use replay_frame::{
         frame::DecodedFrame, frame::FrameEncoder, frame::Metrics, frame::TableView,
@@ -833,37 +836,52 @@ fn the_history_load_leaves_no_thread_it_started_running() {
     let root = std::env::temp_dir().join(format!("hoi4_history_threads_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let mut tables = std::array::from_fn(|_| TableView::Unavailable {
-        reason: "fixture".into(),
-    });
-    tables[TableId::Campaign.index()] =
-        TableView::Complete(TableRows::Campaign(vec![CampaignRow {
-            id: campaign.into(),
-            start: Default::default(),
-        }]));
-    let frame = DecodedFrame {
-        branch: 1,
-        hour: 100,
-        tables: tables.map(Into::into),
-        metrics: Metrics::default(),
-    };
-    let replay = replay_live::fixtures::written(
-        recorder_derive::writers(),
-        campaign.into(),
-        &[vec![
-            Record::SessionStart(session()),
-            Record::BranchStart(BranchStart {
-                id: 1,
-                session: 1,
-                loaded_hour: None,
-                first_hour: 100,
-                parent: Parentage::Unknown,
-                reason: BranchReason::SessionStart,
-            }),
-            Record::Frame(FrameEncoder::new().encode(frame, false).unwrap()),
-        ]],
-    )
-    .unwrap();
+    let mut records = vec![
+        Record::SessionStart(session()),
+        Record::BranchStart(BranchStart {
+            id: 1,
+            session: 1,
+            loaded_hour: None,
+            first_hour: 100,
+            parent: Parentage::Unknown,
+            reason: BranchReason::SessionStart,
+        }),
+    ];
+    let mut encoder = FrameEncoder::new();
+    for hour in 100..110 {
+        let mut tables = std::array::from_fn(|_| TableView::Unavailable {
+            reason: "fixture".into(),
+        });
+        tables[TableId::Campaign.index()] =
+            TableView::Complete(TableRows::Campaign(vec![CampaignRow {
+                id: campaign.into(),
+                start: Default::default(),
+            }]));
+        tables[TableId::PoliticsCaptureCoverage.index()] = TableView::Complete(
+            TableRows::PoliticsCaptureCoverage(
+                (1..=3_000)
+                    .map(|country| PoliticsCaptureCoverageRow {
+                        country,
+                        instance: 1,
+                        epoch: 1,
+                        since_hour: 100,
+                        through_hour: hour,
+                        streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
+                    })
+                    .collect(),
+            ),
+        );
+        let frame = DecodedFrame {
+            branch: 1,
+            hour,
+            tables: tables.map(Into::into),
+            metrics: Metrics::default(),
+        };
+        records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
+    }
+    let replay =
+        replay_live::fixtures::written(recorder_derive::writers(), campaign.into(), &[records])
+            .unwrap();
     assert!(!replay.index.is_empty());
     let unsaved = replay_settings::publication::unsaved_path(&root, campaign);
     fs::create_dir_all(unsaved.parent().unwrap()).unwrap();

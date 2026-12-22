@@ -23,7 +23,7 @@ pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Resu
         visual_revision: &art.visual_revision,
         language: &art.language,
         decode: art.decode,
-        admitted_gen: service.capture_generation(&facts.asked().recording),
+        admitted_gen: service.capture_generation(&facts.asked().source_id),
         extra_warnings,
     })
 }

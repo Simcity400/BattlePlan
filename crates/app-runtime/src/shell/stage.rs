@@ -234,6 +234,12 @@ impl Theatre {
         *self = Self::default();
     }
 
+    pub fn forget(&mut self) -> Option<Arc<Service>> {
+        let service = self.service.take();
+        self.close();
+        service
+    }
+
     pub fn arrived(&mut self, reply: Reply, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> bool {
         if self.asked.as_ref().is_none_or(|asked| asked.scene != reply.scene) {
             return false;

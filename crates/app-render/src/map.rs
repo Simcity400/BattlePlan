@@ -260,6 +260,10 @@ impl MapView {
         self.held.as_ref()?.map.card()
     }
 
+    pub fn surface_waits(&self) -> Vec<&'static str> {
+        self.held.as_ref().map_or_else(Vec::new, |held| held.map.surface_waits())
+    }
+
     pub fn report_ready(&self) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.report_ready())
     }

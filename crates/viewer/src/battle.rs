@@ -109,6 +109,7 @@ pub struct Output {
     pub repaint: Option<Duration>,
     pub picture: Option<[f32; 4]>,
     pub native: Option<[f32; 2]>,
+    pub tooltip_waits: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -342,6 +343,7 @@ impl View {
             out.picture = Some(placed(picture));
         }
         out.repaint = reader.repaint();
+        out.tooltip_waits = reader.window.tooltip_waits();
         out.native = self.picture.as_ref().map(|picture| picture.rect).filter(|[w, h]| *w > 0.0 && *h > 0.0);
         out
     }
