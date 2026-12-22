@@ -578,11 +578,6 @@ pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recor
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const MARKERS: &str = "Events";
 
-fn month_row(model: &TimeChartModel, label: impl Into<String>, value: &Value, short: Option<&'static str>) -> TipRow {
-    let bounded = short.zip(value.exact()).map(|(why, figure)| Value::partial(figure, widget_core::Reason::from(why), widget_core::Bound::AtLeast));
-    TipRow::of(label, &formatted(bounded.as_ref().unwrap_or(value), model))
-}
-
 pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
@@ -592,17 +587,19 @@ fn unread(why: &'static str) -> Value {
 fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) -> Vec<TipRow> {
     model
         .visible_keys()
-        .filter(|key| col.missing.contains(key) || crate::layout::drawn_in(model, key, l.window))
         .filter_map(|key| {
+            let incomplete = col.missing.contains(key) || col.unread.contains(key);
+            if !incomplete && !crate::layout::drawn_in(model, key, l.window) {
+                return None;
+            }
             let value = match col.parts.iter().find(|p| &p.key == key) {
-                Some(p) if p.value.is_zero() && col.whole() && col.missing.is_empty() => return None,
+                Some(p) if p.value.is_nothing() => return None,
                 Some(p) => p.value.clone(),
-                None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
+                None if incomplete => unread(YEAR_PART_UNREAD),
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            let short = col.unread.contains(key).then_some(YEAR_PART_UNREAD);
-            Some(series_row(month_row(model, name, &value, short), model, l, key))
+            Some(series_row(TipRow::of(name, &formatted(&value, model)), model, l, key))
         })
         .collect()
 }
@@ -647,8 +644,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     }
     if model.visible_keys().nth(1).is_some() {
         let value = last.total().filter(|_| annual || last.whole()).unwrap_or_else(|| unread(MONTH_TOTAL_UNREAD));
-        let short = (annual && !last.whole()).then_some(YEAR_PART_UNREAD);
-        rows.insert(0, month_row(model, TOTAL, &value, short).unit(model.spec().unit.as_deref()).strong());
+        rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref()).strong());
     }
     for row in &mut rows {
         row.hour = None;
@@ -871,10 +867,8 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 .iter()
                 .filter(|s| m.unread(s) || m.short(s))
                 .map(|s| {
-                    let parts = &m.cols[s.cols.0].parts;
-                    let sum = m.short(s).then(|| Value::sum(parts.iter().map(|p| &p.value)).ok()).flatten();
-                    let value = sum.unwrap_or_else(|| unread(MONTH_PART_UNREAD));
-                    month_row(model, m.slot_title(s), &value, Some(months::PART_UNREAD))
+                    let value = m.cols[s.cols.0].recorded_total().unwrap_or_else(|| unread(MONTH_PART_UNREAD));
+                    TipRow::of(m.slot_title(s), &formatted(&value, model))
                 })
                 .collect();
             Some(Tooltip::new(months::UNREAD_KEY.to_owned(), None, rows, anchor))
