@@ -510,7 +510,7 @@ struct EventRef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IndexedEvent {
     reference: EventRef,
-    hidden: Option<bool>,
+    hidden: bool,
 }
 
 #[derive(Clone, Default)]
@@ -594,11 +594,7 @@ fn encode_index(index: &Index) -> Option<Vec<u8>> {
         for entry in entries {
             put_u32(&mut out, *path_ids.get(&entry.reference.path)?);
             put_u32(&mut out, u32::try_from(entry.reference.ordinal).ok()?);
-            out.push(match entry.hidden {
-                Some(false) => 0,
-                Some(true) => 1,
-                None => 2,
-            });
+            out.push(u8::from(entry.hidden));
         }
     }
     put_u32(&mut out, u32::try_from(index.options.len()).ok()?);
@@ -636,9 +632,8 @@ fn decode_index(bytes: &[u8]) -> Option<Index> {
             let path_idx = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
             let ordinal = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
             let hidden = match take_slice(bytes, &mut at, 1)?[0] {
-                0 => Some(false),
-                1 => Some(true),
-                2 => None,
+                0 => false,
+                1 => true,
                 _ => return None,
             };
             let path = paths.get(path_idx)?.clone();
@@ -752,7 +747,6 @@ impl Index {
         read: &native::Read,
         path: &ScriptPath,
         full: bool,
-        verified_hidden: &BTreeMap<usize, Option<bool>>,
     ) {
         self.namespaces.extend(namespaces(read));
         if !full {
@@ -777,15 +771,9 @@ impl Index {
                 ordinal,
             };
             if let Ok(key) = identifier_key(string_field(fields, "id")) {
-                let raw_hidden = crate::parser::read_bool_field(fields, "hidden", false);
-                let hidden = if !raw_hidden {
-                    Some(false)
-                } else {
-                    verified_hidden.get(&ordinal).copied().flatten()
-                };
                 self.events.entry(key).or_default().push(IndexedEvent {
                     reference: reference.clone(),
-                    hidden,
+                    hidden: crate::parser::read_bool_field(fields, "hidden", false),
                 });
             }
             if item.keyword_is("state_event") {
@@ -804,83 +792,6 @@ impl Index {
             }
         }
     }
-}
-
-fn verify_hidden_ordinals(
-    read: &native::Read,
-    bytes: &[u8],
-    path: &ScriptPath,
-    names: &KeyNames,
-) -> BTreeMap<usize, Option<bool>> {
-    let mut wanted: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-    for (ordinal, item) in read
-        .items
-        .iter()
-        .filter(|item| event_kind(item))
-        .enumerate()
-    {
-        let fields = item.value.items().unwrap_or_default();
-        if crate::parser::read_bool_field(fields, "hidden", false)
-            && let Ok(key) = identifier_key(string_field(fields, "id"))
-        {
-            wanted.insert(ordinal, key);
-        }
-    }
-    if wanted.is_empty() {
-        return BTreeMap::new();
-    }
-    let ordinals: BTreeSet<usize> = wanted.keys().copied().collect();
-    let mut full = read_events(bytes, names, Some(&ordinals));
-    let source = path.text();
-    let mut out = BTreeMap::new();
-    for (ordinal, key) in wanted {
-        let verified = match full.event(&source, ordinal) {
-            Ok(event) if identifier_key(&event.id).ok().as_deref() == Some(key.as_slice()) => {
-                Some(event.refused.is_none() && event.hidden)
-            }
-            _ => None,
-        };
-        out.insert(ordinal, verified);
-    }
-    out
-}
-
-fn verify_hidden_from_full(file: &EventRead, path: &ScriptPath) -> BTreeMap<usize, Option<bool>> {
-    let mut out = BTreeMap::new();
-    let source = path.text();
-    for (ordinal, &item_index) in file.event_items.iter().enumerate() {
-        let Some(item) = file.read.items.get(item_index) else {
-            continue;
-        };
-        let fields = item.value.items().unwrap_or_default();
-        if !crate::parser::read_bool_field(fields, "hidden", false) {
-            continue;
-        }
-        let Ok(key) = identifier_key(string_field(fields, "id")) else {
-            continue;
-        };
-        let has_blocker = file
-            .read
-            .item_misreads
-            .get(item_index)
-            .into_iter()
-            .flatten()
-            .chain(&file.read.unattributed_misreads)
-            .any(|note| {
-                matches!(
-                    note.kind,
-                    crate::DiagnosticKind::ParseFailure
-                        | crate::DiagnosticKind::Unsettled
-                        | crate::DiagnosticKind::Unsupported
-                        | crate::DiagnosticKind::Refused
-                )
-            });
-        let partial_tail = ordinal + 1 == file.lines.len() && file.read.unsettled.is_some();
-        let id_ok = identifier_key(string_field(fields, "id")).ok().as_deref() == Some(key.as_slice());
-        let _ = &source;
-        out.insert(ordinal, id_ok.then_some(!(has_blocker || partial_tail)));
-    }
-    out
 }
 
 impl LazyEvents {
@@ -909,7 +820,7 @@ impl LazyEvents {
     fn index_unless(&self, cache: &mut Cache, cancelled: &AtomicBool) -> Result<(), String> {
         if cache.index.is_none() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("events/index/v2");
+            hasher.update_str("events/index/v3");
             hasher.update_fixed(&self.layers.context_digest());
             hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
             let key = hasher.finish();
@@ -919,12 +830,12 @@ impl LazyEvents {
                 let res = self.layers.cached_bytes(
                     "events",
                     "index",
-                    2,
+                    3,
                     key,
                     |reader| {
                         let paths: Vec<ScriptPath> = reader.directory_files("events", ".txt")?;
                         enum HeaderRead {
-                            Headers(Observed<Result<(EventRead, BTreeMap<usize, Option<bool>>), String>>),
+                            Headers(Observed<Result<EventRead, String>>),
                             Dynamic(Observed<Result<EventRead, String>>),
                         }
                         let read_one = |path: &ScriptPath| -> HeaderRead {
@@ -950,33 +861,11 @@ impl LazyEvents {
                             } else {
                                 let parsed = Observed::new(|| {
                                     let bytes = raw.get().as_ref().map_err(Clone::clone)?;
-                                    let read = read_headers(bytes);
-                                    let has_hidden = read
-                                        .items
-                                        .iter()
-                                        .filter(|item| event_kind(item))
-                                        .any(|item| {
-                                            let fields = item.value.items().unwrap_or_default();
-                                            crate::parser::read_bool_field(fields, "hidden", false)
-                                        });
-                                    let verified = if has_hidden {
-                                        match (key_names)(reader) {
-                                            Ok(names) => {
-                                                verify_hidden_ordinals(&read, bytes, path, &names)
-                                            }
-                                            Err(_) => BTreeMap::new(),
-                                        }
-                                    } else {
-                                        BTreeMap::new()
-                                    };
-                                    Ok::<_, String>((
-                                        EventRead {
-                                            read,
-                                            lines: Vec::new(),
-                                            event_items: Vec::new(),
-                                        },
-                                        verified,
-                                    ))
+                                    Ok::<_, String>(EventRead {
+                                        read: read_headers(bytes),
+                                        lines: Vec::new(),
+                                        event_items: Vec::new(),
+                                    })
                                 });
                                 HeaderRead::Headers(parsed)
                             }
@@ -1017,11 +906,11 @@ impl LazyEvents {
                             }
                             match pre {
                                 HeaderRead::Headers(observed) => {
-                                    let (read, verified) = observed
+                                    let file = observed
                                         .get()
                                         .as_ref()
                                         .map_err(|error| std::io::Error::other(error.clone()))?;
-                                    index.add(&read.read, &path, false, verified);
+                                    index.add(&file.read, &path, false);
                                 }
                                 HeaderRead::Dynamic(observed) => {
                                     observed
@@ -1029,8 +918,7 @@ impl LazyEvents {
                                         .as_ref()
                                         .map_err(|error| std::io::Error::other(error.clone()))?;
                                     let file = observed.map(Result::unwrap);
-                                    let verified = verify_hidden_from_full(file.get(), &path);
-                                    index.add(&file.get().read, &path, true, &verified);
+                                    index.add(&file.get().read, &path, true);
                                     files.insert(path, file);
                                 }
                             }
@@ -1229,7 +1117,7 @@ impl LazyEvents {
                 event
                     .get()
                     .as_ref()
-                    .map(|event| event.refused.is_none() && event.hidden)
+                    .map(|event| event.hidden)
                     .map_err(Clone::clone)
             } else {
                 self.index(&mut cache)?;
@@ -1241,25 +1129,12 @@ impl LazyEvents {
                         String::from_utf8_lossy(id)
                     ))
                 } else {
-                    let references = index.events.get(&key).cloned().unwrap_or_default();
-                    match references.as_slice() {
-                        [] => Err(format!(
+                    match index.events.get(&key).map(Vec::as_slice) {
+                        None | Some([]) => Err(format!(
                             "event {} indexed but not resolved by its native reader",
                             String::from_utf8_lossy(id)
                         )),
-                        [only] if let Some(hidden) = only.hidden => Ok(hidden),
-                        [_] => {
-                            let event = self.event(&mut cache, &references[0].reference)?;
-                            if identifier_key(&event.id)? != key {
-                                Err(format!(
-                                    "{}: event index differs from its native reader",
-                                    event.source
-                                ))
-                            } else {
-                                Ok(event.refused.is_none() && event.hidden)
-                            }
-                        }
-                        _ => Ok(false),
+                        Some(entries) => Ok(entries.iter().all(|entry| entry.hidden)),
                     }
                 }
             }
