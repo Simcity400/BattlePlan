@@ -197,6 +197,79 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
 }
 
 #[test]
+fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_what_reads_it() {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::{OpenControl, Refreshed, Views};
+    use replay::campaign::recorded::Threads;
+    use recording_format::{Extent, Field, TableId};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder::new("damaged-table");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let every = recorder_forms::cache::all_group_names();
+    let derive = |name: &str, wanted: &str| {
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let control = OpenControl {
+            cache_root: Some(root.0.join(name)),
+            demand: Arc::new(Demand::of(BTreeSet::from([wanted.to_owned()]))),
+            on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| sink.lock().unwrap().push(groups))),
+            ..OpenControl::default()
+        };
+        let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None).unwrap();
+        let published = published.lock().unwrap().clone();
+        (refreshed, published)
+    };
+
+    let wanted = every.iter().find(|name| recorder_forms::cache::groups_for_dataset(name.split('?').next().unwrap()).len() > 2).expect("a dataset with several forms");
+    let (refreshed, published) = derive("whole", wanted);
+    assert!(matches!(refreshed, Refreshed::Updated { .. }));
+    assert_eq!(published.iter().flatten().cloned().collect::<BTreeSet<_>>(), every);
+    assert!(published.contains(&vec![wanted.clone()]), "the form the page wants does not wait for its dataset's others: {published:?}");
+
+    let (extent, at_risk) = {
+        let file = replay::campaign::file::open_reading(&recording).unwrap();
+        let run = file.run_dir(file.runs()[0].run).unwrap();
+        let mut held: BTreeMap<u64, (Extent, BTreeSet<TableId>, bool)> = BTreeMap::new();
+        for (index, table) in run.tables.iter().enumerate() {
+            let mut keep = |extent: Extent, alive: bool| {
+                let (_, tables, always_read) = held.entry(extent.offset).or_insert_with(|| (extent, BTreeSet::new(), false));
+                tables.insert(table.spec.table);
+                *always_read |= alive;
+            };
+            table.log_blocks.iter().for_each(|block| keep(block.extent, false));
+            table.key_blocks.iter().for_each(|block| keep(block.extent, false));
+            for column in 0..table.columns.len() {
+                let epoch = file.epoch_entry(&run, index, column, 0).unwrap();
+                epoch.iter().flat_map(|epoch| &epoch.parts).for_each(|part| keep(part.extent, table.spec.column(Field::Alive) == Some(column)));
+            }
+        }
+        let readers = |tables: &BTreeSet<TableId>| -> BTreeSet<String> {
+            let reads = |name: &&String| catalogue::dataset(name.split('?').next().unwrap()).is_none_or(|dataset| dataset.inputs().iter().any(|input| tables.contains(&input.table.into())));
+            every.iter().filter(reads).cloned().collect()
+        };
+        let known = every.iter().filter(|name| catalogue::dataset(name.split('?').next().unwrap()).is_none()).count();
+        held.into_values().filter(|(_, _, always_read)| *always_read).map(|(extent, tables, _)| (extent, readers(&tables))).filter(|(_, readers)| readers.len() > known).min_by_key(|(_, readers)| readers.len()).unwrap()
+    };
+    assert!(at_risk.len() < every.len() / 2, "the damaged part is read by few datasets: {at_risk:?}");
+    let mut bytes = std::fs::read(&recording).unwrap();
+    let at = extent.offset as usize;
+    for byte in &mut bytes[at..at + extent.stored as usize] {
+        *byte ^= 0xff;
+    }
+    std::fs::write(&recording, bytes).unwrap();
+    let (refreshed, published) = derive("damaged", wanted);
+    assert!(matches!(refreshed, Refreshed::Kept(Views::NotUpdated(_))), "a damaged table is said");
+    let made: BTreeSet<String> = published.into_iter().flatten().collect();
+    let lost: BTreeSet<String> = every.difference(&made).cloned().collect();
+    assert!(!lost.is_empty() && lost.is_subset(&at_risk), "only what reads the damaged table is lost: {lost:?} of {at_risk:?}");
+}
+
+#[test]
 fn packed_log_blocks_from_one_table_keep_distinct_cached_rows() {
     use recording::{RecordingSource, source::Source};
     use recording_format::writer::{LOG_BLOCK_ROWS, cycle};

@@ -7548,7 +7548,7 @@ impl Shell {
                 }
             }
             if let Some(reader) = latest_reader
-                && done.is_none()
+                && !matches!(done, Some(Ok(Ok(_))))
             {
                 ready_shards.push((role, entry.from_revision.clone(), reader, ready_groups));
             }
