@@ -17,7 +17,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, integer, person, portrait_key, rank, side_columns};
+use crate::leaders::{BattleBank, COMBAT_SIDES, battle_columns, battle_counts, battles_joined, hold_battles, integer, portrait_key, rank, side_columns};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -136,7 +136,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["rank"])),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(LeaderCareerFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(LeaderCareerFold::new(Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
@@ -319,7 +319,6 @@ fn relink(index: &mut HashMap<u32, Vec<u64>>, handle: u64, old: &[u32], new: &[u
 }
 
 pub struct LeaderCareerFold {
-    names: Arc<Names>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
     shown: Shown<(u64, u8, u32)>,
@@ -429,7 +428,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
 }
 
 impl LeaderCareerFold {
-    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub fn new(definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS
             .iter()
             .map(|c| match c.kind {
@@ -438,7 +437,6 @@ impl LeaderCareerFold {
             })
             .collect();
         Self {
-            names,
             definitions,
             lexicon: Lexicon::default(),
             shown: Shown::full(columns),
