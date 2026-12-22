@@ -431,14 +431,13 @@ fn a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use() {
 struct Page<'a> {
     bench: &'a Bench,
     folder: PathBuf,
-    drawn: bool,
 }
 
 impl<'a> Page<'a> {
     fn new(bench: &'a Bench) -> Self {
         let folder = bench.session.folder.join("page");
         std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
-        Self { bench, folder, drawn: false }
+        Self { bench, folder }
     }
 
     fn snapshot(&self, name: &str) -> Value {
@@ -489,9 +488,7 @@ impl<'a> Page<'a> {
         }
         command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
-        if !self.drawn {
-            command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
-        }
+        command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
         let out = command.output().expect("the program starts");
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() && !said.contains(PANIC), "the page's script plays to its end: {said}");
@@ -560,27 +557,50 @@ fn with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighti
 }
 
 #[test]
-fn every_kind_of_ship_in_the_battle_window_faces_the_enemy() {
-    let bench = Bench::new("sim-facing");
-    let page = Page { drawn: true, ..Page::new(&bench) };
-    let line = [(BATTLESHIP, 2), (CRUISER, 2), (DESTROYER, 4), (CARRIER, 1)];
-    let code = bench.code(&bench.file("line", &json!({ "Battle": versus(&line, &line) })))["code"].as_str().unwrap().to_owned();
-    let picture = page.folder.join("window.png");
-    page.play([pasted(&code), settled(), vec![json!({ "wait": 2000 }), frames(4), json!({ "shot": picture.to_string_lossy() })]].concat());
-    let seen = page.seen("end");
-    let end = page.read("end");
-    let shown = |node: &&Value| node["value"].as_str().is_some_and(|said| said.lines().filter(|line| line.ends_with(" Anvil")).count() == 2);
-    let window = end["accessibility"].as_array().unwrap().iter().find(shown).unwrap_or_else(|| panic!("the battle window says which ships it shows: {seen:?}"))["bounds"].clone();
-    let shot = app_capture::Shot::read_png(&picture).expect("the picture reads back");
-    let [left, top, right, bottom] = [0, 1, 2, 3].map(|side: usize| window[side].as_f64().unwrap() as u32);
-    let columns = |wanted: [u8; 3]| -> Vec<u32> {
-        let near = |pixel: &[u8]| pixel.iter().zip(wanted).all(|(held, wanted)| held.abs_diff(wanted) < 60);
-        (top..bottom.min(shot.height)).flat_map(|y| (left..right.min(shot.width)).map(move |x| (x, y))).filter(|(x, y)| near(&shot.rgba[((y * shot.width + x) * 4) as usize..][..3])).map(|(x, _)| x).collect()
+fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
+    use content_reader_layers::ResolveOptions;
+    use content_reader_layers::content::{GatherOptions, ResolvedContent, gather};
+    use viewer_game_windows::facts::{Art, Asked, Facts, View, Window};
+    use viewer_window_host::naval_battle::{Column, Figures, Planes, Ships, Shown, Side};
+
+    let folder = std::env::temp_dir().join(format!("battleplan-sim-facing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let game = navy::world(&folder, "sim-facing", Vec::new()).game;
+    let (game_dir, user_dir, cache_dir) = (game.game_dir.clone(), game.user_dir.clone(), game.cache_dir.clone());
+    let layers = gather(&GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None }).unwrap().layers;
+    let art = Art {
+        source_id: "facing".into(),
+        revision: "1".into(),
+        content: std::sync::Arc::new(ResolvedContent { layers: layers.clone(), stats: Default::default(), changed: Vec::new(), notes: Vec::new() }),
+        layers,
+        resolve: ResolveOptions { game_dir, user_dir, cache_dir },
+        visual_revision: String::new(),
+        language: "l_english".into(),
+        decode: Default::default(),
+        warnings: Vec::new(),
     };
-    let (rightward, leftward) = (columns(navy::FACES_RIGHT), columns(navy::FACES_LEFT));
-    let middle = u32::midpoint(left, right);
-    assert!(!rightward.is_empty() && rightward.iter().all(|x| *x < middle), "ships facing right are all on the left: {:?} of {middle}", rightward.iter().max());
-    assert!(!leftward.is_empty() && leftward.iter().all(|x| *x > middle), "ships facing left are all on the right: {:?} of {middle}", leftward.iter().min());
+    let ships = |kind: &str, leaving: bool| Ships { column: Column::Battle, sprite: format!("zz_{kind}"), count: 1, strength: 100, organisation: 100, escape: None, leaving, pride: false, flag: None, title: kind.into() };
+    let side = || Side {
+        admiral: None,
+        flag: None,
+        figures: Figures::default(),
+        ships: vec![ships("battleship", false), ships("destroyer", false), ships("carrier", false), ships("submarine", true)],
+        planes: vec![Planes { icons: vec!["GFX_navalcombat_ship_icon_zz_cruiser".into()], flying: 1, full: 1, title: "planes".into() }],
+    };
+    let shown = Shown { title: "Facing".into(), terrain: "zz_deeps".into(), night: false, weather: Vec::new(), balance: 50, sides: [side(), side()] };
+    let asked = Asked { kind: "naval battle".into(), subject: String::new(), recording: "facing".into(), revision: "1".into(), branch: 0, hour: 0 };
+    let facts = Facts::new(asked, None, shown, Vec::new());
+    let (view, cancel) = (View { scale: 1.0, ..View::default() }, std::sync::atomic::AtomicBool::new(false));
+    let window = viewer_game_windows::naval_battle::NAVAL_BATTLE.compose(&Default::default(), &art, &facts, &view, &cancel).unwrap_or_else(|why| panic!("the window is laid out: {why}"));
+    let middle = window.logical_size[0] as f32 / 2.0;
+    let halves: Vec<_> = window.batch.quads.iter().map(|quad| (quad.rect[0] < middle, quad.uv[0], quad.uv[2])).filter(|(_, from, to)| *from == 0.5 || *to == 0.5).collect();
+    let rightward = |left: bool| {
+        let held: Vec<bool> = halves.iter().filter(|(on, ..)| *on == left).map(|(_, from, _)| *from == 0.5).collect();
+        (held.iter().filter(|right| **right).count(), held.len())
+    };
+    assert_eq!(rightward(true), (4, 5), "on the left all but the one leaving face right: {halves:?}");
+    assert_eq!(rightward(false), (1, 5), "on the right only the one leaving faces right: {halves:?}");
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]

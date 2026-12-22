@@ -713,9 +713,6 @@ const NAMES: &[(&str, &str)] = &[
 ];
 
 const PICTURE: &str = "gfx/interface/zz_counter.dds";
-const FACING: &str = "gfx/interface/zz_facing.dds";
-pub const FACES_LEFT: [u8; 3] = [255, 0, 255];
-pub const FACES_RIGHT: [u8; 3] = [0, 255, 255];
 pub const GUN_MOD: &str = "zz_guns";
 
 pub struct World {
@@ -764,14 +761,6 @@ fn defines() -> String {
     text
 }
 
-fn facing() -> Vec<u8> {
-    let (frame, height) = (24, 12);
-    synthetic_game::dds(frame * 2, height, |x, _| {
-        let [r, g, b] = if x < frame { FACES_LEFT } else { FACES_RIGHT };
-        [r, g, b, u8::MAX]
-    })
-}
-
 fn pictures() -> String {
     let mut text = String::from("spriteTypes = {\n");
     for (key, _) in NAMES {
@@ -780,7 +769,7 @@ fn pictures() -> String {
         }
     }
     for kind in ["battleship", "cruiser", "destroyer", "submarine", "carrier", "freighter"] {
-        writeln!(text, "\tspriteType = {{ name = \"GFX_navalcombat_ship_icon_zz_{kind}\" texturefile = \"{FACING}\" noOfFrames = 2 }}").expect("writing to a String cannot fail");
+        writeln!(text, "\tspriteType = {{ name = \"GFX_navalcombat_ship_icon_zz_{kind}\" texturefile = \"{PICTURE}\" noOfFrames = 2 }}").expect("writing to a String cannot fail");
     }
     text.push_str("}\n");
     text
@@ -849,7 +838,6 @@ pub fn world(folder: &Path, name: &str, layers: Vec<synthetic_game::Mod>) -> Wor
         .localisation("l_english", "zz_navy", NAMES)
         .file("common/defines/zz_navy.lua", defines())
         .file("interface/zz_navy.gfx", pictures())
-        .file(FACING, facing())
         .file("interface/zz_navy.gui", window())
         .file("common/country_tags/zz_tags.txt", format!("{OWN} = \"{}\"\n{RIVAL} = \"{}\"\n", tag_file(OWN_NAME), tag_file(RIVAL_NAME)))
         .file(&format!("common/{}", tag_file(OWN_NAME)), "color = { 60 120 190 }\n")
