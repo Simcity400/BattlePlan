@@ -296,6 +296,7 @@ pub struct Scene {
     pub sound_refusals: BTreeMap<String, usize>,
     sound_names: viewer_models::sound_events::Names,
     rail_fade: RailFade,
+    train_fade: RailFade,
     render_laps: [f64; 4],
     pass_timer: Option<PassTimer>,
     frame_timer: Option<viewer_gpu::gpu_frame_time::FrameTimer>,
@@ -345,6 +346,7 @@ pub struct Scene {
         Arc<viewer_rail::trains::TrainAssets>,
         viewer_rail::trains::TrainPlan,
     )>,
+    coming_trains: Option<ComingTrains>,
     orders: Option<OrderPass>,
     radar: Option<viewer_aircraft::radar_symbols::Pass>,
     radar_refusal: Option<String>,
@@ -789,8 +791,11 @@ pub struct PrebuiltScene {
     sprite_pass: Option<SpritePass>,
     railways: Option<RailPass>,
     weather_effects: Option<viewer_weather_effects::weather_effects::Pass>,
-    trains: Option<(ModelPass, Arc<viewer_rail::trains::TrainAssets>)>,
+    trains: Option<ComingTrains>,
 }
+
+pub type MadeTrains = (ModelPass, Arc<viewer_rail::trains::TrainAssets>);
+pub type ComingTrains = std::sync::mpsc::Receiver<MadeTrains>;
 
 pub struct IconParts {
     pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
@@ -828,6 +833,40 @@ impl PrebuiltScene {
         strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
         field: &viewer_gpu::gradient_math::FieldDefines,
         political_cache: &viewer_map_modes::political_gpu::Cache,
+        hand_over: impl FnOnce(io::Result<Self>),
+    ) {
+        let mut channels = channels;
+        let samples = graphics.samples;
+        let (made, coming) = std::sync::mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            let trains = channels.trains.take().map(|deferred| {
+                let device = device.clone();
+                content_reader_layers::parallel::spawn(scope, move || {
+                    let _s = viewer_runtime::load_record::stage("prebuild.trains");
+                    let Ok(assets) = deferred.try_load().map(Arc::clone) else { return };
+                    let mut pass = ModelPass::new(&assets.library, "supply trains");
+                    if pass.make_all_resident(&device, queue).is_ok() {
+                        pass.warm_pipelines(&device, [map.width, map.height], samples);
+                        let _ = made.send((pass, assets));
+                    }
+                });
+                coming
+            });
+            hand_over(Self::without_trains(device, queue, graphics, workers, channels, map, strategic_regions, field, political_cache).map(|scene| Self { trains, ..scene }));
+        });
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Overlapped GPU prebuild of textures, terrain, post, borders, rivers, orders, water, sky, frame, and political base.")]
+    fn without_trains(
+        device: wgpu::Device,
+        queue: &wgpu::Queue,
+        graphics: dashboard_core::protocol::MapGraphics,
+        workers: &viewer_runtime::parallel::Workers,
+        channels: PrebuildChannels,
+        map: &content_reader_map::map::MapData,
+        strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+        field: &viewer_gpu::gradient_math::FieldDefines,
+        political_cache: &viewer_map_modes::political_gpu::Cache,
     ) -> io::Result<Self> {
         let samples = graphics.samples;
         let high = graphics.high_gfx_shaders;
@@ -842,7 +881,7 @@ impl PrebuiltScene {
             frame: frame_assets_rx,
             rail_assets,
             weather_effects,
-            trains,
+            trains: _,
         } = channels;
         let assets_ready = viewer_runtime::deferred::Deferred::lazy(move || assets_rx.recv().ok());
         let textures_ready = viewer_runtime::deferred::Deferred::lazy(move || textures_rx.recv().ok());
@@ -862,7 +901,7 @@ impl PrebuiltScene {
             None => Err(content_reader_layers::stop::stopped()),
         };
         let (need_assets, need_textures, need_icons) = (&need_assets, &need_textures, &need_icons);
-        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains, names) =
+        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, names) =
             std::thread::scope(|scope| -> io::Result<_> {
                 let dev_n = &device;
                 let h_names = content_reader_layers::parallel::spawn(scope, move || {
@@ -1064,17 +1103,6 @@ impl PrebuiltScene {
                         Some(pass)
                     })
                 });
-                let dev_tr = &device;
-                let h_trains = trains.map(|deferred| {
-                    content_reader_layers::parallel::spawn(scope, move || {
-                        let _s = viewer_runtime::load_record::stage("prebuild.trains");
-                        let assets = Arc::clone(deferred.try_load().ok()?);
-                        let mut pass = ModelPass::new(&assets.library, "supply trains");
-                        pass.make_all_resident(dev_tr, queue).ok()?;
-                        pass.warm_pipelines(dev_tr, [map.width, map.height], samples);
-                        Some((pass, assets))
-                    })
-                });
                 let political = {
                     let _s = viewer_runtime::load_record::stage("prebuild.political");
                     let strategic =
@@ -1104,7 +1132,6 @@ impl PrebuiltScene {
                     content_reader_layers::parallel::join(h_sprite)?,
                     h_railways.and_then(content_reader_layers::parallel::join),
                     h_weather.and_then(content_reader_layers::parallel::join),
-                    h_trains.and_then(content_reader_layers::parallel::join),
                     content_reader_layers::parallel::join(h_names)?,
                 ))
             })?;
@@ -1132,7 +1159,7 @@ impl PrebuiltScene {
             sprite_pass: Some(sprite_pass),
             railways: pre_railways,
             weather_effects: pre_weather,
-            trains: pre_trains,
+            trains: None,
         })
     }
 
@@ -1209,7 +1236,9 @@ impl Scene {
         let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
         let pre_railways = prebuilt.as_mut().and_then(|p| p.railways.take());
         let pre_weather = prebuilt.as_mut().and_then(|p| p.weather_effects.take());
-        let pre_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
+        let coming_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
+        let pre_trains = coming_trains.as_ref().and_then(|trains| trains.try_recv().ok());
+        let coming_trains = coming_trains.filter(|_| pre_trains.is_none());
         let pre_names = prebuilt
             .as_mut()
             .filter(|p| Arc::ptr_eq(&p.icons, &textures.icon_textures))
@@ -1432,6 +1461,7 @@ impl Scene {
             sound_refusals: BTreeMap::new(),
             sound_names: Default::default(),
             rail_fade: RailFade::default(),
+            train_fade: RailFade::default(),
             render_laps: [0.0; 4],
             pass_timer: PassTimer::new(device, queue),
             frame_timer: viewer_gpu::gpu_frame_time::FrameTimer::new(device, queue),
@@ -1472,6 +1502,7 @@ impl Scene {
             mesh_limit: assets.mesh_limit,
             railways: pre_railways,
             trains: pre_trains.map(|(pass, assets)| (pass, assets, Default::default())),
+            coming_trains,
             aircraft: None,
             orders,
             radar,
@@ -3491,7 +3522,15 @@ impl Scene {
             arena.request_frame();
         }
         let rails_shown = self.rail_fade.trains_visible();
-        let trains_visible = rails_shown && self.graphics.supply_trains();
+        let train_alpha = step_train_fade(
+            &mut self.train_fade,
+            self.pending.contains(&parts::Part::Trains),
+            self.trains.is_some(),
+            &camera,
+            transition_time.unwrap_or(animation_time),
+            arena,
+        );
+        let trains_visible = self.train_fade.trains_visible() && self.graphics.supply_trains();
         let bridges_visible = rails_shown && self.graphics.railway_bridges();
         validate_size(size, device.limits().max_texture_dimension_2d)?;
         let world_size = world_size(size, self.graphics.full_resolution);
@@ -5001,7 +5040,7 @@ impl Scene {
                 1.,
                 "aircraft",
             ),
-            (trains, trains_visible, rail_alpha, "trains"),
+            (trains, trains_visible, train_alpha, "trains"),
         ];
         let player = self.player.as_ref();
         let split_encoders = player.is_some()
@@ -5619,7 +5658,7 @@ impl Scene {
     ) -> f32 {
         let mut next = f32::INFINITY;
         if self.graphics.supply_trains()
-            && self.rail_fade.trains_visible()
+            && self.train_fade.trains_visible()
             && let Some((_, assets, plan)) = &self.trains
         {
             next = plan.next_arrival(assets, view, seconds);
@@ -5785,6 +5824,25 @@ pub fn step_rail_fade(
         arena.request_frame();
     }
     rail_alpha
+}
+
+fn step_train_fade(
+    train_fade: &mut RailFade,
+    coming: bool,
+    has_trains: bool,
+    camera: &Camera,
+    time: f32,
+    arena: &shader_pipeline::gpu::Arena,
+) -> f32 {
+    if coming {
+        train_fade.hold(time);
+        return 0.0;
+    }
+    let alpha = train_fade.update(camera, time);
+    if has_trains && alpha != f32::from(u8::from(camera.height < camera.defines.railway_cutoff)) && camera.defines.railway_cutoff_speed > 0.0 {
+        arena.request_frame();
+    }
+    alpha
 }
 
 pub fn world_size(size: [u32; 2], full_resolution: bool) -> [u32; 2] {

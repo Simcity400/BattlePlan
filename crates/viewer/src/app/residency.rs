@@ -553,6 +553,9 @@ impl Viewer {
                 if part == super::Part::Orders {
                     self.uploaded = Uploaded::default();
                 }
+                if part == super::Part::Trains && !self.shown_whole {
+                    scene.show_trains_with_the_rails();
+                }
                 crate::perf_log::mark("scene_part", serde_json::json!({ "part": part.name() }));
             }
             Ok((part, Err(error))) => {

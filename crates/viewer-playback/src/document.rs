@@ -301,8 +301,9 @@ pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
     prebuilt_scene: std::sync::Mutex<
-        Option<std::thread::JoinHandle<io::Result<viewer_world::scene::PrebuiltScene>>>,
+        Option<std::sync::mpsc::Receiver<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
+    scene_prebuild: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     scene: SceneContent,
     pub counters: Arc<CounterContent>,
     pub combat: Arc<combat::Content>,
@@ -1602,13 +1603,11 @@ impl Content {
         device: &wgpu::Device,
         graphics: dashboard_core::protocol::MapGraphics,
     ) -> io::Result<Option<viewer_world::scene::PrebuiltScene>> {
-        let handle = lock(&self.prebuilt_scene)
-            .take();
-        let Some(handle) = handle else {
+        let Some(prebuilt) = lock(&self.prebuilt_scene).take() else {
             return Ok(None);
         };
-        let prebuilt = handle
-            .join()
+        let prebuilt = prebuilt
+            .recv()
             .map_err(|_| io::Error::other("map scene prebuild panicked"))??;
         Ok(prebuilt.matches(device, graphics.samples).then_some(prebuilt))
     }
@@ -1651,6 +1650,12 @@ impl Content {
             return false;
         }
         self.behind_the_picture(|held| {
+            let Some(content) = held.upgrade() else { return };
+            let prebuild = lock(&content.scene_prebuild).take();
+            drop(content);
+            if let Some(prebuild) = prebuild {
+                let _ = prebuild.join();
+            }
             let Some(content) = held.upgrade() else { return };
             content.release_loading();
             content.border_meshes.release_vertices();
@@ -2895,7 +2900,7 @@ impl Document {
             });
             content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            let prebuilt_scene_slot = Arc::new(std::sync::Mutex::new(None));
+            let mut scene_prebuild = None;
             let h_scene_textures = {
                 let h_bitmaps = h_bitmaps.clone();
                 let default_map = &default_map;
@@ -2960,6 +2965,7 @@ impl Document {
                     weather_effects: prebuild.graphics.weather.then(|| weather_effects.clone()),
                     trains: prebuild.graphics.supply_trains().then(|| trains.clone()),
                 };
+                let (hand_over, prebuilt) = std::sync::mpsc::sync_channel(1);
                 if let Ok(handle) = std::thread::Builder::new()
                     .name("map scene prebuild".into())
                     .spawn(move || {
@@ -2974,11 +2980,14 @@ impl Document {
                                 &pre_regions,
                                 &field,
                                 &pre_political,
-                            )
+                                |scene| {
+                                    let _ = hand_over.send(scene);
+                                },
+                            );
                         })
                     })
                 {
-                    *prebuilt_scene_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                    scene_prebuild = Some((prebuilt, handle));
                 }
             }
             dag.run()?;
@@ -3783,6 +3792,7 @@ impl Document {
                 });
                 std::fs::write(path, serde_json::to_vec(&counts).map_err(io::Error::other)?)?;
             }
+            let (prebuilt_scene, scene_prebuild) = scene_prebuild.unzip();
             let content = Content {
                 scene: SceneContent {
                     tables,
@@ -3807,10 +3817,8 @@ impl Document {
                 },
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
-                prebuilt_scene: std::sync::Mutex::new(
-                    lock(&prebuilt_scene_slot)
-                        .take(),
-                ),
+                prebuilt_scene: std::sync::Mutex::new(prebuilt_scene),
+                scene_prebuild: std::sync::Mutex::new(scene_prebuild),
                 resource_icons,
                 adjacency_icons,
                 trade_routes,
