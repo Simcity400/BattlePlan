@@ -459,7 +459,8 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 cache_root,
                 ..Default::default()
             };
-            let opened = data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {
+            let asked = data::reader::Asked { instance: &instance, hours: [from, to], show_hidden: key.show_hidden };
+            let opened = data::reader::open(path, branch, &key.joins, &asked, &control, &|| {
                 (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
             });
             warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
