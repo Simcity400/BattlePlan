@@ -239,7 +239,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let chosen = settings.appearance.theme == theme.id;
     let id = egui::Id::new(("theme card", theme.id.clone()));
     let ctx = m.ctx();
-    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio, card.built_in);
+    let Orbs { light, dark } = orbs(&ctx, theme, c.settings_theme_orb_base_ratio, card.built_in && scene_style::live::generation() == 0);
     let pad = c.settings_theme_card_pad;
     let picked = chosen.then_some(m.kit.tokens.mode);
     let mut pressed = None;
