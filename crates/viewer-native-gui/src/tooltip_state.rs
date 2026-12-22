@@ -128,6 +128,10 @@ impl HoverState {
         self.visible && !self.delayed_pending
     }
 
+    pub fn waits(&self) -> bool {
+        self.showing || self.delayed_pending
+    }
+
     pub fn shown(
         &mut self,
         hit: Option<TooltipHit<'_>>,

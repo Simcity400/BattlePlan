@@ -4452,6 +4452,7 @@ impl Shell {
                 self.redraw = true;
             }
             held.failed = out.failed;
+            held.tooltip_waits = out.tooltip_waits;
             held.note = out.note;
             crate::missing::log_changed("battle window", &held.notes, &out.notes);
             if let Some(why) = &out.missing {
@@ -4976,6 +4977,26 @@ impl Shell {
 
     pub fn detail_census(&self) -> crate::details::Census {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
+    }
+
+    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
+        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
+        if art > 0 {
+            out.push(format!("{art} pictures in a window are loading"));
+        }
+        if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
+            out.push("a naval battle's tooltip is being read".to_owned());
+        }
+        out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
+        if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
+            match self.map.report() {
+                Some(report) if report.loaded => out.extend(report.warnings.into_iter().filter(|line| line.contains(": loading: "))),
+                Some(report) => out.extend(report.waiting),
+                None => out.push("the map has no report yet".to_owned()),
+            }
+        }
+        out
     }
 
     fn leaders_pass(&mut self) {

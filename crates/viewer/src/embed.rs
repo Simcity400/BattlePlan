@@ -637,6 +637,10 @@ impl Map {
         Some((lines.collect(), whole))
     }
 
+    pub fn surface_waits(&self) -> Vec<&'static str> {
+        self.0.as_ref().map_or_else(Vec::new, |held| held.viewer.surface_waits().collect())
+    }
+
     pub fn report_ready(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.report_ready())
     }

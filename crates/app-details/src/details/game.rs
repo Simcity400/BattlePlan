@@ -220,6 +220,10 @@ impl TipClock {
     pub fn due(&self, now: Instant, timing: [f32; 3]) -> Option<Duration> {
         self.hover.next_change(now, timing)
     }
+
+    pub fn waits(&self) -> bool {
+        self.hover.waits()
+    }
 }
 
 pub fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
@@ -1220,6 +1224,16 @@ impl Games {
 
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.asked.is_some())
+    }
+
+    pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.held.values().filter_map(|held| match &held.shown {
+            _ if held.asked.is_some() => Some("a game window is being composed"),
+            Some(_) if held.clock.waits() => Some("the game's own delay before a tooltip"),
+            None if held.refused.is_none() && held.failed.is_none() => Some("a game window has no picture"),
+            Some(shown) if shown.composition.lazy.busy() => Some("a game window's art is still decoding"),
+            _ => None,
+        })
     }
 
     pub fn due(&self) -> Option<Duration> {
