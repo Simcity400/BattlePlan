@@ -3953,6 +3953,7 @@ impl Shell {
         let mut layers: Vec<Layer<'_>> = vec![Layer::Sprite { pass: &mut apart_pass, clip: None }];
         if which == FullScreen::Main {
             layers.push(Layer::Above { renderer: 0 });
+            layers.push(Layer::Overlay { renderer: 0 });
         }
         if let Some(id) = menus {
             layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![id]), clip: None });

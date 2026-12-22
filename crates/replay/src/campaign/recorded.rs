@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 
-pub use recording::{Changed, Field, read_on_the_calling_thread, release_scratch};
+pub use recording::{Cell, Changed, Field, Scalar, read_on_the_calling_thread, release_scratch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -523,6 +523,55 @@ impl Recorded {
                 Some(Err(refused)) => Err(refusal(refused)),
             })
             .collect()
+    }
+
+    fn held(&self, span: &Span, table: TableId) -> io::Result<Option<(&Line, recording::TableId)>> {
+        let line = self.lines.get(&span.run.0).ok_or_else(|| invalid_static("the span names a run the reader does not hold"))?;
+        let id = recording::TableId::from(table);
+        Ok((replay_data::scope::records(self.capture_mode, table) && self.reader.run_holds(span.run, id)).then_some((line, id)))
+    }
+
+    pub fn log_keys(&self, span: &Span, table: TableId, mut seen: impl FnMut(recording::Key)) -> io::Result<()> {
+        const PAGE: u64 = 4_096;
+        let Some((line, id)) = self.held(span, table)? else { return Ok(()) };
+        let at = At { revision: self.reader.revision(), line: line.id, hour: span.last_hour };
+        let mut next = 0;
+        loop {
+            let mut batch = self.reader.batch(&self.generation);
+            let page = batch.log(&at, id, next..next + PAGE);
+            let rows = batch.run(None).take(page).map_err(refusal)?.rows;
+            let Some(last) = rows.last() else { return Ok(()) };
+            next = last.row + 1;
+            rows.iter().for_each(|row| seen(row.key));
+        }
+    }
+
+    pub fn column_cells(&self, span: &Span, table: TableId, column: u16, mut seen: impl FnMut(&recording::Cell<'_>)) -> io::Result<()> {
+        let Some((line, id)) = self.held(span, table)? else { return Ok(()) };
+        let column = recording::ColumnId { table: id, field: Field::Value(column) };
+        let at = |hour| At { revision: self.reader.revision(), line: line.id, hour };
+        let mut pieces: Vec<(Hour, Hour)> = (span.first_hour..=span.last_hour)
+            .step_by(recording_format::HOURS_A_YEAR as usize)
+            .map(|first| (first, first.saturating_add(recording_format::HOURS_A_YEAR - 1).min(span.last_hour)))
+            .collect();
+        while let Some((first, last)) = pieces.pop() {
+            let mut batch = self.reader.batch(&self.generation);
+            let (start, moves) = (batch.column(&at(first), column, recording::Keys::All), batch.moves(&at(first), &at(last), column));
+            let mut answers = batch.run(None);
+            let start = answers.take(start).map_err(refusal)?;
+            match answers.take(moves).map_err(refusal)? {
+                recording::Moves::Set(moves) => {
+                    start.values.iter().for_each(|(_, cell)| seen(&cell));
+                    moves.iter().for_each(|(_, _, cell)| seen(cell));
+                }
+                recording::Moves::Whole(_) if first < last => {
+                    let middle = first + (last - first) / 2;
+                    pieces.extend([(middle + 1, last), (first, middle)]);
+                }
+                recording::Moves::Whole(_) => return Err(invalid_static("a recorded hour cannot be read on its own")),
+            }
+        }
+        Ok(())
     }
 
     pub fn into_history(self) -> io::Result<CampaignHistory> {

@@ -20,8 +20,7 @@ use super::{
 #[cfg(feature = "recording")]
 mod writer;
 #[cfg(feature = "recording")]
-pub use writer::{Source, write_manifest_only_to};
-pub(crate) use writer::WriteStats;
+pub use writer::{Source, WriteStats, write_manifest_only, write_manifest_only_to};
 
 #[cfg(feature = "test-support")]
 mod carried;

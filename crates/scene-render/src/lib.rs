@@ -35,7 +35,8 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub(crate) const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
+    pub const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
+    const OVERLAY_AT: usize = 2;
 
     fn band(self) -> usize {
         match self {
@@ -377,6 +378,15 @@ struct Band {
     sent: Option<BandGpu>,
     bind: Option<wgpu::BindGroup>,
     seen: Vec<Option<(u64, bool, [u32; 4], BlurShape)>>,
+}
+
+impl Band {
+    fn clear(&mut self) {
+        if self.live.clear() {
+            self.bind = None;
+        }
+        self.seen.clear();
+    }
 }
 
 #[derive(Default)]
@@ -1498,11 +1508,25 @@ impl Renderer {
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        self.render_layers(device, queue, encoder, target, true);
+        self.render_layers(device, queue, encoder, target, true, 0..Layer::ABOVE_PAGE.len());
     }
 
     pub fn render_above_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        self.render_layers(device, queue, encoder, target, false);
+        self.render_layers(device, queue, encoder, target, false, 0..Layer::OVERLAY_AT);
+    }
+
+    pub fn render_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        if self.live_widgets().any(|w| w.placement.layer == Layer::Overlay && !w.mirror.order.is_empty()) {
+            self.render_layers(device, queue, encoder, target, false, Layer::OVERLAY_AT..Layer::ABOVE_PAGE.len());
+        } else {
+            self.bands[Layer::OVERLAY_AT].clear();
+            self.forget_beneath();
+        }
+    }
+
+    fn forget_beneath(&mut self) {
+        self.backdrop_drawn = false;
+        self.external_dirty.clear();
     }
 
     pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
@@ -1694,20 +1718,21 @@ impl Renderer {
         }
     }
 
-    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool) {
+    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool, above: std::ops::Range<usize>) {
         self.bake_backdrop(device, queue, encoder, target.size);
         let blurs = self.tier.blurs();
         let lite = self.tier == GlassTier::Lite;
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
-        let backdrop_drawn = std::mem::take(&mut self.backdrop_drawn);
+        let backdrop_drawn = self.backdrop_drawn;
         let external_dirty = std::mem::take(&mut self.external_dirty);
         let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
-        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
-            let layers = if lite { &Layer::ABOVE_PAGE[k..] } else { &Layer::ABOVE_PAGE[k..=k] };
+        for k in above.clone() {
+            let layer = Layer::ABOVE_PAGE[k];
+            let layers = if lite { &Layer::ABOVE_PAGE[k..above.end] } else { &Layer::ABOVE_PAGE[k..=k] };
             let plan = if blurs && can_copy && shared.is_none() { self.plan_band(layers, target.size) } else { None };
             if let Some(from) = shared {
                 source[k] = from;
@@ -1750,10 +1775,7 @@ impl Renderer {
                     g
                 }
                 None => {
-                    if band.live.clear() {
-                        band.bind = None;
-                    }
-                    band.seen.clear();
+                    band.clear();
                     BandGpu::default()
                 }
             };
@@ -1762,6 +1784,10 @@ impl Renderer {
                 self.writes.count(size_of::<BandGpu>() as u64);
                 band.sent = Some(gpu);
             }
+        }
+        self.external_dirty = external_dirty;
+        if above.end == Layer::ABOVE_PAGE.len() {
+            self.forget_beneath();
         }
         self.send_uniforms(queue, target.size);
         let bind = self.bind_group(device);
@@ -1776,6 +1802,12 @@ impl Renderer {
         }
         let page_band = self.page_band.clone().expect("the page band is bound");
         let band_binds: Vec<wgpu::BindGroup> = self.bands.iter().map(|b| b.bind.clone().expect("every band is bound")).collect();
+        if !pages
+            && !target.backdrop
+            && let Some(texture) = target.texture
+        {
+            self.bands[above.start].live.capture(encoder, texture, std::mem::take(&mut fresh[above.start]));
+        }
         let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
         if target.backdrop {
             self.backdrop.draw_sharp(&mut pass);
@@ -1786,7 +1818,8 @@ impl Renderer {
         if pages {
             self.draw_layer(&mut pass, Layer::Page);
         }
-        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
+        for k in above {
+            let layer = Layer::ABOVE_PAGE[k];
             if fresh[k] != 0
                 && let Some(texture) = target.texture
             {

@@ -390,19 +390,23 @@ fn write_payload(path: PathBuf, version: u32, key: Digest, payload: Vec<u8>) {
     send_write_job(WriteJob::Write { path, header: Some(header), payload });
 }
 
+fn all_written() -> Option<mpsc::Receiver<()>> {
+    let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    slot.as_ref()?.send(WriteJob::Flush(done_tx)).ok()?;
+    Some(done_rx)
+}
+
 pub fn flush_async() {
-    let done_rx = {
-        let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(tx) = slot.as_ref() else {
-            return;
-        };
-        let (done_tx, done_rx) = mpsc::sync_channel(1);
-        if tx.send(WriteJob::Flush(done_tx)).is_err() {
-            return;
-        }
-        done_rx
-    };
-    let _ = done_rx.recv();
+    if let Some(written) = all_written() {
+        let _ = written.recv();
+    }
+}
+
+pub fn flush_async_within(limit: std::time::Duration) {
+    if let Some(written) = all_written() {
+        let _ = written.recv_timeout(limit);
+    }
 }
 
 pub fn load_or_build_bytes<T>(
