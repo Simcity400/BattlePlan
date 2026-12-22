@@ -742,6 +742,7 @@ impl Graph {
             return Ok(());
         }
         self.stale.store(true, Ordering::Release);
+        FAILED.fetch_add(1, Ordering::Relaxed);
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -784,6 +785,9 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
+        if value.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::NotFound && !crate::is_content_error(error)) {
+            FAILED.fetch_add(1, Ordering::Relaxed);
+        }
         let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {
             request: node.request(),
@@ -959,6 +963,12 @@ fn read_otherwise(before: &[ContentRead], after: &[ContentRead]) -> bool {
         .iter()
         .filter_map(found)
         .any(|(file, found)| before.get(&file).is_some_and(|before| *before != found))
+}
+
+static FAILED: AtomicU64 = AtomicU64::new(0);
+
+pub fn failed_reads() -> u64 {
+    FAILED.load(Ordering::Relaxed)
 }
 
 fn content_digest(key: &Key, reads: &[ContentRead]) -> Digest {
