@@ -1,5 +1,6 @@
 pub mod host;
 pub mod ops;
+pub mod reach;
 pub mod widgets;
 pub mod window;
 
@@ -21,6 +22,7 @@ use crate::data;
 
 pub const STARTUP: Duration = Duration::from_secs(120);
 pub const WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(5);
 pub const CLI_NAME: &str = "battleplan-cli";
 
 type StartedSessions = Mutex<BTreeMap<String, sessions::Record>>;
@@ -90,7 +92,7 @@ impl SessionSnapshot {
     }
 }
 
-fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
+pub(crate) fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
     let folders = user_folders(data);
     let mut game = None;
     let mut user = None;
@@ -110,6 +112,22 @@ fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
     (game.unwrap_or_default(), user.unwrap_or_default())
 }
 
+fn with_users_content<T>(request: &Request, work: impl FnOnce() -> T) -> T {
+    let (game, user) = resolved_install_dirs(request.data.as_deref());
+    content_reader_layers::with_install_dirs(game, user, || {
+        content_reader_layers::set_hash_cache_dir(content_cache_for(request).unwrap_or_default());
+        work()
+    })
+}
+
+fn content_cache_for(request: &Request) -> Option<PathBuf> {
+    let (mut protection, _) = protected_roots(request.data.as_deref()).ok()?;
+    let (game, user) = content_reader_layers::install_dirs();
+    protection.folders.extend([game, user]);
+    let cache = cache_root_for(request)?.parent()?.to_owned();
+    crate::publish::data_inside(&cache, &protection).is_ok().then_some(cache)
+}
+
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
     let command = request.command;
     if ctx.local.is_none()
@@ -118,10 +136,7 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot)
             "recording info" | "recording branches" | "data read" | "data export" | "dev widgets"
         )
     {
-        let (game, user) = resolved_install_dirs(request.data.as_deref());
-        return content_reader_layers::with_install_dirs(game, user, || {
-            dispatch_here(request, ctx, snapshot)
-        });
+        return with_users_content(request, || dispatch_here(request, ctx, snapshot));
     }
     dispatch_here(request, ctx, snapshot)
 }
@@ -459,7 +474,8 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
                 cache_root,
                 ..Default::default()
             };
-            let opened = data::reader::open_for(path, branch, &key.joins, key.show_hidden, Some((&instance, [from, to])), &control, &|| {
+            let asked = data::reader::Asked { instance: &instance, hours: [from, to], show_hidden: key.show_hidden };
+            let opened = data::reader::open(path, branch, &key.joins, &asked, &control, &|| {
                 (ctx.progress)(json!({ "what": "waiting", "reason": app_details::native::ANALYTICS_UPDATING }));
             });
             warnings.extend(data::refresh_warning(replaced.load(Ordering::Acquire)));
@@ -644,8 +660,7 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     if request.command.name != "data read" || request.session().is_some() {
         return None;
     }
-    let (game, user) = resolved_install_dirs(request.data.as_deref());
-    content_reader_layers::with_install_dirs(game, user, || stream_cli_data_read_scoped(request, ctx))
+    with_users_content(request, || stream_cli_data_read_scoped(request, ctx))
 }
 
 fn stream_cli_data_read_scoped(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
@@ -1233,7 +1248,7 @@ fn wait_ready(folder: &Path, within: Duration, mut child: Option<(&mut std::proc
         if Instant::now() > deadline {
             return Err(Failure::timeout("The session didn't become ready in time."));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -1430,7 +1445,7 @@ fn wait_for_stop(folder: &Path) -> bool {
         if matches!(sessions::standing(folder), Standing::Gone(_)) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(POLL);
     }
     matches!(sessions::standing(folder), Standing::Gone(_))
 }
@@ -1447,8 +1462,7 @@ fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> Re
             return Err(timed_out());
         }
         end(record.pid);
-        std::thread::sleep(Duration::from_millis(300));
-        if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+        if !wait_for_stop(&folder) {
             return Err(timed_out());
         }
     }
@@ -1676,7 +1690,9 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
-        return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data) {
+        let served = app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data);
+        content_reader_layers::disk_cache::flush_async_within(Duration::from_secs(crate::shell::FINISH_SECONDS));
+        return match served {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("{CLI_NAME} mcp: {error}");
@@ -1691,6 +1707,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             .spawn_scoped(scope, || run_command(&request))
             .map(|command| command.join())
     });
+    content_reader_layers::disk_cache::flush_async_within(Duration::from_secs(crate::shell::FINISH_SECONDS));
     match ran {
         Ok(Ok(exit)) => exit,
         Ok(Err(panic)) => std::panic::resume_unwind(panic),

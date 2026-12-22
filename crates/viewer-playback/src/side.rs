@@ -105,6 +105,7 @@ struct Shared {
     held: Mutex<Turn>,
     orders_policy: OrdersPolicy,
     first_picture_shown: AtomicBool,
+    pictured: AtomicBool,
     want_frame: AtomicU64,
     ui_waiting: AtomicBool,
     ask: Mutex<Option<Ask>>,
@@ -163,6 +164,7 @@ impl SideThread {
         let shared = Arc::new(Shared {
             orders_policy: side.orders_policy(),
             first_picture_shown: AtomicBool::new(false),
+            pictured: AtomicBool::new(false),
             want_frame: AtomicU64::new(0),
             ui_waiting: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
@@ -432,6 +434,7 @@ impl SideThread {
     }
 
     pub fn begin_frame(&mut self, shown_whole: bool) {
+        self.shared.pictured.store(shown_whole, Ordering::Release);
         self.require_lagging_buildings = shown_whole && self.has_campaign_buildings();
         self.require_lagging_scripts = shown_whole && self.campaign_scripts;
     }
@@ -844,7 +847,8 @@ fn advance(shared: &Shared) {
                     && !turn.side.worker_composing()
                     && !turn.side.hurrying()
                     && !turn.side.answers_waiting()
-                    && turn.side.on_screen().is_some_and(|on| on.drawn == Some(head));
+                    && turn.side.on_screen().is_some_and(|on| on.drawn == Some(head))
+                    && (shared.pictured.load(Ordering::Acquire) || !turn.side.unsettled(&ask.view, head));
                 if scrub_rests || rests(&turn, &ask, head, moving.is_some(), viewpoint) {
                     turn = waiting(shared, turn, REST);
                     continue;

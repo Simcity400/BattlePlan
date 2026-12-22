@@ -110,6 +110,7 @@ pub type VisualFallback<'a> = (
     &'a BTreeMap<crate::visual_fallback::FallbackKey, crate::visual_fallback::Decision>,
 );
 
+const MOUNTS_PER_LOAD: usize = 3;
 const UNDRAWN: &str = "The map is not drawn: its settings, counters and map icons are read from the game's files through ";
 
 fn decided(
@@ -140,9 +141,7 @@ trait Opening {
 impl Opening for crate::on_reader::OnReader {
     fn refresh_content(&self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
         let _generation = content_reader_layers::content::Generation::enter();
-        let fresh = Arc::new(self.content(options)?);
-        fresh.layers.admit_generation()?;
-        Ok(fresh)
+        self.content(options).map(Arc::new)
     }
 
     fn warnings(&self) -> Vec<String> {
@@ -210,13 +209,13 @@ fn eager_deferred_load<T: Send + Sync + 'static>(
 ) -> viewer_runtime::deferred::Deferred<T> {
     if eager {
         let stop = content_reader_layers::stop::current();
-        viewer_runtime::deferred::Deferred::spawn(stage, move || {
+        viewer_runtime::deferred::Deferred::spawn(stage, content_reader_layers::content::carry_generation(move || {
             let _entered = stop.as_ref().map(content_reader_layers::stop::Stop::enter);
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
                 load()
             })
-        })
+        }))
     } else {
         deferred_load(tables, stage, load)
     }
@@ -1762,6 +1761,7 @@ impl Document {
             opening.content_shared(options)?
         });
         let mut first_pass = true;
+        let mut mounts = 1;
         let document = until_current(
             || {
                 loop {
@@ -1779,7 +1779,9 @@ impl Document {
                         current = opening.refresh_content(options)?;
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
-                    let _generation = current.layers.enter_generation();
+                    let settles = mounts < MOUNTS_PER_LOAD;
+                    let _generation = if settles { current.layers.enter_load() } else { current.layers.enter_load_as_it_stands() };
+                    let options = &if settles { options.clone() } else { ResolveOptions { cache_dir: std::path::PathBuf::new(), ..options.clone() } };
                     let _stage = viewer_runtime::load_record::stage("document");
                     let document = Self::load_shared_once(
                         path,
@@ -1799,11 +1801,10 @@ impl Document {
                             content_reader_layers::stop::check()?;
                             let _validation =
                                 crate::perf_log::StartupSpan::new("failed_generation_validation");
-                            if !current.layers.generation_is_current()
-                                || current.layers.validate_generation().is_err()
+                            if settles
+                                && (!current.layers.generation_is_current() || current.layers.validate_generation().is_err())
                             {
-                                let fresh = opening.refresh_content(options)?;
-                                *resolved.borrow_mut() = fresh;
+                                mounts += 1;
                                 continue;
                             }
                             return Err(error);
@@ -3741,7 +3742,7 @@ impl Document {
             {
                 let _s = viewer_runtime::load_record::stage("rest.admit");
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content.layers.admit_generation()?;
+                content.layers.end_load()?;
             }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {

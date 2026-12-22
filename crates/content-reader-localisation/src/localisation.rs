@@ -1699,14 +1699,12 @@ pub fn read_cached(
     cache_dir: &std::path::Path,
 ) -> io::Result<Localisation> {
     let language = carried(layers, language);
-    let Some((program, build)) = build() else {
+    let Some((program, build)) = build().filter(|_| !cache_dir.as_os_str().is_empty()) else {
         return read(layers, language);
     };
     let build = *build;
-    let context = layers.context_digest();
-    let use_packed = !cache_dir.as_os_str().is_empty()
-        && context != [0u8; 32]
-        && !layers.shows_visual_mods();
+    let context = layers.recorded_cache_digest();
+    let use_packed = context != [0u8; 32] && !layers.shows_visual_mods();
     let packed_key = use_packed.then(|| packed_cache_key(&context, build, language));
     if let Some(key) = packed_key {
         if let Some(hit) = load_packed_localisation(layers, cache_dir, key) {

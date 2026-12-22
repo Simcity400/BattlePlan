@@ -447,3 +447,64 @@ fn an_answer_kept_from_hour_to_hour_is_a_new_answer_whichever_column_changed() {
         assert!(found.moved.contains(&(dataset, "VariantDefinitions.design".to_owned())), "{dataset} shows the stats of a design that changed");
     }
 }
+
+#[test]
+fn a_war_led_by_the_players_subject_is_named_as_an_allys_war_at_every_hour_it_is_a_subject() {
+    use dashboard_base::test_fixtures::{NamedCountry, fixture_loads_with_files, named_frame};
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::OpenControl;
+    use replay_data::rows::{LocalPlayerRow, StateRow, TableId, TableRows, WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarRelationGoalRow, WarRelationRow};
+    use replay_frame::frame::TableView;
+
+    const PLAYER: u32 = 701;
+    const SUBJECT: u32 = 801;
+    const ENEMY: u32 = 901;
+    const HOURS: i32 = 8;
+    const FREED: std::ops::Range<i32> = 5..7;
+    let _readers = common::recording_readers();
+    let root = std::env::temp_dir().join(format!("battleplan-subject-war-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("war.battleplan");
+    let country = |slot, id, tag| NamedCountry { slot, id, tag, name_tag: "", colour: [0.2, 0.4, 0.6], group: "zeal", military: 5 };
+    let countries = [country(7, PLAYER, "ZZA"), country(8, SUBJECT, "ZZB"), country(9, ENEMY, "ZZC")];
+    let names = "\u{feff}l_english:\n ZZA:0 \"Alpha\"\n ZZB:0 \"Bravo\"\n ZZC:0 \"Charlie\"\n ZZA_ADJ:0 \"Alphan\"\n ZZB_ADJ:0 \"Bravan\"\n ZZC_ADJ:0 \"Charlish\"\n ZWAR:0 \"A war\"\n ZWAR_ZZB_ZZC:0 \"A war of others\"\n ZWAR_ZZB_ZZC_ZZC:0 \"A war of ours\"\n";
+    let relation = |first_country, start_hour| WarRelationRow { first_country, second_country: ENEMY, start_hour, end_hour: -1, first_was_instigator: 1, ..Default::default() };
+    let owned = |owner, ordinal, first_country| WarOwnedRelationRow { owner, ordinal, first_country, second_country: ENEMY, ..Default::default() };
+    fixture_loads_with_files(&path, b"subject-war-campaign", &[(0..HOURS, 0)], &[("localisation/english/zz_l_english.yml", names)], &|hour, frame| {
+        let named = named_frame(hour, &countries);
+        for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties, TableId::Autonomy] {
+            frame.tables[table.index()] = named.tables[table.index()].clone();
+        }
+        let score = |country, view_subject| WarOverviewCountryRow { country, major: 1, divisions: 10 + (hour - 2).max(0), factories: 5, view_subject, score_available: 1 };
+        for rows in [
+            TableRows::LocalPlayer(vec![LocalPlayerRow { country: PLAYER, observer_country: 0 }]),
+            TableRows::WarRelations(vec![relation(PLAYER, -10), relation(SUBJECT, -20)]),
+            TableRows::WarOwnedRelations(vec![owned(PLAYER, 0, PLAYER), owned(SUBJECT, 0, SUBJECT), owned(ENEMY, 0, PLAYER), owned(ENEMY, 1, SUBJECT)]),
+            TableRows::WarOverviewCountries(vec![score(PLAYER, 0), score(SUBJECT, u8::from(!FREED.contains(&hour))), score(ENEMY, 0)]),
+            TableRows::WarNameRules(vec![WarNameRuleRow { index: 0, prefix: b"ZWAR".to_vec(), viewpoint: PLAYER }]),
+            TableRows::FactionMembers(Vec::new()),
+            TableRows::WarRelationGoals(Vec::<WarRelationGoalRow>::new()),
+            TableRows::Capitulation(Vec::new()),
+            TableRows::States(Vec::<StateRow>::new()),
+        ] {
+            let at = rows.table().index();
+            frame.tables[at] = TableView::Complete(rows).into();
+        }
+    });
+    let control = OpenControl { cache_root: Some(root.join("cache")), ..OpenControl::default() };
+    let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+    let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+    let labels = catalogue::dataset("wars.war-labels").unwrap().descriptor();
+    let named: Vec<String> = (0..HOURS)
+        .map(|hour| {
+            let state = live.answer(&[Ask { instance: labels.instance(labels.defaults()), at: live.at(hour) }], &Generation::new(0)).remove(0).unwrap().state;
+            let label = state.table.column("label").unwrap();
+            state.table.rows().iter().map(|row| row.cells[label].text().map_or_else(|| format!("{:?}", row.cells[label]), |text| text.text().map_or_else(|| format!("{text:?}"), |text| text.as_str().to_owned()))).collect::<Vec<_>>().join(", ")
+        })
+        .collect();
+    let wanted: Vec<&str> = (0..HOURS).map(|hour| if FREED.contains(&hour) { "A war of others" } else { "A war of ours" }).collect();
+    assert_eq!(named, wanted, "the one war's name at every hour, while scores move from hour 3 and the subject is free at hours {FREED:?}");
+    drop((live, opened));
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -7,6 +7,8 @@ The process-start identity tells game instances apart even when Windows reuses a
 
 The recorder creates the session folder, names the lifecycle events and supplies immutable demand up front. Absent map event choices admit every family. Campaigns on the history exclusion list omit their previous recording history. The collector reads that history without the shared pool other programs decode with: the pool would start one thread per processor inside the game, and its threads never end, so the collector could not unload. Helper threads that are joined before the read returns are allowed. Collector and recorder hold the same exclusive output reservation through capture and finalization, including for campaigns with no replay yet. The collector unlocks before signalling completion, because the recorder may finalize as soon as it sees that event. Lifecycle events may be signalled, reset or waited on from any thread; only their owner closes the handle, on drop.
 
+Nothing is recorded while that history is read, so the read asks for no more than it needs: the highest event sequences and observation epochs, which must never be given out twice. It takes them from the logs' row keys and from single columns over whole runs. Building the rows of every recorded hour instead took 53 minutes for a campaign of 65,000 hours; this takes six seconds. A table whose columns refuse the question is read hour by hour. The event feed always is, because it changes practically every hour. Each table is read across all runs before the next one: going run by run took 81 seconds.
+
 [Attachment and admission](../../crates/collector/src/runtime.rs)
 
 ## Verify sites before reading or hooking

@@ -75,7 +75,7 @@ fn pictured(model: &TableModel, column: usize, placed: &[usize]) -> bool {
 }
 
 pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usize>, lanes: f32, cx: &Ctx<'_>) -> f32 {
-    natural_with(&Measures::new(model, sorted, &[], cx), column, false, Measure::AtRest, lanes)
+    natural_with(&Measures::new(model, sorted, &[], Names::default(), cx), column, false, Measure::AtRest, lanes)
 }
 
 fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
@@ -113,27 +113,134 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
     }
 }
 
-fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize> + Clone, cx: &Ctx<'_>) -> f32 {
+const SMALL: usize = 1 << u8::BITS;
+
+struct Tally {
+    small: [u32; SMALL],
+    others: widget_core::hash::HashMap<Fixed, u32>,
+}
+
+impl Default for Tally {
+    fn default() -> Self {
+        Self { small: [0; SMALL], others: Default::default() }
+    }
+}
+
+impl Tally {
+    fn add(&mut self, value: Fixed) {
+        match u8::try_from(value.units()) {
+            Ok(small) if value.scale() == 0 => self.small[usize::from(small)] += 1,
+            _ => *self.others.entry(value).or_default() += 1,
+        }
+    }
+
+    fn each(&self) -> impl Iterator<Item = (Fixed, u32)> + '_ {
+        let small = self.small.iter().zip(0_i128..).filter(|(count, _)| **count > 0).map(|(&count, at)| (Fixed::integer(at), count));
+        small.chain(self.others.iter().map(|(&value, &count)| (value, count)))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Named {
+    main: Option<Text>,
+    note: Option<Text>,
+    under: Option<Text>,
+}
+
+impl Named {
+    fn parts(cell: &TableCell) -> [Option<&Text>; 3] {
+        match cell {
+            TableCell::Text(text, note) => [text.text(), note.as_ref(), None],
+            TableCell::Who(who) => [who.name.text(), who.note.as_ref(), who.sub.as_ref().and_then(TextValue::text)],
+            TableCell::Status(status) => [status.word.text(), None, None],
+            _ => [None; 3],
+        }
+    }
+
+    fn of(cell: &TableCell) -> Self {
+        let [main, note, under] = Self::parts(cell).map(Option::<&Text>::cloned);
+        Self { main, note, under }
+    }
+
+    fn says(&self, cell: &TableCell) -> bool {
+        Self::parts(cell) == [self.main.as_ref(), self.note.as_ref(), self.under.as_ref()]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Words {
+    Whole,
+    Placed,
+    Name,
+    Least,
+    First,
+    Plain,
+}
+
+#[derive(Clone, Debug, Default)]
+struct NameColumn {
+    read: bool,
+    kind: Option<Kind>,
+    cells: Vec<Named>,
+    widths: Vec<(Words, f32)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    placed: Vec<usize>,
+    logged: bool,
+    columns: Vec<NameColumn>,
+}
+
+fn distinct<'t>(texts: impl Iterator<Item = &'t Text>) -> impl Iterator<Item = &'t str> {
+    let mut seen: widget_core::hash::HashSet<*const u8> = Default::default();
+    texts.map(Text::as_str).filter(move |text| seen.insert(text.as_ptr()))
+}
+
+fn widest_whole<'t>(cells: impl Iterator<Item = &'t Named> + Clone, noted: impl Fn(&Text) -> (f32, f32), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let (name, note) = (cx.ty(st.name_font), cx.ty(st.note_font));
-    let cells = rows.map(|row| model.rows.cell(row, column));
-    let main = |text: &TextValue| text.text().map_or(0.0, |text| cx.text.width(text.as_str(), &name));
-    let bare = cells.clone().filter_map(|cell| match cell {
-        TableCell::Text(text, None) => text.text(),
-        TableCell::Who(who) if who.note.is_none() => who.name.text(),
-        TableCell::Status(status) => status.word.text(),
-        _ => None,
+    let name = cx.ty(st.name_font);
+    let bare = cells.clone().filter(|cell| cell.note.is_none()).filter_map(|cell| cell.main.as_ref());
+    let under = cells.clone().filter_map(|cell| cell.under.as_ref());
+    let beside = cells.filter_map(|cell| {
+        let (gap, width) = noted(cell.note.as_ref()?);
+        Some(cell.main.as_ref().map_or(0.0, |main| cx.text.width(main.as_str(), &name)) + (gap + width))
     });
-    let under = cells.clone().filter_map(|cell| match cell {
-        TableCell::Who(who) => who.sub.as_ref()?.text(),
-        _ => None,
-    });
-    let noted = cells.filter_map(|cell| match cell {
-        TableCell::Text(text, Some(beside)) => Some(main(text) + cx.text.width(&format!(" \u{b7} {}", beside.as_str()), &note)),
-        TableCell::Who(who) => who.note.as_ref().map(|beside| main(&who.name) + (st.bar_gap + cx.text.width(beside.as_str(), &note))),
-        _ => None,
-    });
-    noted.fold(cx.text.widest(bare.map(Text::as_str), &name).max(cx.text.widest(under.map(Text::as_str), &cx.ty(st.sub_font))), f32::max)
+    beside.fold(cx.text.widest(distinct(bare), &name).max(cx.text.widest(distinct(under), &cx.ty(st.sub_font))), f32::max)
+}
+
+fn widest_words<'t>(words: impl Iterator<Item = (&'t str, bool)>, cx: &Ctx<'_>) -> f32 {
+    let mut texts = Texts::default();
+    for (word, cut) in words {
+        texts.push(&[word, if cut { "\u{2026}" } else { "" }]);
+    }
+    cx.text.widest(texts.each(), &cx.ty(cx.styles.table.name_font))
+}
+
+fn measured_words(words: Words, kind: Kind, (cells, placed, logged): (&[Named], &[usize], bool), cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let note = cx.ty(st.note_font);
+    let noted = |text: &Text| match kind {
+        Kind::Who => (st.bar_gap, cx.text.width(text.as_str(), &note)),
+        _ => (0.0, cx.text.width(&format!(" \u{b7} {}", text.as_str()), &note)),
+    };
+    let named = || placed.iter().filter_map(|&row| cells[row].main.as_ref()).map(Text::as_str);
+    match words {
+        Words::Whole => widest_whole(cells.iter(), noted, cx),
+        Words::Placed => widest_whole(placed.iter().map(|&row| &cells[row]), noted, cx),
+        Words::Name => widest_words(named().map(|name| (name, false)), cx),
+        Words::First => widest_words(named().map(first_word), cx),
+        Words::Plain => widest_words(named().map(plain_word), cx),
+        Words::Least if logged => widest_words(named().map(first_word), cx),
+        Words::Least => {
+            let ends = widget_core::ctx::unique_ends(named());
+            let least = named().zip(ends).map(|(name, end)| match first_word(name) {
+                (first, _) if end > first.len() => (&name[..end], end < name.len()),
+                first => first,
+            });
+            widest_words(least, cx)
+        }
+    }
 }
 
 pub(crate) fn short_day(hour: i32) -> Option<String> {
@@ -201,20 +308,6 @@ fn cell_name(model: &TableModel, row: usize, column: usize) -> Option<&str> {
     }
 }
 
-fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
-    let named = placed.iter().filter_map(|&row| cell_name(model, row, column));
-    if model.spec().log.is_some() {
-        return least_name(model, column, named.map(first_word), cx);
-    }
-    let named: Vec<&str> = named.collect();
-    let ends = widget_core::ctx::unique_ends(named.iter().copied());
-    let least = named.into_iter().zip(ends).map(|(name, end)| match first_word(name) {
-        (first, _) if end > first.len() => (&name[..end], end < name.len()),
-        first => first,
-    });
-    least_name(model, column, least, cx)
-}
-
 fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let named: Vec<&str> = placed.iter().filter_map(|&row| cell_name(model, row, column)).filter(|s| !s.is_empty()).collect();
@@ -250,18 +343,14 @@ fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx:
     (who_art(model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
-fn least_name<'m>(model: &TableModel, column: usize, words: impl Iterator<Item = (&'m str, bool)>, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
-    let mut texts = Texts::default();
-    for (word, cut) in words {
-        texts.push(&[word, if cut { "\u{2026}" } else { "" }]);
-    }
-    let widest = cx.text.widest(texts.each(), &cx.ty(st.name_font));
+fn least_name(m: &Measures<'_, '_>, column: usize, words: Words) -> f32 {
+    let (model, st) = (m.model, &m.cx.styles.table);
+    let widest = m.words(column, words);
     if widest <= 0.0 {
         return 0.0;
     }
     let lead = match model.look(column).kind {
-        Kind::Who => who_lead(model, column, st),
+        Kind::Who => m.lead(column),
         Kind::Status => st.status_dot + st.status_gap,
         _ => 0.0,
     };
@@ -311,7 +400,7 @@ fn icon_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 fn whole_names_width(m: &Measures<'_, '_>, column: usize, named: bool, lanes: f32) -> f32 {
     let (model, cx) = (m.model, m.cx);
     let st = &cx.styles.table;
-    let names = if m.placed.len() == model.rows.len() { m.widest_text(column) } else { widest_text_width(model, column, m.placed.iter().copied(), cx) };
+    let names = m.words(column, if m.placed.len() == model.rows.len() { Words::Whole } else { Words::Placed });
     let content = match model.look(column).kind {
         Kind::Who if !named => who_art(model, st),
         Kind::Who if names > 0.0 => who_lead(model, column, st) + names,
@@ -350,13 +439,16 @@ fn flags_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn flag_names_width(model: &TableModel, column: usize, several: bool, cx: &Ctx<'_>) -> f32 {
-    let led = model.look(column).led;
-    (0..model.rows.len())
-        .filter_map(|i| match model.rows.cell(i, column) {
-            TableCell::Flags(FlagList::Listed(items, _)) if several || items.len() == 1 => Some(named_flags_width(items.iter().map(|w| w.name.text().map_or("", |t| t.as_str())), led, cx)),
-            _ => None,
-        })
-        .fold(0.0, f32::max)
+    let (led, st) = (model.look(column).led, &cx.styles.table);
+    let lists = (0..model.rows.len()).filter_map(|i| match model.rows.cell(i, column) {
+        TableCell::Flags(FlagList::Listed(items, _)) => Some(items),
+        _ => None,
+    });
+    let lone = lists.clone().filter_map(|items| if let [who] = &items[..] { Some(who) } else { None });
+    let widest = cx.text.widest(distinct(lone.clone().filter_map(|who| who.name.text())), &cx.ty(st.name_font));
+    let lone = if lone.clone().next().is_some() { st.flag_w + st.flag_gap + widest } else { 0.0 };
+    let many = lists.filter(|items| several && items.len() > 1).map(|items| named_flags_width(items.iter().map(|w| w.name.text().map_or("", |t| t.as_str())), led, cx));
+    many.fold(lone, f32::max)
 }
 
 pub(crate) fn named_flags_width<'a>(names: impl ExactSizeIterator<Item = &'a str>, led: bool, cx: &Ctx<'_>) -> f32 {
@@ -444,7 +536,7 @@ fn set_form(m: &Measures<'_, '_>, column: usize, compact: bool) -> Shared {
 }
 
 fn ladder(m: &Measures<'_, '_>, column: usize) -> Vec<Shared> {
-    let values: Vec<Fixed> = compared(m.model, column).flat_map(|c| m.values(c).to_vec()).collect();
+    let values: Vec<Fixed> = compared(m.model, column).flat_map(|c| m.values(c).each().map(|(value, _)| value).collect::<Vec<_>>()).collect();
     set_forms(&values, &m.model.columns()[column].format)
 }
 
@@ -496,7 +588,7 @@ fn figure_font(strong: bool, cx: &Ctx<'_>) -> TypeRole {
 
 #[derive(Default)]
 struct Readings {
-    figures: Vec<Fixed>,
+    figures: Tally,
     drawn: Texts,
     worded: Texts,
 }
@@ -513,7 +605,7 @@ fn readings(model: &TableModel, column: usize, placed: &[usize]) -> Readings {
             match (&figure.value, figure.value.measured()) {
                 (Value::NotApplicable(_), _) if BLANK_VALUE.is_empty() => continue,
                 (Value::Known(_) | Value::Zero, Some(value)) if !signs || value.is_negative() || value.is_zero() => {
-                    out.figures.push(value);
+                    out.figures.add(value);
                     continue;
                 }
                 _ => {}
@@ -524,7 +616,7 @@ fn readings(model: &TableModel, column: usize, placed: &[usize]) -> Readings {
         if let Some(own) = own {
             out.drawn.push(&[&printed(item.text(), item.value(), own, &own_form(model, (row, column), own))]);
         } else if let Some(value) = reshaped(item.text(), item.value(), format) {
-            out.figures.push(value);
+            out.figures.add(value);
         } else if matches!(cell, TableCell::Text(..)) {
             out.worded.push(&[&item.text().drawn]);
         } else {
@@ -558,11 +650,31 @@ fn widest_note(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>
 }
 
 fn drawn_sample(m: &Measures<'_, '_>, column: usize, largest: usize) -> Option<String> {
-    let model = m.model;
-    let format = &model.columns()[column].format;
-    let form = whole_form(m, column);
-    let mut values: Vec<Fixed> = m.values(column).to_vec();
+    let (cx, format, form) = (m.cx, &m.model.columns()[column].format, whole_form(m, column));
     let magnitude = |v: &Fixed| v.approx_f64().abs();
+    let mut ranked: Vec<(f64, Fixed, usize)> = m.values(column).each().map(|(value, count)| (magnitude(&value), value, count as usize)).collect();
+    let mut certain = true;
+    if largest > 0 && ranked.iter().map(|(_, _, count)| count).sum::<usize>() > largest {
+        ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let (mut kept, mut end) = (0, 0);
+        while kept < largest {
+            let level = ranked[end..].partition_point(|(size, ..)| size.total_cmp(&ranked[end].0).is_eq());
+            kept += ranked[end..end + level].iter().map(|(_, _, count)| count).sum::<usize>();
+            certain = level == 1 || kept <= largest;
+            end += level;
+        }
+        ranked.truncate(end);
+    }
+    let figure = cx.ty(cx.styles.table.figure_font);
+    let texts: Vec<String> = ranked.iter().filter_map(|&(_, value, _)| format_shared(value, format, &form).ok()).collect();
+    let longest = texts.iter().map(|text| text.chars().count()).max()?;
+    let mut longest = texts.into_iter().filter(|text| text.chars().count() == longest);
+    let first = longest.next()?;
+    let width = cx.text.width(&first, &figure);
+    if certain && longest.all(|text| cx.text.width(&text, &figure) == width) {
+        return Some(first);
+    }
+    let mut values: Vec<Fixed> = column_values(m.model, column).collect();
     if values.len() > largest && largest > 0 {
         values.select_nth_unstable_by(largest - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
         values.truncate(largest);
@@ -817,19 +929,18 @@ struct Measures<'a, 'b> {
     desired: Memo<(), f32>,
     flag_names: Memo<bool, f32>,
     whole_names: Memo<(bool, u32), f32>,
-    names: Memo<(), f32>,
-    least_names: Memo<(), f32>,
+    names: std::cell::RefCell<Names>,
     compact: Memo<Measure, f32>,
-    values: Memo<(), std::rc::Rc<[Fixed]>>,
+    values: Memo<(), std::rc::Rc<Tally>>,
     ladders: Memo<(), std::rc::Rc<[Shared]>>,
     readings: Memo<(), std::rc::Rc<Readings>>,
     figures: Memo<(Shared, bool, bool), f32>,
-    texts: Memo<(), f32>,
+    leads: Memo<(), f32>,
+    flagged: Memo<(), bool>,
     samples: Memo<(), Option<String>>,
     heads: Memo<(), f32>,
     days: Memo<(), std::rc::Rc<Dates>>,
     dates: Memo<bool, f32>,
-    words: Memo<bool, f32>,
     notes: Memo<(), f32>,
     rooms: Memo<Room, f32>,
 }
@@ -842,7 +953,18 @@ enum Room {
 }
 
 impl<'a, 'b> Measures<'a, 'b> {
-    fn new(model: &'a TableModel, sorted: Option<usize>, placed: &'a [usize], cx: &'a Ctx<'b>) -> Self {
+    fn new(model: &'a TableModel, sorted: Option<usize>, placed: &'a [usize], mut names: Names, cx: &'a Ctx<'b>) -> Self {
+        let (rows, logged) = (model.rows.len(), model.spec().log.is_some());
+        let every = |placed: &[usize], rows: usize| placed.len() == rows;
+        for column in &mut names.columns {
+            let same = names.logged == logged && (names.placed == placed || every(&names.placed, column.cells.len()) && every(placed, rows));
+            column.read = false;
+            column.widths.retain(|(words, _)| same || *words == Words::Whole);
+        }
+        names.columns.resize_with(model.columns().len(), NameColumn::default);
+        names.logged = logged;
+        names.placed.clear();
+        names.placed.extend_from_slice(placed);
         Self {
             model,
             cx,
@@ -852,19 +974,18 @@ impl<'a, 'b> Measures<'a, 'b> {
             desired: Memo::default(),
             flag_names: Memo::default(),
             whole_names: Memo::default(),
-            names: Memo::default(),
-            least_names: Memo::default(),
+            names: std::cell::RefCell::new(names),
             compact: Memo::default(),
             values: Memo::default(),
             ladders: Memo::default(),
             readings: Memo::default(),
             figures: Memo::default(),
-            texts: Memo::default(),
+            leads: Memo::default(),
+            flagged: Memo::default(),
             samples: Memo::default(),
             heads: Memo::default(),
             days: Memo::default(),
             dates: Memo::default(),
-            words: Memo::default(),
             notes: Memo::default(),
             rooms: Memo::default(),
         }
@@ -887,20 +1008,42 @@ impl<'a, 'b> Measures<'a, 'b> {
     }
 
     fn least_name_width(&self, c: usize) -> f32 {
-        memo(&self.least_names, c, (), || least_name_width(self.model, c, self.placed, self.cx))
+        least_name(self, c, Words::Least)
+    }
+
+    fn words(&self, c: usize, words: Words) -> f32 {
+        let rows = &self.model.rows;
+        let mut names = self.names.borrow_mut();
+        let names = &mut *names;
+        let column = &mut names.columns[c];
+        let kind = self.model.look(c).kind;
+        if !std::mem::replace(&mut column.read, true) && !(column.kind.replace(kind) == Some(kind) && column.cells.len() == rows.len() && column.cells.iter().enumerate().all(|(row, held)| held.says(rows.cell(row, c)))) {
+            column.cells.clear();
+            column.cells.extend((0..rows.len()).map(|row| Named::of(rows.cell(row, c))));
+            column.widths.clear();
+        }
+        if let Some(&(_, width)) = column.widths.iter().find(|(held, _)| *held == words) {
+            return width;
+        }
+        let width = measured_words(words, kind, (&column.cells, self.placed, names.logged), self.cx);
+        column.widths.push((words, width));
+        width
     }
 
     fn name_width(&self, c: usize) -> f32 {
-        let named = || self.placed.iter().filter_map(|&row| cell_name(self.model, row, c));
-        memo(&self.names, c, (), || least_name(self.model, c, named().map(|name| (name, false)), self.cx))
+        least_name(self, c, Words::Name)
     }
 
     fn compact_width(&self, c: usize, measure: Measure) -> f32 {
         memo(&self.compact, c, measure, || compact_width(self, c, measure))
     }
 
-    fn values(&self, c: usize) -> std::rc::Rc<[Fixed]> {
-        memo(&self.values, c, (), || column_values(self.model, c).collect())
+    fn values(&self, c: usize) -> std::rc::Rc<Tally> {
+        memo(&self.values, c, (), || {
+            let mut tally = Tally::default();
+            column_values(self.model, c).for_each(|value| tally.add(value));
+            tally.into()
+        })
     }
 
     fn ladder(&self, c: usize) -> std::rc::Rc<[Shared]> {
@@ -912,7 +1055,7 @@ impl<'a, 'b> Measures<'a, 'b> {
             let read = memo(&self.readings, c, (), || readings(self.model, c, self.placed).into());
             let format = &self.model.columns()[c].format;
             let mut figures = Texts::default();
-            for &value in &read.figures {
+            for (value, _) in read.figures.each() {
                 if let Ok(text) = format_shared(value, format, form).or_else(|_| format_shown(value, format)) {
                     figures.push(&[&text]);
                 }
@@ -932,7 +1075,7 @@ impl<'a, 'b> Measures<'a, 'b> {
     }
 
     fn widest_text(&self, c: usize) -> f32 {
-        memo(&self.texts, c, (), || widest_text_width(self.model, c, 0..self.model.rows.len(), self.cx))
+        self.words(c, Words::Whole)
     }
 
     fn sample(&self, c: usize) -> Option<String> {
@@ -951,8 +1094,15 @@ impl<'a, 'b> Measures<'a, 'b> {
     }
 
     fn word_width(&self, c: usize, plain: bool) -> f32 {
-        let named = || self.placed.iter().filter_map(|&row| cell_name(self.model, row, c));
-        memo(&self.words, c, plain, || least_name(self.model, c, named().map(if plain { plain_word } else { first_word }), self.cx))
+        least_name(self, c, if plain { Words::Plain } else { Words::First })
+    }
+
+    fn lead(&self, c: usize) -> f32 {
+        memo(&self.leads, c, (), || who_lead(self.model, c, &self.cx.styles.table))
+    }
+
+    fn flagged(&self, c: usize) -> bool {
+        memo(&self.flagged, c, (), || crate::layout::flagged_column(self.model, c, self.placed))
     }
 
     fn widest_note(&self, c: usize) -> f32 {
@@ -966,14 +1116,21 @@ impl<'a, 'b> Measures<'a, 'b> {
 
 type Kept = (Vec<usize>, Vec<usize>, Vec<usize>);
 
-pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
-    let measures = Measures::new(model, sorted, placed, cx);
+pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), names: &mut Names, cx: &Ctx<'_>) -> Fit {
+    let measures = Measures::new(model, sorted, placed, std::mem::take(names), cx);
+    let fit = fitted(&measures, room, shown, (choices, held));
+    *names = measures.names.into_inner();
+    fit
+}
+
+fn fitted(measures: &Measures<'_, '_>, room: (f32, (f32, f32)), shown: &[usize], (choices, held): (&Choices, &Held)) -> Fit {
+    let (model, cx, sorted) = (measures.model, measures.cx, measures.sorted);
     let columns = kept(model, choices);
     let mut hide = Vec::new();
     let st = &cx.styles.table;
     let mut best: Option<Fit> = None;
     loop {
-        let fit = fit_with(&measures, &columns, room, shown, (choices, held), &hide);
+        let fit = fit_with(measures, &columns, room, shown, (choices, held), &hide);
         let over = fit.content > fit.room + cx.styles.frame.fit_slack;
         let readable = !over && fit.name_cut < st.column_min_width;
         if fit.stacked_log || model.spec().narrow != NarrowMode::Hide || (readable && best.is_none()) {
@@ -1231,7 +1388,7 @@ fn fit_in(m: &Measures<'_, '_>, columns: &Kept, width: f32, rows: &[usize], (cho
             }
             let head = m.least_head(*c);
             let minimum = match look.kind {
-                Kind::Who if crate::layout::flagged_column(model, *c, placed) => {
+                Kind::Who if m.flagged(*c) => {
                     flags_only.push(*c);
                     who_art(model, st) + pad2 + lane(*c)
                 }
