@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
-use dataset::factories::output::{CivilianSpeed, Output, civilian_output};
-use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::factories::output::{CivilianOutputs, Output};
+use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown};
@@ -193,7 +193,7 @@ pub struct Licences {
     shown_ids: BTreeSet<Id>,
     keyed: Keyed,
     designs: Designs,
-    speed: Result<CivilianSpeed, Arc<str>>,
+    prices: CivilianOutputs,
     mod_licensed: HashMap<u128, Option<bool>>,
     mod_licensed_loaded: bool,
     raw_outputs: HashMap<u32, Output>,
@@ -208,8 +208,6 @@ pub struct Licences {
     line_variant: usize,
     line_speed: usize,
     licensed: usize,
-    power: usize,
-    trees: usize,
     refused: Option<String>,
 }
 
@@ -237,7 +235,7 @@ impl Licences {
             shown_ids: BTreeSet::new(),
             keyed: Keyed::default(),
             designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), FIRST),
-            speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            prices: CivilianOutputs::new(&facts.definitions, "licensee"),
             mod_licensed: HashMap::new(),
             mod_licensed_loaded: false,
             raw_outputs: HashMap::new(),
@@ -252,8 +250,6 @@ impl Licences {
             line_variant: c(TableId::ProductionLines, "variant"),
             line_speed: c(TableId::ProductionLines, "speed_raw"),
             licensed: c(TableId::ProductionLineModifiers, "licensed"),
-            power: c(TableId::CountryProductionModifiers, "power_raw"),
-            trees: c(TableId::CountryProductionModifiers, "trees"),
             refused: None,
         }
     }
@@ -343,7 +339,7 @@ impl Licences {
             return cached.clone();
         }
         let res = match mods.find(u128::from(owner)) {
-            Some(slot) => civilian_output(&self.speed, mods, slot, (self.power, self.trees), "licensee"),
+            Some(slot) => self.prices.read(mods, slot, u128::from(owner)),
             None => Err(Arc::from("The licensee's civilian factory output was not recorded at this hour")),
         };
         self.raw_outputs.insert(owner, res.clone());
@@ -447,12 +443,12 @@ impl Licences {
         let held = self.licences(at, &mut linked);
         self.link_lines(at, &held, &mut linked);
         let mut next_ids: BTreeSet<Id> = BTreeSet::new();
-        let mut keys: Vec<(RowKey, NameKey)> = Vec::new();
+        let mut keys: Vec<(RowKey, Arc<SharedKey>)> = Vec::new();
         for (&(to, from, design), pair) in &linked.pairs {
             if pair.licences == 0 {
                 continue;
             }
-            let (named, name_key) = self.designs.design_keyed(at, holders, design);
+            let (named, name_key) = self.designs.design_shared(at, holders, design);
             let row_key = RowKey::new(format!("{from}>{to}>{design}"));
             let paid_ic = match &pair.paid_ic {
                 Some(Ok(raw)) => ic(*raw),
@@ -477,7 +473,7 @@ impl Licences {
             next_ids.insert(id);
         }
         for (&(to, design), &(raw, why)) in &linked.unlinked {
-            let (named, name_key) = self.designs.design_keyed(at, holders, design);
+            let (named, name_key) = self.designs.design_shared(at, holders, design);
             let row_key = RowKey::new(format!("?>{to}>{design}"));
             let said = match why {
                 Some(Why::Several) => SEVERAL_LICENCES,
@@ -507,7 +503,7 @@ impl Licences {
         let kept: std::collections::BTreeSet<&str> = keys.iter().map(|(row, _)| row.as_str()).collect();
         self.keyed.retain(|row| kept.contains(row));
         for (row, key) in keys {
-            self.keyed.set(&row, key);
+            self.keyed.set_shared(&row, &key);
         }
         let unplaced = linked.unplaced;
         let refused = (unplaced > 0).then(|| reason(&format!("{unplaced} licences or licensed lines name a country the recording cannot link at this hour; they are left out")));

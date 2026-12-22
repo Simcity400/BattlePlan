@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::factories::output::{CivilianSpeed, Output, civilian_output};
+use dataset::factories::output::{CivilianOutputs, Output};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{NAME, PAINT, PARENT, PART};
@@ -179,8 +179,7 @@ pub struct CivilianUse {
     fields: [usize; 9],
     sinks: usize,
     literal: usize,
-    speed: Result<CivilianSpeed, Arc<str>>,
-    output_fields: (usize, usize),
+    outputs: CivilianOutputs,
     modifiers_complete: bool,
     readings: HashMap<u32, Reading>,
     emitted: HashMap<u32, Vec<Id>>,
@@ -232,8 +231,7 @@ impl CivilianUse {
             fields: FIELDS.map(|field| fold::column(TableId::CountryFactories, field)),
             sinks: fold::column(TableId::CountryFactories, "sinks"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
-            speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
-            output_fields: (fold::column(TableId::CountryProductionModifiers, "power_raw"), fold::column(TableId::CountryProductionModifiers, "trees")),
+            outputs: CivilianOutputs::new(&facts.definitions, "country"),
             modifiers_complete: false,
             readings: HashMap::new(),
             emitted: HashMap::new(),
@@ -369,14 +367,6 @@ impl CivilianUse {
         }
     }
 
-    fn output(&self, mods: &In<'_>, id: u32) -> Output {
-        if !mods.complete() {
-            return Err(Arc::from(mods.refusal()));
-        }
-        let row = mods.find(u128::from(id)).ok_or_else(|| Arc::<str>::from("No production modifiers for this country at this hour"))?;
-        civilian_output(&self.speed, mods, row, self.output_fields, "country")
-    }
-
     fn drop_row(&mut self, id: Id) {
         self.shown.remove(id);
         self.keyed.forget(&row_key(id));
@@ -391,7 +381,14 @@ impl CivilianUse {
             }
             return;
         };
-        let output = self.output(mods, id);
+        let output: Output = if mods.complete() {
+            match mods.find(u128::from(id)) {
+                Some(row) => self.outputs.read(mods, row, u128::from(id)),
+                None => Err(Arc::from("No production modifiers for this country at this hour")),
+            }
+        } else {
+            Err(Arc::from(mods.refusal()))
+        };
         let rows = self.rows(reading, lexical);
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {

@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-pub use dataset::factories::output::CivilianSpeed;
-use dataset::factories::output::{Output, civilian_output};
+use dataset::factories::output::{CivilianOutputs, Output};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
@@ -254,12 +253,10 @@ pub struct Trade {
     names: Arc<Names>,
     delivered_col: usize,
     factories_col: usize,
-    power_col: usize,
-    trees_col: usize,
     link_col: usize,
     pairs: Pairs,
     flows_complete: bool,
-    speed: Result<CivilianSpeed, Arc<str>>,
+    prices: CivilianOutputs,
     raw_outputs: BTreeMap<u128, Output>,
     raw_outputs_loaded: bool,
     outputs: HashMap<u32, Option<Output>>,
@@ -282,12 +279,10 @@ impl Trade {
             names: Arc::clone(&facts.names),
             delivered_col: fold::column(TableId::TradeFlows, "delivered"),
             factories_col: fold::column(TableId::TradeFlows, "factories"),
-            power_col: fold::column(TableId::CountryProductionModifiers, "power_raw"),
-            trees_col: fold::column(TableId::CountryProductionModifiers, "trees"),
             link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
             pairs: Pairs::default(),
             flows_complete: false,
-            speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            prices: CivilianOutputs::new(&facts.definitions, "importer"),
             raw_outputs: BTreeMap::new(),
             raw_outputs_loaded: false,
             outputs: HashMap::new(),
@@ -369,10 +364,6 @@ impl Trade {
         }
     }
 
-    fn output_of(&self, mods_in: &In<'_>, slot: u32) -> Output {
-        civilian_output(&self.speed, mods_in, slot, (self.power_col, self.trees_col), "importer")
-    }
-
     fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) {
         if self.outputs_read && self.outputs_refused.is_none() && mods_in.complete() && links_in.complete() && mods_in.quiet() && links_in.quiet() && !mods_in.moved && !links_in.moved {
             return;
@@ -388,7 +379,7 @@ impl Trade {
         }
         self.stale_all |= self.outputs_refused.take().is_some();
         if !self.raw_outputs_loaded || mods_in.whole || mods_in.moved {
-            self.raw_outputs = mods_in.rows().into_iter().map(|(slot, key)| (key, self.output_of(mods_in, slot))).collect();
+            self.raw_outputs = mods_in.rows().into_iter().map(|(slot, key)| (key, self.prices.read(mods_in, slot, key))).collect();
             self.raw_outputs_loaded = true;
             self.stale_all = true;
             return;
@@ -400,7 +391,7 @@ impl Trade {
             }
         }
         for (slot, key) in mods_in.touched() {
-            let next = self.output_of(mods_in, slot);
+            let next = self.prices.read(mods_in, slot, key);
             if self.raw_outputs.get(&key) != Some(&next) {
                 self.raw_outputs.insert(key, next);
                 moved.push(key);
@@ -432,8 +423,8 @@ impl Trade {
     }
 
     fn buyer_output(&mut self, links_in: &In<'_>, pair: Pair, buyer: u32) -> Option<Output> {
-        if let Ok(speed) = &self.speed && speed.powered == speed.unpowered {
-            return Some(Ok(speed.powered));
+        if let Some(output) = self.prices.same_for_all() {
+            return Some(Ok(output));
         }
         if let Some(why) = &self.outputs_refused {
             return Some(Err(Arc::clone(why)));
