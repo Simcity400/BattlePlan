@@ -370,8 +370,8 @@ fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
 }
 
 fn announce(model: &TimeChartModel, layout: &ChartLayout, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
+    let key = line.or_else(|| model.visible_keys().next())?;
     let Some(years) = layout.months.as_ref().filter(|m| m.drills()) else {
-        let key = line.or_else(|| model.visible_keys().next())?;
         return Some(Intent::Announce(said_at(model, key, hour)?.spoken()));
     };
     let slot = years.slot_of(hour)?;
@@ -462,6 +462,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 }
                 Nav::Home if l.months.is_some() => s.cursor = l.months.as_ref().and_then(|m| Some(m.hour_of(m.slots.first()?))),
                 Nav::Home => s.cursor = first_reading(model, line.as_ref()).or(Some(first)),
+                Nav::End if l.months.is_some() => s.cursor = l.months.as_ref().and_then(|m| Some(m.hour_of(m.slots.last()?))),
                 Nav::End => s.cursor = Some(l.hour),
                 Nav::Up | Nav::Down => {
                     let keys: Vec<&RowKey> = model.visible_keys().collect();

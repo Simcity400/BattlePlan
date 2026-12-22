@@ -1193,6 +1193,10 @@ fn yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals() {
     assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1939: 36,182 or more"));
     let (_, spoken) = TimeChart::reduce(&model, &years, &home, &key(Nav::Down), &cx);
     assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Ground, 1939: 36,182 or more"));
+    let zoom = ChartState { zoom: Some(widget_time_chart::Zoom::Window(hour(1939, 1), hour(1942, 1) - 1)), ..Default::default() };
+    let zoomed = TimeChart::layout(&model, None, &zoom, body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&model, &zoomed, &zoom, &key(Nav::End), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1941: 45 or more"));
     let tip = widget_time_chart::tooltip(&model, &years, &ChartTarget::Hour(hour(1939, 12))).unwrap().lines();
     for label in ["Total", "Ground"] {
         assert_eq!(tip.iter().find(|row| row.label == label).unwrap().figure(), Some("36,182+"));
@@ -1206,6 +1210,13 @@ fn yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals() {
     assert!(!months.cols[1].drawn());
     assert!(months.cols[2].drawn());
     assert!(layout(Some(1941)).months.unwrap().cols[4].dark.is_some());
+
+    let mut quiet = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 1) - 1, "Losses", Format::Integer);
+    quiet.months(true).by_year(true).quiet_months(bars.cols[0].month, bars.cols[0].last);
+    let quiet = quiet.build().unwrap();
+    let empty = TimeChart::layout(&quiet, None, &ChartState::default(), body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&quiet, &empty, &ChartState::default(), &key(Nav::Home), &cx);
+    assert!(spoken.is_empty());
 
     let mut single = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 2), "Losses", Format::Integer);
     single.months(true).by_year(true);
