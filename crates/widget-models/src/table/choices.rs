@@ -46,6 +46,7 @@ pub struct Arranged {
     pub optional: bool,
     pub names: Option<bool>,
     pub cramped: bool,
+    pub none: bool,
     pub unrecorded: bool,
 }
 
@@ -137,7 +138,7 @@ impl Choices {
                 let column = &model.columns()[c];
                 let locked = Some(c) == first || !model.look(c).hideable;
                 let optional = model.look(c).visibility.optional() && !locked;
-                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)), cramped: false, unrecorded: false }
+                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)), cramped: false, none: false, unrecorded: false }
             })
             .collect()
     }

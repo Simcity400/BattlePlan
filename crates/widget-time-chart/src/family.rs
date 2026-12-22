@@ -8,7 +8,7 @@ use widget_core::format::format_share_ratio;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
-use crate::facts::{Said, formatted, said_at, said_hovered, said_last};
+use crate::facts::{Said, formatted, last_before_ending, said_at, said_hovered, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, Role, TimeChartModel, col};
@@ -121,7 +121,7 @@ impl Family for TimeChart {
     }
 
     fn empty(_: &TimeChartModel, layout: &ChartLayout) -> bool {
-        layout.readout.is_none() && layout.months.is_none() && marks::says_nothing(layout)
+        layout.readout.is_none() && marks::says_nothing(layout)
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
@@ -671,6 +671,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     });
     let ranged = said.iter().any(|(_, s)| s.range);
     if stacked {
+        said.retain(|(key, s)| s.measured != Some(Fixed::ZERO) || crate::layout::drawn_in(model, key, l.window));
         said.reverse();
     } else {
         let now = l.playback.map_or(model.hour(), |(hour, _)| hour);
@@ -800,6 +801,13 @@ fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRo
     Some(series_row(TipRow::of(said.name.drawn, &said.text), model, l, k).at(said.at).about(series_fact(k)))
 }
 
+fn ended_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> TipRow {
+    let name = layout::name_of(model.name(k)).drawn;
+    let last = last_before_ending(model, k).and_then(|((first, last), text)| Some((widget_core::date::format_within(first, last), TipRow::of(name.clone(), &text).figure()?.to_owned())));
+    let value = last.map_or_else(|| TipValue::Text(String::new()), |(count, figure)| TipValue::WithCount { count, figure });
+    series_row(TipRow::new(name, value), model, l, k)
+}
+
 const FACT_SERIES: &str = "series";
 
 fn series_fact(key: &RowKey) -> widget_core::tooltip::Of {
@@ -856,11 +864,15 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 None => tip,
             })
         }
-        ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
+        ChartTarget::LegendMore => {
+            let (_, entries, hits) = l.legend.as_ref()?;
+            let (_, rect) = hits.iter().find(|(t, _)| t == target)?;
+            widget_core::paint::more_tip(entries, *rect)
+        }
         ChartTarget::LabelMore => {
             let more = l.label_more.as_ref()?;
-            let rows: Vec<TipRow> = more.keys.iter().filter_map(|k| said_row(model, l, k)).collect();
-            Some(Tooltip::new(widget_core::paint::more_label(more.keys.len()), None, rows, more.rect))
+            let rows: Vec<TipRow> = more.keys.iter().map(|k| said_row(model, l, k).filter(|row| !row.value.is_missing()).unwrap_or_else(|| ended_row(model, l, k))).collect();
+            Some(Tooltip::naming_all(rows, more.rect))
         }
         ChartTarget::Readout => l.readout.as_ref().filter(|r| r.said.truncated || r.said.width <= 0.0).map(|r| Tooltip::new(r.spoken.clone(), None, Vec::new(), r.rect)),
         ChartTarget::Unread => {

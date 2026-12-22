@@ -1,7 +1,7 @@
 use scene_marks::{ClipId, Key, Node, Point, Rect, Role};
 use widget_core::ctx::Ctx;
 use widget_core::out::{Out, Slide};
-use widget_core::paint::{band, focus_ring};
+use widget_core::paint::{focus_ring, hover_band};
 use widget_core::states::{Nothing, nothing};
 
 use crate::meter::layout::{Ids, MeterLayout, MeterState, MeterTarget};
@@ -38,12 +38,12 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     for p in &l.visible {
         let slot = out.slide(Slide::row(p.ids.slot, p.top, offset));
         out.b.set_slot(slot);
+        let row = p.target(l.lane);
+        if !p.heading && p.hovered && !p.focused {
+            let fill = if p.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.height - inset) } else { row };
+            hover_band(out, p.ids.marks.child("lit"), (p.ids.slot, slot), fill, st.hover_band, cx);
+        }
         out.group(p.ids.group, p.stamp, |out| {
-            let row = p.target(l.lane);
-            if !p.heading && p.hovered && !p.focused {
-                let fill = if p.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.height - inset) } else { row };
-                band(out, p.ids.marks.child("hover"), fill, st.hover_band, cx);
-            }
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }

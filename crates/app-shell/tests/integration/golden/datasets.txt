@@ -7961,7 +7961,7 @@
       "hour": 0
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -8076,7 +8076,7 @@
       "hour": 24
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -8191,7 +8191,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -13235,7 +13235,7 @@
         "decimals": 0,
         "key": "level",
         "kind": "text",
-        "label": "Price Level",
+        "label": "Price",
         "unit": null
       }
     ],
@@ -13376,7 +13376,7 @@
         "decimals": 0,
         "key": "level",
         "kind": "text",
-        "label": "Price Level",
+        "label": "Price",
         "unit": null
       }
     ],
@@ -13496,7 +13496,7 @@
         "decimals": 0,
         "key": "level",
         "kind": "text",
-        "label": "Price Level",
+        "label": "Price",
         "unit": null
       }
     ],
@@ -13712,7 +13712,7 @@
           {
             "notApplicable": 4
           },
-          "Request posted",
+          "Request Posted",
           0,
           null,
           0,
@@ -13747,7 +13747,7 @@
           {
             "notRecorded": 5
           },
-          "Contract started",
+          "Contract Started",
           0,
           null,
           0,
@@ -13782,7 +13782,7 @@
           {
             "notRecorded": 5
           },
-          "Contract started",
+          "Contract Started",
           0,
           null,
           null,
@@ -13810,7 +13810,7 @@
       "hour": 0
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -13967,7 +13967,7 @@
       "hour": 24
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -14124,7 +14124,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -44261,7 +44261,7 @@
       "hour": 0
     },
     "truncated": false,
-    "version": 18
+    "version": 19
   },
   "schemaVersion": 2
 }
@@ -44404,7 +44404,7 @@
       "hour": 24
     },
     "truncated": false,
-    "version": 18
+    "version": 19
   },
   "schemaVersion": 2
 }
@@ -44547,7 +44547,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 18
+    "version": 19
   },
   "schemaVersion": 2
 }
@@ -48183,7 +48183,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -48341,7 +48341,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -48499,7 +48499,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -48651,7 +48651,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -48803,7 +48803,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -48961,7 +48961,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 11
+    "version": 12
   },
   "schemaVersion": 2
 }
@@ -49497,7 +49497,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }
@@ -49568,7 +49568,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }
@@ -49639,7 +49639,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 2
+    "version": 3
   },
   "schemaVersion": 2
 }
@@ -50314,7 +50314,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -50407,7 +50407,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -50500,7 +50500,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 9
+    "version": 10
   },
   "schemaVersion": 2
 }
@@ -51668,6 +51668,13 @@
       },
       {
         "decimals": 0,
+        "key": "family",
+        "kind": "text",
+        "label": "Equipment Type",
+        "unit": null
+      },
+      {
+        "decimals": 0,
         "key": "factory",
         "kind": "text",
         "label": "Factories",
@@ -51789,7 +51796,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -51813,6 +51820,13 @@
         "key": "equipment",
         "kind": "text",
         "label": "Equipment",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "family",
+        "kind": "text",
+        "label": "Equipment Type",
         "unit": null
       },
       {
@@ -51938,7 +51952,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -51962,6 +51976,13 @@
         "key": "equipment",
         "kind": "text",
         "label": "Equipment",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "family",
+        "kind": "text",
+        "label": "Equipment Type",
         "unit": null
       },
       {
@@ -52087,7 +52108,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -66014,7 +66035,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 1
+    "version": 2
   },
   "schemaVersion": 2
 }
@@ -66150,7 +66171,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 1
+    "version": 2
   },
   "schemaVersion": 2
 }
@@ -66286,7 +66307,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 1
+    "version": 2
   },
   "schemaVersion": 2
 }

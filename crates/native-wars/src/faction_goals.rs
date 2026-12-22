@@ -43,7 +43,7 @@ pub fn state(kind: u8, status: Option<i64>) -> Result<&'static str, String> {
     match (kind, status) {
         (1, _) => Ok("Completed"),
         (2, _) => Ok("Cancelled"),
-        (_, Some(0)) => Ok("In progress"),
+        (_, Some(0)) => Ok("In Progress"),
         (_, Some(1)) => Ok("Completed"),
         (_, Some(2)) => Ok("Cancelled"),
         (_, Some(3)) => Ok("Completing"),

@@ -126,6 +126,30 @@ pub fn said_last<'a>(model: &'a TimeChartModel, key: &RowKey) -> Option<Said<'a>
     said_at(model, key, model.hour())
 }
 
+pub fn last_before_ending(model: &TimeChartModel, key: &RowKey) -> Option<((i32, i32), Formatted)> {
+    let mut at = model.hour();
+    let mut ended = (at, at);
+    loop {
+        let onset = match model.answer(key, at)? {
+            Answer::Absent { onset, .. } => onset,
+            Answer::Dark { first, .. } => (first, first),
+            Answer::Held { first, sum, .. } if !sum.has_value() => (first, first),
+            Answer::Held { sum, exact, .. } => {
+                let ended_at = exact.and_then(|(lo, hi)| [lo, hi].into_iter().find(|figure| figure.plotted() == sum.last));
+                let text = match ended_at {
+                    Some(figure) => formatted(&Value::known(figure), model),
+                    None => said_at(model, key, at)?.text,
+                };
+                return Some((ended, text));
+            }
+            Answer::At { value, .. } | Answer::Listed { value, .. } => return Some((ended, formatted(&value, model))),
+        };
+        let before = |hour: i32| hour.saturating_sub(1).max(model.first());
+        ended = (before(onset.0), before(onset.1));
+        at = Some(ended.0).filter(|&earlier| earlier < at)?;
+    }
+}
+
 impl Said<'_> {
     pub fn shown(&self) -> Shown {
         Shown::of(self.text.look)

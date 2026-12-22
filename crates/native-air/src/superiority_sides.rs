@@ -328,7 +328,7 @@ impl AirSuperioritySides {
                     }
                 }
             }
-            let joined = parts.join(" / ");
+            let joined = parts.join(widget_data::legend_toggle::JOINED);
             match (Text::new(joined), partial_why) {
                 (Ok(text), None) => TextValue::Known(text),
                 (Ok(text), Some(why)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },

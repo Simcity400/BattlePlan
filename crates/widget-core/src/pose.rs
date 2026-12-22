@@ -829,7 +829,7 @@ impl Pose {
                 *right = expand(b);
             }
             moved |= before != Some(now);
-            let rides = scene.transform(e.within).unwrap_or(Transform::IDENTITY);
+            let rides = scene.shown(e.within).unwrap_or(Transform::IDENTITY);
             if e.shift {
                 scene.set_transform(e.key, e.placed(rides, now.to.map(|f| f.position)));
                 scene.set_nudge(e.key, Nudge::NONE);

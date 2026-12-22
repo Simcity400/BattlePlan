@@ -102,6 +102,7 @@ struct App {
 }
 
 const FULLSCREEN_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 fn ticks() -> u32 {
     // SAFETY: reads the system tick count; no arguments.
@@ -381,8 +382,8 @@ impl App {
             (Some(delay), Some(minute)) => Some(delay.min(minute)),
             (delay, minute) => delay.or(minute),
         };
-        if let Some(delay) = delay.filter(|delay| !delay.is_zero()) {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
+        if let Some(delay) = delay {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay.max(FRAME)));
         }
         let changed = view_changed || !effects.is_empty();
         if resized.is_some() {

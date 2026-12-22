@@ -372,6 +372,10 @@ impl FlowModel {
 impl Model for FlowModel {
     type Delta = FlowDelta;
 
+    fn names_countries(&self) -> bool {
+        self.nodes.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> FlowDelta {
         FlowDelta {
             hour: (self.hour != next.hour).then_some(next.hour),

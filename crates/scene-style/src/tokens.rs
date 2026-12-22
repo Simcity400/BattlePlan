@@ -79,7 +79,7 @@ impl Tokens {
         let materials = GlassSurface::ALL.map(|surface| {
             let spec = surface.spec();
             let tint = colour.get(spec.tint);
-            let (window, legible) = legible_window(tint, &inks, GATE.text);
+            let (window, _) = legible_window(tint, &inks, GATE.text);
             Material {
                 surface,
                 solid: spec.solid,
@@ -88,7 +88,6 @@ impl Tokens {
                 blur: blur.get(spec.blur),
                 saturation: spec.saturation[usize::from(theme.mode() == Mode::Light)],
                 window,
-                legible,
                 rim: spec.rim,
                 grain: finish.grain,
                 highlight: colour.get(finish.highlight),
@@ -104,16 +103,12 @@ impl Tokens {
             let alpha = f32::from(appearance.opacity[kind as usize]) / 100.0;
             let tint = base.tint.with_alpha(alpha);
             let (window, legible) = legible_window(tint, &inks, GATE.text);
-            if !legible {
-                return base;
-            }
             let flat = theme.tints()[surface as usize][1];
             Material {
                 tint,
                 flat_tint: base.flat_tint.with_alpha(flat.max(alpha)),
                 blur: if alpha == 1.0 { 0.0 } else { design_blur.get(surface.spec().blur) },
-                window,
-                legible,
+                window: if legible { window } else { base.window },
                 ..base
             }
         });

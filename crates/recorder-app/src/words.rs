@@ -36,13 +36,10 @@ pub const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
 pub const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
 pub const LAST_SESSION: &str = "Last Session";
 pub const NO_RECORDINGS_YET: &str = "No Recordings Yet";
+pub const RECORDINGS_APPEAR: &str = "Saved recordings appear here.";
 pub const FALLING_BEHIND: &str = "Falling Behind";
 pub const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
 pub const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
-
-pub fn saved_in(folder: &str) -> String {
-    format!("Recordings are saved in {}.", folder_name(folder))
-}
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;

@@ -399,13 +399,13 @@ impl Produced {
         for (at, id) in path.iter().enumerate() {
             let here = nodes.last().map_or(Node::Top, |(n, _)| n.clone());
             let found = if let Some(key) = id.strip_prefix(CATEGORY) {
-                Category::of_token(key).ok().filter(|c| matches!(here, Node::Top) && self.kinds.iter().any(|k| k.category == *c)).map(Node::Category)
+                Category::of_token(key).ok().filter(|c| !c.lumps_types() && matches!(here, Node::Top) && self.kinds.iter().any(|k| k.category == *c)).map(Node::Category)
             } else if let Some(key) = id.strip_prefix(TYPE) {
                 self.kind_in(&here, key)
             } else if let Some(token) = id.strip_prefix(TOKEN) {
                 types(token).and_then(|(key, category)| {
                     let kind = self.kinds.iter().position(|k| *k.key == *key && category.is_none_or(|c| c == k.category))?;
-                    if matches!(here, Node::Top) {
+                    if matches!(here, Node::Top) && !self.kinds[kind].category.lumps_types() {
                         nodes.push((Node::Category(self.kinds[kind].category), Vec::new()));
                     }
                     Some(Node::Kind(kind))
@@ -524,6 +524,7 @@ impl Scope<'_> {
         for leaf in p.leaves.iter().filter(|l| self.counted(l) && p.holds(node, factory, l)) {
             let d = &p.designs[leaf.design];
             let child = match node {
+                Node::Top if p.kinds[d.kind].category.lumps_types() => Node::Kind(d.kind),
                 Node::Top => Node::Category(p.kinds[d.kind].category),
                 Node::Category(_) => Node::Kind(d.kind),
                 Node::Kind(k) => Node::Purpose(*k, leaf.purpose),
@@ -545,9 +546,9 @@ impl Scope<'_> {
             }
         }
         match node {
-            Node::Top => children.sort_by_key(|(n, _)| match n {
-                Node::Category(c) => *c,
-                _ => Category::OtherShips,
+            Node::Top => children.sort_by_key(|(n, size)| match n {
+                Node::Category(c) => (*c, std::cmp::Reverse(0), None),
+                _ => (Category::OtherShips, std::cmp::Reverse(*size), kind_index(n)),
             }),
             Node::Kind(_) => children.sort_by_key(|(n, _)| match n {
                 Node::Purpose(_, p) => *p,
@@ -576,7 +577,12 @@ impl Scope<'_> {
             let share = if whole > 0 { (size(n) as f64) / (whole as f64) } else { 0.0 };
             let id = || path_id(p, &[nodes, std::slice::from_ref(n)].concat());
             let grown = share >= GROWS || share >= CLOSES && kept.was_open(&id());
-            whole > 0 && grown && !matches!(n, Node::Purpose(..)) && self.children(n).len() >= 2
+            let opens = match n {
+                Node::Purpose(..) => false,
+                Node::Kind(_) => !matches!(node, Node::Top),
+                _ => true,
+            };
+            whole > 0 && grown && opens && self.children(n).len() >= 2
         });
         let mut parts = Vec::new();
         let mut cells: Vec<Node> = Vec::new();

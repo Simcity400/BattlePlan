@@ -93,8 +93,18 @@ impl Palette {
         series_apart(self.slots[i].srgb, colour)
     }
 
-    pub fn touching_safe(&self) -> usize {
-        crate::gate::touching_safe(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor)
+    pub fn of(mode: crate::theme::Mode, own: impl IntoIterator<Item = (usize, Srgb8)>) -> Self {
+        let mut slots: Vec<Colour> = crate::theme::ModeDesign::live(mode).series.iter().copied().map(Colour::opaque).collect();
+        for (slot, colour) in own {
+            if let Some(held) = slots.get_mut(slot) {
+                *held = Colour::opaque(colour);
+            }
+        }
+        Self { slots }
+    }
+
+    pub fn colour_blind_safe(&self) -> bool {
+        crate::gate::neighbours_apart(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor).is_ok()
     }
 }
 

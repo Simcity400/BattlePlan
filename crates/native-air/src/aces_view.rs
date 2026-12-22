@@ -59,7 +59,7 @@ pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
     }
     let mut said: Vec<String> = kinds.iter().take(AIRCRAFT_LISTED).map(|&(name, n)| if n > 1 { format!("{name} \u{d7}{n}") } else { name.to_owned() }).collect();
     if kinds.len() > AIRCRAFT_LISTED {
-        said.push(format!("+{} More", kinds.len() - AIRCRAFT_LISTED));
+        said.push(widget_data::tooltip::more(kinds.len() - AIRCRAFT_LISTED));
     }
     let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return TextValue::NotRecorded(reason(ABSENT)) };
     match missing.or(partial) {

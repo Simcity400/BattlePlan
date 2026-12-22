@@ -8,7 +8,7 @@ use app_state::session::{Branch, Role};
 use scene_style::{ChromeStyle, FamilyStyles, Tokens};
 
 use crate::draw_pass::PreparedPass;
-use crate::ui_types::{AircraftView, DraftRefused, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, SaveUpgrade, Spot};
+use crate::ui_types::{AircraftView, ExportShown, FailureDetail, Grid, HeaderShown, IconMenu, MapGearInputs, MapStill, Out, PopOutShown, Preview, RecordedWith, RowChoices, SaveUpgrade, Spot};
 
 pub type Pixels = [u32; 2];
 
@@ -143,6 +143,14 @@ pub struct RecordingMeta {
     pub unheld: Vec<unheld::Group>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct CardPlace {
+    pub anchor: egui::Rect,
+    pub within: egui::Rect,
+    pub hole: Option<egui::Rect>,
+    pub label: Option<egui::Rect>,
+}
+
 pub struct Shown<'a> {
     pub app: &'a App,
     pub open_failure: fn(&str) -> OpenFailure,
@@ -157,7 +165,7 @@ pub struct Shown<'a> {
     pub grid_inset: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
-    pub tooltips: &'a [(widget_data::Tooltip, egui::Rect, egui::Rect)],
+    pub tooltips: &'a [(widget_data::Tooltip, CardPlace)],
     pub row_choices: Option<&'a RowChoices>,
     pub widget_country_name: &'a dyn Fn(&Placement, &str) -> Option<String>,
     pub cells: Option<Grid>,
@@ -166,7 +174,6 @@ pub struct Shown<'a> {
     pub map_still: Option<&'a MapStill>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
-    pub draft_refused: &'a DraftRefused,
     pub detail: Option<&'a FailureDetail>,
     pub icon_menu: Option<&'a IconMenu>,
     pub fonts: Option<&'a [scene_text::InstalledFamily]>,

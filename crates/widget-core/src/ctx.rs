@@ -167,6 +167,18 @@ impl<'a> Ctx<'a> {
         (!text.is_empty() && shaped.width <= max_width).then_some(shaped)
     }
 
+    pub fn fit_joined(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        use crate::legend_toggle::{JOINED, more_label};
+        let names: Vec<&str> = text.split(JOINED).collect();
+        let named = names.iter().all(|name| name.starts_with(char::is_alphabetic));
+        self.fit_entire(text, role, max_width)
+            .or_else(|| {
+                let shorter = (1..names.len()).rev().filter(|_| named).find_map(|kept| self.fit_entire(&format!("{} {}", names[..kept].join(JOINED), more_label(names.len() - kept)), role, max_width))?;
+                Some(ShapedText { truncated: true, ..shorter })
+            })
+            .unwrap_or_else(|| self.shape(text, role, Some(max_width)))
+    }
+
     pub fn fit_words(&self, text: &str, role: TypeRole, max_width: f32) -> Option<ShapedText> {
         let style = self.ty(role);
         let whole = |s: &str| Some(self.text.shape(s, &style, None)).filter(|t| !s.is_empty() && t.width <= max_width);

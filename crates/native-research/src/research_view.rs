@@ -236,7 +236,7 @@ pub fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, Folder> {
 pub const STATUS: &str = "Status";
 pub const TOOK: &str = "Took";
 pub const STARTED_IN: &str = "Started in";
-pub const IN_PROGRESS: &str = "In progress";
+pub const IN_PROGRESS: &str = "In Progress";
 pub const COMPLETED: &str = "Completed";
 pub const SWITCHED: &str = "Switched";
 pub const OUTCOME_NOT_RECORDED: &str = "Outcome not recorded";

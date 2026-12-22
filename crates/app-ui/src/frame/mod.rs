@@ -449,7 +449,7 @@ impl Look {
         self.glow.iter().find(|(at, _)| *at == ctl).map_or(if self.hovered == Some(ctl) { 1.0 } else { 0.0 }, |(_, amount)| *amount)
     }
 
-    pub fn step_glow(&mut self, glowing: &[Ctl], rate: f32) -> bool {
+    pub fn step_glow(&mut self, glowing: &[Ctl], [rise, fall]: [f32; 2]) -> bool {
         let mut next: Vec<(Ctl, f32)> = Vec::new();
         for &ctl in glowing.iter().chain(self.glow.iter().map(|(ctl, _)| ctl)) {
             if next.iter().any(|(at, _)| *at == ctl) {
@@ -457,7 +457,7 @@ impl Look {
             }
             let was = self.glow.iter().find(|(at, _)| *at == ctl).map_or(0.0, |(_, amount)| *amount);
             let goal = if self.hovered == Some(ctl) { 1.0 } else { 0.0 };
-            let amount = if goal > was { (was + rate).min(goal) } else { (was - rate).max(goal) };
+            let amount = if goal > was { (was + rise).min(goal) } else { (was - fall).max(goal) };
             if amount > 0.0 || goal > 0.0 {
                 next.push((ctl, amount));
             }

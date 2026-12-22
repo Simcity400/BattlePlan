@@ -187,7 +187,7 @@ impl CellCx<'_, '_> {
             Tone::Grey | Tone::Muted => self.ink(st.tertiary_mark),
             Tone::Positive => self.ink(st.positive_mark),
             Tone::Warning => self.ink(st.warning_mark),
-            _ => self.ink(st.accent_mark),
+            _ => self.ink(st.measure_mark),
         }
     }
 
@@ -783,7 +783,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let led_by = |k: usize| if k > 1 { lead } else { 0.0 };
         let fits = |k: usize| k as f32 * step - st.flags_gap + led_by(k) <= right - left;
         let cx = cc.cx;
-        let more = |k: usize| cx.shape(&format!("+{}", n - k), st.note_font, None).width + st.flags_gap;
+        let more = |k: usize| cx.shape(&format!("+{}", n - k), st.note_font, None).width;
         let mut shown = n;
         while shown > 0 && !(fits(shown) && (shown == n || shown as f32 * step + led_by(shown) + more(shown) <= right - left)) {
             shown -= 1;

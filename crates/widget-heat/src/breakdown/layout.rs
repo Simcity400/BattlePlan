@@ -69,6 +69,7 @@ pub struct ListRow {
     pub top: f32,
     pub height: f32,
     pub marks: Vec<Mark>,
+    pub lit: Option<Rect>,
     pub stamp: Stamp,
     pub slot: Key,
     pub group: Key,
@@ -77,7 +78,7 @@ pub struct ListRow {
 
 impl PartialEq for ListRow {
     fn eq(&self, o: &Self) -> bool {
-        (&self.piece, self.top, self.height, &self.marks, self.slot, self.place) == (&o.piece, o.top, o.height, &o.marks, o.slot, o.place)
+        (&self.piece, self.top, self.height, &self.marks, self.lit, self.slot, self.place) == (&o.piece, o.top, o.height, &o.marks, o.lit, o.slot, o.place)
     }
 }
 
@@ -111,6 +112,7 @@ pub struct BreakdownLayout {
     pub index: HashMap<Piece, usize>,
     pub anchors: HashMap<Piece, Rect>,
     pub dial: Option<Rect>,
+    pub hole: Option<Rect>,
     pub centre_total: Option<Rect>,
     pub centre_back: Option<Rect>,
     pub(super) centre_seen: Option<(Piece, widget_core::tooltip::Seen)>,
@@ -119,7 +121,6 @@ pub struct BreakdownLayout {
     pub context: Option<(Rect, String)>,
     pub missing_root: Option<String>,
     pub refused: Vec<Form>,
-    pub tip_parts: usize,
     pub more: Option<widget_core::paint::LegendEntry>,
     pub natural: widget_core::natural::Natural,
     pub cut: Vec<Piece>,
@@ -219,6 +220,12 @@ pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
     }
 }
 
+pub(super) fn accent_of(s: &Shown, cx: &Ctx<'_>) -> Color {
+    let primary = Ink::of(cx).primary;
+    let lighter = widget_core::ctx::mix(colour_of(s, cx), primary, cx.styles.breakdown.dim_opacity);
+    widget_core::ctx::readable_on(ground(cx), lighter, primary)
+}
+
 pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
         Some(Shade { base, step }) => level::shades(base, Rules::of(&cx.styles.breakdown, cx.tokens), cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
@@ -255,6 +262,10 @@ pub fn text_mark(key: Key, x: f32, top: f32, height: f32, text: ShapedText, ink:
 pub(super) fn labelled<'a>(level: &'a Level, id: &str) -> Option<&'a Piece> {
     level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own))
         .find(|p| piece_key(&p.piece) == id).map(|p| &p.piece)
+}
+
+pub(super) fn label_of(p: &Piece) -> Piece {
+    Piece::Legend(widget_core::model::RowKey::new(piece_key(p)))
 }
 
 pub fn piece_key(p: &Piece) -> String {
@@ -577,7 +588,7 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
         level.skipped.first().map(|&i| Scope::said(level::plain_name(&model.rows, i)))
     };
     let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), all: None, share }
+    Foot { scope, total: (!says_nothing(model)).then_some(total), all: None, share }
 }
 
 
@@ -856,9 +867,6 @@ pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<En
         if c.state.every && !s.sub && n > 0 {
             marks.push(Mark::Line { key: key("divider", p), from: Point::new(rect.x0, 0.0), to: Point::new(rect.x1, 0.0), width: cx.hairline(), colour: cx.ink(cx.styles.table.divider) });
         }
-        if c.hover() == Some(p) {
-            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
-        }
         if s.shown.drills && cue_w > 0.0 {
             let (cue, ink) = widget_core::paint::drill_cue(cx);
             marks.push(text_mark(key("drill", p), rect.x1 - cue.width, 0.0, h, cue, ink));
@@ -956,6 +964,7 @@ pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<En
             top,
             height: h,
             marks,
+            lit: (c.hover() == Some(p)).then(|| Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h)),
             stamp: Stamp::fresh(),
             slot: key("slot", p),
             group: key("group", p),
@@ -1029,6 +1038,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         index: HashMap::new(),
         anchors: HashMap::new(),
         dial: None,
+        hole: None,
         centre_total: None,
         centre_back: None,
         centre_seen: None,
@@ -1037,7 +1047,6 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         context: None,
         missing_root: None,
         refused: Vec::new(),
-        tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,
         more: None,
         natural: widget_core::natural::Natural::FILLS,
         cut: Vec::new(),

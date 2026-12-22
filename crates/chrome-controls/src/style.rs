@@ -91,7 +91,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     if reduced {
         style.scroll_animation = egui::style::ScrollAnimation::none();
     }
-    let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
+    let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, active_handle_opacity: c.scroll_bar_opacity, interact_handle_opacity: c.scroll_bar_held_opacity, ..egui::style::ScrollStyle::floating() };
     style.spacing.scroll = bar;
     style
 }

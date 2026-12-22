@@ -45,8 +45,8 @@ pub const NO_DESCRIPTION: &str = "The event has no description in the recording'
 pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
 pub const NO_CHOICE: &str = "No choice was recorded by this date";
-pub const AWAITING: &str = "Awaiting choice";
-pub const EXPIRED: &str = "Expired without a choice";
+pub const AWAITING: &str = "Awaiting Choice";
+pub const EXPIRED: &str = "Expired Without A Choice";
 pub const NO_OPTIONS: &str = "The event offers no choice";
 pub const UNSEEN: &str = "The recording does not show whether this event waited for a choice";
 pub const NOT_WRITTEN: &str = "The game writes this description only when it shows the event to a player";
@@ -159,7 +159,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 18,
+    version: 19,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",

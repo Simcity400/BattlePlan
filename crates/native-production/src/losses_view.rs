@@ -37,9 +37,9 @@ const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param:
 const FIXED_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Fixed(SOURCE.default))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
-const EQUIPMENT: Look = Look::country("Equipment Losses", "Lost", CHOOSE, NONE).unit("IC");
-const AIR: Look = Look::country("Air Equipment Losses", "Lost", CHOOSE, NONE).unit("IC");
-const NAVAL: Look = Look::country("Naval Equipment Losses", "Lost", CHOOSE, NONE).unit("Dockyard IC");
+const EQUIPMENT: Look = Look::country("Equipment Losses", "Lost", CHOOSE, NONE).unit("IC").nothing("No Equipment Losses");
+const AIR: Look = Look::country("Air Equipment Losses", "Lost", CHOOSE, NONE).unit("IC").nothing("No Air Equipment Losses");
+const NAVAL: Look = Look::country("Naval Equipment Losses", "Lost", CHOOSE, NONE).unit("Dockyard IC").nothing("No Naval Equipment Losses");
 
 pub const FORMED_WITHOUT_IC: &str = "This recording's equipment losses were written without their production cost";
 const UNKNOWN_BRANCH: &str = "Some losses have no recorded production category and cannot be assigned to a branch.";
@@ -58,6 +58,7 @@ pub fn unpriced(units: &str) -> String {
 struct Group {
     who: Who,
     title: String,
+    lifted: bool,
     types: BTreeMap<String, (String, Vec<Part>)>,
 }
 
@@ -67,13 +68,19 @@ fn sum(parts: &[Part]) -> Value {
 
 impl Group {
     fn into_part(self, key: String) -> Part {
-        let mut types = Vec::new();
-        for (ty, (name, designs)) in self.types {
-            let mut equipment = Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses"));
+        let counted = |mut equipment: Part, designs: Vec<Part>| {
             if designs.iter().all(|part| part.count.is_some()) {
                 equipment.count = Value::sum(designs.iter().filter_map(|part| part.count.as_ref())).ok();
             }
-            types.push(equipment.children(designs));
+            equipment.children(designs)
+        };
+        if self.lifted {
+            let designs: Vec<Part> = self.types.into_values().flat_map(|(_, designs)| designs).collect();
+            return counted(Part::new(key, self.who, sum(&designs)).title(self.title), designs);
+        }
+        let mut types = Vec::new();
+        for (ty, (name, designs)) in self.types {
+            types.push(counted(Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses")), designs));
         }
         Part::new(key, self.who, sum(&types)).title(self.title).children(types)
     }
@@ -164,6 +171,7 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
             }
             ic
         };
+        let type_name = if cause == "sunk-convoys" { CONVOY } else { names.get(format!("{owner}/{cause}/{ty}").as_str()).map_or(ty, String::as_str) };
         let group = if by_cause {
             let next = first_seen.len();
             let at = *first_seen.entry(cause).or_insert(next);
@@ -174,22 +182,21 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
                     "By Attrition" => "Losses By Attrition".to_owned(),
                     _ => label.to_owned(),
                 };
-                Group { who: Who::plain(label), title, types: BTreeMap::new() }
+                Group { who: Who::plain(label), title, lifted: false, types: BTreeMap::new() }
             })
         } else {
             let factory = if domain == EquipmentDomain::Naval { Factory::Dockyards } else { Factory::Military };
+            let lifted = cat.is_some_and(Cat::lumps_types);
+            let (key, name, art) = if lifted { (format!("{key}:{type_name}"), widget_data::Text::new(type_name).map_or(name, TextValue::Known), art_col.and_then(|c| t.cell(i, c).art()).cloned()) } else { (key, name, art) };
             groups.entry((order, child_key(factory.label(), &key))).or_insert_with(|| {
                 let label = name.text().map_or(CATEGORY_NOT_RECORDED, |t| t.as_str());
                 let title = format!("{label} Losses");
                 let mut who = Who::unpainted(name);
                 who.art = art;
-                Group { who, title, types: BTreeMap::new() }
+                Group { who, title, lifted, types: BTreeMap::new() }
             })
         };
-        let (_, designs) = group.types.entry(ty.to_owned()).or_insert_with(|| {
-            let label = if cause == "sunk-convoys" { CONVOY } else { names.get(format!("{owner}/{cause}/{ty}").as_str()).map_or(ty, String::as_str) };
-            (label.to_owned(), Vec::new())
-        });
+        let (_, designs) = group.types.entry(ty.to_owned()).or_insert_with(|| (type_name.to_owned(), Vec::new()));
         if let Some(part) = designs.iter_mut().find(|part| part.key == design) {
             part.value = Value::sum([&part.value, &amount]).unwrap_or_else(|_| Value::NotRecorded(reason(NONE)));
             if let Some(count) = &mut part.count {

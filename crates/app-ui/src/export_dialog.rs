@@ -178,7 +178,7 @@ fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
 fn group<R>(m: &mut Menu<'_>, title: &str, f: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     m.boxed(build::column(c.menu_item_gap), |m| {
-        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
+        m.boxed(Style { padding: build::pad(m.kit.row().pad_x, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
         crate::settings_page::group(m, f)
     })
 }
@@ -315,7 +315,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                         });
                     }
                     hair(m, true);
-                    m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, |m| {
+                    m.boxed(Style { padding: build::pad(m.kit.row().pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, |m| {
                         let note = f.shown.summary.map_or_else(
                             || MISSING.to_owned(),
                             |summary| match summary.gap_count {
@@ -325,7 +325,8 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                             },
                         );
                         m.wrapped(&note, TypeRole::Label, c.overlay_quiet_ink);
-                        m.boxed(build::row(c.menu_item_gap), |m| {
+                        let flush = Style { margin: taffy::Rect { left: length(-m.kit.button(crate::components::Size::Small).pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::row(c.menu_item_gap) };
+                        m.boxed(flush, |m| {
                             if link(m, Id::new("export whole history"), FULL_HISTORY) {
                                 edit(ExportConfig { from: job.extent.first, to: job.extent.last, ..config });
                             }
@@ -357,7 +358,7 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
                             edit(ExportConfig { hours_per_second: speed, ..config });
                         }
                     });
-                    m.boxed(Style { padding: taffy::Rect { left: length(m.kit.menu.pad_x), right: length(m.kit.menu.pad_x), top: length(0.0), bottom: length(m.kit.menu.pad_y) }, ..build::row(c.menu_item_gap) }, |m| {
+                    m.boxed(Style { padding: taffy::Rect { left: length(m.kit.row().pad_x), right: length(m.kit.row().pad_x), top: length(0.0), bottom: length(m.kit.menu.pad_y) }, ..build::row(c.menu_item_gap) }, |m| {
                         m.text(&per, TypeRole::Label, c.overlay_quiet_ink);
                         if let Some(suggested) = cadence.and_then(|cadence| cadence.suggested_hours_per_second) {
                             m.text("·", TypeRole::Label, c.overlay_quiet_ink);
@@ -609,7 +610,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
             (Some(needed), _) => needed.title.to_owned(),
             (None, Some(Preview::Failed(_))) => PREVIEW_UNAVAILABLE.to_owned(),
             (None, _) if rendering => format!("{RENDERING_PREVIEW} · {hour}"),
-            (None, _) => caption.clone(),
+            (None, _) => caption,
         };
         m.ctx().accesskit_node_builder(response.id, |node| node.set_description(state));
         if let Some(needed) = needed {
@@ -630,7 +631,7 @@ fn preview_pane(m: &mut Menu<'_>, f: &Form<'_>, preview: Option<&Preview>, room:
             let _ = m.status(Id::new("export preview rendering"), &busy);
             return;
         }
-        m.text(&caption, TypeRole::Label, c.overlay_quiet_ink);
+        m.text(&format!("{} × {}", job.config.width, job.config.height), TypeRole::Label, c.overlay_quiet_ink);
     });
 }
 

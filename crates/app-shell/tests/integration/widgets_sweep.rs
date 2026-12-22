@@ -234,6 +234,79 @@ fn playback_time_charts_and_rings_accept_their_legend_selection() {
 }
 
 #[test]
+fn a_legend_shows_only_when_the_end_labels_do_not_name_the_lines() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use views::OptionValue;
+    use views::chart::{Asked, END_LABELS, LEGEND};
+    use widget_core::{Ctx, Family, Fixed, Format, Paint, Value};
+    use widget_time_chart::{ChartState, ChartTarget, TimeChart, TimeChartBuilder, Who};
+
+    const SCHEMA: &[views::OptionSpec] = &[LEGEND, END_LABELS];
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (legend, end_labels, shown) in [(None, true, false), (None, false, true), (Some("top"), true, true)] {
+        let given = legend.map(|at| (LEGEND.name.to_owned(), OptionValue::Choice(at.into())));
+        let given = given.into_iter().chain([(END_LABELS.name.to_owned(), OptionValue::Toggle(end_labels))]);
+        let mut chart = TimeChartBuilder::lines(0, 48, "Factories", Format::Integer);
+        Asked::of(&views::Options::of(SCHEMA, given).unwrap()).apply(&mut chart);
+        chart.step();
+        chart.line("Axis", Who::named("Axis", Paint::Series(0))).reading(0, Value::known(Fixed::from(40)));
+        let ended = Value::NotApplicable(dataset::rows::reason("Dissolved"));
+        for ended_line in 1..=20u8 {
+            let name = format!("Entente {ended_line}");
+            chart.line(&name, Who::named(&name, Paint::Series(ended_line % 7))).reading(0, Value::known(Fixed::from(20))).reading(24, ended.clone());
+        }
+        let model = chart.build().unwrap();
+        let layout = TimeChart::layout(&model, None, &ChartState::default(), scene_marks::Rect::from_size(0.0, 0.0, 450.0, 300.0), &cx, None);
+        assert_eq!(layout.legend.is_some(), shown, "legend {legend:?} with end labels {end_labels}");
+        if !shown {
+            let more = layout.label_more.as_ref().unwrap();
+            assert!(more.rect.y1 <= layout.plot.y1, "the count of unnamed lines stays above the time axis");
+            assert_eq!(more.text.glyphs.len(), "+20 More".len());
+            let card = widget_time_chart::tooltip(&model, &layout, &ChartTarget::LabelMore).unwrap();
+            assert!(card.title.is_empty() && card.names_all, "the card does not repeat the count it was opened from");
+            let named: Vec<&str> = card.rows.iter().filter(|row| row.swatch.is_some()).map(|row| row.label.as_str()).collect();
+            assert_eq!(named, (1..=20).map(|at| format!("Entente {at}")).collect::<Vec<_>>(), "a count names everything it counts");
+            for row in &card.rows {
+                let last = widget_core::tooltip::TipValue::WithCount { count: widget_core::date::format_day(23), figure: "20".into() };
+                assert_eq!(row.value, last, "a line that has ended gives its last figure and when that was");
+            }
+        }
+    }
+}
+
+#[test]
+fn pictured_lines_drop_their_names_only_when_too_many_to_label() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Paint, Value};
+    use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (count, named) in [(3, true), (26, false)] {
+        let mut chart = TimeChartBuilder::lines(0, 1, "Stored", Format::Integer);
+        chart.step().legend(false).end_labels(true);
+        for at in 0..count {
+            let name = format!("Self-Propelled Anti-Aircraft {at}");
+            let icon = dataset::art::sprite("equipment", name.as_str());
+            chart.line(&name, Who::named(&name, Paint::Series(at % 7)).art(icon)).reading(0, Value::known(Fixed::from(i32::from(at / 2) * 40)));
+        }
+        let model = chart.build().unwrap();
+        let body = scene_marks::Rect::from_size(0.0, 0.0, 450.0, 300.0);
+        let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+        assert!(layout.labels.iter().all(|label| label.name.is_some() == named && label.flags.is_empty()), "{count} lines");
+        assert_eq!(layout.label_more.is_some(), !named);
+        if !named {
+            assert!(layout.plot.width() > body.width() * 0.7, "the chart keeps the room the names would take: {}", layout.plot.width());
+        }
+    }
+}
+
+#[test]
 fn compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::model::Paint;
@@ -1016,6 +1089,106 @@ fn expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place() {
 }
 
 #[test]
+fn hovering_a_ring_slice_opens_a_card_only_for_what_the_ring_does_not_show() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let mut ring = BreakdownBuilder::new(1, Form::Ring, "PP Spent", Format::Integer);
+    ring.whole(amount(4629)).unit("PP");
+    ring.part("daily", Who::plain("Daily Costs"), amount(1887));
+    ring.child("daily", "cost", Who::plain("Daily Political Power Cost"), amount(1887));
+    ring.part("advisors", Who::plain("Advisors"), amount(2742));
+    ring.child("advisors", "long", Who::plain("Captains Of Industry"), amount(1700));
+    ring.child("advisors", "other", Who::plain("Silent Workhorse"), amount(1042));
+    let model = ring.build().unwrap();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 450.0, 300.0);
+    let hovered = |piece: &widget_heat::breakdown::Piece| {
+        let mut state = BreakdownState::default();
+        state.list.hover = Some(piece.clone());
+        let layout = Breakdown::layout(&model, None, &state, body, &cx, None);
+        Breakdown::tooltip(&model, &layout, piece, None).unwrap()
+    };
+    let still = Breakdown::layout(&model, None, &BreakdownState::default(), body, &cx, None);
+    let part = |name: &str| still.level.parts.iter().find(|part| part.name == name).unwrap();
+    let daily = part("Daily Costs");
+    assert_eq!(daily.full, "Daily Costs", "a slice is not also named after the only part inside it");
+    let card = hovered(&daily.piece);
+    assert!(!card.adds(), "the ring already names the slice and gives its amount and share: {:?} {:?}", card.title, card.lines());
+    for inner in &part("Advisors").own {
+        let card = hovered(&inner.piece);
+        assert!(card.title_seen, "the ring names {}", inner.name);
+        assert!(card.lines().iter().all(|row| row.label != "PP Spent"), "and gives its amount: {:?}", card.lines());
+    }
+}
+
+#[test]
+fn a_ring_slices_card_stays_out_of_the_middle_of_the_ring_and_in_the_window() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Who};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let mut ring = BreakdownBuilder::new(1, Form::Ring, "IC Spent", Format::Integer);
+    ring.whole(amount(900)).unit("IC");
+    for (part, children) in [("Trade Imports", 0), ("Consumer Goods", 2), ("Construction", 7)] {
+        ring.part(part, Who::plain(part), amount(300));
+        for i in 0..children {
+            ring.child(part, &format!("{i}"), Who::plain(&format!("Civilian Factories {i}")), amount(300 / children));
+        }
+    }
+    let model = ring.build().unwrap();
+    let (width, height) = (450.0, 300.0);
+    let layout = Breakdown::layout(&model, None, &BreakdownState::default(), scene_marks::Rect::from_size(0.0, 0.0, width, height), &cx, None);
+    let slices: Vec<_> = layout.level.parts.iter().flat_map(|part| std::iter::once(part).chain(part.own.iter())).map(|slice| slice.piece.clone()).collect();
+    let dial = layout.dial.unwrap();
+    let kit = app_shell::components::Kit::new(&tokens, &styles, true);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(app_shell::style::fonts());
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 460.0));
+    let shown = |r: scene_marks::Rect, at: egui::Vec2| egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1)).translate(at);
+    let (mut cards, mut named) = (0, 0);
+    for at in [egui::Vec2::ZERO, egui::vec2(250.0, 0.0), egui::vec2(0.0, 160.0), egui::vec2(250.0, 160.0), egui::vec2(125.0, 80.0)] {
+        for piece in &slices {
+            let tip = Breakdown::tooltip(&model, &layout, piece, None).unwrap();
+            if !tip.adds() {
+                continue;
+            }
+            let hole = shown(tip.hole.expect("a ring says where its middle is"), at);
+            let place = app_shell::components::CardPlace { anchor: shown(tip.anchor, at), within: egui::Rect::from_min_size(at.to_pos2(), egui::vec2(width, height)), hole: Some(hole), label: tip.label.map(|label| shown(label, at)) };
+            for turn in 0..24_u8 {
+                let reach = hole.width().midpoint(dial.width()) / 2.0;
+                let pointer = hole.center() + egui::Vec2::angled(f32::from(turn) * std::f32::consts::TAU / 24.0) * reach;
+                let id = egui::Id::new(("ring card", cards));
+                for _ in 0..3 {
+                    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| app_shell::components::tooltip(ui.ctx(), &kit, id, &tip, place, Some(pointer)));
+                    output.textures_delta.clear();
+                }
+                let card = ctx.memory(|memory| memory.area_rect(id)).expect("the card is drawn");
+                let covered = card.intersect(hole);
+                assert!(!covered.is_positive(), "{} at {at:?} turn {turn}: {card:?} covers the middle {hole:?}", tip.title);
+                assert!(window.contains_rect(card), "{} at {at:?} turn {turn}: {card:?} leaves the window", tip.title);
+                assert!(!card.contains(pointer), "{} at {at:?} turn {turn}: {card:?} is under the pointer {pointer:?}", tip.title);
+                cards += 1;
+                named += u32::from(place.label.is_none_or(|label| !card.intersect(label).is_positive()));
+            }
+        }
+    }
+    assert!(cards > 1000, "{cards}");
+    assert_eq!(named, cards, "and the slice's own label stays in view");
+}
+
+#[test]
 fn expanded_ring_restores_its_scale_after_a_dense_drill_down() {
     use scene_marks::{Fades, Point};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
@@ -1194,6 +1367,42 @@ fn one_country_production_counts_new_units_and_separates_rework_costs() {
 }
 
 #[test]
+fn ships_outside_the_named_groups_are_split_by_their_own_type() {
+    use app_shell::catalogue;
+    use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
+    use game_model::production_detail::{DesignRow, PURPOSE_NEW, encode_design_rows};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    let view = catalogue::find(&ViewRef { kind: "ships-produced".into(), view: "mix".into() }).unwrap();
+    let blank = |at: usize| Table::new(view.reads[at].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    let mut models = blank(1);
+    let mut holder = vec![Cell::Empty; models.columns().len()];
+    holder[models.column("flags").unwrap()] = Cell::Value(Value::known(Fixed::from(3)));
+    models.push(RowKey::from("C/AAA#1"), holder).unwrap();
+    for (key, category, heading, archetype, kind, cost) in [
+        ("M/AAA#1/d:1", Category::CapitalShips, "Capital Ships", "heavy", "Heavy Hull", 50),
+        ("M/AAA#1/d:2", Category::ScreenShips, "Screen Ships", "light", "Light Hull", 30),
+        ("M/AAA#1/d:3", Category::OtherShips, "Other Ships", "submarine", "Submarine", 20),
+        ("M/AAA#1/d:4", Category::OtherShips, "Other Ships", "convoy", "Convoy", 900),
+    ] {
+        let mut row = vec![Cell::Empty; models.columns().len()];
+        let made = DesignRow { purpose: PURPOSE_NEW, units: 1, spent: Some(cost * 100_000), ..DesignRow::default() };
+        for (column, value) in [(CATEGORY_KEY.key, category.token()), (CATEGORY.key, heading), ("type-key", archetype), ("type-name", kind), (dataset::NAME.key, key), ("payload", &encode_design_rows(&[made]))] {
+            row[models.column(column).unwrap()] = named(value);
+        }
+        models.push(RowKey::from(key), row).unwrap();
+    }
+    let sides = [views::Side::Read(dataset::State::new(models).into()), views::Side::Without("no labels".into()), views::Side::Without("no types".into())];
+    let views::Program::BarsAt(project) = view.program else { panic!("expected a mix of parts") };
+    let state = dataset::State::new(blank(0));
+    let model = project(&view.options([]).unwrap(), &state, &state.population, &views::Beside::new(view.beside(), &sides), 0).unwrap();
+    let parts: Vec<&str> = model.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| &*c.label).collect();
+    assert_eq!(parts, ["Capital Ships", "Screen Ships", "Convoy", "Submarine"]);
+}
+
+#[test]
 fn ship_designs_filters_by_country_and_links_to_the_recorded_ships() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
@@ -1212,13 +1421,15 @@ fn ship_designs_filters_by_country_and_links_to_the_recorded_ships() {
         ("AAA#1/3", Category::CapitalShips, true),
         ("AAA#1/4", Category::ScreenShips, true),
         ("AAA#1/5", Category::OtherShips, false),
+        ("AAA#1/7", Category::OtherShips, true),
         ("BBB#2/6", Category::CapitalShips, true),
     ] {
         let mut row = vec![Cell::Empty; schema.len()];
         row[table.column(CATEGORY_KEY.key).unwrap()] = named(kind.token());
         row[table.column(CATEGORY.key).unwrap()] = named(kind.token());
         row[table.column(dataset::NAME.key).unwrap()] = named(key);
-        row[table.column("equipment").unwrap()] = named(kind.token());
+        row[table.column("equipment").unwrap()] = named(key);
+        row[table.column("family").unwrap()] = named(kind.token());
         row[table.column("state").unwrap()] = named("Current");
         row[table.column("customisable").unwrap()] = Cell::Value(Value::known(Fixed::from(i32::from(editable))));
         table.push(RowKey::from(key), row).unwrap();
@@ -1231,7 +1442,9 @@ fn ship_designs_filters_by_country_and_links_to_the_recorded_ships() {
         if key.starts_with("category:") { return None; }
         Some((key, model.rows.info(i).detail.as_ref().map(|detail| detail.subject.as_ref())))
     }).collect();
-    assert_eq!(designs, [("AAA#1/3", Some("design:3")), ("AAA#1/4", Some("design:4")), ("AAA#1/5", None)]);
+    assert_eq!(designs, [("AAA#1/3", Some("design:3")), ("AAA#1/4", Some("design:4")), ("AAA#1/5", None), ("AAA#1/7", Some("design:7"))]);
+    let headings = (0..model.rows.len()).filter(|&i| model.rows.key(i).as_str().starts_with("category:")).count();
+    assert_eq!(headings, 3, "two models of one ship type share its heading");
     let speed = model.columns().iter().position(|c| c.key.as_ref() == "speed").unwrap();
     assert_eq!(model.look(speed).unit.as_deref(), Some("kn"));
 }
@@ -1301,12 +1514,13 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
                 let count = rows.column(col::COUNT).unwrap();
                 let cost = rows.column(col::VALUE).unwrap();
                 let parent = rows.column(col::PARENT).unwrap();
+                let parents: BTreeSet<&str> = rows.rows().iter().filter_map(|row| row.cells[parent].key()).map(RowKey::as_str).collect();
+                let grouped: BTreeSet<&str> = rows.rows().iter().filter(|row| parents.contains(row.key.as_str())).filter_map(|row| row.cells[parent].key()).map(RowKey::as_str).collect();
                 let designs = rows.rows().iter().filter_map(|row| {
-                    let key = row.cells[parent].key();
-                    assert_eq!(row.cells[count].value().is_some(), key.is_some(), "units belong only to types and designs");
-                    let group = rows.row(key?).unwrap();
-                    group.cells[parent].key().map(|_| row.cells[cost].value().unwrap())
+                    assert_eq!(row.cells[count].value().is_some(), !grouped.contains(row.key.as_str()), "units belong only to types and designs");
+                    (!parents.contains(row.key.as_str())).then(|| row.cells[cost].value().unwrap())
                 });
+                assert!(rows.rows().iter().all(|row| !row.key.as_str().ends_with(Category::OtherShips.token())), "the game's catch-all group is never shown");
                 assert_eq!(Value::sum(designs).unwrap(), model.spec.0.whole);
             }
         }
@@ -3034,6 +3248,201 @@ fn table_icons_use_more_of_the_row_without_moving_the_label() {
     assert!(icon.y0 >= 0.0 && icon.y1 <= layout.placed(&"fuel".into()).unwrap().height);
     assert!(icon.x1 < label("fuel"));
     assert_eq!(label("fuel"), label("country"));
+}
+
+#[test]
+fn a_trade_flow_writes_every_figure_of_a_side_the_same_way_and_keeps_its_lower_bounds() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
+    use widget_flow::{Flow, FlowBuilder, FlowState, FlowTarget, End, Mark, Side, Who};
+
+    let countries = [("United States", 943_245_i32), ("German Russia", 617_551), ("German Reich", 577_814), ("United Kingdom", 569_244), ("Nationalist Spain", 367_856)];
+    let least = Value::partial(Fixed::from(382_917), widget_core::Reason::new("Not every hour was recorded").unwrap(), widget_core::Bound::AtLeast);
+    let mut flow = FlowBuilder::bipartite(0, "Trade", Format::Integer);
+    flow.headers("Exporters", "Importers").unit("IC");
+    for side in [Side::Left, Side::Right] {
+        for (name, _) in countries.iter().chain([&("British Raj", 0)]) {
+            flow.node(&format!("{side:?}/{name}"), side, Who::named(name).art(Art::new(format!("flag-chain/1/{name}"), "ZZZ")));
+        }
+    }
+    let mut wanted = std::collections::HashMap::new();
+    for (name, amount) in countries {
+        let key = format!("{:?}/{name}", Side::Left);
+        flow.edge(&key, &format!("{:?}/{name}", Side::Right), Value::known(Fixed::from(amount)));
+        wanted.insert(key, (widget_core::format::grouped(amount.unsigned_abs()), format!("{}K", amount / 1000)));
+    }
+    let raj = format!("{:?}/British Raj", Side::Left);
+    flow.edge(&raj, &format!("{:?}/British Raj", Side::Right), least);
+    wanted.insert(raj, ("382,917+".to_owned(), "382K+".to_owned()));
+    let model = flow.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let mut seen = std::collections::HashSet::new();
+    for step in 0..60_u8 {
+        let width = 300.0 + 10.0 * f32::from(step);
+        let layout = Flow::layout(&model, None, &FlowState::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 300.0), &cx, None);
+        let shorts: Vec<bool> = layout.nodes.iter().filter_map(|node| {
+            let FlowTarget::Node(End::Node(key)) = &node.target else { return None };
+            let (whole, short) = wanted.get(key.as_str())?;
+            let drawn = node.marks.iter().rev().find_map(|mark| if let Mark::Text { text, .. } = mark { Some(text.width) } else { None })?;
+            let is = |said: &str| (cx.text.width(said, &cx.ty(styles.flow.figure_font)) - drawn).abs() < 0.5;
+            assert!(is(whole) || is(short), "{} at {width} is neither {whole} nor {short}", key.as_str());
+            Some(is(short))
+        }).collect();
+        assert_eq!(shorts.len(), wanted.len());
+        assert!(shorts.iter().all(|&short| short == shorts[0]), "at {width} the figures mix two forms: {shorts:?}");
+        seen.insert(shorts[0]);
+    }
+    assert_eq!(seen.len(), 2, "both forms are drawn at some width");
+}
+
+#[test]
+fn a_bar_legend_keeps_its_row_height_at_every_width() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, BarsState, PartSpec, Who};
+    use widget_core::{Ctx, Family, Fixed, Format, Value, model::Paint};
+
+    let parts: Vec<PartSpec> = ["Fighter", "Close Air Support", "Carrier Close Air Support", "Carrier Naval Bomber", "Tactical Bomber", "Heavy Fighter", "Transport Plane", "Other"]
+        .iter().zip(0..).map(|(name, at)| PartSpec::new(*name, *name, Paint::Series(at))).collect();
+    let mut chart = BarsBuilder::stacked(0, "Aircraft", Format::Integer, &parts);
+    for (name, scale) in [("United Kingdom", 9), ("United States", 5), ("Imperial Japan", 3)] {
+        chart.share_row(name, Who::named(name, Paint::Series(0)), Value::known(Fixed::from(scale * 36)), parts.iter().zip(1..).map(|(part, n)| (part.key.clone(), Value::known(Fixed::from(scale * n)))));
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for step in 0..300_u16 {
+        let width = 300.0 + f32::from(step);
+        let layout = Bars::layout(&model, None, &BarsState::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 300.0), &cx, None);
+        let (rect, entries) = layout.legend.as_ref().expect("a stacked bar has a legend");
+        let rows = widget_core::paint::legend_rows(entries, rect.width(), None, &cx).len();
+        assert!((rect.height() / rows as f32 - styles.legend.row_height).abs() < 0.01, "at {width}, {rows} rows share {}", rect.height());
+    }
+}
+
+#[test]
+fn only_widgets_that_draw_flags_offer_country_names() {
+    use widget_bars::{BarsBuilder, Who};
+    use widget_core::model::{Model, Paint};
+    use widget_core::{Art, Fixed, Format, Value};
+
+    let race = |art: Option<Art>| {
+        let mut b = BarsBuilder::race(0, "Made", Format::Integer);
+        let who = Who::named("Convoy", Paint::Series(0));
+        b.row("row", match art { Some(art) => who.art(art), None => who }, Value::known(Fixed::from(1)));
+        b.build().unwrap()
+    };
+    assert!(race(Some(Art::new("flag-chain/1/1".to_owned(), "C1".to_owned()))).names_countries());
+    assert!(!race(None).names_countries());
+    assert!(!race(Some(dataset::art::sprite("convoy", "Convoy"))).names_countries(), "equipment pictures are not countries");
+}
+
+#[test]
+fn an_alliance_that_does_not_fit_drops_whole_names_and_counts_them() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens, TypeRole};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = widget_core::Ctx::new(&tokens, &styles, &text, 1);
+    let width = |text: &str| cx.text.width(text, &cx.ty(TypeRole::Data)).ceil();
+    let alliance = "Axis / Long Harbour Mutual Assistance League";
+    let whole = cx.fit_joined(alliance, TypeRole::Data, width(alliance));
+    assert!(!whole.truncated && whole.width.ceil() == width(alliance));
+    let short = cx.fit_joined(alliance, TypeRole::Data, width(alliance) - 40.0);
+    assert!(short.truncated && short.width.ceil() == width("Axis +1 More"), "the hover still knows the name is not whole");
+    let figures = cx.fit_joined("1,200 / 3,400", TypeRole::Data, width("1,200 / 3,400") - 4.0);
+    assert!(figures.width.ceil() != width("1,200 +1 More"), "a pair of figures is never read as names");
+}
+
+#[test]
+fn a_mix_shows_flags_alone_until_it_is_expanded_and_never_cuts_a_figure() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, BarsState, PartSpec, Who};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value, model::Paint};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let parts: Vec<PartSpec> = ["Little Carts & Tin Supplies", "Armor"].iter().zip(0..).map(|(name, at)| PartSpec::new(*name, *name, Paint::Series(at))).collect();
+    let mut expanded = BarsState::default();
+    Bars::expanded(&mut expanded, true);
+    for shares in [false, true] {
+        let mut mix = if shares { BarsBuilder::shares(0, "Produced", Format::Integer, &parts) } else { BarsBuilder::stacked(0, "Produced", Format::Integer, &parts) };
+        mix.legend(widget_core::legend_at::LegendAt::Side);
+        for (i, (name, made)) in (0_i32..).zip([("German Reich", 1_775_208), ("Soviet Union", 1_422_052), ("United Kingdom", 1_259_236), ("Greater Italy", 882_884)]) {
+            let who = Who::named(name, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{i}"), format!("C{i}")));
+            mix.share_row(name, who, Value::known(Fixed::from(made)), parts.iter().map(|part| (part.key.clone(), Value::known(Fixed::from(made / 2)))));
+        }
+        let mix = mix.build().unwrap();
+        let laid = |state: &BarsState, width: f32| Bars::layout(&mix, None, state, scene_marks::Rect::from_size(0.0, 0.0, width, 260.0), &cx, None);
+        for step in 0..40_u8 {
+            let layout = laid(&BarsState::default(), 400.0 + 20.0 * f32::from(step));
+            assert!(!layout.geo.names.named(), "a mix in a tile names no country");
+            assert!(layout.visible.iter().flat_map(|row| &row.marks).all(|mark| !matches!(mark, widget_bars::Mark::Text { text, .. } if text.truncated)), "a mix cuts a figure at step {step}");
+            assert!(layout.legend.iter().flat_map(|(_, entries)| entries).all(|entry| !entry.clipped), "the side legend has room for its names at step {step}");
+        }
+        assert!(laid(&expanded, 1200.0).geo.names.named(), "and names them when expanded");
+    }
+}
+
+#[test]
+fn mosaic_tiles_show_whole_names_or_none() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let mut tiles = BreakdownBuilder::new(1, Form::Mosaic, "IC Spent", Format::Integer);
+    tiles.whole(Value::known(Fixed::from(225)));
+    for (name, amount) in [("Armored Vehicles", 160), ("Infantry Equipment", 30), ("Mechanized", 20), ("Towed Anti-Aircraft", 10), ("Towed Artillery", 5)] {
+        tiles.part(name, Who::plain(name), Value::known(Fixed::from(amount)));
+    }
+    let model = tiles.build().unwrap();
+    for step in 0..60_u8 {
+        let layout = Breakdown::layout(&model, None, &BreakdownState::default(), scene_marks::Rect::from_size(0.0, 0.0, 200.0 + 10.0 * f32::from(step), 220.0), &cx, None);
+        assert!(layout.picture.iter().all(|mark| !matches!(mark, Mark::Text { text, .. } if text.truncated)), "a tile cuts its name at step {step}");
+        assert!(step < 23 || layout.form == Form::Mosaic, "a mosaic stays a mosaic at step {step}");
+    }
+}
+
+#[test]
+fn a_timeline_detail_drops_whole_parts_before_it_is_cut() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Text, TextValue};
+    use widget_timeline::{Mark, Timeline, TimelineBuilder, TimelineState};
+
+    let label = |s: &str| TextValue::Known(Text::new(s).unwrap());
+    let forms = ["Land Warfare \u{b7} Completed \u{b7} 31 Jul 1938", "Land Warfare \u{b7} Completed", "Land Warfare"];
+    let mut builder = TimelineBuilder::new(60000, 0);
+    builder.lane("howitzer", label("Howitzer")).sub(label(forms[0]));
+    builder.run("howitzer", "run", 0, None);
+    let model = builder.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let widths = forms.map(|form| cx.text.width(form, &cx.ty(styles.timeline.sub_font)));
+    let mut seen = std::collections::HashSet::new();
+    for step in 0..60_u8 {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, 200.0 + 10.0 * f32::from(step), 300.0);
+        let layout = Timeline::layout(&model, None, &TimelineState::default(), body, &cx, None);
+        let Some(detail) = layout.placed[0].head.iter().filter_map(|mark| if let Mark::Text { text, .. } = mark { Some(text) } else { None }).nth(1) else { continue };
+        if detail.truncated {
+            continue;
+        }
+        let form = widths.iter().position(|width| (width - detail.width).abs() < 0.5);
+        seen.insert(form.unwrap_or_else(|| panic!("a detail {} wide is cut inside a part at {}", detail.width, body.width())));
+    }
+    assert!(seen.contains(&0) && seen.len() > 1, "{seen:?}");
 }
 
 #[test]

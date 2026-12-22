@@ -32,7 +32,7 @@ const UNHELD: &str = "Some stability parts belong to a country that holds no tag
 
 pub static STABILITY_PARTS: Descriptor = Descriptor {
     name: "politics.stability-parts",
-    version: 2,
+    version: 3,
     title: "What makes up a country's stability and war support at the hour",
     shape: Shape::Table,
     key: "<slot>/<measure>/<part>: measure 0 stability, 1 war support; part the source's id (term:<term>, line:<kind>:<identity>:<id>:<secondary>[:<script>:<saved>], unpaired:<text>, unpaired-refused:<bytes>, remainder, clamp, total); parts of one source are summed",

@@ -579,6 +579,7 @@ fn whole_share(below_one: bool, rounded: i128) -> String {
     }
 }
 
+const LEAST_SHORTENED_DIGITS: usize = 5;
 const COMPACT_TIERS: [(i32, usize, char); 4] =
     [(12, 13, 'T'), (9, 10, 'B'), (6, 7, 'M'), (3, 4, 'K')];
 
@@ -754,9 +755,7 @@ pub fn format_exact(value: Fixed, format: &Format) -> Result<String, FormatError
 }
 
 fn compact_text(value: Fixed, format: &Format) -> Option<String> {
-    if value.trunc().unsigned_abs() < 1_000 {
-        return None;
-    }
+    tier_of(Decimal::of(value).whole_digits())?;
     match format {
         Format::Integer | Format::Decimal1 | Format::Amount | Format::Width => compact_of(&Decimal::of(value), false, "", 3),
         Format::Number(number) if number.percent == Percent::No => compact_of(&Decimal::of(value), number.signed, &number.suffix(), 3),
@@ -859,6 +858,9 @@ fn at_decimals(value: Fixed, format: &Format, decimals: usize) -> Option<String>
 }
 
 fn tier_of(digits: usize) -> Option<usize> {
+    if digits < LEAST_SHORTENED_DIGITS {
+        return None;
+    }
     COMPACT_TIERS.iter().position(|&(_, least, _)| digits >= least)
 }
 

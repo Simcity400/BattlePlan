@@ -540,6 +540,92 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
 }
 
 #[test]
+fn a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back() {
+    use replay_data::rows::{
+        ClockRow, CountryPowerChangeRow as Change, CountryPowerDailyCostRow, CountryPowerDailyRow, FocusRow, PoliticsCaptureCoverageRow as Coverage,
+        PowerCause, PowerCurrency, PowerDailyCostKind, PowerIdentity, PowerOperation, PowerOriginKind, PowerSite, TableId, TableRows, tables,
+    };
+    use replay_frame::frame::TableView;
+
+    const POINT: i64 = 100_000;
+    const GROSS: i64 = 4 * POINT;
+    const OTHER_COST: i64 = POINT / 2;
+    const FOCUS_COST: i64 = 2 * POINT;
+    const FIRST: i32 = 5;
+    const DROPPED: i32 = 78;
+    const SECOND: i32 = 101;
+    const END: i32 = 150;
+    let focus = |hour: i32| match hour {
+        FIRST..=77 => Some("ZZ_first"),
+        SECOND.. => Some("ZZ_second"),
+        _ => None,
+    };
+    let cost = |day: i32| OTHER_COST + if focus(day - 1).is_some() { FOCUS_COST } else { 0 };
+    let events = |hour: i32| {
+        let change = |sequence: i32, cause, operation, amount: i64, token: &str| Change {
+            country: 701, instance: 1, sequence: sequence as u64, epoch: 1, hour, currency: PowerCurrency::Political, operation, cause, site: PowerSite::AddPoliticalPower,
+            requested_delta_raw: Some(amount), realized_delta_raw: amount.into(),
+            identity: PowerIdentity {
+                item_key: token.into(), origin_key: token.into(),
+                origin_kind: if token.is_empty() { PowerOriginKind::None } else { PowerOriginKind::Focus },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        match hour {
+            FIRST => vec![change(hour, PowerCause::Focus, PowerOperation::Add, -3 * POINT, "ZZ_first")],
+            DROPPED => vec![change(hour, PowerCause::FocusRefund, PowerOperation::Refund, 7 * POINT, "ZZ_first")],
+            SECOND => vec![change(hour, PowerCause::Focus, PowerOperation::Add, -9 * POINT, "ZZ_second")],
+            _ if hour > 0 && hour % 24 == 0 => vec![change(hour, PowerCause::DailyGain, PowerOperation::Add, GROSS - cost(hour), "")],
+            _ => Vec::new(),
+        }
+    };
+    let balance = |hour: i32| 50 * POINT + (0..=hour).flat_map(events).map(|event| event.requested_delta_raw.unwrap()).sum::<i64>();
+
+    let _guard = common::recording_readers();
+    let root = state_only("focus-power");
+    let path = root.path.join("focus.battleplan");
+    let files = [("common/modifiers/00_static_modifiers.txt", "gain_focus = { political_power_cost = 2 }")];
+    dashboard_base::test_fixtures::fixture_loads_with_files(&path, b"focus-power", &[(0..END, 0)], &files, &|hour, frame| {
+        let day = hour / 24 * 24;
+        let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
+        countries[0].political_power_raw = Some(balance(hour));
+        countries[1].political_power_raw = Some(0);
+        let coverage = countries.iter().map(|row| Coverage {
+            country: row.id, instance: 1, epoch: 1, since_hour: (hour - 1).max(0), through_hour: hour,
+            streams: if hour == 0 { 0 } else { Coverage::ALL_STREAMS },
+        }).collect();
+        let changes = events(hour).into_iter().map(|event| Change { balance_before_raw: balance(hour - 1), ..event }).collect();
+        let daily = (day > 0).then(|| CountryPowerDailyRow {
+            country: 701, instance: 1, epoch: 1, day_hour: day, pp_gross_gain_raw: Some(GROSS), pp_cost_raw: Some(cost(day)),
+            pp_net_gain_raw: Some(GROSS - cost(day)), pp_realized_delta_raw: Some(GROSS - cost(day)), pp_sequence: Some(day as u64), ..Default::default()
+        });
+        let costs = (day > 0).then(|| CountryPowerDailyCostRow {
+            country: 701, instance: 1, epoch: 1, day_hour: day, pp_sequence: day as u64, component: PowerDailyCostKind::PoliticalPowerCostModifier,
+            cost_raw: cost(day), cause: PowerCause::DailyGain, ..Default::default()
+        });
+        let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
+        put(TableId::Countries, TableRows::Countries(countries));
+        put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+        put(TableId::Focus, TableRows::Focus(vec![FocusRow { country: 701, current: focus(hour).map(Into::into), ..Default::default() }]));
+        put(TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage));
+        put(TableId::CountryPowerChanges, TableRows::CountryPowerChanges(changes));
+        put(TableId::CountryPowerDaily, TableRows::CountryPowerDaily(daily.into_iter().collect()));
+        put(TableId::CountryPowerDailyCosts, TableRows::CountryPowerDailyCosts(costs.into_iter().collect()));
+    });
+    let spent = |hour: i32| {
+        let read = ok(&root, &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--hour", &hour.to_string(), "--columns", "value,gained"]);
+        let rows = read["readings"][0]["rows"].as_array().unwrap().clone();
+        let value = |name: &str| rows.iter().find(|row| row[1] == name).map(|row| row[2].clone()).unwrap_or(Value::Null);
+        let gained = rows.iter().find(|row| row[0].as_str().unwrap().split('/').count() == 1 && !row[3].is_null()).map(|row| row[3].clone()).unwrap();
+        (value("National Focus"), value("While Running"), value("Saved Days"), value("Daily Costs"), rows[0][2].clone(), gained)
+    };
+    assert_eq!(spent(DROPPED - 1), (json!(7), json!(4), json!(3), json!(1), json!(8), json!(8)), "two days at the mod's price beside the other daily cost, and the days saved up before the pick");
+    assert_eq!(spent(DROPPED), (json!(0), json!(0), json!(0), json!(1), json!(1), json!(8)), "what the game gives back for a dropped focus is neither spent nor gained");
+    assert_eq!(spent(END - 1), (json!(13), json!(4), json!(9), json!(2.5), json!(15.5), json!(20)), "the next focus pays for its own days");
+}
+
+#[test]
 fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
     let root = state_only("wait-clock");
     let recording = root.path.join("campaign.battleplan");

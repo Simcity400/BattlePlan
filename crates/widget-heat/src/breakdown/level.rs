@@ -629,16 +629,6 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     distinguish(t, &mut parts);
     for p in &mut parts {
         distinguish(t, &mut p.own);
-        let Some(mut at) = p.row else { continue };
-        let mut said = vec![plain_name(t, at)];
-        while let Some(k) = sole(m, tree, at) {
-            at = k;
-            let Some(kid) = name_of(t, k).filter(|n| n.text().is_some()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
-            if !said.contains(&kid) {
-                p.full = format!("{} \u{b7} {kid}", p.full);
-                said.push(kid);
-            }
-        }
     }
     let mut level = Level { parent, other: resolved.other, skipped, whole, base, parts, hidden: Vec::new(), depth: resolved.depth, assigned, opened };
     if m.spec.0.form == Form::Ring && !m.spec.0.hidden.is_empty() {

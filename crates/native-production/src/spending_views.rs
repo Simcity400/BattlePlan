@@ -38,11 +38,11 @@ pub const FACTORY_TITLE: &str = "Military Factory IC";
 pub const DOCKYARD_TITLE: &str = "Dockyard Spending";
 pub const BUILDING_TITLE: &str = "Civilian Factory IC";
 
-const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory IC for").unit("IC");
-const DOCKYARD: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, "The recording holds no dockyard spending for").unit("IC");
-const REPAIR: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, REPAIR_NONE).unit("IC");
-const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory IC for").unit("IC");
-const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC");
+const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory IC for").unit("IC").nothing("No Military Factory IC");
+const DOCKYARD: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, "The recording holds no dockyard spending for").unit("IC").nothing("No Dockyard Spending");
+const REPAIR: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, REPAIR_NONE).unit("IC").nothing("No Repair Spending");
+const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory IC for").unit("IC").nothing("No Civilian Factory IC");
+const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC").nothing("No Construction Spending");
 
 pub(crate) const FACTORY_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" })] },
@@ -170,6 +170,10 @@ impl Cat {
         (self.order, self.key.clone(), self.name.clone(), self.art.clone())
     }
 
+    pub(crate) fn lumps_types(&self) -> bool {
+        dataset::categories::Category::of_token(&self.key).is_ok_and(dataset::categories::Category::lumps_types)
+    }
+
     pub(crate) fn unknown() -> Cat {
         Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_data::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None }
     }
@@ -287,7 +291,10 @@ fn regroup(read: &Parts, from: &Source<'_>, keep: &dyn Fn(Group) -> bool, gated:
             };
             for (cat, design) in designs {
                 if can.allow(gated) || (group == gated && design.value.measured().is_some_and(|f| !f.is_zero())) {
-                    open.insert(format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key));
+                    open.insert(match cat {
+                        Some(cat) if cat.lumps_types() => ty.key.clone(),
+                        cat => format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key),
+                    });
                 }
                 if keep(group) {
                     merge_design(place(cats, cat, ty, can).groups.entry(group).or_default(), design);
@@ -326,9 +333,17 @@ fn types_parts(types: BTreeMap<String, TypeAcc>, naval: bool, title_suffix: &str
 
 fn cats_parts(cats: Cats, naval: bool, suffix: &str) -> Vec<Part> {
     cats.into_values()
-        .map(|acc| {
+        .flat_map(|acc| {
             let cat = acc.cat.unwrap_or_else(|| Cat::unknown());
-            let types = types_parts(acc.types, naval, suffix);
+            let mut types = types_parts(acc.types, naval, suffix);
+            if cat.lumps_types() {
+                for ty in &mut types {
+                    if ty.who.art.is_none() {
+                        ty.who.art = ty.children.iter().flat_map(|group| &group.children).find_map(|design| design.who.art.clone());
+                    }
+                }
+                return types;
+            }
             let values: Vec<&Value> = types.iter().map(|t| &t.value).collect();
             let value = sum(&values);
             let name = cat.name.text().map_or_else(|| CATEGORY_NOT_RECORDED.to_owned(), |t| t.as_str().to_owned());
@@ -337,8 +352,7 @@ fn cats_parts(cats: Cats, naval: bool, suffix: &str) -> Vec<Part> {
                 Some(a) => who.art(a),
                 None => who,
             };
-            let part = Part::new(cat.key, who, value).title(format!("{name} {suffix}")).children(types);
-            part
+            vec![Part::new(cat.key, who, value).title(format!("{name} {suffix}")).children(types)]
         })
         .collect()
 }
@@ -475,30 +489,37 @@ fn refit_moves(beside: &Beside<'_>, owner: &str) -> Moves {
     Moves { read: true, by_type }
 }
 
-fn attach(parts: &mut [Part], prefix: &str, naval: bool, lines: &[LineRow], moves: &Moves, out: &mut Vec<(Option<String>, Detail)>) {
-    for cat in parts {
-        let cat_key = format!("{prefix}{}", cat.key);
-        for ty in &mut cat.children {
-            let type_name = name_text(ty).unwrap_or_default();
-            let type_key = format!("{cat_key}{PATH}{}", ty.key);
-            let all: Vec<Part> = ty.children.iter().flat_map(|g| g.children.iter().cloned()).collect();
-            let all: Vec<&Part> = all.iter().collect();
-            let lines_here = lines_detail(lines, &type_name, &all, naval);
-            for g in &mut ty.children {
-                let key = format!("{type_key}{PATH}{}", g.key);
-                let moved = g.key == Group::Converted.key() || g.key == Group::Refit.key();
-                if moved && moves.read {
-                    if let Some(found) = moves.by_type.get(&ty.key) {
-                        g.children = found.clone();
-                    }
-                    continue;
-                }
-                if (g.key == Group::New.key() || g.key == Group::Converted.key())
-                    && let Some(d) = &lines_here
-                {
-                    out.push((Some(key), d.clone()));
-                }
+fn attach(parts: &mut [Part], naval: bool, lines: &[LineRow], moves: &Moves, out: &mut Vec<(Option<String>, Detail)>) {
+    for part in parts {
+        let grouped = part.key == UNKNOWN_CATEGORY || dataset::categories::Category::of_token(&part.key).is_ok();
+        if grouped {
+            for ty in &mut part.children {
+                let key = format!("{}{PATH}{}", part.key, ty.key);
+                attach_type(ty, &key, naval, lines, moves, out);
             }
+        } else {
+            let key = part.key.clone();
+            attach_type(part, &key, naval, lines, moves, out);
+        }
+    }
+}
+
+fn attach_type(ty: &mut Part, type_key: &str, naval: bool, lines: &[LineRow], moves: &Moves, out: &mut Vec<(Option<String>, Detail)>) {
+    let type_name = name_text(ty).unwrap_or_default();
+    let all: Vec<&Part> = ty.children.iter().flat_map(|g| &g.children).collect();
+    let lines_here = lines_detail(lines, &type_name, &all, naval);
+    for g in &mut ty.children {
+        let moved = g.key == Group::Converted.key() || g.key == Group::Refit.key();
+        if moved && moves.read {
+            if let Some(found) = moves.by_type.get(&ty.key) {
+                g.children = found.clone();
+            }
+            continue;
+        }
+        if (g.key == Group::New.key() || g.key == Group::Converted.key())
+            && let Some(d) = &lines_here
+        {
+            out.push((Some(format!("{type_key}{PATH}{}", g.key)), d.clone()));
         }
     }
 }
@@ -537,7 +558,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut parts = cats_parts(cats, false, "Spending");
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { conversion_moves(beside, &owner) };
-    attach(&mut parts, "", false, &lines, &moves, &mut details);
+    attach(&mut parts, false, &lines, &moves, &mut details);
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, whole));
     out.parts = parts;
     out.details = details;
@@ -577,7 +598,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut parts = cats_parts(cats, true, "Spending");
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { refit_moves(beside, &owner) };
-    attach(&mut parts, "", true, &line_rows(beside, &owner), &moves, &mut details);
+    attach(&mut parts, true, &line_rows(beside, &owner), &moves, &mut details);
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, built.whole));
     out.parts = parts;
     out.details = details;

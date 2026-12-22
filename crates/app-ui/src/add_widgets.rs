@@ -29,7 +29,7 @@ pub const VIEW: &str = "View";
 pub const READY_MADE: &str = "Ready-Made";
 pub const MEASURE_LINE: &str = "Measure:";
 pub const FIGURE_LINE: &str = "Figure:";
-pub const NOTHING_FOUND: &str = "No Widgets Match";
+pub const NOTHING_FOUND: &str = "No Matching Widgets";
 pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
 pub const ADD_DRILL: &str = "Add Drill-Down";
@@ -615,16 +615,23 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 shape.body
             };
             let titled = headings(query, &filter);
+            let nothing = if searching { NOTHING_FOUND } else { NOTHING_ON_PAGE };
             let empty = |m: &mut Menu<'_>| {
                 if shown.is_empty() {
-                    let empty = if searching { format!("{NOTHING_FOUND} “{}”", query.trim()) } else { NOTHING_ON_PAGE.to_owned() };
-                    m.note(&empty);
+                    m.note(nothing);
                 }
             };
             let heading = |m: &mut Menu<'_>, category: &str| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.catalogue_heading_pad_x), right: length(c.catalogue_heading_pad_x), top: length(0.0), bottom: length(c.catalogue_heading_pad_bottom) }, ..row(0.0) }, |m| m.group(category));
             };
-            if gallery {
+            if shown.is_empty() && !search_in_list {
+                let style = Style { size: Size { width: auto(), height: length(height) }, flex_shrink: 0.0, justify_content: JustifyContent::CENTER, align_items: AlignItems::CENTER, ..column(m.kit.space(scene_style::SpaceRole::Md)) };
+                let at = m.keyed(body_key, style, Kind::Box);
+                m.inside(at, |m| {
+                    m.icon(if searching { Icon::Search } else { Icon::Grid }, c.empty_icon_size, c.quiet_ink, false);
+                    m.text(nothing, TypeRole::BodyStrong, c.overlay_ink);
+                });
+            } else if gallery {
                 let at = m.keyed(body_key, Style { size: Size { width: auto(), height: length(height) }, flex_shrink: 0.0, ..column(0.0) }, Kind::Box);
                 m.inside(at, |m| {
                     m.scroll(id.with("gallery"), height, |m| {
@@ -632,7 +639,6 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                         let width = ((shape.main - c.catalogue_gallery_pad - c.catalogue_gallery_pad - c.catalogue_gallery_gap_x * (count as f32 - 1.0)) / count as f32).floor();
                         let preview = (width * c.catalogue_preview_ratio).floor();
                         m.boxed(Style { padding: pad(c.catalogue_gallery_pad, c.catalogue_gallery_pad), ..column(c.catalogue_gallery_gap_y) }, |m| {
-                            empty(m);
                             for (category, list) in &groups {
                                 if titled {
                                     heading(m, category);

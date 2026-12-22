@@ -146,8 +146,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         MANPOWER_POOL => header
             .as_ref()
             .and_then(|v| format_value(v, &Format::Integer, &FormatOptions::default()).ok())
-            .map(|f| format!("{} manpower", f.drawn)),
-        RESOURCE_POOL => Some(widget_data::format::counted(rows.len(), "resource", "resources")),
+            .map(|f| format!("{} Manpower", f.drawn)),
         _ => None,
     };
     for (key, row_who, row_val) in rows {
@@ -157,7 +156,9 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
             row.readout(readout);
         }
     }
-    b.caption(faction.name.clone(), summary.as_deref()).caption_flag(faction.flag.clone());
+    if let Some(summary) = &summary {
+        b.caption(faction.name.clone(), Some(summary)).caption_flag(faction.flag.clone());
+    }
     b.sorted(Direction::Descending);
     b.build().map_err(views::not_built)
 }

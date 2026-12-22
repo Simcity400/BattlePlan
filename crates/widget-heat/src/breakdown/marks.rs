@@ -144,6 +144,9 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
         let row = &list.rows[i];
         let _ = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down"), tie: None });
         out.b.set_slot(slots[i]);
+        if let Some(rect) = row.lit {
+            widget_core::paint::hover_band(out, row.slot.child("lit"), (row.slot, slots[i]), rect, cx.styles.breakdown.hover_band, cx);
+        }
         out.group(row.group, row.stamp, |out| draw(&row.marks, row.slot, cx, out, wrap));
     }
     out.still();

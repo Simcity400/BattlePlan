@@ -39,6 +39,7 @@ pub const HIT_POINTS: &str = "Hit Points";
 pub const DAMAGE_TAKEN: &str = "Damage Taken";
 pub const DAMAGED_BY: &str = "Damaged By";
 pub const SUNK_BY: &str = "Sunk By";
+pub const SUNK_AT: &str = "Sunk At";
 pub const SUNK: &str = "Sunk";
 pub const ENTERED_WITH: &str = "Entered With";
 pub const MORE: &str = "More";
@@ -84,10 +85,6 @@ pub fn split_percents(share: f64) -> Sides<String> {
 
 pub fn fixed5_value(raw: i64) -> f64 {
     raw as f64 / FIXED5 as f64
-}
-
-pub fn fixed5_rounded(raw: i64) -> i64 {
-    (raw + raw.signum() * (FIXED5 / PAIR as i64)) / FIXED5
 }
 
 pub fn per_mille(value: i64) -> f64 {
@@ -199,12 +196,12 @@ pub fn steps(runs: &[ChartRun]) -> Vec<(i32, Option<f64>)> {
 }
 
 pub fn nice(max: f64) -> f64 {
-    if max <= 0.0 {
-        return 1.0;
+    if max <= PAIR as f64 {
+        return PAIR as f64;
     }
     let power = 10f64.powf(max.log10().floor());
     for step in [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] {
-        if step * power >= max {
+        if step * power >= max && (step * power / PAIR as f64).fract() == 0.0 {
             return step * power;
         }
     }

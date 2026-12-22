@@ -32,12 +32,7 @@ impl Listed {
     }
 
     pub fn words(&self) -> String {
-        let shown = self.items.iter().map(times).collect::<Vec<_>>().join(LISTED);
-        match self.more {
-            0 => shown,
-            rest if shown.is_empty() => format!("+{rest}"),
-            rest => format!("{shown} +{rest}"),
-        }
+        self.items.iter().map(times).chain((self.more > 0).then(|| more(self.more))).collect::<Vec<_>>().join(LISTED)
     }
 }
 
@@ -67,32 +62,6 @@ fn listed_value(value: TipValue, most: usize) -> TipValue {
         TipValue::List(list) => TipValue::List(list.capped(most)),
         other => other,
     }
-}
-
-fn folded(lines: Vec<TipRow>, most: usize) -> Vec<TipRow> {
-    let mut out: Vec<TipRow> = Vec::with_capacity(lines.len());
-    let mut run = 0;
-    for (n, row) in lines.iter().enumerate() {
-        let joins = n > 0 && {
-            let last = &lines[n - 1];
-            (row.indent && last.indent) || (!row.indent && !last.indent && !row.label.is_empty() && row.label == last.label)
-        };
-        run = if joins { run + 1 } else { 1 };
-        if run <= most {
-            out.push(row.clone());
-            continue;
-        }
-        let left: Vec<&TipRow> = lines[n..].iter().take_while(|next| (row.indent && next.indent) || (!row.indent && !next.indent && next.label == row.label)).collect();
-        if run == most + 1 && left.len() > 1 {
-            let named = |r: &TipRow| if r.label.is_empty() || !r.indent { r.value.printed().0 } else { r.label.clone() };
-            let items = Listed::of(left.iter().map(|r| named(r)));
-            let label = if row.indent { String::new() } else { row.label.clone() };
-            out.push(TipRow { indent: row.indent, ..TipRow::new(label, TipValue::List(items.capped(most))) });
-        } else if run == most + 1 {
-            out.push(row.clone());
-        }
-    }
-    out
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -373,6 +342,17 @@ impl TipRow {
         Self { label: label.into(), value, swatch: None, label_icon: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
     }
 
+    pub fn rest(count: usize) -> Self {
+        Self::new(String::new(), TipValue::List(Listed { items: Vec::new(), more: count }))
+    }
+
+    pub fn stands_for(&self) -> usize {
+        match &self.value {
+            TipValue::List(list) if self.label.is_empty() && list.items.is_empty() => list.more,
+            _ => 1,
+        }
+    }
+
     pub fn about(self, of: Of) -> Self {
         Self { of: Some(of), ..self }
     }
@@ -471,14 +451,26 @@ pub struct Tooltip {
     pub click: Option<Click>,
     pub rows: Vec<TipRow>,
     pub anchor: Rect,
+    pub hole: Option<Rect>,
+    pub label: Option<Rect>,
     pub title_seen: bool,
     pub hour_seen: bool,
     pub inside: bool,
+    pub names_all: bool,
 }
 
 impl Tooltip {
     pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
-        Self { title: title.into(), art: None, pair_art: None, pair: None, sub: None, keys: None, hour, click: None, rows, anchor, title_seen: false, hour_seen: false, inside: false }
+        Self { title: title.into(), art: None, pair_art: None, pair: None, sub: None, keys: None, hour, click: None, rows, anchor, hole: None, label: None, title_seen: false, hour_seen: false, inside: false, names_all: false }
+    }
+
+    pub fn naming_all(rows: Vec<TipRow>, anchor: Rect) -> Self {
+        let rows = rows.into_iter().map(|row| TipRow { hour: None, ..row }).collect();
+        Self { names_all: true, ..Self::new(String::new(), None, rows, anchor) }
+    }
+
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        Self { anchor: self.anchor.translate(dx, dy), hole: self.hole.map(|r| r.translate(dx, dy)), label: self.label.map(|r| r.translate(dx, dy)), ..self }
     }
 
     pub fn beyond(mut self, drawn: &Seen) -> Self {
@@ -547,7 +539,7 @@ impl Tooltip {
             }
             lines.push(TipRow { value: listed_value(row.value, most), ..row });
         }
-        folded(lines, most)
+        lines
     }
 
     pub fn heading(&self) -> (String, Option<String>, Option<String>) {

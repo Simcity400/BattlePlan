@@ -310,6 +310,10 @@ fn admits(t: &Table, d: &TableDelta) -> Result<(), Refusal> {
 impl Model for BreakdownModel {
     type Delta = BreakdownDelta;
 
+    fn names_countries(&self) -> bool {
+        self.rows.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> BreakdownDelta {
         BreakdownDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }

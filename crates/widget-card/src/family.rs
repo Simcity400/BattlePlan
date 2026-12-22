@@ -31,6 +31,9 @@ impl Family for Card {
     }
 
     fn body_heading(model: &CardModel) -> Option<&str> {
+        if let Some(profile) = crate::facts::profile_of(&model.head) {
+            return profile.name.text().map(widget_core::Text::as_str);
+        }
         let rows = &model.rows;
         if rows.is_empty() {
             return None;

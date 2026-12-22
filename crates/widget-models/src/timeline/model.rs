@@ -704,6 +704,10 @@ fn fixed_cells_change(d: &LogDelta) -> bool {
 impl Model for TimelineModel {
     type Delta = TimelineDelta;
 
+    fn names_countries(&self) -> bool {
+        self.lanes.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> TimelineDelta {
         let mut runs = self.runs.diff(&next.runs);
         if fixed_cells_change(&runs) {

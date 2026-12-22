@@ -44,10 +44,6 @@ pub fn graph_basis(options: &Options) -> String {
     format!("{} \u{b7} {basis}", statistic(options))
 }
 
-pub fn table_basis(options: &Options) -> String {
-    format!("{} {SINCE_START}", statistic(options))
-}
-
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     Lines::of(options, beside).unit(&graph_basis(options))
 }
@@ -96,8 +92,7 @@ const TABLE_LOOK: TableLook = TableLook {
 fn rates(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     views::recorded(state)?;
     let named = series::label_state(&Arc::new(state.clone()), beside);
-    let basis = table_basis(options);
-    views::table::said(&TABLE_LOOK, said(options, &basis), options, &named, population, beside, hour)
+    views::table::said(&TABLE_LOOK, said(options, SINCE_START), options, &named, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -131,8 +126,7 @@ const PLAYER_LOOK: TableLook = TableLook {
 fn players(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     views::recorded(state)?;
     let named = series::label_state(&Arc::new(state.clone()), beside);
-    let basis = table_basis(options);
-    views::table::said(&PLAYER_LOOK, said(options, &basis), options, &named, population, beside, hour)
+    views::table::said(&PLAYER_LOOK, said(options, SINCE_START), options, &named, population, beside, hour)
 }
 
 pub static PLAYERS: View = View {

@@ -7,7 +7,7 @@ use widget_data::drill::{Into, Sibling};
 use widget_data::hold::HeldOption;
 use widget_data::missing::BLANK_VALUE;
 use widget_data::model::{Cell, Paint, RowKey, Valid};
-use widget_data::{Drillable, Format, Reason, TextValue, Value};
+use widget_data::{Drillable, Format, Reason, Text, TextValue, Value};
 use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Bind, Measure, PartSpec, Parts, Who};
 use widget_models::time_chart::{Form, Role, TimeChartModel};
 
@@ -150,9 +150,8 @@ fn breakdown(o: &Options, state: &State, row: usize, under: Option<(Into, String
         let view = Sibling::new(SOURCES_VIEW, &[(COUNTRY.name, table.rows()[row].key.as_str()), (GROUP.name, group), (SIDE.name, side)]);
         into.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&name), title: name, view: Some(view) }));
     }
-    if let Some(Cell::Text(name)) = table.column("name").map(|at| table.cell(row, at)) {
-        let flag = table.column("art").and_then(|art| table.cell(row, art).art()).cloned();
-        b.caption(name.clone(), under.as_ref().map(|(_, measured)| measured.as_str())).caption_flag(flag);
+    if let Some((_, measured)) = &under {
+        b.caption(TextValue::Known(Text::new(measured.as_str()).expect("a measured share")), None);
     }
     let under = under.map(|(into, _)| into);
     let mut model = b.finish().map_err(crate::not_built)?;
@@ -218,7 +217,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::LEGEND, crate::chart::HIDDEN],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(SPLIT.name), crate::chart::HIDDEN],
     choose: None,
     program: Program::BarsAt(race_at),
 };

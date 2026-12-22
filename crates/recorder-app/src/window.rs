@@ -20,6 +20,7 @@ struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: egui_wgpu::Renderer,
+    freed: Vec<egui::TextureId>,
 }
 
 impl Gpu {
@@ -39,7 +40,7 @@ impl Gpu {
         let config = wgpu::SurfaceConfiguration { format, present_mode: wgpu::PresentMode::AutoNoVsync, desired_maximum_frame_latency: 1, view_formats: Vec::new(), ..config };
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
-        Ok(Self { surface, device, queue, config, renderer })
+        Ok(Self { surface, device, queue, config, renderer, freed: Vec::new() })
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -51,23 +52,28 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, window: &Window, ctx: &egui::Context, output: egui::FullOutput, background: egui::Color32) {
-        for (id, deltas) in &output.textures_delta.set {
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) {
+        for id in self.freed.drain(..) {
+            self.renderer.free_texture(&id);
+        }
+        for (id, deltas) in output.textures_delta.set.drain() {
             for delta in deltas {
-                self.renderer.update_texture(&self.device, &self.queue, *id, delta);
+                self.renderer.update_texture(&self.device, &self.queue, id, &delta);
             }
         }
+        self.freed.extend(output.textures_delta.free.drain());
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                ctx.request_repaint();
+                window.request_redraw();
                 return;
             }
-            _ => {
-                ctx.request_repaint();
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                window.request_redraw();
                 return;
             }
+            _ => return,
         };
         let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: output.pixels_per_point };
@@ -94,9 +100,6 @@ impl Gpu {
         self.queue.submit(extra.into_iter().chain([encoder.finish()]));
         window.pre_present_notify();
         self.queue.present(frame);
-        for id in &output.textures_delta.free {
-            self.renderer.free_texture(id);
-        }
     }
 }
 
@@ -185,7 +188,7 @@ impl PanelWindow {
             self.gpu.resize(*size);
         }
         let response = self.state.on_window_event(&self.window, event);
-        if response.repaint {
+        if response.repaint && !matches!(event, WindowEvent::RedrawRequested) {
             self.window.request_redraw();
         }
         response.consumed
@@ -194,12 +197,15 @@ impl PanelWindow {
     pub fn access(&mut self, event: egui_winit::accesskit_winit::WindowEvent) {
         use egui_winit::accesskit_winit::WindowEvent as Access;
         match event {
-            Access::InitialTreeRequested => self.window.request_redraw(),
+            Access::InitialTreeRequested => {
+                self.ctx.enable_accesskit();
+                self.window.request_redraw();
+            }
             Access::ActionRequested(request) => {
                 self.state.on_accesskit_action_request(request);
                 self.window.request_redraw();
             }
-            Access::AccessibilityDeactivated => {}
+            Access::AccessibilityDeactivated => self.ctx.disable_accesskit(),
         }
     }
 

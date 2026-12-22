@@ -177,13 +177,12 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
 }
 
 fn count_text(count: usize, former: usize) -> TextValue {
-    let text = match (count, former > 0) {
-        (0, false) => "No subjects".to_owned(),
-        (0, true) => "No current subjects".to_owned(),
-        (n, false) => widget_data::format::counted(n, "subject", "subjects"),
-        (n, true) => widget_data::format::counted(n, "current subject", "current subjects"),
+    let text = match (count, former) {
+        (0, 0) => "No Subjects".to_owned(),
+        (0, former) => format!("{former} Former"),
+        (count, 0) => widget_data::format::counted(count, "Subject", "Subjects"),
+        (count, former) => format!("{count} Current \u{b7} {former} Former"),
     };
-    let text = if former > 0 { format!("{text} \u{b7} {former} former") } else { text };
     TextValue::Known(Text::new(text).expect("a fixed count"))
 }
 

@@ -336,6 +336,10 @@ impl LanesModel {
 impl Model for LanesModel {
     type Delta = LanesDelta;
 
+    fn names_countries(&self) -> bool {
+        self.lanes.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> LanesDelta {
         LanesDelta {
             hour: (self.hour != next.hour).then_some(next.hour),

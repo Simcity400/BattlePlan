@@ -247,7 +247,11 @@ impl Painter<'_> {
                 }
             }
             Kind::Text { text, role, ink } => {
-                let colour = if closing { self.colour(self.c.shell_close_tint) } else { self.ink(*ink) };
+                let colour = match (closing, lit, ink) {
+                    (true, ..) => self.colour(self.c.shell_close_tint),
+                    (false, true, Ink::Quiet) => self.ink(Ink::Text),
+                    _ => self.ink(*ink),
+                };
                 let colour = faded(if dim { faded(colour, self.c.disabled_opacity) } else { colour }, line);
                 match (owner.map(|(ctl, ..)| ctl), self.model.bar.transport.as_ref().and_then(|t| t.speed_was.as_ref())) {
                     (Some(Ctl::Speed), Some((was, gone))) => {
@@ -377,7 +381,7 @@ impl Painter<'_> {
             _ => false,
         };
         if selected {
-            out.b.rect(key.child("selected"), rect, &RectStyle::fill(self.colour(self.c.range_band)).radius(radius));
+            out.b.rect(key.child("selected"), rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(radius));
         }
         if (ctl == Ctl::Steps
             && self.model.bar.transport.as_ref().is_some_and(|transport| transport.steps.missing.is_some()))

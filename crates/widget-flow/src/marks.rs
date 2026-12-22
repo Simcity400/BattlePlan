@@ -4,7 +4,7 @@ use scene_marks::{BandStyle, ClipId, Color, Key, Node, Point, Reach, Rect, RectS
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Leave, Out, Phases, Slide};
-use widget_core::paint::{focus_ring, legend_at, legend_places};
+use widget_core::paint::{focus_ring, hover_paced, hover_slot, legend_at, legend_places};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark, Placed, collapsed, ink};
@@ -92,6 +92,10 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
     out.members(l.present.iter().copied());
     for p in l.links.iter().chain(&l.nodes) {
         let slot = slide(out, p, l.offset(), cx);
+        let lit = (!p.lit.is_empty()).then(|| p.group.child("lit"));
+        if let Some(key) = lit {
+            let _ = hover_slot(out, key, slot, cx);
+        }
         out.group(p.group, p.stamp, |out| {
             let s = out.b.select_slot(slot);
             out.b.set_slot(s);
@@ -106,6 +110,10 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
             let node = Node::new(p.group.child("node"), Role::ListItem, p.sem.rect).name(p.sem.name.clone()).value(p.sem.printed.clone(), p.sem.spoken.clone());
             out.b.node_in(node, list_key());
         });
+        if let Some(key) = lit {
+            out.b.select_slot(key);
+            draw(out, key.child("marks"), &p.lit, None, None, cx);
+        }
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
@@ -116,7 +124,9 @@ fn slide<T: Hash + Clone>(out: &mut Out<T>, p: &Placed, offset: f32, cx: &Ctx<'_
     let rect = p.sem.rect;
     let grown = Slide { offset: Point::new(0.0, offset), ..Slide::growing(key, p.enter.map_or(rect, |e| e.from), rect) };
     let enter = p.enter.and(grown.enter);
-    let opacity = if p.receded { cx.styles.breakdown.dim_opacity } else { 1.0 };
+    let faded = cx.styles.breakdown.dim_opacity * if p.edge { cx.styles.flow.unfollowed_opacity } else { 1.0 };
+    let opacity = if p.receded { faded } else { 1.0 };
+    hover_paced(out, key, cx);
     out.slide(Slide { enter, leave: Some(Leave::into_rect(p.group, collapsed(rect, cx), rect)), opacity, ..grown });
     key
 }

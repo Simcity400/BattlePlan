@@ -5,7 +5,7 @@ use widget_core::art::{art, art_alone};
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
+use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, hover_band, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, RANK, ROW, TableLayout, TableState, TableTarget};
@@ -21,7 +21,6 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
     match m {
-        Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
         Mark::Fill { rect, colour, radius, is_bar } => {
             if *is_bar {
                 out.eased(Eased::rect(key.child("eased"), within, *rect));
@@ -77,7 +76,6 @@ fn table_key() -> Key {
 
 fn kind_of(m: &Mark) -> &'static str {
     match m {
-        Mark::Band { .. } => "band",
         Mark::Fill { .. } => "fill",
         Mark::Ring { .. } => "ring",
         Mark::Focus { .. } => "focus",
@@ -209,6 +207,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
                 band(out, base.child("selected band"), rect, st.selected_band, cx);
                 out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(edge));
             });
+        }
+        if let Some(rect) = p.lit.filter(|_| !p.ghost) {
+            let within = out.b.clip(fixed);
+            out.b.set_clip(within);
+            hover_band(out, base.child("lit"), (base, slots[i]), rect, cx.styles.table.hover_band, cx);
         }
         let gap: Vec<_> = p.marks.iter().filter_map(|(tag, m)| match m {
             Mark::Rule { rect, role } if *tag == GAP => Some((rect_bits(*rect), *role)),

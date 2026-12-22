@@ -52,7 +52,7 @@ diplomacy.civil-wars version 2
   diplomacy.civil-wars
 diplomacy.pacts version 3
   diplomacy.pacts
-diplomacy.peace-log version 3
+diplomacy.peace-log version 4
   diplomacy.peace-log
   diplomacy.peace-log#children
   diplomacy.peace-log#counts
@@ -65,7 +65,7 @@ economy.fuel-branches version 3
 economy.licence-totals version 65538, carried across a branch
   economy.licence-totals
   economy.licence-totals#table
-economy.market-ledger version 9, carried across a branch
+economy.market-ledger version 10, carried across a branch
   economy.market-ledger
   economy.market-ledger#children
   economy.market-ledger#counts
@@ -286,7 +286,7 @@ politics.decisions version 9
   politics.decisions#children
   politics.decisions#counts
   politics.decisions#amended (optional)
-politics.event-choices version 18, carried across a branch
+politics.event-choices version 19, carried across a branch
   politics.event-choices
   politics.event-choices#children
   politics.event-choices#counts
@@ -315,10 +315,10 @@ politics.parties version 65538
 politics.power-balance version 65539
   politics.power-balance#series
   politics.power-balance#series#gone (optional)
-politics.power-spending?currency=command version 65547, carried across a branch
+politics.power-spending?currency=command version 65548, carried across a branch
   politics.power-spending?currency=command
   politics.power-spending?currency=command#table
-politics.power-spending?currency=political version 65547, carried across a branch
+politics.power-spending?currency=political version 65548, carried across a branch
   politics.power-spending?currency=political
   politics.power-spending?currency=political#table
 politics.ruling-party version 2
@@ -326,7 +326,7 @@ politics.ruling-party version 2
 production.civilian-use version 65540, carried across a branch
   production.civilian-use
   production.civilian-use#table
-production.construction version 65545, carried across a branch
+production.construction version 65546, carried across a branch
   production.construction
   production.construction#table
 production.construction-log version 7, carried across a branch

@@ -114,8 +114,9 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let left = build_half(0);
     let right = build_half(1);
 
-    let caption = format!("{} · {label}", war.label);
-    let side_shares = (!participation).then(|| {
+    let caption = &war.label;
+    let several = war.sides.iter().any(|side| side.members.len() > 1);
+    let side_shares = (!participation && several).then(|| {
         let part = |side: usize| {
             let lead = war.leads[side]
                 .and_then(|idx| war.sides[side].members.get(idx))

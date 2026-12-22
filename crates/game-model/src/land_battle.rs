@@ -222,10 +222,10 @@ fn latest_read(reads: &[LossRead], reach: i32) -> Option<&LossRead> {
     found
 }
 
-fn merge_side_equipment(entries: &[EquipmentEntry]) -> (Vec<MergedDesignLoss>, usize) {
+fn merge_side_equipment(entries: &[EquipmentEntry], named: &dyn Fn(u64) -> Option<String>) -> (Vec<MergedDesignLoss>, usize) {
     let mut by_name: BTreeMap<String, MergedDesignLoss> = BTreeMap::new();
     for item in entries {
-        let label = item.name.as_deref().unwrap_or(DESIGN_NAME_MISSING).to_owned();
+        let label = named(item.variant).or_else(|| item.name.clone()).unwrap_or_else(|| DESIGN_NAME_MISSING.to_owned());
         by_name
             .entry(label.clone())
             .and_modify(|held| {
@@ -507,7 +507,7 @@ impl LandBattleCourse {
         })
     }
 
-    pub fn equipment_at(&self, local_hour: i32, settled: bool, as_of: i32) -> Option<EquipmentAt> {
+    pub fn equipment_at(&self, local_hour: i32, settled: bool, as_of: i32, named: &dyn Fn(u64) -> Option<String>) -> Option<EquipmentAt> {
         let reach = if settled { as_of } else { local_hour.min(as_of) };
         let read = latest_read(&self.reads, reach)?;
         let mut zero_counts = [0usize; 2];
@@ -515,7 +515,7 @@ impl LandBattleCourse {
         for side in 0..2 {
             sides[side] = match &read.equipment[side] {
                 Ok(entries) => {
-                    let (merged, zeros) = merge_side_equipment(entries);
+                    let (merged, zeros) = merge_side_equipment(entries, named);
                     zero_counts[side] = zeros;
                     Ok(merged)
                 }

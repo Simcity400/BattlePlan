@@ -227,7 +227,8 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
             Some(label) => (label, None),
             None => (widget_data::missing::BLANK_VALUE.to_owned(), Some(unnamed(choices, t, row))),
         };
-        out.push(Listed { key: key.to_owned(), label, missing, art, group: text(row, choices.group) });
+        let lumped = text(row, Some(dataset::categories::CATEGORY_KEY.key)).is_some_and(|token| dataset::categories::Category::of_token(&token).is_ok_and(dataset::categories::Category::lumps_types));
+        out.push(Listed { key: key.to_owned(), label, missing, art, group: text(row, choices.group).filter(|_| !lumped) });
     }
     out.sort_by(|a, b| (&a.group, a.missing.is_some(), &a.label, &a.key).cmp(&(&b.group, b.missing.is_some(), &b.label, &b.key)));
     out

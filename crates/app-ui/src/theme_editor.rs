@@ -11,10 +11,8 @@ use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::Icon;
 use crate::menu::build::{Segments, Steps};
 use crate::menu::{Kind as Mark, Look, Menu, build};
-use crate::settings_page::DraftRefused;
 
 pub const EDIT_THEME: &str = "Edit Theme";
-pub const THEME_NOT_USABLE: &str = "Theme Not Usable";
 pub const CREATE_THEME: &str = "Create Theme";
 pub const SAVE_CHANGES: &str = "Save Changes";
 pub const CANCEL: &str = "Cancel";
@@ -36,7 +34,7 @@ pub const CHART_COLOURS: &str = "Chart Colours";
 pub const MORE_SERIES: &str = "More";
 pub const FEWER_SERIES: &str = "Fewer";
 pub const COLOUR_BLIND_SAFE_LABEL: &str = "Colour-Blind Safe";
-pub const COLOUR_BLIND_SAFE: &str = "Every pair stays apart for colour-blind viewers.";
+pub const COLOUR_BLIND_SAFE: &str = "Neighbouring chart colours stay apart for colour-blind viewers.";
 pub const BACK_TO_DERIVED: &str = "Back To Derived";
 pub const STYLE: &str = "Style";
 pub const BACKDROP: &str = "Backdrop";
@@ -45,7 +43,7 @@ pub const AMBIENT: &str = "Ambient";
 pub const SOLID: &str = "Solid";
 pub const IMAGE: &str = "Image";
 pub const SAME: &str = "Same";
-pub const SAME_TIP: &str = "The main view shows the window's backdrop.";
+pub const SAME_TIP: &str = "The main view shows the window’s backdrop.";
 pub const DIM: &str = "Dim";
 pub const BLUR: &str = "Blur";
 pub const BACKDROP_IMAGE: &str = "Backdrop Image";
@@ -69,9 +67,9 @@ pub const HALF: &str = "Light Or Dark";
 pub const LIGHT: &str = "Light";
 pub const DARK: &str = "Dark";
 pub const ADD: &str = "Add";
-pub const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant's accent and glow.";
+pub const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant’s accent and glow.";
 pub const DISCARD: &str = "Discard Changes";
-pub const DISCARD_UNNAMED: &str = "Discard this theme's changes?";
+pub const DISCARD_UNNAMED: &str = "Discard this theme’s changes?";
 pub const SATURATION: &str = "Saturation";
 pub const VALUE: &str = "Value";
 const DEGREES_HIGH: f64 = chrome_controls::access::DEGREES;
@@ -142,7 +140,6 @@ struct State {
 }
 
 pub struct Seen<'a> {
-    pub refused: &'a DraftRefused,
     pub fonts: Option<&'a [scene_text::InstalledFamily]>,
     pub uses: &'a [Use],
     pub inspected: Option<&'a Inspected>,
@@ -257,7 +254,8 @@ pub fn paints(tokens: &scene_style::Tokens, half: &ThemeHalf, pick: Pick) -> Vec
 fn with_colour(theme: &Theme, half: Half, pick: Pick, colour: Option<scene_style::Colour>) -> Theme {
     let mut next = theme.clone();
     let Some(target) = next.half_mut(half) else { return next };
-    let text = colour.map(app_state::look::colour_text);
+    let sees_through = matches!(pick, Pick::Role(role) if role != ColourRole::SurfaceCanvas);
+    let text = colour.map(|colour| app_state::look::colour_text(if sees_through { colour } else { scene_style::Colour::opaque(colour.srgb) }));
     match (pick, text) {
         (Pick::Background, Some(text)) => target.canvas = text,
         (Pick::Accent, Some(text)) => target.accent = text,
@@ -301,19 +299,21 @@ fn drafted_field(m: &mut Menu<'_>, id: egui::Id, label: &str, shown: &str, width
     (response.lost_focus() && draft.trim() != shown).then_some(draft)
 }
 
-fn colour_fields(m: &mut Menu<'_>, id: egui::Id, label: &str, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+fn colour_fields(m: &mut Menu<'_>, id: egui::Id, label: &str, colour: Option<scene_style::Colour>, beside_opacity: bool) -> Option<scene_style::Colour> {
     let c = m.kit.c;
+    let gap = m.kit.space(SpaceRole::Xs);
+    let pad = m.kit.field().pad_x;
+    let opacity_width = (m.width(&opacity_of(scene_style::Colour::opaque(Srgb8::new(0, 0, 0))), c.field_font) + pad + pad).ceil();
+    let hex_width = if beside_opacity { c.builder_hex_width + gap + opacity_width } else { c.builder_hex_width };
     let Some(base) = colour else {
-        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), "", c.builder_hex_width).and_then(|text| typed_hex(&text, 1.0));
+        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), "", hex_width).and_then(|text| typed_hex(&text, 1.0));
     };
     if base.alpha >= 1.0 {
-        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), c.builder_hex_width).and_then(|text| typed_hex(&text, 1.0));
+        return drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), hex_width).and_then(|text| typed_hex(&text, 1.0));
     }
-    let gap = m.kit.space(SpaceRole::Xs);
-    let opacity_width = c.builder_alpha_hex_width - c.builder_hex_width;
     let mut chosen = None;
     m.row(gap, |m| {
-        if let Some(text) = drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), c.builder_hex_width - gap) {
+        if let Some(text) = drafted_field(m, id.with("hex"), &format!("{label} {HEX}"), &hex_of(base), c.builder_hex_width) {
             chosen = typed_hex(&text, base.alpha);
         }
         if let Some(text) = drafted_field(m, id.with("opacity"), &format!("{label} {OPACITY}"), &opacity_of(base), opacity_width) {
@@ -480,8 +480,9 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     let label = field.pick.label();
     let mut select = false;
     let mut toggle_picker = false;
-    let holder = m.add(build::column(0.0), kind);
-    let (row, ()) = m.inside(holder, |m| m.hit(key, Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(m.kit.space(SpaceRole::Xs), 0.0), ..build::row(gap) }, |m, _| {
+    let edge = m.kit.space(SpaceRole::Sm);
+    let holder = m.add(Style { margin: taffy::Rect { left: length(-edge), right: length(-edge), top: length(0.0), bottom: length(0.0) }, ..build::column(0.0) }, kind);
+    let (row, ()) = m.inside(holder, |m| m.hit(key, Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(edge, 0.0), ..build::row(gap) }, |m, _| {
         let (name, ()) = m.hit(key.with("name"), Look::Bare, Sense::click(), build::grow(build::row(0.0)), |m, _| {
             m.label(&label, TypeRole::Body, if selected { c.overlay_ink } else { c.quiet_ink }, false);
         });
@@ -506,7 +507,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
         let opened = swatch(m, key.with("swatch"), c.builder_swatch_size, colour, &format!("{CHOOSE_A_COLOUR}: {label}"));
         toggle_picker |= opened.clicked();
         let hex_id = egui::Id::new(("theme editor hex", field.pick, half));
-        if let Some(typed) = colour_fields(m, hex_id, &label, colour) {
+        if let Some(typed) = colour_fields(m, hex_id, &label, colour, field.resettable) {
             edit(acts, with_colour(theme, half, field.pick, Some(typed)));
         }
         if m.ctx().memory(|memory| memory.focused().is_some_and(|focused| focused == hex_id.with("hex") || focused == hex_id.with("opacity"))) && !selected {
@@ -601,28 +602,26 @@ fn strip(m: &mut Menu<'_>, colours: &[scene_marks::Color]) {
     m.space(m.kit.space(SpaceRole::Xs));
 }
 
-fn gate(m: &mut Menu<'_>, refused: Option<&str>, acts: &mut Vec<Act>) {
+fn colour_blind_safe(m: &mut Menu<'_>, theme: &Theme, half: Half) {
+    let own = half_of(theme, half).series.iter().filter_map(|(&slot, text)| Some((slot, Srgb8::from_hex(text.trim()).ok()?)));
+    if !scene_style::Palette::of(app_state::look::mode(half), own).colour_blind_safe() {
+        return;
+    }
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Xs);
     m.space(gap);
-    m.row(gap, |m| match refused {
-        Some(why) => {
-            let shown = chrome_controls::status::failure(THEME_NOT_USABLE, "", why);
-            let press = m.boxed(build::grow(build::column(0.0)), |m| m.status(egui::Id::new("theme editor refused"), &shown));
-            acts.extend(crate::components::status_act(press, &shown, || None));
-        }
-        None => {
-            let (safe, ()) = m.hit(egui::Id::new("theme editor gate"), Look::Bare, Sense::hover(), build::row(gap), |m, _| {
-                m.icon(Icon::Check, c.popover_small_icon_size, c.positive_ink, false);
-                m.text(COLOUR_BLIND_SAFE_LABEL, TypeRole::Label, c.positive_ink);
-            });
-            let kit = m.kit.clone();
-            kit_ui::on_hover_tooltip(safe, &kit, COLOUR_BLIND_SAFE, true);
-        }
+    m.row(gap, |m| {
+        let (safe, ()) = m.hit(egui::Id::new("theme editor colour-blind safe"), Look::Bare, Sense::hover(), build::row(gap), |m, _| {
+            m.icon(Icon::Check, c.popover_small_icon_size, c.positive_ink, false);
+            m.text(COLOUR_BLIND_SAFE_LABEL, TypeRole::Label, c.positive_ink);
+        });
+        safe.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, COLOUR_BLIND_SAFE_LABEL));
+        let kit = m.kit.clone();
+        kit_ui::on_hover_tooltip(safe, &kit, COLOUR_BLIND_SAFE, true);
     });
 }
 
-fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme, Half, Option<&str>), acts: &mut Vec<Act>) {
+fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half): (&Theme, Half), acts: &mut Vec<Act>) {
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
@@ -663,7 +662,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
         strip(m, &derived);
         let series: Vec<scene_marks::Color> = (0..shown_series()).filter_map(|slot| m.kit.tokens.series.slot(slot)).map(ink_of).collect();
         strip(m, &series);
-        gate(m, refused, acts);
+        colour_blind_safe(m, theme, half);
         return;
     }
     let filter_id = egui::Id::new("theme editor filter");
@@ -711,7 +710,7 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
             row(m, state, Pick::Series(slot), acts, "");
         }
     }
-    gate(m, refused, acts);
+    colour_blind_safe(m, theme, half);
 }
 
 fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
@@ -784,7 +783,8 @@ fn ground_controls(m: &mut Menu<'_>, place: Place, theme: &Theme, settings: &Set
     let current = place.ground(theme);
     let kind = kind_of(current.as_ref().map(|ground| &ground.backdrop));
     let (kinds, labels, tips): (&[GroundKind], &[&str], &[&str]) = match place {
-        Place::Window => (&[GroundKind::Ambient, GroundKind::Solid, GroundKind::Image, GroundKind::Clear], &[AMBIENT, SOLID, IMAGE, "Clear"], &["", "", "", CLEAR_NOT_YET]),
+        Place::Window if kind == GroundKind::Clear => (&[GroundKind::Ambient, GroundKind::Solid, GroundKind::Image, GroundKind::Clear], &[AMBIENT, SOLID, IMAGE, "Clear"], &["", "", "", CLEAR_NOT_YET]),
+        Place::Window => (&[GroundKind::Ambient, GroundKind::Solid, GroundKind::Image], &[AMBIENT, SOLID, IMAGE], &["", "", ""]),
         Place::Main => (&[GroundKind::Same, GroundKind::Ambient, GroundKind::Solid, GroundKind::Image], &[SAME, AMBIENT, SOLID, IMAGE], &[SAME_TIP, "", "", ""]),
     };
     let held: Vec<usize> = kinds.iter().position(|kind| *kind == GroundKind::Clear).into_iter().collect();
@@ -1149,10 +1149,6 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     let at = state.at.unwrap_or_else(|| Pos2::new(screen.right() - width - c.builder_margin, top));
     let at = Pos2::new(at.x.clamp(screen.left(), (screen.right() - width).max(screen.left())), at.y.clamp(screen.top(), (screen.bottom() - c.builder_header_height).max(screen.top())));
     let title = if base.is_some() { EDIT_THEME } else { CREATE_THEME };
-    let refusal = match half {
-        Half::Dark => seen.refused.dark.as_deref(),
-        Half::Light => seen.refused.light.as_deref(),
-    };
     let laid = crate::menu::host::last_laid(ctx, id());
     let shown_height = laid.as_ref().map_or(c.builder_header_height, |laid| laid.size.1);
     let mut panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
@@ -1197,8 +1193,8 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
         (None, None)
     };
     let values = half_of(theme, half);
-    let usage = state.selected.map(|pick| UsageAsk { paints: paints(&kit.tokens, values, pick), skip: skip.clone() });
-    let visible = state.selected.is_some() && !state.inspecting;
+    let usage = state.selected.filter(|_| !state.minimised).map(|pick| UsageAsk { paints: paints(&kit.tokens, values, pick), skip: skip.clone() });
+    let visible = state.selected.is_some() && !state.inspecting && !state.minimised;
     let motion = if visible { kit.tokens.motion.overlay_in } else { kit.tokens.motion.overlay_out };
     let snap = kit.reduced || !state.drawn;
     let opacity = crate::menu::toward(ctx, id().with("spotlight"), visible, motion, snap);
@@ -1228,8 +1224,10 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             let (drag, ()) = m.hit(id().with("drag"), Look::Bare, Sense::drag(), head, |m, _| {
                 m.text(title, TypeRole::BodyStrong, c.overlay_ink);
                 if let (Some((pick, uses)), false) = (count, state.minimised) {
-                    m.text(&format!("{} · ", pick.label()), TypeRole::Label, c.quiet_ink);
-                    m.crossfade(id().with("count"), &uses_label(uses), TypeRole::Label, c.quiet_ink);
+                    m.row(m.kit.space(SpaceRole::Xs), |m| {
+                        m.text(&format!("{} ·", pick.label()), TypeRole::Label, c.quiet_ink);
+                        m.crossfade(id().with("count"), &uses_label(uses), TypeRole::Label, c.quiet_ink);
+                    });
                 }
                 m.filler();
                 if !state.minimised {
@@ -1282,7 +1280,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
             m.scroll(id().with("body"), body_most, |m| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.builder_pad_x), right: length(c.builder_pad_x), top: length(0.0), bottom: length(c.builder_section_gap) }, ..build::column(xs) }, |m| match state.tab {
-                    Tab::Colours => colours(m, &mut state, (theme, half, refusal), acts),
+                    Tab::Colours => colours(m, &mut state, (theme, half), acts),
                     Tab::Style => style(m, &mut state, theme, (seen.fonts, app.settings().value()), acts),
                 });
             });

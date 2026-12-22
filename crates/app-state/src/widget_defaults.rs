@@ -48,6 +48,7 @@ pub enum RankChanges {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LegendAt {
+    WhenNeeded,
     Top,
     Bottom,
     Side,
@@ -151,7 +152,7 @@ pub const BINDINGS: &[Binding] = &[
         values: &[("5", &[Candidate::Count(Some(5))]), ("10", &[Candidate::Count(Some(10))]), ("15", &[Candidate::Count(Some(15))]), ("20", &[Candidate::Count(Some(20))]), (ALL, &[Candidate::Count(None)])],
     },
     Binding { key: Key::RankChanges, names: &["rankChanges"], values: &[(BARS_AND_TABLES, &[Candidate::Toggle(true)]), (BARS_ONLY, &[Candidate::Toggle(true)]), (OFF, &[Candidate::Toggle(false)])] },
-    Binding { key: Key::Legend, names: &["legend"], values: &[("top", &[Candidate::Choice("top")]), ("bottom", &[Candidate::Choice("bottom")]), ("side", &[Candidate::Choice("side")])] },
+    Binding { key: Key::Legend, names: &["legend"], values: &[("when-needed", &[Candidate::Choice("when-needed")]), ("top", &[Candidate::Choice("top")]), ("bottom", &[Candidate::Choice("bottom")]), ("side", &[Candidate::Choice("side")])] },
     Binding { key: Key::EndLabels, names: &["endLabels"], values: SWITCHED },
     Binding { key: Key::BarLabels, names: &["barLabels", "labels"], values: SWITCHED },
     Binding { key: Key::Area, names: &["area"], values: SWITCHED },
@@ -184,7 +185,7 @@ static KEYS: [Info; 17] = [
     Info { id: "rank_changes", label: "Rank Changes", values: &[(BARS_AND_TABLES, "Bars And Tables"), (BARS_ONLY, "Bars Only"), (OFF, "Off")], default: BARS_ONLY, search: "widgets.rank_changes", reaches: "Race, and Tables with Bars And Tables" },
     Info { id: "row_height", label: "Row Height", values: &[("compact", "Compact"), ("default", "Default"), ("comfortable", "Comfortable")], default: "default", search: "widgets.row_height", reaches: "Tables" },
     Info { id: "bars", label: "Bars Behind Figures", values: &[("every", "Every Column"), ("sorted", "Sorted Column"), (OFF, "Off")], default: "sorted", search: "widgets.bars", reaches: "Tables" },
-    Info { id: "legend", label: "Legend Position", values: &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "top", search: "widgets.legend", reaches: "Side moves the legend to the right in wide widgets and to the top in narrow ones." },
+    Info { id: "legend", label: "Legend", values: &[("when-needed", "When Needed"), ("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "when-needed", search: "widgets.legend", reaches: "When Needed leaves it out of charts whose lines carry labels. Side is at the top in narrow widgets." },
     Info { id: "end_labels", label: "End Labels", values: SWITCH, default: ON, search: "widgets.end_labels", reaches: "Lines" },
     Info { id: "bar_labels", label: "Labels On Bars And Rings", values: SWITCH, default: ON, search: "widgets.bar_labels", reaches: "Bars, Parts, Rings" },
     Info { id: "area", label: "Area Fill", values: SWITCH, default: ON, search: "widgets.area", reaches: "Fuel, Command Power, Lines with area" },
@@ -272,7 +273,7 @@ const TOPS: [(CountriesShown, &str); 5] = [(CountriesShown::Five, "5"), (Countri
 const RANKS: [(RankChanges, &str); 3] = [(RankChanges::BarsAndTables, BARS_AND_TABLES), (RankChanges::BarsOnly, BARS_ONLY), (RankChanges::Off, OFF)];
 const HEIGHTS: [(RowHeight, &str); 3] = [(RowHeight::Compact, "compact"), (RowHeight::Normal, "default"), (RowHeight::Comfortable, "comfortable")];
 const BARS: [(Bars, &str); 3] = [(Bars::Every, "every"), (Bars::Sorted, "sorted"), (Bars::Off, OFF)];
-const LEGENDS: [(LegendAt, &str); 3] = [(LegendAt::Top, "top"), (LegendAt::Bottom, "bottom"), (LegendAt::Side, "side")];
+const LEGENDS: [(LegendAt, &str); 4] = [(LegendAt::WhenNeeded, "when-needed"), (LegendAt::Top, "top"), (LegendAt::Bottom, "bottom"), (LegendAt::Side, "side")];
 const AXES: [(MonthAxis, &str); 2] = [(MonthAxis::Fold, "fold"), (MonthAxis::TrueTime, "true-time")];
 const COUNTED: [(CountFor, &str); 2] = [(CountFor::Owner, "owner"), (CountFor::Host, "host")];
 

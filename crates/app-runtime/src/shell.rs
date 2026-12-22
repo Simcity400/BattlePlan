@@ -575,7 +575,7 @@ struct ChromeInputs {
     header: Option<crate::chrome::HeaderShown>,
     grid_height: f32,
     inset: f32,
-    tooltips: Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)>,
+    tooltips: Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)>,
     row_choices: Option<crate::arrange::RowChoices>,
     diagnostics: Option<String>,
     windows: Vec<crate::access::Window>,
@@ -1171,7 +1171,6 @@ pub struct Shell {
         app_state::keys::Keymap,
     )>,
     pub(crate) copied: Option<String>,
-    draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: BTreeMap<Role, CountryScope>,
@@ -2137,10 +2136,6 @@ impl Shell {
         if self.look == look {
             return;
         }
-        self.draft_refused = match self.app.theme() {
-            app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
-            _ => crate::settings_page::DraftRefused::default(),
-        };
         let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
         if grounds(&self.look.theme) != grounds(&look.theme) {
             let clear = About::Fact(BACKDROP_CLEAR.into());
@@ -2331,7 +2326,6 @@ impl Shell {
             map_still: self.map_still.as_ref().map(|held| &held.shown),
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
-            draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
             uses: &self.usage.uses,
@@ -2948,7 +2942,7 @@ impl Shell {
         Some((tip, lines))
     }
 
-    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
+    fn tooltips(&self) -> Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)> {
         self.dashboard
             .tooltips()
             .into_iter()
@@ -2959,9 +2953,11 @@ impl Shell {
                 {
                     tip.rows.extend(crate::details::naval_battle::hover_tooltip_rows(read, key.hours.0));
                 }
-                let anchor = self.points(self.dashboard.scrolled(tip.anchor));
-                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| self.points(self.dashboard.scrolled(w.rect)));
-                (tip, anchor, within)
+                let shown = |rect| self.points(self.dashboard.scrolled(rect));
+                let anchor = shown(tip.anchor);
+                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| shown(w.rect));
+                let place = app_base::chrome_host::CardPlace { anchor, within, hole: tip.hole.map(shown), label: tip.label.map(shown) };
+                (tip, place)
             })
             .collect()
     }
@@ -4333,7 +4329,7 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
-                        held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
+                        held.note = Some(if why == embed::BATTLE_WAITS { crate::details::battle::MAP_WAITS.to_owned() } else { app_base::map::battle_unavailable(self.app.map().state(), why) });
                         continue;
                     }
                 }
@@ -4879,6 +4875,10 @@ impl Shell {
         }
         if self.battles.animating() {
             self.due_for("battle motion", 1.0 / 60.0);
+            self.redraw = true;
+        }
+        if let Some(next) = self.battles.loading(&self.tokens) {
+            self.due_for("battle loading", next);
             self.redraw = true;
         }
         for (id, rect) in self.leaders.take_resizes() {

@@ -16,7 +16,7 @@ use crate::places::{STATE_COLUMNS, state_key, state_text};
 
 pub static PEACE_LOG: Descriptor = Descriptor {
     name: "diplomacy.peace-log",
-    version: 3,
+    version: 4,
     title: "Peace deals",
     shape: Shape::Log,
     key: "One occurrence for every peace settlement the recording captured as the game finalised a peace conference, born at the hour it was read; its child rows are the settlement's terms, one for each thing handed to one country",
@@ -48,7 +48,7 @@ pub const SIDES: usize = 7;
 pub const COUNTRY: usize = 8;
 
 pub const PEACE: &str = "Peace";
-pub const WHITE_PEACE: &str = "White peace";
+pub const WHITE_PEACE: &str = "White Peace";
 pub const NOT_CAPTURED: &str = "Not captured";
 pub const UNHELD: &str = "This country was not held when the peace was settled";
 pub const NO_WINNER: &str = "The settlement lists no winner";

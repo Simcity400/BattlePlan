@@ -286,7 +286,7 @@ fn columns() -> Vec<Column> {
         .collect()
 }
 
-fn text_of(rows: &In<'_>, column: usize, slot: u32) -> Option<Option<String>> {
+pub(crate) fn text_of(rows: &In<'_>, column: usize, slot: u32) -> Option<Option<String>> {
     let bytes = rows.opaque::<Option<Vec<u8>>>(column, slot)?.ok()?;
     Some(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }

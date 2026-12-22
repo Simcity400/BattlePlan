@@ -26,7 +26,7 @@ pub const fn period(when: When) -> OptionSpec {
 }
 
 pub const fn between(choices: &'static [(&'static str, &'static str); 2]) -> OptionSpec {
-    OptionSpec { name: "between", label: "With Countries Chosen, Show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
+    OptionSpec { name: "between", label: "Chosen Countries Show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

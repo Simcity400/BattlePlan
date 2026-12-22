@@ -121,7 +121,7 @@ fn glyph(m: &mut Menu<'_>, aspect: f32, ink: ColourRole) {
 pub(super) fn tiles(m: &mut Menu<'_>, job: &Job, edit: &mut dyn FnMut(ExportConfig)) {
     let c = m.kit.c;
     let config = job.config;
-    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_item_gap + c.menu_item_gap) }, |m| {
+    m.boxed(Style { padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), ..build::row(c.menu_item_gap + c.menu_item_gap) }, |m| {
         for shape in Shape::ALL {
             let chosen = config.shape == shape;
             let aspect = shape.aspect(job.framed.viewport).unwrap_or_else(wide);
@@ -248,7 +248,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
     let open = f.app.export().advanced();
     let summary = app_state::export::advanced_summary(&config);
     let shown = summary.filter(|_| !open);
-    let (response, ()) = m.boxed(Style { padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(0.0) }, |m| {
+    let (response, ()) = m.boxed(Style { padding: build::pad(m.kit.row().pad_x, 0.0), ..build::row(0.0) }, |m| {
         m.disclosure(Id::new("export advanced"), ADVANCED, open, Height::Form, |m| {
             if let Some(summary) = &shown {
                 m.crossfade(Id::new("export advanced summary"), summary, TypeRole::Label, c.overlay_quiet_ink);
@@ -339,7 +339,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
         return;
     }
     let need = f.shown.need.and_then(|need| need.as_ref().ok());
-    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), justify_content: JustifyContent::FLEX_END, ..build::row(c.menu_item_gap) }, |m| {
+    m.boxed(Style { padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), justify_content: JustifyContent::FLEX_END, ..build::row(c.menu_item_gap) }, |m| {
         if let Some(shortened) = need.and_then(|need| estimate.shorten(&config, need)) {
             let tip = export_plan::shorten_hover(shortened.to, shortened.seconds());
             let id = Id::new("export shorten");
@@ -392,7 +392,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
     let send = |acts: &mut Vec<Act>, next: CameraSpec| acts.push(export(ExportEvent::Camera(next)));
     group(m, CAMERA, |m| {
         let modes = [CameraMode::Fixed, CameraMode::Scripted, CameraMode::Follow];
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| {
+        m.boxed(Style { padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| {
             if let Some(at) = m.segments(Id::new("export camera mode"), &Segments::new(CAMERA, &[FIXED, SCRIPTED, FOLLOW], modes.iter().position(|mode| *mode == camera.mode)).tips(&["", SCRIPTED_TIP, ""]).full()) {
                 send(acts, CameraSpec { mode: modes[at], ..camera.clone() });
             }
@@ -405,7 +405,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                     hair(m, true);
                     let chosen = framing.hour == preview;
                     let moment = super::clock(f64::from(framing.hour - config.from) / config.hours_per_second.max(f64::MIN_POSITIVE));
-                    let style = Style { min_size: Size { width: auto(), height: length(c.export_row_min_height) }, padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), align_items: AlignItems::CENTER, ..build::row(c.menu_row_gap) };
+                    let style = Style { min_size: Size { width: auto(), height: length(c.export_row_min_height) }, padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), align_items: AlignItems::CENTER, ..build::row(c.menu_row_gap) };
                     let id = Id::new(("export framing", framing.hour));
                     let (response, removed) = m.menu_row(id, &RowState { selected: chosen, ..RowState::default() }, style, |m, response| {
                         m.text(&(at + 1).to_string(), TypeRole::LabelFigure, c.overlay_quiet_ink);
@@ -448,7 +448,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                 let taken = camera.framings.iter().any(|framing| framing.hour == preview);
                 let date = widget_core::date::date_parts(preview).map_or_else(|| widget_core::date::format_date_time(preview), |parts| parts.full);
                 let tip = if taken { format!("{date} already has a framing") } else { format!("Adds the preview's framing at {date}") };
-                m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| {
+                m.boxed(Style { padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| {
                     let response = m.button_held(Id::new("export frame this date"), ButtonKind::Quiet, ButtonSize::Small, Some(Icon::Plus), FRAME_THIS_DATE, if taken { Availability::Held(&tip) } else { Availability::Open });
                     let response = if taken { response } else { crate::components::on_hover_tooltip(response, &m.kit, &tip, false) };
                     if response.clicked() && !taken
@@ -600,7 +600,7 @@ pub(super) fn layout_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
     let shape = job.config.shape;
     let send = |acts: &mut Vec<Act>, next: LayoutSpec| acts.push(export(ExportEvent::Layout(next)));
     group(m, LAYOUT, |m| {
-        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), flex_wrap: FlexWrap::Wrap, ..build::row(c.menu_item_gap) }, |m| {
+        m.boxed(Style { padding: build::pad(m.kit.row().pad_x, c.menu_row_pad_y), flex_wrap: FlexWrap::Wrap, ..build::row(c.menu_item_gap) }, |m| {
             for template in Template::ALL {
                 let chosen = layout.template == template;
                 let style = Style { flex_grow: 1.0, flex_basis: length(0.0), min_size: Size { width: length(c.export_number_width), height: length(c.export_row_min_height + mark_side(m)) }, justify_content: JustifyContent::CENTER, align_items: AlignItems::CENTER, ..build::column(c.menu_item_gap) };

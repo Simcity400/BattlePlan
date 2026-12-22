@@ -11,7 +11,7 @@ use crate::menu::build::{self, Height};
 use crate::menu::{Kind as Mark, Menu};
 
 pub const FIND: &str = "Find An Action Or Key";
-pub const NO_MATCH: &str = "No matching actions.";
+pub const NO_MATCH: &str = "No Matching Actions";
 pub const RESET_ALL: &str = "Reset All";
 pub const PRESS_KEYS: &str = "Press Keys";
 pub const NONE: &str = "None";
@@ -362,15 +362,8 @@ fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, (query, mode): (&
 fn label(m: &mut Menu<'_>, title: &str, query: &str) {
     let c = m.kit.c;
     let role = m.kit.row().label;
-    match crate::settings_page::marked(title, query.trim()) {
-        Some((from, to)) => {
-            if from > 0 {
-                m.text(&title[..from], role, c.overlay_ink);
-            }
-            m.text(&title[from..to], role, ColourRole::AccentInk);
-            m.text(&title[to..], role, c.overlay_ink);
-        }
-        None => m.text(title, role, c.overlay_ink),
+    for (run, found) in crate::settings_page::marked_runs(title, query) {
+        m.text(run, role, if found { ColourRole::AccentInk } else { c.overlay_ink });
     }
 }
 

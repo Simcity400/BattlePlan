@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::map_rows::{self as gear, Global, Inputs, Item};
 use crate::menu::build::FieldExtras;
 use crate::menu::{Kind as Mark, Menu, build};
-use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, confirm_from, lined, section, settings_row, settings_row_in};
+use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, MATCH_GAME_SCALE, MODS_FOR_ART, NO_LIMIT, SettingEntry, confirm_from, lined, section, settings_row, settings_row_in};
 
 pub const DETAILS: &str = "Details";
 pub const DISPLAY: &str = "Display";
@@ -18,6 +18,7 @@ pub const SCALE: &str = "Scale";
 pub const QUALITY: &str = "Quality";
 pub const MAP_VIEW: &str = "Map View";
 pub const MUTE: &str = "Mute Map Audio";
+const VOLUME: &str = "Volume";
 pub const TECHNICAL_OVERLAY: &str = "Technical Overlay";
 pub const VERTICAL_SYNC: &str = "Vertical Sync";
 pub const MAP_SCALE: &str = "Map Interface Scale";
@@ -124,7 +125,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                 });
             }),
         }
-        lined(m, "map.map_scale", false, Height::Row, MATCH_GAME_SCALE, |m| {
+        lined(m, "map.match_scale", false, Height::Row, MATCH_GAME_SCALE, |m| {
             if let Some(matched) = page::switch(m, "match map scale", map.map_scale.is_none(), MATCH_GAME_SCALE) {
                 out.push(edited(settings, |s| s.map.map_scale = (!matched).then(|| app_state::settings::map_percent(inputs.game.map_scale))));
             }
@@ -143,7 +144,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                         page::hairline(m, false);
                     }
                     m.boxed(build::grow(build::column(0.0)), |m| {
-                        settings_row(m, "map.quality", true, Height::Tight, |m| {
+                        settings_row(m, label, true, Height::Tight, |m| {
                             m.labelled(&scoped.label(label, Choice::Switch(*switch)), |m| {
                                 gear::switch_control(m, scoped, *switch, label, None, acts);
                             });
@@ -194,6 +195,19 @@ fn counted(scoped: &Global, switches: impl Iterator<Item = Switch>) -> (usize, u
     switches.fold((0, 0), |(on, all), switch| (on + usize::from(gear::switch_value(scoped, switch) == Some(true)), all + 1))
 }
 
+pub fn entries() -> &'static [SettingEntry] {
+    static ENTRIES: std::sync::OnceLock<Vec<SettingEntry>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let entry = |page, title, keywords| SettingEntry { id: title, section: app_state::app::Section::Map(page), title, keywords };
+        let layers = gear::GROUPS.iter().flat_map(|(group, items)| items.iter().map(|item| (item.label, *group)));
+        let parts = crate::map_rows::parts().flat_map(|(layer, parts)| parts.iter().map(move |(_, label)| (*label, layer)));
+        let layers = layers.chain(parts).map(|(title, keywords)| entry(MapPage::Layers, title, keywords));
+        let quality = gear::QUALITY.iter().map(|(_, title)| entry(MapPage::Graphics, title, QUALITY));
+        let sounds = gear::SOUNDS.iter().map(|(_, title)| entry(MapPage::Sound, title, "Sound Audio"));
+        quality.chain(layers).chain(sounds).collect()
+    })
+}
+
 fn open_key(key: Switch) -> egui::Id {
     egui::Id::new(("settings layer parts", key))
 }
@@ -226,17 +240,11 @@ fn layers(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, compact: bool,
 fn group_section(m: &mut Menu<'_>, scoped: &Global, title: &str, items: &[Item], acts: &mut Vec<Act>) {
     let units = items.iter().any(|item| item.switch == Switch::Units);
     let (on, all) = counted(scoped, items.iter().map(|item| item.switch));
-    let target = match title {
-        "World" => "map.world",
-        "Plans" => "map.plans",
-        _ if units => "map.units",
-        _ => "map.labels",
-    };
     section(m, title, Some(&on_count(on, all)), |_| {}, |m| {
         for (index, item) in items.iter().enumerate() {
             let value = gear::switch_value(scoped, item.switch);
             let parts: Vec<Part<'_>> = item.parts.iter().map(|(switch, label)| Part { switch: *switch, label, held: value != Some(true) }).collect();
-            layer_row(m, scoped, &Layer { target, first: index == 0, key: item.switch, label: item.label, own: Some(item.switch) }, &parts, acts);
+            layer_row(m, scoped, &Layer { target: item.label, first: index == 0, key: item.switch, label: item.label, own: Some(item.switch) }, &parts, acts);
         }
         if units {
             let parts: Vec<Part<'_>> = gear::AIR_MISSIONS.iter().map(|(switch, label)| Part { switch: *switch, label, held: false }).collect();
@@ -263,6 +271,9 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
     let Layer { target, first, key, label, own } = *layer;
     let c = m.kit.c;
     let ctx = m.ctx();
+    if parts.iter().any(|part| page::sought(&ctx, part.label)) {
+        ctx.data_mut(|data| data.insert_temp(open_key(key), true));
+    }
     let open = !parts.is_empty() && ctx.data(|data| data.get_temp::<bool>(open_key(key))).unwrap_or(false);
     let title = own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch)));
     let mut toggle = false;
@@ -304,7 +315,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
     let reason = held_reason(label);
     m.scroll(open_key(key).with("clip"), full * shown, |m| {
         for part in parts {
-            settings_row_in(m, target, false, Height::Tight, Some((c.row_hover_band, 1.0)), |m| {
+            settings_row_in(m, part.label, false, Height::Tight, Some((c.row_hover_band, 1.0)), |m| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.settings_parts_inset - m.kit.row().pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..build::column(0.0) }, |m| {
                     m.labelled_part(&scoped.label(part.label, Choice::Switch(part.switch)), |m| {
                         gear::switch_control(m, scoped, part.switch, part.label, part.held.then_some(reason.as_str()), acts);
@@ -316,14 +327,14 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
 }
 
 fn sound(m: &mut Menu<'_>, settings: &Settings, scoped: &Global, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
-    section(m, gear::SOUND, None, |_| {}, |m| {
+    section(m, VOLUME, None, |_| {}, |m| {
         lined(m, "map.muted", true, Height::Row, MUTE, |m| {
             if let Some(on) = page::switch(m, "map.muted", settings.map.muted, MUTE) {
                 out.push(edited(settings, |s| s.map.muted = on));
             }
         });
         for (sound, label) in gear::SOUNDS {
-            lined(m, "map.sound", false, Height::Row, &scoped.label(label, Choice::Volume(*sound)), |m| gear::volume_control(m, scoped, *sound, label, acts));
+            lined(m, label, false, Height::Row, &scoped.label(label, Choice::Volume(*sound)), |m| gear::volume_control(m, scoped, *sound, label, acts));
         }
     });
 }
@@ -334,41 +345,51 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
     let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
     let mut cleared = false;
     let count = mods::count(chosen.len());
+    let query_id = egui::Id::new("settings visual mod find");
+    let ctx = m.ctx();
+    let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+    if matches!(inputs.mods, Mods::Read { .. }) {
+        let c = m.kit.c;
+        let toolbar = Style { size: taffy::Size { width: auto(), height: length(c.settings_section_head_height) }, align_items: AlignItems::CENTER, ..build::row(c.button_gap) };
+        m.boxed(toolbar, |m| {
+            m.boxed(build::grow(build::row(0.0)), |m| {
+                let extras = FieldExtras { icon: Some(Icon::Search), ..FieldExtras::default() };
+                let field = m.field_with(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, extras);
+                if (field.has_focus() || field.lost_focus()) && ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !query.is_empty() {
+                    query.clear();
+                    m.scope.consume_escape();
+                }
+            });
+            if m.button_as(query_id.with("refresh"), Kind::Quiet, Size::Small, Some(Icon::Refresh), mods::REFRESH, true).clicked() {
+                acts.push(Act::RefreshVisualMods);
+            }
+        });
+        ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        m.space(m.kit.space(SpaceRole::Md));
+    }
     section(
         m,
         MODS_FOR_ART,
         Some(&count),
         |m| {
-            m.filler();
+            if scoped.own.visual_mods.is_none() || names.is_empty() {
+                return;
+            }
             let id = egui::Id::new("settings visual mods none");
-            let enabled = scoped.own.visual_mods.is_some() && !names.is_empty();
-            let ask = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, mods::SHOW_NONE, enabled);
+            let ask = m.button_as(id.with("open"), Kind::Quiet, Size::Small, None, mods::SHOW_NONE, true);
             cleared = confirm_from(m, id.with("confirm"), &ask, ask.clicked(), mods::SHOW_NONE_TITLE, mods::SHOW_NONE_ACTION);
         },
         |m| {
-            let c = m.kit.c;
             let installed = match inputs.mods {
                 Mods::Unread => return settings_row(m, "map.visual_mods", true, Height::Row, |m| gear::folders_unset(m, acts)),
                 Mods::Reading { .. } => return lined(m, "map.visual_mods", true, Height::Row, mods::READING, |_| {}),
                 Mods::Failed { why, .. } => return settings_row(m, "map.visual_mods", true, Height::Row, |m| gear::mods_failed(m, why, acts)),
                 Mods::Read { mods, .. } => mods,
             };
-            let query_id = egui::Id::new("settings visual mod find");
-            let ctx = m.ctx();
-            let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
-            settings_row(m, "map.visual_mods", true, Height::Row, |m| {
-                m.row(c.button_gap, |m| {
-                    let search = m.boxed(build::grow(build::column(0.0)), |m| m.search(query_id.with("field"), &mut query, mods::SEARCH, mods::SEARCH, None));
-                    if search.field.changed() || search.cleared {
-                        ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
-                    }
-                    if m.button_as(query_id.with("refresh"), Kind::Quiet, Size::Small, Some(Icon::Refresh), mods::REFRESH, true).clicked() {
-                        acts.push(Act::RefreshVisualMods);
-                    }
-                });
-            });
+            let mut first = true;
+            let mut first = || std::mem::replace(&mut first, false);
             for (index, note) in mods::unattached_notes(&inputs.visual_notes, &chosen).into_iter().enumerate() {
-                lined(m, "map.visual_mods", false, Height::Tight, mods::SOME_ART_NOT_SHOWN, |m| {
+                lined(m, "map.visual_mods", first(), Height::Tight, mods::SOME_ART_NOT_SHOWN, |m| {
                     let shown = mods::unattached_status(note);
                     let press = m.status(egui::Id::new(("visual mods not shown", index)), &shown);
                     acts.extend(kit_ui::status_act(press, &shown, || None));
@@ -376,10 +397,10 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
             }
             let shown = mods::rows(installed, &chosen, &query, &inputs.visual_notes);
             if shown.is_empty() {
-                lined(m, "map.visual_mods", false, Height::Tight, if query.trim().is_empty() { mods::NONE_FOUND } else { mods::NONE_MATCH }, |_| {});
+                lined(m, "map.visual_mods", first(), Height::Tight, if query.trim().is_empty() { mods::NONE_FOUND } else { mods::NONE_MATCH }, |_| {});
             }
             for row in &shown {
-                lined(m, "map.visual_mods", false, Height::Tight, &row.name, |m| {
+                settings_row(m, "map.visual_mods", first(), Height::Tight, |m| m.labelled_lines(&row.name, row.twin.as_deref(), |m| {
                     if let Some(problem) = &row.problem {
                         let shown = mods::problem_status(problem);
                         let press = m.status(egui::Id::new(("visual mod problem", row.id.as_str())), &shown);
@@ -398,7 +419,7 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
                     if m.switch(id, row.chosen, &row.name, availability).to.is_some() {
                         acts.push(global(MapChange::VisualMods(Some(mods::toggled(&chosen, row)))));
                     }
-                });
+                }));
             }
         },
     );
