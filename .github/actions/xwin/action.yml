@@ -13,11 +13,10 @@ runs:
     - name: Install Rust and cross-compilation tools
       shell: bash
       run: |
-        (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
-        pid_rust=$!
-        tools/linux-setup.sh --cross
+        tools/ci-setup.sh start --cross
         python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
-        wait "$pid_rust"
+        tools/ci-setup.sh finish
+        rustup target add x86_64-pc-windows-msvc
         mkdir -p "$RUNNER_TEMP/xwin-bin"
         cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
         #!/usr/bin/env python3
