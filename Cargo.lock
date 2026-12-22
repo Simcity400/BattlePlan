@@ -8375,6 +8375,7 @@ dependencies = [
  "content-reader-regions",
  "engine-allocation",
  "engine-executable",
+ "foldhash 0.2.0",
  "recording-query",
  "replay-columnar",
  "replay-data",
