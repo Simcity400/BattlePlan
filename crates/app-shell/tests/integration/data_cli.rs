@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Dir(PathBuf);
@@ -81,4 +81,12 @@ fn recordings_read_in_turn_from_one_data_folder_keep_their_own_names() {
         let shown = rows.iter().find(|row| row[0].as_str().is_some_and(|key| key.starts_with("ZZA"))).map(|row| &row[1]);
         assert_eq!(shown, Some(&serde_json::json!(name)), "{recording}: {rows:?}");
     }
+    let kept = files_in(Path::new(&data));
+    assert!(kept.iter().any(|file| file.ends_with("localisation/packed.bin")), "the text is kept for the next read: {kept:?}");
+    assert!(!kept.iter().any(|file| file.to_string_lossy().contains(".tmp.")), "nothing half written is left: {kept:?}");
+}
+
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    entries.flat_map(|path| if path.is_dir() { files_in(&path) } else { vec![path] }).collect()
 }

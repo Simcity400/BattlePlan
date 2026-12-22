@@ -342,7 +342,7 @@ impl Content {
         let mounted = self.mounted();
         mounted.localisation.get_or_init(|| {
             let opened = self.opened_in(&mounted)?;
-            let dir = cache_dir();
+            let dir = content_reader_layers::hash_cache_dir();
             let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), |layers, language| {
                     if dir.as_os_str().is_empty() {
