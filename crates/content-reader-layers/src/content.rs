@@ -26,7 +26,6 @@ mod folder;
 pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
-pub(crate) use generation::changes_met;
 #[cfg(feature = "test-support")]
 pub use generation::take_for_an_unknown_drive;
 pub use generation::Generation;
@@ -3525,9 +3524,13 @@ impl ResolvedLayers {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn change(&self) -> Option<&str> {
-        let own = self.layers.iter().find_map(|layer| layer.change.get());
-        own.map(String::as_str).or_else(|| [&self.presentation, &self.presentation_defines].into_iter().flatten().find_map(|layers| layers.change()))
+    fn changes(&self) -> Vec<Arc<std::sync::OnceLock<String>>> {
+        let shown = [&self.presentation, &self.presentation_defines].into_iter().flatten().flat_map(|layers| layers.changes());
+        self.layers.iter().map(|layer| Arc::clone(&layer.change)).chain(shown).collect()
+    }
+
+    pub fn standing(&self) -> crate::disk_cache::Standing {
+        crate::disk_cache::Standing { changes: self.changes(), load: self.generation.current_load().map(|load| Arc::clone(&load.staged)) }
     }
 
     pub fn validate_generation(&self) -> io::Result<()> {
@@ -3548,8 +3551,16 @@ impl ResolvedLayers {
         if load.as_ref().is_some_and(|load| load.as_it_stands) {
             return Ok(());
         }
-        if let Some(change) = self.change() {
-            return Err(invalid(change));
+        let stands = self.stands(force, load.as_deref());
+        if let Some(load) = load {
+            crate::disk_cache::end_load(&load.staged, stands.is_ok());
+        }
+        stands
+    }
+
+    fn stands(&self, force: bool, load: Option<&listed::Load>) -> io::Result<()> {
+        if let Some(change) = self.changes().iter().find_map(|change| change.get()) {
+            return Err(invalid(change.as_str()));
         }
         if !self.generation_is_current() {
             return Err(invalid("content generation needs to be refreshed"));

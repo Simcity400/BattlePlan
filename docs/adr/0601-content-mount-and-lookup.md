@@ -28,6 +28,8 @@ A file is looked for in every layer from the top, and most layers do not have it
 
 A folder the layer does not have is answered by the nearest folder above it that exists, which is then the one compared. The names and the stamp come from one handle on the folder the path leads to, so a link gives what it points to. The folder is listed by the spelling that was asked for, which matters only where a folder tells upper from lower case. The change watch reports a moment after the change, so it cannot vouch for an absence. The end of the load therefore compares every listed folder's stamp itself. Where one moved, the folder is listed again, and the load starts again only if a name it had called absent is there now. Outside a load nothing compares them, so every layer is opened, and a lookup right after a change is exact.
 
+What a load saves waits under a temporary name until its end has stood, and is deleted if the load is refused. Otherwise an entry built around a wrong absence would stay under the mod stack's key, which does not cover every folder of artwork.
+
 A load starts again on a new mount at most twice, because a mod can keep changing for minutes while Workshop downloads it or its author edits it. The third mount is drawn as it stands: every layer is opened as outside a load, nothing is compared at the end, and that mount has no folder to save in, so nothing is read from the saved data or added to it.
 
 Only NTFS and ReFS on this computer are known to move a folder's dates when a file is added to it. FAT and exFAT have the dates and leave them, and on a share the server decides, so there the stamp holds a digest of a new listing, and no listing vouches for a file's own size and dates.

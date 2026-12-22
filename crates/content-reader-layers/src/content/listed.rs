@@ -1,4 +1,5 @@
 use super::{folder, generation::Stamp, generation::Witnesses, graph::Graph, invalid, path_hash};
+use crate::disk_cache::Staged;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -11,6 +12,7 @@ use std::{
 
 pub(super) struct Load {
     pub as_it_stands: bool,
+    pub staged: Arc<Staged>,
     trusting: AtomicBool,
     layers: RwLock<HashMap<PathBuf, Arc<Below>>>,
 }
@@ -35,11 +37,11 @@ enum Holds {
 
 impl Load {
     pub fn settled() -> Self {
-        Self { as_it_stands: false, trusting: AtomicBool::new(cfg!(windows)), layers: RwLock::default() }
+        Self { as_it_stands: false, staged: Arc::default(), trusting: AtomicBool::new(cfg!(windows)), layers: RwLock::default() }
     }
 
     pub fn as_it_stands() -> Self {
-        Self { as_it_stands: true, trusting: AtomicBool::new(false), layers: RwLock::default() }
+        Self { as_it_stands: true, staged: Arc::default(), trusting: AtomicBool::new(false), layers: RwLock::default() }
     }
 
     pub fn asked<'a>(&'a self, relative: &'a [u8]) -> Option<Asked<'a>> {

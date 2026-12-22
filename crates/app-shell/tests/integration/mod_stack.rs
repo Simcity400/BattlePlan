@@ -335,7 +335,8 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
             let mut outdated = 0;
             let content = loop {
                 let content = installed.mount();
-                assert_eq!(saved(&content, write).unwrap(), text, "{recording}, {write}: only what the file holds now is read");
+                assert_eq!(&content.layers.read(asked).unwrap()[..], text.as_bytes(), "{recording}, {write}: only what the file holds now is read");
+                assert_eq!(saved(&content, write).unwrap(), text, "{recording}, {write}: also after the mount has met the change");
                 let Err(error) = content.layers.admit_generation() else {
                     break content;
                 };
@@ -428,6 +429,41 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
             }
         }
     }
+}
+
+#[test]
+fn a_load_saves_nothing_until_its_end_has_stood() {
+    const FOLDER: &str = "gfx/models/zz";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-staged-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let (in_game, in_mod) = (format!("{FOLDER}/asked.dds"), format!("mods/zz/{FOLDER}/other.dds"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(in_game.as_str(), "the game's"), (in_mod.as_str(), "the mod's")]).collect();
+    let installed = Installed::new(&root.0, &files, |_| {});
+    let kept = |wanted: &str| {
+        content_reader_layers::disk_cache::flush_async();
+        let folder = std::fs::read_dir(installed.options.cache_dir.join("map-cache/zz"));
+        folder.into_iter().flatten().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(wanted)).count()
+    };
+    let build = |layers: &content_reader_layers::ResolvedLayers| {
+        layers.cached_content("zz", "staged", 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
+    };
+
+    let content = installed.mount();
+    let load = content.layers.enter_load();
+    assert_eq!(build(&content.layers), "the game's");
+    assert_eq!(kept(".bin"), 0, "the load has not ended yet");
+    let_the_file_clock_move_on(&root.0);
+    std::fs::write(root.0.join("game/mods/zz").join(FOLDER).join("asked.dds"), "the mod's").unwrap();
+    assert!(content.layers.admit_generation().is_err(), "a file the load had called absent is there");
+    drop(load);
+    assert_eq!(kept(""), 0, "a refused load leaves nothing behind");
+
+    let content = installed.mount();
+    let load = content.layers.enter_load();
+    assert_eq!(build(&content.layers), "the mod's", "and the next one does not find it");
+    content.layers.admit_generation().unwrap();
+    assert_eq!((kept(".bin"), kept("")), (1, 1), "a load that stood is saved");
+    drop(load);
 }
 
 #[test]
