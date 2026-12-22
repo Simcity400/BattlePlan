@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use app_agent::request::{self, Asked};
+use app_agent::request::{self, Asked, Topic};
 use app_agent::{Failure, Reply};
 
 fn print(reply: &Reply, command: &str) -> ExitCode {
@@ -35,11 +35,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(app_runtime::agent::cli(argv));
         }
         Ok(Asked::Run(request)) => request,
-        Ok(Asked::Help { command: Some(command), .. }) => {
+        Ok(Asked::Help { topic: Topic::Command(command), .. }) => {
             print!("{}", request::help(command));
             return ExitCode::SUCCESS;
         }
-        Ok(Asked::Help { command: None, .. }) => {
+        Ok(Asked::Help { .. } | Asked::Version) => {
             print!("{}", overview());
             return ExitCode::SUCCESS;
         }
@@ -49,11 +49,8 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     let tool = name.trim_start_matches("dev ").to_owned();
     let mut passed = request.list("args");
     if tool == "record" {
-        if !request.flag("confirm") {
-            return print(&Reply::failed(app_runtime::agent::confirm_refusal(request.command, &request)), name);
-        }
         let Some(out) = passed.iter().position(|arg| arg == "--out").and_then(|at| passed.get(at + 1)).map(PathBuf::from) else {
-            return print(&Reply::failed(Failure::usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").hint("battleplan-cli dev record --out DIR --confirm")), name);
+            return print(&Reply::failed(Failure::usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").hint("battleplan-cli dev record --out DIR")), name);
         };
         if let Some(campaign) = app_runtime::agent::tray_recording() {
             return print(&Reply::failed(Failure::busy("recorder.trayRecording", format!("BattlePlan Recorder is recording {campaign}, so a standalone recorder would fight the user's live session.")).hint("Stop the tray app's recording first, or wait until it saves.")), name);

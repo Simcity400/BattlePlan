@@ -498,16 +498,14 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let out = run.path("page.png");
     let data = run.data().to_string_lossy().into_owned();
     let page = format!("page:{}", fixture::PAGE);
-    let unconfirmed = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
-    assert_eq!(unconfirmed.status.code(), Some(3), "writing a file needs --confirm");
-    let rendered = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out, "--confirm"]).output().unwrap();
+    let rendered = Command::new(battleplan()).args(["render", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
     assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stdout));
     let reply: serde_json::Value = serde_json::from_slice(&rendered.stdout).expect("one JSON envelope");
     assert_eq!(reply["result"]["path"].as_str(), Some(out.as_str()), "the published path is in the reply");
     assert_eq!(reply["result"]["size"], serde_json::json!([640, 360]));
     let shot = app_capture::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
     assert_eq!([shot.width, shot.height], [640, 360]);
-    let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4"), "--confirm"]).output().unwrap();
+    let uhd = Command::new(battleplan()).args(["export", &recording, "--target", &page, "--from", "10", "--to", "20", "--size", "4096x2160", "--data", &data, "--out", &run.path("uhd.mp4")]).output().unwrap();
     assert_eq!(uhd.status.code(), Some(2), "a size past 2160p is a refused argument");
     assert!(String::from_utf8_lossy(&uhd.stdout).contains(app_state::export::TOO_LARGE), "{}", String::from_utf8_lossy(&uhd.stdout));
     let empty = run.dir.join("no-game");
@@ -515,7 +513,7 @@ fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_witho
     let mut settings = app_state::settings::Settings::default();
     (settings.folders.game, settings.folders.user) = (Some(empty.clone()), Some(empty));
     std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
-    let map = Command::new(battleplan()).args(["render", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png"), "--confirm"]).output().unwrap();
+    let map = Command::new(battleplan()).args(["render", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png")]).output().unwrap();
     assert_eq!(map.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&map.stdout).contains("game folder"), "without the game's folders the map refuses by its own name: {}", String::from_utf8_lossy(&map.stdout));
     assert!(!run.dir.join("uhd.mp4").exists() && !run.dir.join("map.png").exists(), "refused commands write nothing");

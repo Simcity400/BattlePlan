@@ -140,6 +140,7 @@ impl Session {
         }
         let output = self.command().args(&all).output().expect("the program starts");
         let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+        crate::agent_cli::declared(&reply);
         (output, reply)
     }
 

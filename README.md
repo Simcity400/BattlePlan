@@ -63,6 +63,20 @@ BattlePlan doesn't ship HOI4 code or assets from the game or mods. It uses the f
 
 Keep the game and mod versions you played with if you want to revisit an older recording. If the game or a mod has updated and you no longer have the matching files, some things in the replay may look wrong.
 
+## Use it from an AI agent or a script
+
+BattlePlan installs `battleplan-cli`, which reads recordings, renders pictures and videos, drives the app and controls the recorder. Every command replies with one line of JSON.
+
+It is also an MCP server, so an AI agent can answer questions about your campaigns. In Claude Code:
+
+```
+claude mcp add --scope user battleplan -- battleplan-cli mcp
+```
+
+Other MCP clients run the command `battleplan-cli` with the argument `mcp`; they need to support MCP version 2026-07-28 or newer. The agent works in your BattlePlan window when it is open, or in a hidden copy of the app. It never writes to the game, your save games or a recording.
+
+`battleplan-cli --help` lists the commands, and `battleplan-cli data --help` a group of them.
+
 ## Performance and file size
 
 In my tests, recording slowed the game by about **15%** when it was running fast. Late in the war, the slowdown dropped to nearly zero because the game ran slower and the recorder had more time to work. I measured up to **800 MB** of extra RAM in vanilla and **1.5 GB** with heavy mods like Millennium Dawn.
@@ -77,7 +91,6 @@ A 15-year vanilla campaign I recorded took about **1.5 GB** on disk. Results var
 - **Reporting a problem** — Review the **Support Report** under **Settings → About & Data** before copying it into a report.
 - [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) for common questions.
 - [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues) for bugs and feature requests.
-- Run `battleplan-cli --help` for command-line playback, inspection and export.
 
 ## License
 

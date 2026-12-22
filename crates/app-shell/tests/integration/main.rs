@@ -34,6 +34,7 @@ pub mod export {
 mod common;
 mod acceptance;
 mod agent_cli;
+mod agent_contract;
 mod aircraft_picker;
 mod battle_surface;
 mod battle_windows;

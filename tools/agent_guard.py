@@ -111,13 +111,13 @@ def check_segment(words, text):
         if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
     if name in ("battleplan-recorder-cli", "recorder"):
-        refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR --confirm`."))
+        refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR`."))
     tool = words[2:3]
     implicit = name == "battleplan-recorder" and not (tool and not tool[0].startswith("-"))
     standalone = name in ("battleplan-cli", "battleplan", "battleplan-recorder") and lowered[1:2] == ["dev"] and (lowered[2:3] == ["record"] or implicit)
     options = words[2:] if implicit else words[3:]
     if name != "battleplan-recorder":
-        options = [word for word in options if word not in ("--confirm", "--pretty")]
+        options = [word for word in options if word != "--pretty"]
     if standalone and not {"--help", "-h"} & set(lowered) and not names_output(options):
         refusals.append(("recorder-out", "Pass your own --out: standalone recording writes only into --out, and without one it is refused."))
     if name == "battleplan-recorder" and lowered[1:2] in (["record"], ["attach"]) and "--out" not in lowered:

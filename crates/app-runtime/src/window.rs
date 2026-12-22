@@ -909,7 +909,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         }
         if !agents.busy() && pending.events.is_empty() && pending.app.is_empty() && let Some(control) = controls.pop_front() {
             let (size, ppp, held_focus) = (state.size, pending.pixels_per_point, pending.focused);
-            let user_active = last_user.get().elapsed() < crate::agent::window::USER_QUIET;
+            let user_active = || last_user.get().elapsed() < crate::agent::window::USER_QUIET;
             let cancel = Arc::clone(&control.cancel);
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
                 for message in inputs.try_iter() {
@@ -965,7 +965,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.turn_offscreen(input, &shown, &target.texture);
                 target.shot(shell.gpu())
             };
-            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active, lease: false };
+            let live = crate::agent::window::Live { shell: &mut shell, step: &mut step, shoot: &mut shoot, size, scale: ppp, user_active: &user_active, lease: false };
             crate::agent::window::answer(&mut agents, live, control);
             if std::mem::take(&mut shell.agent_stop) {
                 agents.stop();

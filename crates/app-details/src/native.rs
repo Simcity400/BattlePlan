@@ -31,6 +31,25 @@ pub fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(recording_line::revision_identity(recording_line::Revision { number: saved.number, length: saved.length, root: saved.root }))
 }
 
+pub fn campaign_of(recorded: &Recorded) -> RecordingId {
+    hex(&recorded.campaign_id)
+}
+
+pub fn origin(recorded: &Recorded) -> String {
+    let mut hash = blake3::Hasher::new();
+    match recorded.cursors.first() {
+        Some(cursor) => {
+            hash.update(&cursor.session.to_le_bytes());
+            hash.update(&cursor.capture.to_le_bytes());
+            hash.update(cursor.source.as_bytes());
+        }
+        None => {
+            hash.update(&recording_line::revision_identity(recorded.reader().revision()));
+        }
+    }
+    hash.finalize().to_hex().to_string()
+}
+
 fn hex(bytes: &[u8]) -> RecordingId {
     RecordingId(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -285,7 +304,7 @@ impl Native {
             Some(root) => recorder_forms::local_cache::recording_dir_in(root, file),
             None => recorder_forms::local_cache::recording_dir(file),
         });
-        if hex(&recorded.campaign_id) != campaign {
+        if campaign_of(&recorded) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
         }
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
@@ -298,17 +317,7 @@ impl Native {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let revision = blake3::hash(&identity).to_hex().to_string();
-        let origin = match recorded.cursors.first() {
-            Some(cursor) => {
-                let mut hash = blake3::Hasher::new();
-                hash.update(&cursor.session.to_le_bytes());
-                hash.update(&cursor.capture.to_le_bytes());
-                hash.update(cursor.source.as_bytes());
-                hash.finalize().to_hex().to_string()
-            }
-            None => revision.clone(),
-        };
-        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded, &views), map_levels: Box::default() };
+        let recording = Recording { id: campaign, origin: origin(&recorded).into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded, &views), map_levels: Box::default() };
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));

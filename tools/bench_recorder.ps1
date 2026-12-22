@@ -714,7 +714,7 @@ function Read-JsonSafe([string]$Path) {
         New-Item -ItemType Directory -Path $recOutDir -Force | Out-Null
         $psi = New-Object Diagnostics.ProcessStartInfo
         $psi.FileName = $recorderExe
-        $psi.Arguments = "dev record --once --confirm --out `"$recOutDir`" --user-dir `"$profileDir`" --cache-dir `"$cacheDir`""
+        $psi.Arguments = "dev record --once --out `"$recOutDir`" --user-dir `"$profileDir`" --cache-dir `"$cacheDir`""
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardOutput = $true
