@@ -3,7 +3,7 @@ use crate::common;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -78,7 +78,7 @@ fn pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes() {
 
 #[test]
 fn every_dataset_answers_and_answers_the_same_as_last_time() {
-    let root = std::env::temp_dir().join(format!("battleplan-datasets-sweep-{}", std::process::id()));
+    let root = sweep_root();
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("the sweep's temp folder is created");
     let recording = root.join("rich.battleplan");
@@ -287,13 +287,17 @@ fn differences(expected: &str, actual: &str) -> String {
     format!("{} datasets differ from the golden: {}\n{}", names.len(), names.join(", "), shown.join("\n"))
 }
 
+fn sweep_root() -> PathBuf {
+    std::env::temp_dir().join(format!("battleplan-datasets-sweep-{}", std::process::id()))
+}
+
 fn cli<I, S>(args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(common::battleplan());
-    command.env("BATTLEPLAN_CLI_SHIM", "1");
+    command.env("BATTLEPLAN_CLI_SHIM", "1").env(recorder_forms::local_cache::FORM_CACHE_ENV, sweep_root().join("form-cache"));
     command.args(args).output().expect("the program starts")
 }
 

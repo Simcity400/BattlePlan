@@ -18,6 +18,7 @@ pub const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
+const CACHE_VERSION: &[u8] = b"bp-form-cache-v3";
 const ACTIVE_LOCK: &str = ".active";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -91,7 +92,7 @@ pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: 
         let _ = fs::create_dir_all(parent);
         let marker = parent.join(CACHE_MARKER);
         if !marker.exists() {
-            let _ = fs::write(&marker, b"bp-form-cache-v2");
+            let _ = fs::write(&marker, CACHE_VERSION);
         }
         touch_used(parent);
     }
@@ -170,7 +171,12 @@ fn is_hex_fingerprint(name: &str) -> bool {
 }
 
 pub fn recording_fingerprint(file: &RecordingFile) -> String {
-    hex_digest(file.identity().root)
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(CACHE_VERSION);
+    hasher.update(&file.identity().root);
+    let mut short = [0u8; 16];
+    short.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    hex_digest(short)
 }
 
 pub fn reader_identity(reader: &Reader) -> recording::Revision {
@@ -195,7 +201,7 @@ pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
     fs::create_dir_all(dir)?;
     let marker = dir.join(CACHE_MARKER);
     if !marker.exists() {
-        let _ = fs::write(&marker, b"bp-form-cache-v2");
+        let _ = fs::write(&marker, CACHE_VERSION);
     }
     let lock_path = dir.join(ACTIVE_LOCK);
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
@@ -221,7 +227,7 @@ pub fn bucket_file_name(groups: &[String]) -> String {
     sorted.sort_unstable();
     sorted.dedup();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"bp-form-cache-v2");
+    hasher.update(CACHE_VERSION);
     for (name, version) in sorted {
         hasher.update(&(name.len() as u32).to_le_bytes());
         hasher.update(name.as_bytes());
