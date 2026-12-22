@@ -300,7 +300,7 @@ impl Surface {
                     {
                         return Err(control.stopped(why));
                     }
-                    let woken = self.woken.wait();
+                    let woken = control.spent.time(super::Part::Waiting, || self.woken.wait());
                     if woken || waiting != quiet.last {
                         quiet_since = std::time::Instant::now();
                         let _ = quiet.turn(true, waiting);

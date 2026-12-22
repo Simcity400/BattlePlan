@@ -38,10 +38,12 @@ mod follow;
 mod limit;
 mod map;
 pub use map::FOLLOW_MARGIN;
+mod spent;
 mod stamp;
 
 pub use previews::{Preview, PreviewTask, PreviewWorker, Previews};
 pub use map::MAP;
+use spent::{Part, Spent};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
@@ -660,6 +662,7 @@ impl Watch for Told {
 pub struct Control {
     stop: Arc<AtomicBool>,
     encoder: EncoderControl,
+    spent: Arc<Spent>,
     reading: Arc<Mutex<Option<Generation>>>,
 }
 
@@ -1205,9 +1208,9 @@ fn poll<T>(slot: &mut ReadbackSlot, device: &wgpu::Device, control: &Control, mu
 
 fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control, watch: &mut dyn Watch) -> Result<Vec<u8>, Stopped> {
     let mut slot = ReadbackSlot::for_rgba8(&device.device, painter.target.size(), wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-    painter.draw(device, key, Some(&mut slot)).map_err(Stopped::failed)?;
+    control.spent.time(Part::Draw, || painter.draw(device, key, Some(&mut slot))).map_err(Stopped::failed)?;
     watch.at(Stage::Capture, key.frame_index);
-    let shot = poll(&mut slot, &device.device, control, |slot, device| slot.poll_shot(device, PollMode::Finite(POLL)).map_err(|error| format!("{error:?}")))?;
+    let shot = control.spent.time(Part::Gpu, || poll(&mut slot, &device.device, control, |slot, device| slot.poll_shot(device, PollMode::Finite(POLL)).map_err(|error| format!("{error:?}"))))?;
     if shot.frame != key {
         return Err(Stopped::failed(OTHER_FRAME));
     }
@@ -1500,7 +1503,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     run.control.check()?;
     let admitted = admission::admit(&ask(run.recipe)).map_err(|why| run.control.stopped(why))?;
-    let mut painter = Painter::new(run, &plan).map_err(|why| run.control.stopped(why))?;
+    let mut painter = run.control.spent.time(Part::Painter, || Painter::new(run, &plan)).map_err(|why| run.control.stopped(why))?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
         Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), admitted, frames, watch),
@@ -1535,20 +1538,26 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let mut through = run.recipe.inputs.job.config.from;
     let mut drawn = 0;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
+    let spent = &run.control.spent;
+    let mut moving = None;
     while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-        painter.settle(&frame, run, watch)?;
+        spent.time(if drawn == 0 { Part::First } else { Part::State }, || painter.settle(&frame, run, watch))?;
         let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
         watch.accepted(&frame.key, &pixels);
         run.control.check()?;
         if let Some(source) = &mut source {
             source.write_all(&pixels).map_err(fail)?;
         }
-        writer.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
+        spent.time(Part::Encode, || writer.push_rgba(&pixels, &run.control.stop)).map_err(fail)?;
         drawn += 1;
+        moving.get_or_insert_with(std::time::Instant::now);
         through = hour_of(&frame);
         watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
     }
     run.control.check()?;
+    if let Some(began) = moving {
+        spent.moved(u64::from(drawn) - 1, began.elapsed());
+    }
     if drawn != frames || drawn == 0 {
         return Err(Stopped::failed(format!("The loop rendered {drawn} of {frames} frames")));
     }
@@ -1557,7 +1566,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     if let Some(source) = &mut source {
         writer.replay(source, size, indices(total, seam).skip(drawn as usize), &run.control.stop).map_err(fail)?;
     }
-    let mut bytes = writer.finish(&run.control.stop).map_err(fail)?;
+    let mut bytes = spent.time(Part::Finish, || writer.finish(&run.control.stop)).map_err(fail)?;
     if let Some(limit) = limit.filter(|limit| bytes as f64 > limit * video_export::size_plan::MB) {
         run.control.check()?;
         let over = bytes as f64;
@@ -1614,21 +1623,24 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
     let mut cursor = plan.still_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let frame = cursor.next_frame().map_err(|error| Stopped::failed(error.to_string()))?.ok_or_else(|| Stopped::failed(EMPTY))?;
-    painter.settle(&frame, run, watch)?;
+    let spent = &run.control.spent;
+    spent.time(Part::First, || painter.settle(&frame, run, watch))?;
     let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
     watch.accepted(&frame.key, &pixels);
     watch.at(Stage::Encode, frame.key.frame_index);
     run.control.check()?;
     let [width, height] = run.recipe.size;
     let shot = app_capture::Shot { width, height, rgba: pixels };
-    shot.write_png(stage.path()).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
+    spent.time(Part::Encode, || shot.write_png(stage.path())).map_err(|error| Stopped::failed(format!("{} could not be written: {error}", stage.path().display())))?;
     watch.progress(Progress { frame: 1, frames: 1, hour: hour_of(&frame), phase: Phase::Finalising });
+    let publishing = std::time::Instant::now();
     let published = stage
         .publish(run.published, run.recipe.inputs.overwrite, &run.control.stop, |path| {
             let read = app_capture::Shot::read_png(path).map_err(|error| format!("{} could not be read back: {error}", path.display()))?;
             if [read.width, read.height] == [width, height] && read.rgba == shot.rgba { Ok(()) } else { Err(format!("{} did not read back as the frame that was drawn", path.display())) }
         })
         .map_err(|why| run.control.stopped(why))?;
+    spent.add(Part::Publish, publishing.elapsed());
     Ok(Finished { path: published.path, size: [width, height], fps: None, frames: 1, samples: None, warnings: painter.finished_warnings(published.warning.into_iter().collect()), left_out: Vec::new(), backend: None })
 }
 
@@ -1648,7 +1660,8 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
     let fps = config.fps;
     let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
     let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
-    let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|mut refusal| {
+    let spent = &run.control.spent;
+    let selection = spent.time(Part::Probe, || video_export::probe_encoders(&request, &probe, &run.control.encoder)).map_err(|mut refusal| {
         refusal.tried.extend_from_slice(withheld);
         run.control.faulted(Fault::Encoder, refusal.to_string())
     })?;
@@ -1660,22 +1673,27 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
     let mut accepted = 0u64;
     let mut through = run.recipe.inputs.job.config.from;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
+    let mut moving = None;
     let mut each = || -> Result<(), Stopped> {
         while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-            painter.settle(&frame, run, watch)?;
-            painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
-            let texture = painter.target.texture().clone();
-            converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+            spent.time(if accepted == 0 { Part::First } else { Part::State }, || painter.settle(&frame, run, watch))?;
+            spent.time(Part::Draw, || {
+                painter.draw(run.device, frame.key, None)?;
+                let texture = painter.target.texture().clone();
+                converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| format!("{error:?}"))
+            })
+            .map_err(Stopped::failed)?;
             watch.at(Stage::Capture, frame.key.frame_index);
-            let captured = poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}")))?;
+            let captured = spent.time(Part::Gpu, || poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}"))))?;
             if captured.frame != frame.key {
                 return Err(Stopped::failed(OTHER_FRAME));
             }
             watch.accepted(&frame.key, &planes);
             watch.at(Stage::Encode, frame.key.frame_index);
             run.control.check()?;
-            sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
+            spent.time(Part::Encode, || sink.push_video_nv12(&nv12_frame(&planes, converter.layout()))).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
             accepted += 1;
+            moving.get_or_insert_with(std::time::Instant::now);
             through = hour_of(&frame);
             watch.progress(Progress { frame: u32::try_from(accepted).unwrap_or(u32::MAX), frames, hour: through, phase: Phase::Rendering });
         }
@@ -1698,7 +1716,10 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
         }
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
-    let finished = sink.finish_cancellable(&run.control.stop).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
+    if let Some(began) = moving {
+        spent.moved(accepted.saturating_sub(1), began.elapsed());
+    }
+    let finished = spent.time(Part::Finish, || sink.finish_cancellable(&run.control.stop)).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     Ok(Encoded { stage, accepted, backend: finished.backend, selection })
 }
 
@@ -2071,7 +2092,8 @@ fn run_export_with_profile(
         cache_root: form_cache,
         ..Default::default()
     };
-    let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
+    let spent = &control.spent;
+    let (recording, reader) = spent.time(Part::Open, || crate::io::open_watched_with(&args.recording, &args.joins, &opening, active))?;
     active()?;
     let named = match &args.target {
         Target::Map => None,
@@ -2125,7 +2147,7 @@ fn run_export_with_profile(
     protection.open.push(args.recording.clone());
     published.set(protection);
     active()?;
-    let device = setup.device().map_err(|why| Unfinished::new(Fault::Gpu, why))?;
+    let device = spent.time(Part::Device, || setup.device()).map_err(|why| Unfinished::new(Fault::Gpu, why))?;
     let ground = app_state::look::main_ground(&app_state::look::chosen(&settings));
     let unshown = match &ground.backdrop {
         app_state::settings::Backdrop::Image(name) if recipe.inputs.backdrop.image.is_none() => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
@@ -2142,9 +2164,10 @@ fn run_export_with_profile(
         Media::Picture { .. } | Media::Loop { .. } => None,
     };
     let text = setup.text();
-    let art = setup.art(&reader, &settings, &cache);
+    let art = spent.time(Part::Art, || setup.art(&reader, &settings, &cache));
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch)?;
+    spent.told();
     if let Target::Page(page) = &job.target {
         let laid = app_base::export_meta::laid(&recipe.inputs.theme, pages.catalogue(), &job);
         finished.left_out = job.framed.board.left_out(&laid, job.size()).into_iter().map(|id| format!("{}/{}", page.0, id.0)).collect();
