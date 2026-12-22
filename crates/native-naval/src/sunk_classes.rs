@@ -599,8 +599,7 @@ impl SunkClasses {
         match self.tracker.period() {
             Period::Running => {
                 let mut tokens: BTreeMap<u32, i64> = self.class_counts.get(&holder).cloned().unwrap_or_default();
-                for &(slot, id, token) in self.class_bank.banked_keys().filter(|&&(slot, id, _)| (slot, id) == holder) {
-                    let [before] = self.class_bank.banked(&(slot, id, token)).copied().unwrap_or([0]);
+                for (&(_, _, token), &[before]) in self.class_bank.banked_range((holder.0, holder.1, 0)..=(holder.0, holder.1, u32::MAX)) {
                     let count = tokens.entry(token).or_insert(0);
                     *count = count.saturating_add(before);
                 }
@@ -821,7 +820,8 @@ impl Fold for SunkClasses {
         }
         self.last_sunk_ok = sunk_ok;
 
-        if tokens_in.whole || tokens_in.moved || !tokens_in.quiet() {
+        let renamed = !tokens_in.quiet() && tokens_in.touched().into_iter().chain(tokens_in.deleted().iter().copied()).any(|(_, token)| self.resolved.contains_key(&(token as u32)));
+        if tokens_in.whole || tokens_in.moved || renamed {
             self.resolved.clear();
             changed = true;
         }

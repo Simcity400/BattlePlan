@@ -636,7 +636,7 @@ impl LossTracker {
         let ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
         ids.iter()
             .find_map(|&id| self.entries.get(&(slot, id)).map(|entries| (id, *entries)))
-            .or_else(|| ids.iter().copied().find(|&id| self.bank.banked_keys().any(|&(held, country, _)| held == slot && country == id)).map(|id| (id, Entries::default())))
+            .or_else(|| ids.iter().copied().find(|&id| self.bank.banked_range((slot, id, 0)..=(slot, id, u8::MAX)).next().is_some()).map(|id| (id, Entries::default())))
     }
 
     pub(crate) fn held(&self, holders: &Holders, slot: u32) -> Option<(u32, Entries)> {

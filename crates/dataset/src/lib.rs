@@ -43,6 +43,7 @@ pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;
 pub mod tenures;
+pub mod totals;
 pub mod uncounted;
 pub mod variant_icons;
 

@@ -773,6 +773,16 @@ fn ship_names_of(r: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, CodecError> {
     r.list(|r| r.list(|r| r.u8()))
 }
 
+#[derive(Default)]
+struct Crew {
+    units: Vec<u64>,
+    fleets: Vec<u64>,
+}
+
+fn moved_keys(input: &In<'_>) -> impl Iterator<Item = u128> {
+    input.touched().into_iter().chain(input.deleted().iter().copied()).map(|(_, key)| key)
+}
+
 struct NavalBattleDetailsFold {
     out: LogOut,
     names: Arc<Names>,
@@ -788,6 +798,9 @@ struct NavalBattleDetailsFold {
     emitted_ships: Kept<ShipKey, Vec<Vec<u8>>>,
     unread: BTreeSet<u64>,
     by_combat: HashMap<u64, BTreeSet<u64>>,
+    rosters: HashMap<u64, BTreeMap<u128, u32>>,
+    crews: HashMap<u64, Crew>,
+    following: bool,
     told: handover::Scalars,
     keyed: Keyed,
 }
@@ -809,6 +822,9 @@ impl NavalBattleDetailsFold {
             emitted_ships: Kept::new(),
             unread: BTreeSet::new(),
             by_combat: HashMap::new(),
+            rosters: HashMap::new(),
+            crews: HashMap::new(),
+            following: false,
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
         }
@@ -837,6 +853,7 @@ impl NavalBattleDetailsFold {
         self.emitted_ships.clear();
         self.unread.clear();
         self.by_combat.clear();
+        self.following = false;
         self.lexicon.forget();
     }
 
@@ -872,8 +889,8 @@ impl NavalBattleDetailsFold {
         details: &In<'_>,
         task_forces: &In<'_>,
         fleets: &In<'_>,
-    ) -> [NavalFleetSide; 2] {
-        let unknown = |why: &str| [NavalFleetSide::unknown(why), NavalFleetSide::unknown(why)];
+    ) -> ([NavalFleetSide; 2], Crew) {
+        let unknown = |why: &str| ([NavalFleetSide::unknown(why), NavalFleetSide::unknown(why)], Crew::default());
         if !details.complete() || !task_forces.complete() || !fleets.complete() {
             return unknown(NO_PROVINCE_OR_ROSTER);
         }
@@ -883,11 +900,13 @@ impl NavalBattleDetailsFold {
         let Some(Ok(sides)) = details.opaque::<[NavalCombatSideDetails; 2]>(self.fields.detail_sides, detail_slot) else {
             return unknown(NO_PROVINCE_OR_ROSTER);
         };
-        std::array::from_fn(|side_idx| {
+        let mut crew = Crew::default();
+        let read = std::array::from_fn(|side_idx| {
             let mut names = Vec::new();
             let mut seen = BTreeSet::new();
             let mut missing = 0usize;
             for &unit in &sides[side_idx].units {
+                crew.units.push(u64::from(unit));
                 let Some(tf_slot) = task_forces.find(u128::from(unit)) else {
                     missing += 1;
                     continue;
@@ -899,6 +918,7 @@ impl NavalBattleDetailsFold {
                 if !seen.insert(fleet_id) {
                     continue;
                 }
+                crew.fleets.push(fleet_id);
                 let Some(fleet_slot) = fleets.find(u128::from(fleet_id)) else {
                     missing += 1;
                     continue;
@@ -913,7 +933,8 @@ impl NavalBattleDetailsFold {
             }
             let unknown_note = (missing != 0).then(|| format!("{missing} fleet names not recorded"));
             NavalFleetSide { names, unknown: unknown_note }
-        })
+        });
+        (read, crew)
     }
 
     fn class_key(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> NameKey {
@@ -989,6 +1010,7 @@ impl Stream for NavalBattleDetailsFold {
                 results_in.refused("Naval results are")
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
+            self.following = false;
             return;
         }
         self.out.lit();
@@ -1008,14 +1030,44 @@ impl Stream for NavalBattleDetailsFold {
         let tokens_in = at.input(LEXICON_AT);
         self.lexicon.hour(&tokens_in);
 
-        let mut parts_by_combat: HashMap<u64, Vec<(u128, u32)>> = HashMap::new();
-        if participants_in.complete() {
-            let mut rows = participants_in.rows();
-            rows.sort_unstable_by_key(|&(_, key)| key);
-            for (row_slot, key) in rows {
-                let combat = (key >> 33) as u64;
-                parts_by_combat.entry(combat).or_default().push((key, row_slot));
+        let all = !std::mem::replace(&mut self.following, true)
+            || !links_in.quiet()
+            || (BATTLES_AT..=LEXICON_AT).any(|table| table != LEXICON_AT && (at.input(table).whole || at.input(table).moved));
+        let mut moved_combats: BTreeSet<u64> = BTreeSet::new();
+        let mut moved_results: BTreeSet<u64> = BTreeSet::new();
+        if all {
+            self.rosters.clear();
+            self.crews.clear();
+            if participants_in.complete() {
+                for (row_slot, key) in participants_in.rows() {
+                    self.rosters.entry((key >> 33) as u64).or_default().insert(key, row_slot);
+                }
             }
+        } else {
+            moved_combats.extend([&battles_in, &combats_in, &details_in].into_iter().flat_map(|input| moved_keys(input)).map(|key| key as u64));
+            for &(_, key) in participants_in.deleted() {
+                let combat = (key >> 33) as u64;
+                if let Some(roster) = self.rosters.get_mut(&combat) {
+                    roster.remove(&key);
+                    if roster.is_empty() {
+                        self.rosters.remove(&combat);
+                    }
+                }
+                moved_combats.insert(combat);
+            }
+            for (row_slot, key) in participants_in.touched() {
+                let combat = (key >> 33) as u64;
+                self.rosters.entry(combat).or_default().insert(key, row_slot);
+                moved_combats.insert(combat);
+            }
+            if !task_forces_in.quiet() || !fleets_in.quiet() {
+                let units: BTreeSet<u64> = moved_keys(&task_forces_in).map(|key| key as u64).collect();
+                let fleets: BTreeSet<u64> = moved_keys(&fleets_in).map(|key| key as u64).collect();
+                moved_combats.extend(self.crews.iter().filter(|(_, crew)| crew.units.iter().any(|unit| units.contains(unit)) || crew.fleets.iter().any(|fleet| fleets.contains(fleet))).map(|(&combat, _)| combat));
+            }
+            moved_results.extend(moved_keys(&results_in).chain(moved_keys(&observations_in)).map(|key| key as u64));
+            moved_results.extend(moved_keys(&res_countries_in).map(|key| (key >> 40) as u64));
+            moved_results.extend(res_sources_in.touched().into_iter().filter_map(|(row, _)| res_sources_in.number(self.fields.src_result, row)).filter_map(|result| u64::try_from(result).ok()));
         }
 
         let mut current_live = BTreeSet::new();
@@ -1031,7 +1083,8 @@ impl Stream for NavalBattleDetailsFold {
             let live_key = (combat, first_hour);
             current_live.insert(live_key);
 
-            let id = match self.live_ids.get(&live_key).copied() {
+            let known = self.live_ids.get(&live_key).copied();
+            let id = match known {
                 Some(id) => id,
                 None => {
                     let id = self.next_id;
@@ -1078,7 +1131,7 @@ impl Stream for NavalBattleDetailsFold {
                 }
             };
 
-            if self.battles.get(&id).is_some_and(|b| b.result_id.is_some()) {
+            if self.battles.get(&id).is_some_and(|b| b.result_id.is_some()) || (known.is_some() && !all && !moved_combats.contains(&combat)) {
                 continue;
             }
 
@@ -1102,8 +1155,8 @@ impl Stream for NavalBattleDetailsFold {
                 let mut countries = [Vec::new(), Vec::new()];
                 let mut missing = [None, None];
                 let mut sunk_costs = Vec::new();
-                if let Some(roster) = parts_by_combat.get(&combat) {
-                    for &(member_key, p_slot) in roster {
+                if let Some(roster) = self.rosters.get(&combat) {
+                    for (&member_key, &p_slot) in roster {
                         let side = ((member_key >> 32) & 1) as usize;
                         match participants_in.number(self.fields.part_ship, p_slot) {
                             Some(0) => {
@@ -1147,7 +1200,8 @@ impl Stream for NavalBattleDetailsFold {
                 ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
             };
 
-            let fleet_sides = self.read_fleets(combat, &details_in, &task_forces_in, &fleets_in);
+            let (fleet_sides, crew) = self.read_fleets(combat, &details_in, &task_forces_in, &fleets_in);
+            self.crews.insert(combat, crew);
 
             if let Some(state) = self.battles.get_mut(&id) {
                 if province.is_some() {
@@ -1223,6 +1277,7 @@ impl Stream for NavalBattleDetailsFold {
                 touched_ids.insert(id);
             }
         }
+        self.crews.retain(|combat, _| current_live.range((*combat, i32::MIN)..=(*combat, i32::MAX)).next().is_some());
         for live_key in current_live {
             if !self.active_live.contains_key(&live_key) {
                 self.active_live.insert(live_key, ());
@@ -1230,9 +1285,13 @@ impl Stream for NavalBattleDetailsFold {
         }
 
         let mut rc_by_result: HashMap<u64, Vec<(u8, u32, u32)>> = HashMap::new();
-        if res_countries_in.complete() {
+        let any_result = all || !moved_results.is_empty();
+        if any_result && res_countries_in.complete() {
             for (r_slot, key) in res_countries_in.rows() {
                 let result = (key >> 40) as u64;
+                if !all && !moved_results.contains(&result) {
+                    continue;
+                }
                 let list = (key >> 32) as u8;
                 let country = key as u32;
                 let ordinal = u32_of(&res_countries_in, self.fields.rc_ordinal, r_slot).unwrap_or(u32::MAX);
@@ -1244,7 +1303,7 @@ impl Stream for NavalBattleDetailsFold {
         }
 
         let mut sources_by_result: HashMap<u64, Vec<(u64, i32)>> = HashMap::new();
-        if res_sources_in.complete() {
+        if any_result && res_sources_in.complete() {
             for (s_slot, _) in res_sources_in.rows() {
                 let Some(result) = res_sources_in.number(self.fields.src_result, s_slot).and_then(|v| u64::try_from(v).ok()) else {
                     continue;
@@ -1260,7 +1319,8 @@ impl Stream for NavalBattleDetailsFold {
             }
         }
 
-        let mut result_rows = results_in.rows();
+        let mut result_rows = if any_result { results_in.rows() } else { Vec::new() };
+        result_rows.retain(|&(_, key)| all || moved_results.contains(&(key as u64)));
         result_rows.sort_unstable_by_key(|&(_, key)| key);
         for (r_slot, key) in result_rows {
             let result_id = key as u64;
@@ -1431,7 +1491,7 @@ impl Stream for NavalBattleDetailsFold {
         }
 
         if sunk_in.complete() {
-            let entries = match sunk_in.rows().first() {
+            let entries = match sunk_in.rows().first().filter(|_| all || !sunk_in.quiet()) {
                 None => Vec::new(),
                 Some(&(slot, _)) => match sunk_in.opaque::<Vec<SunkShipEntry>>(self.fields.sunk_entries, slot) {
                     Some(Ok(list)) => list,

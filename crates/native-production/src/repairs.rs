@@ -12,7 +12,7 @@ use widget_data::model::{CodecError, Reader, Writer};
 use widget_data::{Bound, Fixed, Value};
 
 use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, LINKS, NOT_RECORDED, design_part, stirred};
-use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};
+use crate::tree::{self, Id, Part, Path, Tree, Whole, not_recorded};
 
 const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
     .label("Used")
@@ -80,6 +80,56 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     tree::categorised_cells(facts, key?).map(Named::Cells)
 }
 
+struct Rate {
+    id: u32,
+    total: Option<i64>,
+    split: Option<Vec<(Option<u64>, i128)>>,
+}
+
+impl Rate {
+    fn still(&self) -> bool {
+        match &self.split {
+            Some(parts) => parts.iter().all(|&(_, rate)| rate == 0),
+            None => self.total == Some(0),
+        }
+    }
+}
+
+type Added = (u32, Option<u64>, i128);
+
+struct Laid {
+    tree: Tree,
+    designs: HashMap<u64, (i128, Path)>,
+    unattributed: i128,
+    gap: Option<String>,
+    incomplete: bool,
+}
+
+const UNATTRIBUTED: u64 = 1;
+
+fn qualified(gap: Option<&str>, incomplete: bool, value: Value, split: bool) -> Value {
+    match (gap.or((split && incomplete).then_some(SPLIT_INCOMPLETE)), value) {
+        (Some(why), Value::Known(v)) => Value::partial(v.get(), reason(why), Bound::Partial),
+        (_, value) => value,
+    }
+}
+
+impl Laid {
+    fn add(&mut self, design: Option<u64>, rate: i128) -> Option<Path> {
+        let (raw, path) = match design {
+            Some(design) => self.designs.get_mut(&design).map(|(raw, path)| (raw, *path))?,
+            None => (&mut self.unattributed, [UNATTRIBUTED, 0]),
+        };
+        let was = *raw;
+        *raw += rate;
+        if was == 0 || *raw == 0 {
+            return None;
+        }
+        let value = |raw| qualified(self.gap.as_deref(), self.incomplete, repair_ic(raw), design.is_some());
+        self.tree.shift(path, &value(was), &value(*raw)).then_some(path)
+    }
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Held {
     designs: BTreeMap<u64, i128>,
@@ -99,6 +149,10 @@ pub struct Repairs {
     shown: Shown<Id>,
     keyed: Keyed,
     emitted: HashMap<u32, Vec<Id>>,
+    laid: HashMap<u32, Laid>,
+    rates: Option<Vec<Rate>>,
+    counted_with: Option<u64>,
+    added: Vec<Added>,
     slot_ids: HashMap<u32, BTreeSet<u32>>,
     id_slots: HashMap<u32, Vec<u32>>,
     unplaced: BTreeSet<u32>,
@@ -149,6 +203,10 @@ impl Repairs {
             shown: Shown::new(tree::columns(&COLUMNS)),
             keyed: Keyed::default(),
             emitted: HashMap::new(),
+            laid: HashMap::new(),
+            rates: None,
+            counted_with: None,
+            added: Vec::new(),
             slot_ids: HashMap::new(),
             id_slots: HashMap::new(),
             unplaced: BTreeSet::new(),
@@ -157,13 +215,7 @@ impl Repairs {
         }
     }
 
-    fn count(&mut self, at: &Hour<'_>) -> BTreeSet<u32> {
-        let rates = at.input(RATES);
-        if !rates.complete() {
-            let why = rates.refusal();
-            return gap_all(&mut self.held, &why);
-        }
-        let mut dirty = BTreeSet::new();
+    fn read_rates(&self, rates: &fold::In<'_>) -> Vec<Rate> {
         let mut totals: BTreeMap<u32, (Option<i64>, bool)> = BTreeMap::new();
         let mut split: BTreeMap<u32, Vec<(Option<u64>, Option<i64>)>> = BTreeMap::new();
         let mut rows = rates.rows();
@@ -180,44 +232,102 @@ impl Repairs {
                 _ => {}
             }
         }
+        totals
+            .into_iter()
+            .map(|(id, (total, known))| {
+                let parts = split.remove(&id).unwrap_or_default();
+                let split = if known { parts.into_iter().map(|(design, rate)| Some((design, i128::from(rate?)))).collect() } else { None };
+                Rate { id, total, split }
+            })
+            .collect()
+    }
+
+    fn count(&mut self, at: &Hour<'_>) -> BTreeSet<u32> {
+        self.added.clear();
+        let input = at.input(RATES);
+        if !input.complete() {
+            self.rates = None;
+            let why = input.refusal();
+            return gap_all(&mut self.held, &why);
+        }
+        let mut dirty = BTreeSet::new();
         let holding = at.holders().holding();
-        let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !totals.contains_key(*id) && holding.slots_of_id(**id).next().is_some()).map(|(&id, _)| id).collect();
-        for id in unrecorded {
-            if let Some(held) = self.held.get_mut(&id) {
-                held.gap = Some(NOT_RECORDED.to_owned());
-                dirty.insert(id);
+        let read = self.rates.take().filter(|_| input.quiet() && !input.moved);
+        let same = read.is_some() && self.counted_with == Some(holding.version());
+        let rates = read.unwrap_or_else(|| self.read_rates(&input));
+        if !same {
+            self.counted_with = Some(holding.version());
+            let counted: HashSet<u32> = rates.iter().map(|rate| rate.id).collect();
+            let unrecorded: Vec<u32> = self.held.iter().filter(|(id, held)| held.gap.is_none() && !counted.contains(id) && holding.slots_of_id(**id).next().is_some()).map(|(&id, _)| id).collect();
+            for id in unrecorded {
+                if let Some(held) = self.held.get_mut(&id) {
+                    held.gap = Some(NOT_RECORDED.to_owned());
+                    dirty.insert(id);
+                }
             }
         }
-        for (id, (total, known)) in totals {
-            let Some(total) = total else {
+        for rate in &rates {
+            let id = rate.id;
+            let Some(total) = rate.total else {
                 if self.held.get(&id).is_none_or(|held| held.gap.is_none()) {
                     self.held.get_or_insert_with(id, Held::default).gap = Some("Spending is unavailable at this time".to_owned());
                     dirty.insert(id);
                 }
                 continue;
             };
-            let parts = split.remove(&id).unwrap_or_default();
-            let split_known = known && parts.iter().all(|(_, rate)| rate.is_some());
-            let still = if split_known { parts.iter().all(|(_, rate)| *rate == Some(0)) } else { total == 0 };
-            if still && self.held.contains_key(&id) {
+            let known = self.held.contains_key(&id);
+            if known && rate.still() {
                 continue;
             }
+            if !known {
+                dirty.insert(id);
+            }
             let held = self.held.get_or_insert_with(id, Held::default);
-            if split_known {
-                for (design, rate) in parts {
-                    let rate = i128::from(rate.unwrap_or(0));
-                    match design {
-                        Some(design) => *held.designs.entry(design).or_default() += rate,
-                        None => held.unattributed += rate,
+            match &rate.split {
+                Some(parts) => {
+                    for &(design, rate) in parts {
+                        match design {
+                            Some(design) => *held.designs.entry(design).or_default() += rate,
+                            None => held.unattributed += rate,
+                        }
+                    }
+                    self.added.extend(parts.iter().filter(|&&(_, rate)| rate != 0).map(|&(design, rate)| (id, design, rate)));
+                }
+                None => {
+                    held.unattributed += i128::from(total);
+                    if total != 0 && !std::mem::replace(&mut held.split_incomplete, true) {
+                        dirty.insert(id);
+                    }
+                    self.added.push((id, None, i128::from(total)));
+                }
+            }
+        }
+        self.rates = Some(rates);
+        dirty
+    }
+
+    fn raise(&mut self, dirty_slots: &mut BTreeSet<u32>) {
+        let mut raised: BTreeMap<u32, BTreeSet<Path>> = BTreeMap::new();
+        for (id, design, rate) in std::mem::take(&mut self.added) {
+            for &slot in self.id_slots.get(&id).into_iter().flatten() {
+                if dirty_slots.contains(&slot) {
+                    continue;
+                }
+                match self.laid.get_mut(&slot).and_then(|laid| laid.add(design, rate)) {
+                    Some(path) => {
+                        raised.entry(slot).or_default().insert(path);
+                    }
+                    None => {
+                        dirty_slots.insert(slot);
                     }
                 }
-            } else {
-                held.unattributed += i128::from(total);
-                held.split_incomplete |= total != 0;
             }
-            dirty.insert(id);
         }
-        dirty
+        for (slot, paths) in raised.into_iter().filter(|(slot, _)| !dirty_slots.contains(slot)) {
+            if let Some(laid) = self.laid.get(&slot) {
+                laid.tree.show_figures(&mut self.shown, slot, &paths);
+            }
+        }
     }
 
     fn emit_slot(&mut self, at: &Hour<'_>, slot: u32) {
@@ -225,6 +335,7 @@ impl Repairs {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let old = self.emitted.remove(&slot);
+        self.laid.remove(&slot);
         let Some(country) = holders.country(slot) else {
             if let Some(old) = old {
                 for id in old {
@@ -253,21 +364,17 @@ impl Repairs {
             gap = gap.or(held.gap.clone());
             incomplete |= held.split_incomplete;
         }
-        let qualified = |value: Value, split: bool| {
-            let why = gap.as_deref().or(if split && incomplete { Some(SPLIT_INCOMPLETE) } else { None });
-            match (why, value) {
-                (Some(why), Value::Known(v)) => Value::partial(v.get(), reason(why), Bound::Partial),
-                (_, value) => value,
-            }
-        };
+        let qualified = |value: Value, split: bool| qualified(gap.as_deref(), incomplete, value, split);
+        let mut paths = HashMap::new();
         let mut tree = Tree::categorised(Arc::clone(&self.names));
         for (&design, &raw) in designs.iter().filter(|(_, raw)| **raw != 0) {
             let kind = self.kinds.part(&self.names, &self.definitions, &lexical, self.kinds.archetype(&definitions, 0, design));
             let part = design_part(&mut self.designs, at, holders, design);
+            paths.insert(design, (raw, [kind.code, part.code]));
             tree.add(&[kind, part], &qualified(repair_ic(raw), true));
         }
         if unattributed != 0 {
-            tree.add(&[Part::named(1, "~unattributed", "Unattributed", None)], &qualified(repair_ic(unattributed), false));
+            tree.add(&[Part::named(UNATTRIBUTED, "~unattributed", "Unattributed", None)], &qualified(repair_ic(unattributed), false));
         }
         let whole = match &gap {
             Some(why) if tree.is_empty() => Whole { value: not_recorded(why), composition: Some(why.clone()) },
@@ -288,6 +395,7 @@ impl Repairs {
             }
         }
         self.emitted.insert(slot, ids);
+        self.laid.insert(slot, Laid { tree, designs: paths, unattributed, gap, incomplete });
     }
 
     fn populate_unplaced(&mut self, at: &Hour<'_>) {
@@ -308,6 +416,7 @@ impl Repairs {
         let holders = at.holders();
         let links = at.input(LINKS);
         self.emitted.clear();
+        self.laid.clear();
         self.slot_ids.clear();
         self.id_slots.clear();
         self.unplaced.clear();
@@ -355,6 +464,8 @@ impl Fold for Repairs {
             }
             self.shown.clear();
             self.emitted.clear();
+            self.laid.clear();
+            self.rates = None;
             self.slot_ids.clear();
             self.id_slots.clear();
             self.unplaced.clear();
@@ -402,9 +513,6 @@ impl Fold for Repairs {
                 }
             }
         }
-        if dirty_ids.is_empty() && dirty_slots.is_empty() {
-            return;
-        }
         for id in dirty_ids {
             if let Some(old_slots) = self.id_slots.remove(&id) {
                 for slot in old_slots {
@@ -437,6 +545,7 @@ impl Fold for Repairs {
                 self.id_slots.insert(id, placed);
             }
         }
+        self.raise(&mut dirty_slots);
         for slot in dirty_slots {
             self.emit_slot(at, slot);
         }
@@ -445,9 +554,11 @@ impl Fold for Repairs {
 
     fn gap(&mut self, why: &str) {
         self.rebuilding = false;
+        self.rates = None;
         gap_all(&mut self.held, why);
         self.shown.clear();
         self.emitted.clear();
+        self.laid.clear();
         self.slot_ids.clear();
         self.id_slots.clear();
         self.unplaced.clear();
@@ -470,7 +581,7 @@ impl Fold for Repairs {
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.held.settle();
         let taken = self.shown.take_changed(out);
-        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        tree::drop_removed(&mut self.keyed, &self.shown, out);
         self.keyed.settle();
         taken
     }

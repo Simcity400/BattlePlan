@@ -38,7 +38,7 @@ pub const FOLDERS_OPTION: OptionSpec = OptionSpec {
     kind: OptionKind::Rows(&DOCTRINE_FOLDER_CHOICES),
 };
 
-const READS: &[Read] = &[Read { dataset: &DOCTRINE, params: &[] }, LABELS, Read { dataset: &DOCTRINE_FOLDERS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &DOCTRINE, params: &[("rows", views::Param::Owned(COUNTRY.name))] }, LABELS, Read { dataset: &DOCTRINE_FOLDERS, params: &[] }];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
 
 struct Columns {

@@ -620,6 +620,7 @@ struct BattlesFold {
     active_live: Kept<(u64, i32), LiveRoster>,
     told: handover::Scalars,
     keyed: Keyed,
+    following: bool,
 }
 
 impl BattlesFold {
@@ -630,6 +631,7 @@ impl BattlesFold {
             definitions,
             fields: Fields::new(),
             next_id: 0,
+            following: false,
             live_ids: Kept::new(),
             result_ids: Kept::new(),
             battles: Kept::new(),
@@ -655,6 +657,7 @@ impl BattlesFold {
         self.result_ids.clear();
         self.battles.clear();
         self.active_live.clear();
+        self.following = false;
     }
 
     fn resume(&mut self, key: (u64, i32), province: Option<u32>, roster: &LiveRoster) {
@@ -748,6 +751,7 @@ impl Stream for BattlesFold {
                 results_in.refused("Naval results are")
             };
             self.out.dark(Dark::Blind(Arc::from(why)));
+            self.following = false;
             return;
         }
         self.out.lit();
@@ -947,8 +951,9 @@ impl Stream for BattlesFold {
             self.active_live.remove(&live_key);
         }
 
+        let results_moved = !std::mem::replace(&mut self.following, true) || at.fresh || [&results_in, &observations_in, &res_countries_in, &links_in].into_iter().any(|input| !input.quiet() || input.moved);
         let mut rc_by_result: HashMap<u64, Vec<(u8, u32, u32)>> = HashMap::new();
-        if res_countries_in.complete() {
+        if results_moved && res_countries_in.complete() {
             for (r_slot, key) in res_countries_in.rows() {
                 let result = (key >> 40) as u64;
                 let list = (key >> 32) as u8;
@@ -961,9 +966,11 @@ impl Stream for BattlesFold {
             }
         }
 
-        let mut result_rows = results_in.rows();
+        let mut result_rows = if results_moved { results_in.rows() } else { Vec::new() };
         result_rows.sort_unstable_by_key(|&(_, key)| key);
-        self.result_ids.retain(|id, _| result_rows.binary_search_by_key(&u128::from(*id), |&(_, key)| key).is_ok());
+        if results_moved {
+            self.result_ids.retain(|id, _| result_rows.binary_search_by_key(&u128::from(*id), |&(_, key)| key).is_ok());
+        }
         for (r_slot, key) in result_rows {
             let result_id = key as u64;
             let Some(result_hour) = results_in.number(self.fields.res_hour, r_slot).and_then(|v| i32::try_from(v).ok()) else {
