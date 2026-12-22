@@ -52,7 +52,14 @@ pub use standing::{Standing, Standings};
 pub use header::FORMAT;
 pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, SharedShardSink, StateTable, TableLane};
 
+static CALLING_THREAD_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn read_on_the_calling_thread() {
+    CALLING_THREAD_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[inline]
 pub(crate) fn allow_inner_par(work: usize, nested_min: usize) -> bool {
-    rayon::current_thread_index().is_none() || work >= nested_min
+    !CALLING_THREAD_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+        && (rayon::current_thread_index().is_none() || work >= nested_min)
 }
