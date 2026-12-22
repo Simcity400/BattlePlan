@@ -598,6 +598,7 @@ pub struct TableLayout {
     pub fitted_foot: Option<widget_core::frame::Foot>,
     pub measured: Vec<usize>,
     pub fitted: Vec<usize>,
+    pub names: fit::Names,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -991,9 +992,10 @@ pub(crate) fn stacked_subjects(model: &TableModel, cx: &Ctx<'_>) -> bool {
     subjects.clone().any(|look| look.bars) || subjects.count() > cx.styles.table.subject_inline_count as usize
 }
 
-pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
+pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
+    let mut names = previous.as_mut().map(|p| std::mem::take(&mut p.layout.names)).unwrap_or_default();
     let (before, mut old) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) && ps.choices == state.choices => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
         _ => (None, None),
@@ -1072,7 +1074,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && (state.choices.opened || (spec.head && spec.narrow == crate::model::NarrowMode::Hide)) => {
-            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx);
+            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), &mut names, cx);
             let whole = heads_whole(model, &beside, sorted, cx) && (!state.choices.opened || (beside.hidden.is_empty() && beside.natural <= beside.room));
             side_fit = whole.then_some(beside);
             !whole
@@ -1145,7 +1147,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
+        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), &mut names, cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let taller = fit.stacked_log || (feed.is_none() && spec.media.is_none() && names_cut(model, &fit, &fitted, cx));
@@ -1440,6 +1442,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         fitted_foot,
         measured,
         fitted,
+        names,
         panes,
         head,
         heads,
@@ -1747,7 +1750,8 @@ pub(crate) fn cues_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32
 }
 
 pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
-    rows.iter().map(|&row| actions_width(model, row, cx)).fold(0.0, f32::max)
+    let buttons = if rows.iter().any(|&row| model.rows.info(row).collect.is_some()) { action_width(cx) } else { 0.0 };
+    if any_acts(model, rows, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
 }
 
 pub(crate) fn acts_in(model: &TableModel, columns: impl IntoIterator<Item = usize>) -> Option<usize> {
@@ -2243,6 +2247,7 @@ struct Families {
     children: Vec<Vec<usize>>,
     shown: Vec<bool>,
     printed: Vec<std::cell::OnceCell<String>>,
+    alike: Vec<std::cell::OnceCell<bool>>,
     columns: usize,
     name: Option<usize>,
 }
@@ -2283,7 +2288,7 @@ impl Families {
             }
         }
         let name = (crate::model::INFO + 1..columns).find(|&column| matches!(model.look(column).kind, Kind::Who | Kind::Text));
-        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
+        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], alike: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
         let mut related: Vec<bool> = families.parent.iter().map(Option::is_some).collect();
         families.parent.iter().flatten().for_each(|&p| related[p] = true);
         for row in (0..rows).filter(|&row| related[row]) {
@@ -2313,7 +2318,7 @@ impl Families {
     }
 
     fn shared(&self, model: &TableModel, parent: usize, column: usize) -> bool {
-        self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column))
+        *self.alike[parent * self.columns + column].get_or_init(|| self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column)))
     }
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
@@ -2450,7 +2455,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let placed = cells::place(&mut cc, &g.fit.cols);
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
-    if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
+    if (!tree_cell || r.open.is_none()) && r.quiet.get(ci).copied().unwrap_or(false) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
