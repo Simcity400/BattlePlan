@@ -567,6 +567,11 @@ impl MapView {
         self.held.as_ref().map(|held| (&held.settings, held.host))
     }
 
+    pub fn drawn_from(&self) -> Option<Place> {
+        let drawn = self.held.as_ref()?.map.drawn_from()?;
+        Some(Place { x: drawn.x, z: drawn.z, height: drawn.height })
+    }
+
     pub fn camera(&self) -> Option<Place> {
         self.held.as_ref().and_then(|held| held.moving.or(held.placed))
     }

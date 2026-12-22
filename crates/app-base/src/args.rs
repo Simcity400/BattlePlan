@@ -126,7 +126,7 @@ pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
 OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
-         --overwrite, --framing full|viewport, --date-stamp on|off, --follow-pinned, --audio,
+         --overwrite, --framing fit|full|viewport (for a page: the widgets that fit and read well, the default; the whole page; or the page at screen size), --date-stamp on|off, --follow-pinned, --audio,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
          and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
          or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25,
@@ -136,7 +136,7 @@ OPTIONS: --data DIR (the profile whose saved pages and settings are used), --siz
          with --country TAG, and --follow-zoom FACTOR,
          --layout map-only|beside|two-beside|corner|two-corners with --slot PAGE/N[:X,Y,W,H] for each widget (placed by
          fractions of the frame when given) and --corner for Corner,
-         and for a page at 9:16 or 1:1 --slot PAGE/N for each widget it shows";
+         and for a page --slot PAGE/N[:X,Y,W,H] for each widget to draw instead of those that fit";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
@@ -154,7 +154,7 @@ pub struct Export {
     pub branch: Option<u64>,
     pub joins: app_state::session::Joins,
     pub overwrite: bool,
-    pub framing: app_state::export::Framing,
+    pub page: Option<app_state::export::Arrange>,
     pub quality: app_state::export::Quality,
     pub media: Media,
     pub date_stamp: bool,
@@ -174,35 +174,50 @@ pub struct Export {
     pub follow_zoom: f32,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
-    pub layout: app_state::export::Template,
-    pub slots: Vec<(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>)>,
-    pub corner: app_state::export::Corner,
+    pub layout: Template,
+    pub slots: Vec<Slot>,
+    pub corner: [f32; 2],
 }
 
-fn layout(text: &str) -> Result<app_state::export::Template, String> {
-    use app_state::export::Template;
+pub type Slot = (app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub name: &'static str,
+    pub slots: usize,
+    pub arrange: Option<app_state::export::Arrange>,
+}
+
+impl Template {
+    pub const MAP_ONLY: Template = Template { name: "map-only", slots: 0, arrange: None };
+}
+
+pub const TOP_RIGHT: [f32; 2] = [1.0, 0.0];
+
+fn layout(text: &str) -> Result<Template, String> {
+    use app_state::export::Arrange;
+    let with = |name, slots, arrange| Ok(Template { name, slots, arrange: Some(arrange) });
     match text {
-        "map-only" => Ok(Template::MapOnly),
-        "beside" | "below" => Ok(Template::Beside),
-        "two-beside" | "two-below" => Ok(Template::TwoBeside),
-        "corner" => Ok(Template::Corner),
-        "two-corners" => Ok(Template::TwoCorners),
+        "map-only" => Ok(Template::MAP_ONLY),
+        "beside" | "below" => with("beside", 1, Arrange::Beside),
+        "two-beside" | "two-below" => with("two-beside", 2, Arrange::Beside),
+        "corner" => with("corner", 1, Arrange::Corners),
+        "two-corners" => with("two-corners", 2, Arrange::Corners),
         other => Err(format!("--layout takes map-only, beside, two-beside, corner or two-corners (below and two-below at 9:16), not {other}")),
     }
 }
 
-fn corner(text: &str) -> Result<app_state::export::Corner, String> {
-    use app_state::export::Corner;
+fn corner(text: &str) -> Result<[f32; 2], String> {
     match text {
-        "top-left" => Ok(Corner::TopLeft),
-        "top-right" => Ok(Corner::TopRight),
-        "bottom-left" => Ok(Corner::BottomLeft),
-        "bottom-right" => Ok(Corner::BottomRight),
+        "top-left" => Ok([0.0, 0.0]),
+        "top-right" => Ok(TOP_RIGHT),
+        "bottom-left" => Ok([0.0, 1.0]),
+        "bottom-right" => Ok([1.0, 1.0]),
         other => Err(format!("--corner takes top-left, top-right, bottom-left or bottom-right, not {other}")),
     }
 }
 
-fn slot(text: &str) -> Result<(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>), String> {
+fn slot(text: &str) -> Result<Slot, String> {
     let (widget, rect) = text.split_once(':').map_or((text, None), |(widget, rect)| (widget, Some(rect)));
     let (page, placement) = widget.rsplit_once('/').filter(|(page, _)| !page.is_empty()).ok_or("--slot takes PAGE/N, a widget by its page and number, then :X,Y,W,H to place it")?;
     let placement = placement.parse().map_err(|_| format!("{placement} is not a widget number"))?;
@@ -210,22 +225,23 @@ fn slot(text: &str) -> Result<(app_state::layout::PageId, app_state::layout::Pla
     Ok((app_state::layout::PageId(page.to_owned()), app_state::layout::PlacementId(placement), placed))
 }
 
-fn slots_fit(target: &app_state::export::Target, layout: app_state::export::Template, shape: Option<app_state::export::Shape>, slots: &[(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>)]) -> Result<(), String> {
+fn slots_fit(target: &app_state::export::Target, layout: Template, slots: &[Slot]) -> Result<(), String> {
     use app_state::export::Target;
     match target {
-        Target::Map if slots.len() != layout.slots() => Err(format!("--layout {} takes {} --slot PAGE/N, not {}", layout.label(shape.unwrap_or_default()).to_lowercase(), layout.slots(), slots.len())),
-        Target::Page(page) if !slots.is_empty() => {
-            let (most, _) = shape.and_then(app_state::export::Shape::widget_limit).ok_or("--slot picks which of a page's widgets are drawn at --preset 9:16 or 1:1; other shapes draw them all")?;
-            if let Some((other, ..)) = slots.iter().find(|(held, ..)| held != page) {
-                return Err(format!("--slot {} is not on the page exported, {}", other.0, page.0));
-            }
-            if slots.len() > most { Err(format!("--slot is given {} times, and this shape draws at most {most} widgets", slots.len())) } else { Ok(()) }
-        }
+        Target::Map if slots.len() != layout.slots => Err(format!("--layout {} takes {} --slot PAGE/N, not {}", layout.name, layout.slots, slots.len())),
+        Target::Page(page) => match slots.iter().enumerate().find(|(at, (held, id, _))| held != page || slots[..*at].iter().any(|(_, before, _)| before == id)) {
+            Some((_, (other, ..))) if other != page => Err(format!("--slot {} is not on the page exported, {}", other.0, page.0)),
+            Some((_, (_, id, _))) => Err(format!("--slot {}/{} is given twice", page.0, id.0)),
+            None => Ok(()),
+        },
         _ => Ok(()),
     }
 }
 
 fn preset(text: &str) -> Result<app_state::export::Shape, String> {
+    if text.eq_ignore_ascii_case("view") {
+        return Ok(app_state::export::Shape::View);
+    }
     app_state::export::Shape::ALL.into_iter().find(|shape| shape.label().eq_ignore_ascii_case(text)).ok_or_else(|| format!("--preset takes view, 16:9, 9:16 or 1:1, not {text}"))
 }
 
@@ -300,12 +316,12 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let mut args = args.into_iter();
     let (mut recording, mut target_text, mut out, mut data, mut chosen_size, mut branch) = (None, None, None, None, None, None);
     let (mut hour, mut from, mut to, mut fps, mut speed, mut linear, mut cut, mut overwrite) = (None, None, None, None, None, false, None, false);
-    let (mut joins, mut framing, mut quality) = (app_state::session::Joins::new(), app_state::export::Framing::Viewport, app_state::export::Quality::High);
+    let (mut joins, mut page, mut quality) = (app_state::session::Joins::new(), None, app_state::export::Quality::High);
     let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
     let video = command == EXPORT_VIDEO;
     let (mut format, mut seam) = (None, None);
     let (mut shape, mut scale, mut limit, mut framings, mut followed, mut country, mut zoom) = (None, app_state::export::InterfaceScale::Auto, None, Vec::new(), None, None, 1.0_f32);
-    let (mut template, mut slots, mut chosen_corner) = (app_state::export::Template::MapOnly, Vec::new(), app_state::export::Corner::default());
+    let (mut template, mut slots, mut chosen_corner) = (Template::MAP_ONLY, Vec::new(), TOP_RIGHT);
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value\n{EXPORT_USAGE}"));
@@ -323,10 +339,11 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
             }
             "--overwrite" => overwrite = true,
             "--framing" => match text(&flag, value()?)?.as_str() {
-                "full" => framing = app_state::export::Framing::FullPage,
-                "viewport" => framing = app_state::export::Framing::Viewport,
+                "fit" => page = Some(app_state::export::Arrange::Grid),
+                "full" => page = Some(app_state::export::Arrange::Page),
+                "viewport" => page = Some(app_state::export::Arrange::Viewport),
                 other if other.contains(':') => framings.push(key_framing(other)?),
-                other => return Err(format!("--framing takes full or viewport for a page, or HOUR:X,Z,HEIGHT for the map, not {other}")),
+                other => return Err(format!("--framing takes fit, full or viewport for a page, or HOUR:X,Z,HEIGHT for the map, not {other}")),
             },
             "--date-stamp" => {
                 date_stamp = match text(&flag, value()?)?.as_str() {
@@ -416,14 +433,14 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     };
     let data = data.map(|data| resolved(&data)).transpose()?;
     let target = target(&target_text.ok_or_else(|| needs("--target"))?)?;
-    slots_fit(&target, template, shape, &slots)?;
+    slots_fit(&target, template, &slots)?;
     Ok(Export {
         recording: resolved(&recording.ok_or_else(|| needs("--recording"))?)?,
         target,
         out: resolved(&out.ok_or_else(|| needs("--out"))?)?,
         data,
         size: chosen_size.unwrap_or_else(|| match (looped, shape) {
-            (Some(_), Some(shape)) => shape.loop_sizes().first().copied().unwrap_or(app_state::export::DEFAULT_LOOP_SIZE),
+            (Some(_), Some(shape)) => shape.usual_size(true, app_state::export::DEFAULT_LOOP_SIZE),
             (Some(_), None) => app_state::export::DEFAULT_LOOP_SIZE,
             (None, Some(shape)) => shape.sizes().iter().map(|(_, size)| *size).find(|size| size[0].min(size[1]) == 1080).unwrap_or(app_state::export::DEFAULT_SIZE),
             (None, None) => app_state::export::DEFAULT_SIZE,
@@ -445,7 +462,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         branch,
         joins,
         overwrite,
-        framing,
+        page,
         quality,
         media,
         date_stamp,

@@ -1,5 +1,5 @@
 use app_state::app::App;
-use app_state::export::{Exporting, Job, Output, Target};
+use app_state::export::{Exporting, InterfaceScale, Job, Laid, Output, Sheet, Target};
 use app_state::layout::GridMetrics;
 use app_state::pages::Pages;
 use scene_style::{Mode, Scale, Theme, Tokens};
@@ -9,7 +9,7 @@ pub const TITLE_PICTURE: &str = "Export Picture";
 pub const TITLE_LOOP: &str = "Export Loop";
 pub const MISSING: &str = "Missing";
 pub const CANCELLED: &str = "The export was cancelled";
-pub const NO_MAP_AUDIO: &str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames. The standalone viewer's export includes it.";
+pub const NO_MAP_AUDIO: &str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames.";
 pub const NO_AUDIO_SOURCE: &str = "Page and widget exports are silent. Turn audio off to export the video.";
 pub const CROP_MAP_ONLY: &str = "Only a map export can be cropped";
 
@@ -18,8 +18,30 @@ pub fn grid() -> GridMetrics {
     GridMetrics { row: unit.grid.row, gap: unit.grid.gap, least: unit.grid.least }
 }
 
+pub fn stamp_band(theme: &Theme, job: &Job) -> f32 {
+    if !job.config.date_stamp {
+        return 0.0;
+    }
+    let scale = app_state::export::stamp_scale(job.size(), job.config.interface);
+    let tokens = Tokens::resolve(theme, Scale::new(scale).unwrap_or(Scale::ONE));
+    widget_core::states::date_stamp_band(&tokens, &tokens.styles())
+}
+
+pub fn with_sheet<R>(theme: &Theme, catalogue: &app_state::layout::Catalogue, job: &Job, read: impl FnOnce(&Sheet<'_>) -> R) -> R {
+    read(&Sheet { grid: grid(), band: stamp_band(theme, job), least: &|placement| catalogue.least_rows(&placement.view) })
+}
+
+pub fn laid(theme: &Theme, catalogue: &app_state::layout::Catalogue, job: &Job) -> Laid {
+    with_sheet(theme, catalogue, job, |sheet| job.framed.board.laid(job.at(), sheet))
+}
+
+pub fn small_text(job: &Job, laid: &Laid) -> Option<f32> {
+    let shown = laid.scale / (app_state::export::auto_scale(job.size()) * job.config.interface.factor());
+    (!laid.widgets.is_empty() && job.config.interface == InterfaceScale::Auto && shown < app_state::export::READABLE).then_some(shown)
+}
+
 pub fn refused(job: &Job) -> Option<&'static str> {
-    let map = matches!(job.target, Target::Map);
+    let map = job.map();
     if job.config.audio && job.config.output == Output::Video {
         return Some(if map { NO_MAP_AUDIO } else { NO_AUDIO_SOURCE });
     }
@@ -49,7 +71,8 @@ fn widget_title(pages: &Pages, page: &app_state::layout::PageId, id: app_state::
     if let Some(drill) = &job.framed.drill {
         return drill.title.clone();
     }
-    let placement = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == id));
+    let held = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == id));
+    let placement = job.framed.board.tile(id).map(|tile| &tile.placement).or(held);
     placement.map_or_else(|| MISSING.to_owned(), |placement| pages.title(placement).into_owned())
 }
 

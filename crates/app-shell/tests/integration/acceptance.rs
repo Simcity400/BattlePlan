@@ -490,6 +490,91 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
 }
 
 #[test]
+fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_left() {
+    app_shell::install();
+    let run = Run::unscaled("export-editor");
+    let recording = native_recording(&run, "campaign");
+    pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
+    let page = || app(json!({ "ExportOf": { "Page": fixture::PAGE } }));
+    let snapshot = |name: &str| json!({ "snapshot": run.path(name) });
+    let press = |label: &str| vec![json!({ "press": label }), frames(20)];
+    let probe = run.play(script([opened(&recording), vec![seek(30), frames(2), page(), frames(20), snapshot("opened.json")], press("Factories Settings")]), &[]);
+    let opened_at = run.snapshot("opened.json")["exportPreview"].clone();
+    let ids = |export: &Value| export["widgets"].as_array().unwrap().iter().map(|widget| widget["id"].as_u64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(opened_at["previewHour"], 30, "the preview opens on the hour being watched, not the first recorded one");
+    assert_eq!((ids(&opened_at), opened_at["size"].clone()), (vec![1, 2], json!([1920, 1080])), "a page small enough to read is exported whole");
+    assert_eq!(probe["exportPreview"]["selected"], 1, "a row of the export's contents opens that widget's settings");
+    let larger = format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE);
+    let tile = |snapshot: &Value, title: &str| {
+        let nodes = snapshot["accessibility"].as_array().unwrap();
+        let node = nodes.iter().rfind(|node| node["label"].as_str() == Some(title) && node["role"] == "Button").unwrap_or_else(|| panic!("{title} is a tile of the preview"));
+        rect(node).unwrap()
+    };
+    let at = tile(&probe, "Factories");
+    let click = json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } });
+    let end = run.play(
+        script([
+            vec![seek(30), frames(2), page(), frames(20)],
+            press("Factories Settings"),
+            press(&larger),
+            vec![snapshot("larger.json")],
+            press("Back To Export Settings"),
+            vec![snapshot("back.json"), click, frames(5), json!({ "key": { "name": "ArrowRight" } }), frames(5), snapshot("swapped.json"), json!({ "key": { "name": "z", "ctrl": true } }), frames(5), snapshot("undone.json"), json!({ "key": { "name": "y", "ctrl": true } }), frames(5)],
+            vec![app(json!({ "Export": "Dismiss" })), frames(10), page(), frames(20), snapshot("reopened.json")],
+            press("Loop"),
+            vec![snapshot("loop.json")],
+            press("Video"),
+            vec![snapshot("video.json"), app(json!({ "Export": "Dismiss" })), frames(10)],
+        ]),
+        &["--recording", &recording],
+    );
+    let zoom = || written_pages(&run)["pages"][0]["layouts"][0]["placements"].as_array().unwrap().iter().find(|held| held["id"] == 1).unwrap()["zoom"].clone();
+    assert_eq!(end["app"]["export"]["state"], "idle");
+    assert_eq!(zoom(), 100, "the export's settings never reach the page by themselves");
+    let export = |name: &str| run.snapshot(name)["exportPreview"].clone();
+    assert_eq!(export("larger.json")["widgets"][0]["zoom"], 101, "the export's own copy changed");
+    assert_eq!(export("back.json")["selected"], Value::Null, "the widget's panel goes back to the export's own settings");
+    assert_eq!((ids(&export("swapped.json")), ids(&export("undone.json"))), (vec![2, 1], vec![1, 2]), "an arrow key swaps the widget with its neighbour and Ctrl+Z puts it back");
+    let reopened = export("reopened.json");
+    assert_eq!((ids(&reopened), reopened["widgets"][1]["zoom"].clone()), (vec![2, 1], json!(101)), "the export reopens with the order and settings it was left with");
+    let sizes = ["loop.json", "video.json"].map(|name| export(name)["size"].clone());
+    assert_eq!(sizes, [json!([640, 360]), json!([1920, 1080])], "a loop keeps the frame's shape, and a video made after one is full size again");
+    run.play(script([vec![page(), frames(20), app(json!({ "ExportToPage": 1 })), frames(20), json!("settle"), frames(2)]]), &["--recording", &recording]);
+    assert_eq!(zoom(), 101, "Save To Page takes the export's copy back to the page, and the app remembers it between starts");
+}
+
+#[test]
+fn the_export_timeline_zooms_in_to_single_hours_and_trims_at_the_date_it_shows() {
+    app_shell::install();
+    let run = Run::unscaled("export-timeline");
+    let recording = native_recording(&run, "campaign");
+    pages_file(&run, &fixture::of(&[("factories", "race")]));
+    let page = || app(json!({ "ExportOf": { "Page": fixture::PAGE } }));
+    let probe = run.play(script([opened(&recording), vec![frames(2), page(), frames(20)]]), &[]);
+    let line = probe["accessibility"].as_array().unwrap().iter().find(|node| node["label"] == "Preview Date" && node["role"] == "Slider").and_then(rect).expect("the export has a timeline");
+    let (across, y) = (line[2] - line[0], (line[1] + line[3]) / 2.0);
+    let click = |share: f64, name: &str| vec![json!({ "click": { "x": line[0] + across * share, "y": y } }), frames(10), json!({ "snapshot": run.path(name) })];
+    run.play(
+        script([
+            vec![frames(2), page(), frames(20)],
+            click(0.4, "far-a.json"),
+            click(0.6, "far-b.json"),
+            vec![json!({ "wheel": { "x": line[0] + across * 0.5, "y": y, "dy": 4000.0 } }), frames(150)],
+            click(0.4, "near-a.json"),
+            click(0.6, "near-b.json"),
+            vec![json!({ "key": { "name": "ArrowRight" } }), frames(10), json!({ "snapshot": run.path("stepped.json") }), json!({ "press": "End At This Date" }), frames(10), json!({ "snapshot": run.path("trimmed.json") })],
+        ]),
+        &["--recording", &recording],
+    );
+    let export = |name: &str| run.snapshot(name)["exportPreview"].clone();
+    let hour = |name: &str| export(name)["previewHour"].as_i64().unwrap();
+    let (far, near) = (hour("far-b.json") - hour("far-a.json"), hour("near-b.json") - hour("near-a.json"));
+    assert!((1..far).contains(&near), "zoomed in, the same stretch of the line covers fewer hours: {far}, then {near}");
+    assert_eq!(hour("stepped.json"), hour("near-b.json") + 1, "an arrow key moves the preview one hour");
+    assert_eq!(export("trimmed.json")["to"], hour("stepped.json"), "the export ends on the hour the preview shows");
+}
+
+#[test]
 fn the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_without_the_game_s_folders_by_name() {
     app_shell::install();
     let run = Run::new("export-command");
@@ -631,7 +716,7 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
     run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     assert!(labels(&run.snapshot("shown.json")).iter().any(|label| label == app_shell::frame::input::EXIT_FULL_SCREEN), "the plate is shown when the second frame is taken");
     assert_eq!(run.snapshot("shown.json")["map"]["fullScreen"], "Main");
-    assert_ne!(run.snapshot("settings.json")["app"]["location"], "Map", "All Map Settings… opens Settings over the full-screen map");
+    assert_ne!(run.snapshot("settings.json")["app"]["location"], "Map", "All Map Settings opens Settings over the full-screen map");
     let closed = run.snapshot("settings-closed.json");
     assert_eq!((closed["app"]["location"].as_str(), closed["map"]["fullScreen"].as_str()), (Some("Map"), Some("Main")), "Escape closes Settings and stays in full screen");
     let popover = |name: &str| labels(&run.snapshot(name)).iter().any(|label| label == app_shell::map_gear::ALL_MAP_SETTINGS);
@@ -1542,7 +1627,7 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": ADD_PAGE }), frames(2), select_all, json!({ "text": "Logistics" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!({ "snapshot": run.path("added.json") })],
-        vec![json!({ "press": "Logistics" }), frames(2), json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": "Logistics" }), frames(2), json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": DELETE_PAGE }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let defaults: Vec<String> = app_shell::catalogue::build().pages.iter().map(|page| page.label.clone()).collect();
@@ -4109,7 +4194,7 @@ fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
 #[test]
 fn an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview() {
     app_shell::install();
-    use app_shell::arrange::{CONFIRM_DELETE, DELETE_PAGE};
+    use app_shell::arrange::DELETE_PAGE;
     let run = Run::new("overview-upgrade");
     let recording = run.recording("campaign");
     let mut document = app_shell::catalogue::build().document();
@@ -4130,7 +4215,7 @@ fn an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview(
             json!({ "snapshot": run.path("upgraded.json") }),
             json!({ "press": "Country Overview" }), frames(2),
             json!({ "key": { "name": "F10", "shift": true } }), frames(2),
-            json!({ "press": DELETE_PAGE }), frames(2), json!({ "press": CONFIRM_DELETE }),
+            json!({ "press": DELETE_PAGE }), frames(2), json!({ "press": DELETE_PAGE }),
             frames(2), json!("settle"), frames(2),
         ],
     ]), &[]);
@@ -6378,7 +6463,7 @@ fn adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus() {
         opened(&path.to_string_lossy()),
         vec![
             app(json!({ "Frames": { "Open": [1, "Settings"] } })), frames(2),
-            json!({ "press": "Add Region…" }), frames(20),
+            json!({ "press": "Add Region" }), frames(20),
         ],
         settled(run.path("initial.json")),
         vec![json!({ "press": "Region 2" })],
@@ -6431,7 +6516,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             json!({ "snapshot": run.path("opened.json") }),
             json!({ "press": "Choose" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("choose.json") }),
-            json!({ "press": "Add Country…" }), frames(2), json!("settle"), frames(2),
+            json!({ "press": "Add Country" }), frames(2), json!("settle"), frames(2),
             json!({ "text": "ZZA Zed" }), frames(2),
             json!({ "snapshot": run.path("filtered.json") }),
             json!({ "press": "Clear Search" }), frames(20),
@@ -6445,7 +6530,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             json!({ "press": "Top" }), frames(2), json!("settle"), frames(2),
             app(json!({ "Frames": "Close" })), frames(2),
             app(json!({ "Frames": { "Open": [2, "Countries"] } })), frames(2),
-            json!({ "press": "Add Country…" }), frames(20), json!("settle"), frames(2),
+            json!({ "press": "Add Country" }), frames(20), json!("settle"), frames(2),
             json!({ "snapshot": run.path("unavailable.json") }),
             json!({ "press": "Remove ZZX" }), frames(20),
             json!({ "snapshot": run.path("available.json") }),
@@ -6462,7 +6547,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     assert!(find(&opened_snap, "Choose").is_some() && find(&opened_snap, "Top").is_some() && find(&opened_snap, "Groups").is_some(), "the countries menu offers Top, Choose and Groups");
     assert!(find(&opened_snap, "Zedland (ZZA)").is_none(), "a widget showing its Top 10 opens the menu on Top, not on every country");
     let choose = run.snapshot("choose.json");
-    assert!(find(&choose, "Add Country…").is_some() && find(&choose, "Zedland (ZZA)").is_none(), "Choose with nothing chosen offers Add Country rather than every country");
+    assert!(find(&choose, "Add Country").is_some() && find(&choose, "Zedland (ZZA)").is_none(), "Choose with nothing chosen offers Add Country rather than every country");
     let filtered = run.snapshot("filtered.json");
     assert!(find(&filtered, "Zedland (ZZA)").is_some() && find(&filtered, "Bexmark (ZZB)").is_none(), "typing immediately after Add Country filters by tag and name");
 

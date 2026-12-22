@@ -449,6 +449,10 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                     shell.sync_export_source();
                     shell.export_bands = preview.bands.clone();
                     shell.export_counts = Some(preview.counts);
+                    shell.export_facts.clone_from(&preview.facts);
+                    if let Some(place) = preview.place {
+                        queue.push_back(AppEvent::Export(ExportEvent::Placed(place)));
+                    }
                     shell.export_shot = Some((token, preview));
                     shell.export_preview_render_ms = Some(render_ms);
                     shell.redraw = true;
@@ -461,7 +465,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.exporting = None;
             }
             match result {
-                Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: finished.path, warnings: finished.warnings })),
+                Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&finished.path), output: finished.path, warnings: finished.warnings })),
                 Err((why, held)) => {
                     let partial = held.as_ref().map(|held| held.through());
                     shell.export_held = held.map(|held| (token, held));
@@ -470,7 +474,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
         }
         Done::ExportPartial { token, result } => match result {
-            Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: saved.path, warnings: saved.warning.into_iter().collect() })),
+            Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&saved.path), output: saved.path, warnings: saved.warning.into_iter().collect() })),
             Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
         },
         Done::ExportProbed(note) => shell.export_encoder = Some(note),
@@ -532,4 +536,8 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         },
     }
     shell.drain(queue);
+}
+
+fn file_bytes(path: &std::path::Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|held| held.len())
 }

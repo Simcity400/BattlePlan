@@ -146,7 +146,9 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         backdrop: &[],
         data: None,
     };
-    app_shell::export::freeze(Inputs::of(job, &chosen)?, reader)
+    let mut job = job.clone();
+    *job.framed.board = app_state::export::Board::opening(&job.target, &pages)?;
+    app_shell::export::freeze(Inputs::of(&job, &chosen)?, reader)
 }
 
 fn published(recording: &Path) -> Published {
@@ -702,6 +704,31 @@ fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_t
             assert_eq!(map.len(), 46, "only the forward frames are rendered");
             assert_eq!((summary.total_frames, summary.output_seconds), (90, 6.0), "the dialog counts the encoded return trip without repeating either endpoint");
             assert_eq!(summary.cadence.suggested_hours_per_second, Some(7.5), "the suggested speed is in the dialog's units");
+        }
+    }
+}
+
+#[test]
+fn a_preview_shows_the_exact_hour_asked_for_when_the_video_steps_over_it() {
+    use video_plan::frame_plan::PreviewTarget;
+
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("exact-hour");
+    let path = dir.0.join("campaign.battleplan");
+    dashboard_base::test_fixtures::fixture_loads(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..13, 0), (15..30, 1)]);
+    let (recording, reader) = admit(&path);
+    let document = document();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let device = device(&gpu);
+    let control = Control::default();
+    let shared = published(&path);
+    let work = Work { job: 9, generation: 1 };
+    for skip_gaps in [false, true] {
+        let config = ExportConfig { skip_gaps, hours_per_second: 300.0, ..video(0, 29) };
+        let recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), config, &dir.0.join("exact.mp4")), &document, &recording, &reader).unwrap();
+        let run = Run { recipe: &recipe, reader: &reader, device: &device, text: text(), art: None, published: &shared, worker: None, control: &control, work };
+        for hour in [0, 1, 7, 12, 15, 16, 23, 29] {
+            assert_eq!(app_shell::export::previewed(&run, PreviewTarget::AxisHour(hour)).unwrap().hour, hour, "skipping gaps: {skip_gaps}");
         }
     }
 }

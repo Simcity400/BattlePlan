@@ -8,7 +8,7 @@ use egui::{Id, Vec2};
 use scene_style::TypeRole;
 
 use crate::arrange::{
-    ADD_AS_WIDGET, CANCEL, CHOICES, CLEAR_COUNTRY, CLOSE, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
+    ADD_AS_WIDGET, CANCEL, CHOICES, CLEAR_COUNTRY, CLOSE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
     DELETE_PAGE, FOLLOW_HEADER, NAME, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, Spot,
     TITLE, UNDO, ZOOM, editing, own_views,
 };
@@ -32,7 +32,6 @@ pub const ALL_OPEN: &str = "All Recordings Open";
 pub const READING_FOLDER: &str = "Reading your recordings folder…";
 pub const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
 pub const NOT_LOADED: &str = "(not loaded)";
-pub const RENAME_PAGE: &str = "Rename Page";
 
 pub fn campaign_label(app: &App, reads: Reads) -> String {
     match reads {
@@ -128,7 +127,7 @@ pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
 
 fn page_menu(index: usize, count: usize, delete_title: &str, can_reset: bool) -> Vec<(PageAction, MenuItem<'_>)> {
     let only_page = count <= 1;
-    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, action: CONFIRM_DELETE });
+    let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, action: DELETE_PAGE });
     let mut entries = vec![
         (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY))),
         (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
@@ -136,7 +135,7 @@ fn page_menu(index: usize, count: usize, delete_title: &str, can_reset: bool) ->
         (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
     ];
     if can_reset {
-        let reset = MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: "Reset All Pages" });
+        let reset = MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: RESET_PAGES });
         entries.push((PageAction::Reset, reset));
     }
     entries
@@ -271,7 +270,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
             let label = app.pages().document().page(page).map(|page| app.pages().label(page).to_owned()).unwrap_or_default();
             let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
             let title = format!("Delete “{label}”?");
-            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: CONFIRM_DELETE }, acts);
+            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: DELETE_PAGE }, acts);
         }
     }
 }
@@ -308,7 +307,7 @@ fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: Placeme
 fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec<Act>) {
     let id = Id::new("rename page");
     let field_id = Id::new("page name");
-    let out = crate::menu::modal::dialog(ctx, kit, id, RENAME_PAGE, |m| {
+    let out = crate::menu::modal::dialog(ctx, kit, id, RENAME, |m| {
         let mut text = label.to_owned();
         let response = m.field(field_id, &mut text, NAME, "", None);
         if m.scope.just_opened || (!response.has_focus() && !response.lost_focus() && m.ctx().memory(|memory| memory.focused().is_none())) {
@@ -958,7 +957,7 @@ fn add_rows(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, acts: &m
             }
         }
         views::Family::HeatLanes if region_picker(&placement.view) => {
-            if m.item(&MenuItem::new("Add Region…").icon(Icon::Plus)).clicked() {
+            if m.item(&MenuItem::new("Add Region").icon(Icon::Plus)).clicked() {
                 acts.push(frames(FramesEvent::Open(placement.id, Popover::Measure)));
             }
         }
@@ -1062,6 +1061,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, chooser, folded, acts);
+    option_rows(m, catalogue, placement, entry, chooser, table, (drilled, held), acts, set);
+    add_rows(m, placement, entry, acts);
+    m.separator();
+    campaign_field(m, app, placement, acts, set);
+    if let Some(zoom) = zoom_row(m, placement, ZOOM) {
+        acts.push(set(Change::Zoom(zoom)));
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a page widget and an export's own copy list the same options through one function")]
+fn option_rows(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let id = placement.id;
     let resolved = catalogue.resolved(placement);
     let chosen = with_path(&resolved, drilled, &placement.root);
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
@@ -1081,7 +1092,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             }
         }
     }
-    add_rows(m, placement, entry, acts);
     let grouped = catalogue::registry().grouped_measures.iter().any(|view| placement.view.kind == view.kind && placement.view.view == view.view);
     let mut measures = Vec::new();
     for option in data {
@@ -1148,9 +1158,122 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             }
         }
     }
-    m.separator();
-    campaign_field(m, app, placement, acts, set);
-    if let Some(zoom) = zoom_row(m, placement) {
+}
+
+pub const TEXT_SIZE: &str = "Text Size";
+pub const FOLLOWS_VIDEO: &str = "Follows The Video";
+
+fn tile_offers(placement: &Placement, entry: &ViewEntry) -> Vec<Popover> {
+    let view = &placement.view;
+    let measured = crate::catalogue::measure_label(view, &placement.options).is_some() || crate::catalogue::header_rows(view).is_some();
+    let switched = own_views(&view.kind).len() > 1;
+    let timed = crate::catalogue::find(view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
+    let countried = country_options(entry, placement).next().is_some();
+    [(countried, Popover::Countries), (measured, Popover::Measure), (switched, Popover::View), (timed, Popover::Time)].into_iter().filter_map(|(offered, popover)| offered.then_some(popover)).collect()
+}
+
+fn countries_shown(catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>) -> String {
+    let name = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).map_or_else(|| tag.to_owned(), crate::header::Country::title);
+    if let Some(group) = placement.countries.group() {
+        let rows = chooser.rows.filter(|rows| rows.placement == placement.id);
+        return crate::groups::label(group, rows.and_then(|rows| rows.groups.as_ref()), rows.map_or(0, |rows| rows.hour), &name);
+    }
+    let resolved = catalogue.resolved(placement);
+    let mut options: Vec<&OptionEntry> = country_options(entry, placement).collect();
+    options.sort_by_key(|option| option.kind != OptionKind::Countries);
+    for option in options {
+        match (&option.kind, resolved.get(&option.name)) {
+            (OptionKind::Countries, Some(OptionValue::Countries(tags))) if !tags.is_empty() => {
+                return match tags.as_slice() {
+                    [tag] => name(tag),
+                    many => widget_core::format::counted(many.len(), "Country", "Countries"),
+                };
+            }
+            (OptionKind::Countries, _) => {
+                return match resolved.get(views::common::TOP.name) {
+                    Some(OptionValue::Count(Some(count))) => format!("{TOP_COUNTRIES} {count}"),
+                    _ => crate::arrange::EVERY_COUNTRY.to_owned(),
+                };
+            }
+            (OptionKind::Country, Some(OptionValue::Country(Some(tag)))) => return name(tag),
+            (OptionKind::Country, Some(OptionValue::NoCountry)) => return crate::arrange::EVERY_COUNTRY.to_owned(),
+            (OptionKind::Country, _) => return SELECTED_COUNTRY.to_owned(),
+            _ => {}
+        }
+    }
+    CHOICES.to_owned()
+}
+
+fn offer_shown(catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, popover: Popover) -> String {
+    match popover {
+        Popover::Countries => countries_shown(catalogue, placement, entry, chooser),
+        Popover::Measure => crate::catalogue::measure_label(&placement.view, &placement.options)
+            .map(str::to_owned)
+            .or_else(|| {
+                let (spec, _) = crate::catalogue::header_rows(&placement.view)?;
+                let listed = chooser.listed(placement.id, spec.name).and_then(|listed| listed.as_ref().ok());
+                crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed?.iter().find(|row| row.key == key).map(|row| named(row).into_owned()), None)
+            })
+            .unwrap_or_else(|| CHOICES.to_owned()),
+        Popover::View => {
+            let views = own_views(&placement.view.kind);
+            let at = drawn.and_then(|drawn| views.iter().position(|(view, ..)| Some(&*view.view) == drawn.view)).or_else(|| views.iter().position(|(view, ..)| *view == placement.view));
+            at.map_or_else(String::new, |at| views[at].1.clone())
+        }
+        Popover::Time => match placement.time {
+            TimeMode::Follow => FOLLOWS_VIDEO.to_owned(),
+            TimeMode::Campaign => WHOLE_CAMPAIGN.to_owned(),
+            TimeMode::Pin(hour) => widget_core::date::format_date_time(hour),
+            TimeMode::Range { from, to } => widget_core::date::format_date_range(from, to),
+        },
+        Popover::Settings => String::new(),
+    }
+}
+
+pub(crate) fn tile_settings(m: &mut Menu<'_>, app: &App, placement: &Placement, chooser: &CountryChooser<'_>, facts: Option<&app_base::ui_types::TileFacts>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let catalogue = app.pages().catalogue();
+    let Some(entry) = catalogue.view(&placement.view) else {
+        m.note(&app_state::layout::not_installed(&placement.view.kind));
+        return;
+    };
+    let c = m.kit.c;
+    let ctx = m.ctx();
+    let drawn = facts.and_then(|facts| facts.drawn_view.as_ref());
+    for popover in tile_offers(placement, entry) {
+        let label = control_name(popover, placement);
+        let shown = offer_shown(catalogue, placement, entry, chooser, drawn, popover);
+        let id = Id::new(("export tile offer", placement.id.0, popover as u8));
+        let open = kit_ui::popover_is_open(&ctx, id);
+        let button = m.setting_row(label, Height::Row, |m| m.select_trigger(id.with("button"), label, &shown, None, open));
+        if button.clicked() {
+            kit_ui::popover_toggle(&ctx, id, Some(button.id));
+        }
+        if !kit_ui::popover_is_open(&ctx, id) {
+            continue;
+        }
+        let base = PopoverConfig::new(id, AnchorRect::of(button.rect), label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+        let rows = crate::catalogue::measure(&placement.view).is_none();
+        let config = match popover {
+            Popover::Countries => base.width(c.country_menu_width),
+            Popover::Time if matches!(placement.time, TimeMode::Range { .. }) => base.width(c.time_popover_width),
+            Popover::Measure if rows => match crate::catalogue::header_rows(&placement.view).and_then(|(spec, _)| spec.kind.choices()) {
+                Some(choices) => base.width(choices_width(&c, choices)),
+                None => base.min_width(c.widget_menu_min_width),
+            },
+            _ => base.min_width(c.widget_menu_min_width),
+        };
+        sub_popover(m, config, |s| match popover {
+            Popover::Countries => countries(s, catalogue, placement, entry, chooser, drawn, acts, set),
+            Popover::Measure if rows => header_rows_menu(s, placement, chooser, acts, set),
+            Popover::Measure => measure_menu(s, placement, acts, set),
+            Popover::View => view_menu(s, placement, drawn, acts, set),
+            Popover::Time => time(s, app, placement, entry, acts, set),
+            Popover::Settings => {}
+        });
+    }
+    let held = facts.map_or(&[][..], |facts| &facts.held[..]);
+    option_rows(m, catalogue, placement, entry, chooser, facts.and_then(|facts| facts.table.as_ref()), (None, held), acts, set);
+    if let Some(zoom) = zoom_row(m, placement, TEXT_SIZE) {
         acts.push(set(Change::Zoom(zoom)));
     }
 }
@@ -1171,12 +1294,12 @@ pub fn zoom_text(value: f64) -> String {
     format!("{}{PERCENT}", value.round())
 }
 
-fn zoom_row(m: &mut Menu<'_>, placement: &Placement) -> Option<u16> {
+fn zoom_row(m: &mut Menu<'_>, placement: &Placement, label: &str) -> Option<u16> {
     let zoom = placement.zoom;
     let range = app_state::layout::ZOOMS;
     let mut value = f64::from(zoom);
     let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text: &zoom_text };
-    let slider = m.setting_row(ZOOM, Height::Row, |m| m.range_typed(Id::new(("zoom", placement.id.0)), &mut value, &steps, ZOOM, PERCENT, Availability::Open));
+    let slider = m.setting_row(label, Height::Row, |m| m.range_typed(Id::new(("zoom", placement.id.0)), &mut value, &steps, label, PERCENT, Availability::Open));
     let next = value.round() as u16;
     (slider.changed() && next != zoom).then_some(next)
 }
@@ -1556,7 +1679,7 @@ enum MultiMode {
 
 pub const TOP_COUNTRIES: &str = "Top";
 pub const CHOOSE_COUNTRIES: &str = "Choose";
-pub const ADD_COUNTRY: &str = "Add Country…";
+pub const ADD_COUNTRY: &str = "Add Country";
 pub const GROUPS: &str = "Groups";
 pub const ALL_COUNTRIES: &str = "All";
 pub const EVERY_COUNTRY: &str = "All Countries Shown";
@@ -2062,9 +2185,9 @@ pub const NOT_AT_THIS_HOUR: &str = "Not at this hour";
 pub const LIVE: &str = "Live";
 pub const FIXED: &str = "Fixed";
 pub const WHOLE_CAMPAIGN: &str = "Whole Campaign";
-pub const PIN_TO_A_DATE: &str = "Pin To A Date…";
-pub const UP_TO_A_DATE: &str = "Up To A Date…";
-pub const DATE_RANGE: &str = "Date Range…";
+pub const PIN_TO_A_DATE: &str = "Pin To A Date";
+pub const UP_TO_A_DATE: &str = "Up To A Date";
+pub const DATE_RANGE: &str = "Date Range";
 pub const PIN_TO_NOW: &str = "Pin To Now";
 
 const TIME_MODES: &[(TimeKind, &str, &str)] = &[
