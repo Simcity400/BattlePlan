@@ -203,6 +203,10 @@ impl Viewer {
 
     pub(super) fn map_access(&mut self, ctx: &egui::Context, canvas: egui::Id, mut child: impl FnMut(egui::Id, egui::Rect)) {
         use egui::accesskit::{Action, Role};
+        ctx.accesskit_node_builder(canvas, |node| {
+            node.set_role(Role::Canvas);
+            node.set_label("Map Surface");
+        });
         let focused = self.map_keys.focus.focused().cloned();
         let mut active = None;
         let mut focus = None;
