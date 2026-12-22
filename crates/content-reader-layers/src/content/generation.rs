@@ -527,7 +527,11 @@ impl Stamp {
 
     #[cfg(not(windows))]
     pub(super) fn file(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
+        Self::of(&file.metadata()?)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn of(metadata: &std::fs::Metadata) -> io::Result<Self> {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
@@ -548,7 +552,7 @@ impl Stamp {
         Ok(Self {
             directory: metadata.is_dir(),
             length: metadata.len(),
-            one_name: !metadata.is_dir() && std::os::unix::fs::MetadataExt::nlink(&metadata) == 1,
+            one_name: !metadata.is_dir() && std::os::unix::fs::MetadataExt::nlink(metadata) == 1,
             identity,
             files: None,
         })

@@ -248,6 +248,17 @@ fn mod_files(root: &Path) -> [(&'static str, String); 3] {
     ]
 }
 
+fn let_the_file_clock_move_on(folder: &Path) {
+    let probe = folder.join("clock");
+    let now = || {
+        std::fs::write(&probe, "tick").unwrap();
+        std::fs::metadata(&probe).unwrap().modified().unwrap()
+    };
+    let before = now();
+    while now() <= before {}
+    std::fs::remove_file(&probe).unwrap();
+}
+
 fn dated(file: &Path, date: std::time::SystemTime) {
     std::fs::File::options().write(true).open(file).unwrap().set_modified(date).unwrap();
 }
@@ -263,32 +274,35 @@ fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
     assert_eq!(changed(), [""; 0], "and the saved hashes still say so");
 
     let before = std::fs::metadata(&file).unwrap();
-    let replace: [fn(&Path, &str); 2] = [
-        |file, text| {
+    let ways: [(&str, fn(&Path, &str)); 2] = [
+        ("another file moved over it", |file, text| {
             let other = file.with_extension("other");
             std::fs::write(&other, text).unwrap();
             std::fs::rename(other, file).unwrap();
-        },
-        |file, text| std::fs::write(file, text).unwrap(),
+        }),
+        ("written in place", |file, text| std::fs::write(file, text).unwrap()),
     ];
-    for (way, replace) in replace.iter().enumerate() {
+    for (way, replace) in ways {
         let standing = installed.mount();
-        standing.layers.validate_generation().expect("a mount stands while nothing changes");
+        standing.layers.validate_generation().unwrap_or_else(|error| panic!("{way}: a mount stands while nothing changes: {error}"));
+        let_the_file_clock_move_on(&root.0);
         replace(&file, "ideas = { zz_b = { } }");
         dated(&file, before.modified().unwrap());
-        standing.layers.validate_generation().expect_err("and no longer once a file it took on trust has changed");
+        assert!(standing.layers.validate_generation().is_err(), "{way}: a mount is over once a file it took on trust has changed");
         let after = std::fs::metadata(&file).unwrap();
         assert_eq!((after.len(), after.modified().unwrap()), (before.len(), before.modified().unwrap()), "size and date give nothing away");
         let found = changed();
-        assert!(matches!(&found[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "way {way}: the mod is named as changed: {found:?}");
+        assert!(matches!(&found[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "{way}: the mod is named as changed: {found:?}");
+        let_the_file_clock_move_on(&root.0);
         replace(&file, "ideas = { zz_a = { } }");
         dated(&file, before.modified().unwrap());
-        assert_eq!(changed(), [""; 0], "way {way}: the recorded bytes are back");
+        assert_eq!(changed(), [""; 0], "{way}: the recorded bytes are back");
     }
 
     let other = root.0.join("game/another-name.txt");
     std::fs::hard_link(&file, &other).unwrap();
     assert_eq!(changed(), [""; 0], "a second name changes nothing");
+    let_the_file_clock_move_on(&root.0);
     std::fs::write(&other, "ideas = { zz_b = { } }").unwrap();
     dated(&other, before.modified().unwrap());
     let found = changed();
@@ -315,6 +329,7 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
         let mut writer = std::fs::File::options().write(true).open(root.0.join("game").join(file)).unwrap();
         for write in ["zz_b", "zz_c"] {
             let text = first.replace("zz_a", write);
+            let_the_file_clock_move_on(&root.0);
             writer.rewind().unwrap();
             writer.write_all(text.as_bytes()).unwrap();
             let mut refused = 0;
@@ -343,6 +358,7 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
             println!("{recording}, {write}: read after {refused} refused mounts");
         }
 
+        let_the_file_clock_move_on(&root.0);
         writer.rewind().unwrap();
         writer.write_all(first.as_bytes()).unwrap();
         drop(writer);
@@ -401,6 +417,7 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
                     assert_eq!(read(&standing, "asked.dds"), before, "{case}: before");
                     standing.layers.admit_generation().unwrap_or_else(|error| panic!("{case}: nothing changed yet: {error}"));
                 }
+                let_the_file_clock_move_on(&root.0);
                 apply();
                 if when == "open" {
                     while standing.layers.admit_generation().is_ok() {

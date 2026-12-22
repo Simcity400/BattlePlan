@@ -258,13 +258,17 @@ fn read_plainly(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
                 () => Kind::Other,
             };
             let metadata = entry.metadata()?;
+            #[cfg(windows)]
+            let own = None;
+            #[cfg(not(windows))]
+            let own = (kind == Kind::File).then(|| generation::Stamp::of(&metadata)).transpose()?.map(|stamp| stamp.own());
             let since = metadata.modified().ok().and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok());
             Ok(Entry {
                 path: entry.path(),
                 kind,
                 size: metadata.len(),
                 modified: since.map_or(0, |since| since.as_nanos() as u64),
-                own: None,
+                own,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
