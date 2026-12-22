@@ -35,6 +35,7 @@ pub enum Layer {
 
 impl Layer {
     pub const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
+    const OVERLAY_AT: usize = 2;
 
     fn band(self) -> usize {
         match self {
@@ -1497,11 +1498,24 @@ impl Renderer {
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        self.render_layers(device, queue, encoder, target, true);
+        self.render_layers(device, queue, encoder, target, true, 0..Layer::ABOVE_PAGE.len());
     }
 
     pub fn render_above_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        self.render_layers(device, queue, encoder, target, false);
+        self.render_layers(device, queue, encoder, target, false, 0..Layer::OVERLAY_AT);
+    }
+
+    pub fn render_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        let shown = self.live_widgets().any(|w| w.placement.layer == Layer::Overlay && !w.mirror.order.is_empty());
+        if shown || !self.bands[Layer::OVERLAY_AT].seen.is_empty() {
+            self.render_layers(device, queue, encoder, target, false, Layer::OVERLAY_AT..Layer::ABOVE_PAGE.len());
+        } else {
+            self.take_beneath();
+        }
+    }
+
+    fn take_beneath(&mut self) -> (bool, Vec<[u32; 4]>) {
+        (std::mem::take(&mut self.backdrop_drawn), std::mem::take(&mut self.external_dirty))
     }
 
     pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
@@ -1693,20 +1707,20 @@ impl Renderer {
         }
     }
 
-    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool) {
+    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool, above: std::ops::Range<usize>) {
         self.bake_backdrop(device, queue, encoder, target.size);
         let blurs = self.tier.blurs();
         let lite = self.tier == GlassTier::Lite;
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
-        let backdrop_drawn = std::mem::take(&mut self.backdrop_drawn);
-        let external_dirty = std::mem::take(&mut self.external_dirty);
+        let (backdrop_drawn, external_dirty) = if above.end == Layer::ABOVE_PAGE.len() { self.take_beneath() } else { (self.backdrop_drawn, self.external_dirty.clone()) };
         let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
-        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
-            let layers = if lite { &Layer::ABOVE_PAGE[k..] } else { &Layer::ABOVE_PAGE[k..=k] };
+        for k in above.clone() {
+            let layer = Layer::ABOVE_PAGE[k];
+            let layers = if lite { &Layer::ABOVE_PAGE[k..above.end] } else { &Layer::ABOVE_PAGE[k..=k] };
             let plan = if blurs && can_copy && shared.is_none() { self.plan_band(layers, target.size) } else { None };
             if let Some(from) = shared {
                 source[k] = from;
@@ -1785,7 +1799,8 @@ impl Renderer {
         if pages {
             self.draw_layer(&mut pass, Layer::Page);
         }
-        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
+        for k in above {
+            let layer = Layer::ABOVE_PAGE[k];
             if fresh[k] != 0
                 && let Some(texture) = target.texture
             {

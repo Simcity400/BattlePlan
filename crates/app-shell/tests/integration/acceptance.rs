@@ -764,6 +764,78 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
     assert!(before.rgba.chunks_exact(4).all(|pixel| pixel == canvas), "with no map picture the frame is the canvas alone: the map's failure panel, like the loading state, is drawn in the capture-excluded window");
 }
 
+fn a_window(known: &Value) -> Value {
+    let campaign = &known["app"]["campaigns"][0];
+    app(json!({ "Details": { "Open": {
+        "endpoint": app_shell::details::reader::FACTION,
+        "subject": "faction#1",
+        "title": "Faction",
+        "from": "Chrome",
+        "source": null,
+        "size": [700.0, 160.0],
+        "fit": "Centred",
+        "shown": { "recording": campaign["recording"], "revision": known["map"]["given"]["revision"], "branch": campaign["branch"] },
+        "hour": extent(known).0,
+        "stamp": 0,
+        "parent": null,
+        "pauses": false,
+    } } }))
+}
+
+fn pixels(run: &Run, name: &str, [x0, y0, x1, y1]: [usize; 4]) -> Vec<[u8; 4]> {
+    let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
+    let inside = 6;
+    (y0 + inside..y1 - inside).flat_map(|y| (x0 + inside..x1 - inside).map(move |x| (y, x))).map(|(y, x)| shot.rgba[(y * shot.width as usize + x) * 4..][..4].try_into().unwrap()).collect()
+}
+
+#[test]
+fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before_it() {
+    use app_shell::map::BRING_BACK;
+    use app_shell::map_gear::{ALL_MAP_SETTINGS, MAP_SETTINGS};
+    app_shell::install();
+    let run = Run::new("menu-over-window");
+    let recording = run.recording("campaign");
+    let (game, user) = (run.path("no-game"), run.path("no-user"));
+    let folders = ["--game", game.as_str(), "--user", user.as_str()];
+    let rest = || vec![frames(2), json!("settle"), frames(60)];
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let menu = || [vec![json!({ "press": MAP_SETTINGS })], rest()].concat();
+    let escape = || [vec![json!({ "key": { "name": "Escape" } })], rest()].concat();
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], rest(), menu(), seen("plain"), escape(), vec![app(json!({ "PopOut": "Open" }))], rest()]), &folders);
+    let place = |snapshot: &Value, label: &str| {
+        let lowest = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["label"] == label).filter_map(rect).max_by(|a, b| a[1].total_cmp(&b[1]));
+        lowest.unwrap_or_else(|| panic!("{label} is on screen"))
+    };
+    let (row, button) = (place(&run.snapshot("plain.json"), ALL_MAP_SETTINGS), place(&known, BRING_BACK));
+    let middle = |[x0, y0, x1, y1]: [f64; 4]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    let over = |window: u64, at: [f64; 4]| [vec![app(json!({ "Details": { "Resize": { "id": window, "rect": { "x": at[0] - 200.0, "y": at[1] - 60.0, "w": 700.0, "h": 160.0 } } } }))], rest()].concat();
+    let press = |at: [f64; 4]| [vec![json!({ "click": { "x": middle(at)[0], "y": middle(at)[1] } })], rest()].concat();
+    let steps = script([
+        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_window(&known)], rest(), over(1, row), seen("window")].concat(),
+        [menu(), seen("menu"), escape(), seen("escaped"), menu(), press(row), seen("pressed"), escape()].concat(),
+        [vec![app(json!({ "PopOut": "Open" }))], rest(), over(1, button), menu(), seen("covering"), press(button), seen("beside")].concat(),
+    ]);
+    run.play(steps, &folders);
+    let on = |name: &str, label: &str| find(&run.snapshot(name), label).is_some();
+    let window = |name: &str| {
+        let snapshot = run.snapshot(name);
+        rect(snapshot["accessibility"].as_array().unwrap().iter().find(|node| node["role"] == "Dialog" && node["label"] != MAP_SETTINGS).unwrap_or_else(|| panic!("the detail window is open in {name}"))).unwrap()
+    };
+    let covers = |outer: [f64; 4], inner: [f64; 4]| outer[0] < inner[0] && outer[1] < inner[1] && outer[2] > inner[2] && outer[3] > inner[3];
+    assert!(covers(window("menu.json"), row), "the window lies under the menu's last row: {:?} and {row:?}", window("menu.json"));
+    let snapshot = run.snapshot("menu.json");
+    let bounds = pixel_bounds(&snapshot, find(&snapshot, ALL_MAP_SETTINGS).unwrap()).map(|side| side.round() as usize);
+    assert!(pixels(&run, "menu", bounds) != pixels(&run, "window", bounds), "the menu's row is seen over the window");
+    assert!(!on("escaped.json", ALL_MAP_SETTINGS), "Escape closes the menu");
+    window("escaped.json");
+    assert!(run.snapshot("pressed.json")["app"]["location"]["Settings"]["Map"].is_string(), "a press where the row and the window lie is the row's");
+    let button = place(&run.snapshot("covering.json"), BRING_BACK);
+    assert!(covers(window("covering.json"), button), "the window covers the button of the empty map's card: {:?} and {button:?}", window("covering.json"));
+    assert!(!on("beside.json", ALL_MAP_SETTINGS), "a press on the window beside the menu closes the menu");
+    window("beside.json");
+    assert!(on("beside.json", BRING_BACK), "and does not reach the button under the window");
+}
+
 #[test]
 fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     app_shell::install();
@@ -773,21 +845,7 @@ fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     let folders = ["--game", game.as_str(), "--user", user.as_str()];
     let rest = || vec![frames(2), json!("settle"), frames(60)];
     let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
-    let campaign = &known["app"]["campaigns"][0];
-    let open = app(json!({ "Details": { "Open": {
-        "endpoint": app_shell::details::reader::FACTION,
-        "subject": "faction#1",
-        "title": "Faction",
-        "from": "Chrome",
-        "source": null,
-        "size": [700.0, 160.0],
-        "fit": "Centred",
-        "shown": { "recording": campaign["recording"], "revision": known["map"]["given"]["revision"], "branch": campaign["branch"] },
-        "hour": extent(&known).0,
-        "stamp": 0,
-        "parent": null,
-        "pauses": false,
-    } } }));
+    let open = a_window(&known);
     const ASIDE: f64 = 200.0;
     const DITHER: u8 = 2;
     let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
@@ -816,11 +874,7 @@ fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
         }
         pixel_bounds(&snapshot, &dialog).map(|side| side.round() as usize)
     };
-    let picture = |name: &str, [x0, y0, x1, y1]: [usize; 4]| -> Vec<[u8; 4]> {
-        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
-        let inside = 6;
-        (y0 + inside..y1 - inside).flat_map(|y| (x0 + inside..x1 - inside).map(move |x| (y, x))).map(|(y, x)| shot.rgba[(y * shot.width as usize + x) * 4..][..4].try_into().unwrap()).collect()
-    };
+    let picture = |name: &str, bounds| pixels(&run, name, bounds);
     for card in ["failed", "popped"] {
         let name = format!("{card}-over");
         let (over, aside) = (window(&name, 0.0), window(&name, ASIDE));

@@ -977,6 +977,10 @@ impl Chrome {
                 Some(kept) => (&mut kept.primitives, kept.base),
                 None => (&mut self.primitives, self.base),
             };
+            let painted = if self.base_painted && !base_only { base } else { 0 };
+            if painted == if base_only { base } else { primitives.len() } {
+                return;
+            }
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("chrome"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
