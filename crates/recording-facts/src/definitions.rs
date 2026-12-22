@@ -2527,8 +2527,12 @@ mod source {
             self.content.lacking()
         }
 
-        fn read_failed(&self) -> bool {
-            self.content.read_failed()
+        fn is_unsound(&self) -> bool {
+            self.content.is_unsound()
+        }
+
+        fn hold(&self) {
+            self.content.hold();
         }
 
         fn watch(&self) {

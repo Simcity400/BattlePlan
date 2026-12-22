@@ -1,7 +1,7 @@
 use content_reader_key_names::key_name_products::shared_key_names;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::JoinHandle;
 
@@ -121,7 +121,7 @@ impl Heavy {
 
 struct Mounted {
     dirs: (PathBuf, PathBuf),
-    epoch: u64,
+    epoch: AtomicU64,
     install_backed: AtomicBool,
     opened: OnceLock<Result<Arc<Opened>, String>>,
     first_look: OnceLock<Option<(FoldersSeen, JoinHandle<()>)>>,
@@ -134,7 +134,7 @@ impl Mounted {
     fn new(dirs: (PathBuf, PathBuf), epoch: u64) -> Self {
         Self {
             dirs,
-            epoch,
+            epoch: AtomicU64::new(epoch),
             install_backed: AtomicBool::new(false),
             opened: OnceLock::new(),
             first_look: OnceLock::new(),
@@ -186,7 +186,7 @@ impl Content {
                 let effective = content_reader_layers::install_dirs();
                 return (held.dirs != effective).then_some(effective);
             }
-            if held.epoch != epoch {
+            if held.epoch.load(Ordering::Acquire) != epoch {
                 let next = content_reader_layers::install_dirs();
                 if held.dirs != next {
                     return Some(next);
@@ -325,8 +325,12 @@ impl Content {
         }
     }
 
-    pub(crate) fn read_failed(&self) -> bool {
-        matches!(self.current_mounted().opened.get(), Some(Ok(opened)) if opened.content.layers.read_failed())
+    pub(crate) fn is_unsound(&self) -> bool {
+        matches!(self.current_mounted().opened.get(), Some(Ok(opened)) if opened.content.layers.is_unsound())
+    }
+
+    pub(crate) fn hold(&self) {
+        self.current_mounted().epoch.store(content_reader_layers::install_dirs_epoch(), Ordering::Release);
     }
 
     pub(crate) fn watch(&self) {
@@ -348,7 +352,7 @@ impl Content {
             Some(Ok(opened)) => {
                 let layers = &opened.content.layers;
                 let looking = mounted.first_look.get().and_then(Option::as_ref).is_some_and(|(armed, look)| !look.is_finished() && !layers.folders_may_have_changed_since(armed));
-                !layers.read_failed() && opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
+                !layers.is_unsound() && opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
             }
         }
     }

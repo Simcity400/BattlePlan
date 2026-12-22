@@ -18,10 +18,6 @@ impl std::ops::Deref for Reader {
     }
 }
 
-fn derived_forms(file: &RecordingSource) -> impl Iterator<Item = &str> {
-    file.recording_file().root().forms.iter().filter(|decl| decl.derived).map(|decl| decl.name.as_str())
-}
-
 fn layered(primary: &Arc<RecordingSource>, overlays: Vec<Arc<RecordingSource>>) -> Arc<dyn FileSource> {
     if overlays.is_empty() {
         primary.clone()
@@ -67,10 +63,6 @@ impl Reader {
     pub fn attach_overlays(&self, added: Vec<Arc<RecordingSource>>) -> Option<Reader> {
         let primary = self.primary_file()?;
         let mut combined = self.source.overlays().to_vec();
-        let held: std::collections::HashSet<&str> = combined.iter().flat_map(|file| derived_forms(file)).collect();
-        if added.iter().flat_map(|file| derived_forms(file)).any(|name| held.contains(name)) {
-            return self.with_overlays(added.iter().chain(&combined).cloned().collect());
-        }
         let stable_ids = primary.recording_file().root().forms.iter().all(|decl| !decl.derived);
         let added_lex_runs = self.source.runs().iter().map(|run| added.iter().any(|ov| ov.lexicon_len(run.id) > 0)).collect();
         combined.extend(added);

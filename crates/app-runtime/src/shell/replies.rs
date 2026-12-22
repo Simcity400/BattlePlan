@@ -49,7 +49,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                         answered(&mut shell.countries, scope, Some(list));
                     }
                     if let Some(groups) = warmed.groups {
-                        shell.groups.insert(role, (Arc::downgrade(&reader), warmed.branch, groups));
+                        shell.groups.insert(role, (Arc::downgrade(&reader), reader.content_generation(), warmed.branch, groups));
                     }
                     if !warmed.deliveries.is_empty() {
                         shell.prewarmed.insert(role, (Arc::downgrade(&reader), warmed.branch, warmed.deliveries));
@@ -329,7 +329,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         Done::Groups { role, reader, content_gen, branch, result } => {
             shell.groups_asked.remove(&(role, branch));
             if shell.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current)) && current.content_generation() == content_gen) {
-                shell.groups.insert(role, (reader, branch, result));
+                shell.groups.insert(role, (reader, content_gen, branch, result));
             }
             shell.redraw = true;
         }

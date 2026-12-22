@@ -1013,7 +1013,7 @@ pub fn build_groups_to_cache(
             return Err(err);
         }
         let settled = facts.definitions.lacking() == options.lacking
-            && !facts.definitions.read_failed()
+            && !facts.definitions.is_unsound()
             && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
         let final_path = if settled { final_path } else { unsettled_path(&names)? };
         crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;

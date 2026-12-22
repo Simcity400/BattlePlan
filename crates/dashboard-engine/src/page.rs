@@ -629,9 +629,8 @@ impl Page {
         }
     }
 
-    pub fn renew(&mut self, mut matches: impl FnMut(&dataset::Instance) -> bool) -> bool {
-        let sources: Vec<SourceId> = self.sources().filter_map(|(source, instance)| matches(instance).then_some(source)).collect();
-        sources.into_iter().fold(false, |renewed, source| self.engine.renew(source) || renewed)
+    pub fn renew(&mut self) {
+        self.engine.renew();
     }
 
     pub fn retry_not_up_to_date(&mut self) -> bool {
@@ -1265,7 +1264,8 @@ impl Page {
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
-            let admitted = admit(index);
+            let renewing = std::iter::once(&source).chain(widget.sides()).any(|source| self.engine.is_renewing(*source));
+            let admitted = admit(index) && !renewing;
             let restore = admitted && widget.view().scene().mark_count() > 0 && (widget.view().scene().is_unsent() || widget.view().style_stale(cx));
             tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore, snap });
         }

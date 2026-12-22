@@ -193,7 +193,7 @@ impl Reader {
             let map_levels = app_state::speeds::MapLevels::from_define(
                 facts.definitions.define_numbers(app_state::speeds::GAME_SPEEDS.0, app_state::speeds::GAME_SPEEDS.1),
             );
-            let whole = facts.definitions.lacking().is_none() && !facts.definitions.read_failed() && recording_facts::failed_reads() == failed_before;
+            let whole = facts.definitions.lacking().is_none() && !facts.definitions.is_unsound() && recording_facts::failed_reads() == failed_before;
             if whole {
                 self.native.save_branch_header(
                     branch,
@@ -434,6 +434,7 @@ pub fn refresh_analytics(
     reader: &Reader,
     joins: &app_state::session::Joins,
     control: &recorder_forms::recorded::OpenControl,
+    content_changed: bool,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
@@ -441,11 +442,17 @@ pub fn refresh_analytics(
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
             let kept = Reader {
-                content_generation: AtomicU64::new(reader.content_generation()),
+                content_generation: AtomicU64::new(reader.content_generation() + u64::from(content_changed)),
                 countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
-                idea_presets: Mutex::new(reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                idea_presets: Mutex::new(reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|_| !content_changed)),
                 ..refreshed
             };
+            if content_changed {
+                for branch in reader.native.open_branches() {
+                    let _ = kept.countries(branch);
+                    let _ = kept.groups(branch);
+                }
+            }
             Ok(Ok((recording, kept)))
         }
         Err(views) => Ok(Err(views)),

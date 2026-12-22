@@ -68,6 +68,7 @@ pub struct Native {
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
     forms: Option<PathBuf>,
     header_cache: Mutex<HashMap<u64, Option<Arc<crate::header_cache::CachedBranchHeader>>>>,
+    held_dirs: Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
 pub struct Opened {
@@ -304,6 +305,7 @@ impl Native {
             commands,
             forms,
             header_cache: Mutex::new(self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            held_dirs: Mutex::new(self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).clone()),
         })
     }
 
@@ -330,7 +332,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms, header_cache: Mutex::default() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms, header_cache: Mutex::default(), held_dirs: Mutex::default() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -404,6 +406,16 @@ impl Native {
     pub fn release_map(&self) {
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.reader().release_inactive_caches();
+    }
+
+    pub fn hold_content(&self, dirs: &(PathBuf, PathBuf)) {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| dirs.clone());
+        lives.values().flatten().for_each(|(_, facts)| facts.definitions.hold());
+    }
+
+    pub fn open_branches(&self) -> Vec<u64> {
+        self.lives.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
     }
 
     pub fn reload_content(&self) {
@@ -481,7 +493,11 @@ impl Native {
         if let Some(held) = lives.get(&branch) {
             return held.clone();
         }
-        let made = self.make_live(branch);
+        let dirs = self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let made = match dirs {
+            Some((game, user)) => content_reader_layers::with_install_dirs(game, user, || self.make_live(branch)),
+            None => self.make_live(branch),
+        };
         lives.insert(branch, made.clone());
         made
     }

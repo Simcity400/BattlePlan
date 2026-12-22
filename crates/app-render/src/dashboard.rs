@@ -99,11 +99,6 @@ enum Drawn {
 
 type Lists = (Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>, Vec<dashboard_engine::TimeBind>);
 
-fn read_from(instance: &dataset::Instance, groups: &std::collections::BTreeSet<String>) -> bool {
-    recorder_forms::cache::group_for_instance(instance).is_some_and(|group| groups.contains(&group))
-        || (instance.name() == dataset::factions::STRENGTH && groups.contains(dataset::factions::FACTION_NAMES.name))
-}
-
 fn page_in<'a>(page: &'a mut Option<Page>, parts: &'a mut [Part], drawn: &Drawn) -> Option<(&'a mut Page, usize)> {
     match drawn {
         Drawn::Engine(index) => page.as_mut().map(|page| (page, *index)),
@@ -557,19 +552,23 @@ impl Dashboard {
         self.each_page(role, |page| page.retry_not_up_to_date_matching(|_| true))
     }
 
-    pub fn renew(&mut self, role: Role) -> bool {
-        self.each_page(role, |page| page.renew(|_| true))
-    }
-
-    pub fn renew_for(&mut self, role: Role, ready_groups: &std::collections::BTreeSet<String>) -> bool {
-        self.each_page(role, |page| page.renew(|instance| read_from(instance, ready_groups)))
+    pub fn renew(&mut self, role: Role) {
+        self.each_page(role, |page| {
+            page.renew();
+            true
+        });
     }
 
     pub fn refresh_not_up_to_date_for(&mut self, role: Role, ready_groups: &std::collections::BTreeSet<String>) -> bool {
         if ready_groups.is_empty() {
             return false;
         }
-        self.each_page(role, |page| page.retry_not_up_to_date_matching(|instance| read_from(instance, ready_groups)))
+        self.each_page(role, |page| page.retry_not_up_to_date_matching(|instance| {
+            recorder_forms::cache::group_for_instance(instance)
+                .is_some_and(|group| ready_groups.contains(&group))
+                || (instance.name() == dataset::factions::STRENGTH
+                    && ready_groups.contains(dataset::factions::FACTION_NAMES.name))
+        }))
     }
 
     fn each_page(&mut self, role: Role, mut ask: impl FnMut(&mut Page) -> bool) -> bool {

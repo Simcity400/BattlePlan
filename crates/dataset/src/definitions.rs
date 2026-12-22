@@ -890,9 +890,11 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
-    fn read_failed(&self) -> bool {
+    fn is_unsound(&self) -> bool {
         false
     }
+
+    fn hold(&self) {}
 
     fn watch(&self) {}
 
@@ -1379,8 +1381,14 @@ impl Definitions {
         }
     }
 
-    pub fn read_failed(&self) -> bool {
-        self.source().is_ok_and(DefinitionSource::read_failed)
+    pub fn is_unsound(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::is_unsound)
+    }
+
+    pub fn hold(&self) {
+        if let Ok(source) = self.source() {
+            source.hold();
+        }
     }
 
     pub fn watch(&self) {
