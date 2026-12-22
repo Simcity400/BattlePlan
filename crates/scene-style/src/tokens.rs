@@ -66,6 +66,14 @@ impl Tokens {
     }
 
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
+        Self::resolved(theme, scale, None)
+    }
+
+    pub fn rescaled(&self, theme: &Theme, scale: Scale) -> Self {
+        Self::resolved(theme, scale, Some(self))
+    }
+
+    fn resolved(theme: &Theme, scale: Scale, same_theme: Option<&Self>) -> Self {
         let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
         let radius = appearance.radii(scale);
@@ -79,7 +87,10 @@ impl Tokens {
         let materials = GlassSurface::ALL.map(|surface| {
             let spec = surface.spec();
             let tint = colour.get(spec.tint);
-            let (window, legible) = legible_window(tint, &inks, GATE.text);
+            let (window, legible) = match same_theme.map(|tokens| tokens.materials[surface as usize]) {
+                Some(held) => (held.window, held.legible),
+                None => legible_window(tint, &inks, GATE.text),
+            };
             Material {
                 surface,
                 solid: spec.solid,
@@ -103,7 +114,10 @@ impl Tokens {
             let base = materials[surface as usize];
             let alpha = f32::from(appearance.opacity[kind as usize]) / 100.0;
             let tint = base.tint.with_alpha(alpha);
-            let (window, legible) = legible_window(tint, &inks, GATE.text);
+            let (window, legible) = match same_theme.map(|tokens| tokens.floating_materials[kind as usize]) {
+                Some(held) => (held.window, held.legible && held.tint == tint),
+                None => legible_window(tint, &inks, GATE.text),
+            };
             if !legible {
                 return base;
             }
