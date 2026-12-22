@@ -255,7 +255,22 @@ impl Driver {
         }
     }
 
-    pub(crate) fn draw_once(&mut self, shell: &mut Shell, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
+    fn rest(&mut self, shell: &mut Shell, seconds: f64, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>, reached: impl Fn(&Shell) -> bool) -> Result<bool, String> {
+        let began = std::time::Instant::now();
+        let mut last = began;
+        while !reached(shell) {
+            if (last - began).as_secs_f64() >= seconds {
+                return Ok(false);
+            }
+            std::thread::sleep(WAIT_FRAME);
+            let now = std::time::Instant::now();
+            self.turn(shell, (now - last).as_secs_f64(), app, events)?;
+            last = now;
+        }
+        Ok(true)
+    }
+
+    pub fn draw_once(&mut self, shell: &mut Shell, app: &mut Vec<app_state::app::AppEvent>, events: &mut Vec<egui::Event>) -> Result<(), String> {
         let was = self.drawing;
         self.drawing = true;
         self.woken.wake_now();
@@ -356,16 +371,14 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
             }
             Some(Step::RestUntil { label, seconds }) => {
-                let began = std::time::Instant::now();
-                let mut last = began;
-                while shell.find(&label).is_none() {
-                    if (last - began).as_secs_f64() > seconds {
-                        return Err(format!("“{label}” did not appear within {seconds} seconds of rest."));
-                    }
-                    std::thread::sleep(WAIT_FRAME);
-                    let now = std::time::Instant::now();
-                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
-                    last = now;
+                if !driver.rest(&mut shell, seconds, &mut app, &mut events, |shell| shell.find(&label).is_some())? {
+                    return Err(format!("“{label}” did not appear within {seconds} seconds of rest."));
+                }
+            }
+            Some(Step::UntilSnapshot { at, is, seconds }) => {
+                if !driver.rest(&mut shell, seconds, &mut app, &mut events, |shell| crate::snapshot::snapshot(shell).pointer(&at) == Some(&is))? {
+                    let now = crate::snapshot::snapshot(&shell).pointer(&at).cloned().unwrap_or_default();
+                    return Err(format!("{at} is {now} after {seconds} seconds of rest, not {is}."));
                 }
             }
             Some(Step::Resize(size)) => driver.resize(&shell, size),
@@ -375,14 +388,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
             }
             Some(Step::Wait(millis)) => {
-                let until = std::time::Instant::now() + std::time::Duration::from_millis(millis);
-                let mut last = std::time::Instant::now();
-                while std::time::Instant::now() < until {
-                    std::thread::sleep(WAIT_FRAME);
-                    let now = std::time::Instant::now();
-                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
-                    last = now;
-                }
+                driver.rest(&mut shell, std::time::Duration::from_millis(millis).as_secs_f64(), &mut app, &mut events, |_| false)?;
             }
             Some(Step::Settle) => {
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
@@ -468,7 +474,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
-    shell.shutdown();
+    shell.leave();
     let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }

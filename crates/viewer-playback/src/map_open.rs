@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Draw, SightInputs, Stage, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Draw, SightInputs, Stage, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{HourTables, Reading}, combat::Asking, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -120,20 +120,16 @@ fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: 
         let _stage = viewer_runtime::load_record::stage("playhead.tables");
         reading_of(on, branch)?.tables()
     };
-    let engaged = {
-        let _stage = viewer_runtime::load_record::stage("playhead.engaged");
-        EngagedForm::of(tables.reader())
-    };
-    let history = engaged.as_ref().map(|form| Arc::clone(form.history()));
+    let history = Arc::new(viewer_engagements::engagement_history::History::recorded());
     let layers = {
         let _stage = viewer_runtime::load_record::stage("playhead.layers");
-        layers(document, weather, RowsFrom::from(tables.reading()), branch, history, policy)?
+        layers(document, weather, RowsFrom::from(tables.reading()), branch, &history, policy)?
     };
     let (first, last) = on.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} holds no recorded hour")))?;
     let clock = Arc::new(ReaderClock::new(first, last, at.map_or(hour, |at| at.hour)));
     let mut side = {
         let _stage = viewer_runtime::load_record::stage("playhead.side_new");
-        MapSide::on_reader(Arc::clone(&clock), tables, branch, engaged, layers, view, policy)?
+        MapSide::on_reader(Arc::clone(&clock), tables, branch, history, layers, view, policy)?
     };
     side.enable_ahead();
     side.set_sight(Arc::clone(document));
@@ -148,7 +144,7 @@ fn layers(
     weather: Box<dyn Draw<Products>>,
     rows: RowsFrom,
     recording: replay_data::BranchId,
-    engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
+    history: &Arc<viewer_engagements::engagement_history::History>,
     policy: OrdersPolicy,
 ) -> io::Result<Vec<Box<dyn Draw<Products>>>> {
     let branch = recording;
@@ -163,8 +159,7 @@ fn layers(
             .map(|content| Arc::new(snow::Content::new(content.cells.clone(), content.winter.clone(), MapSize::of(&document.map), document.map_defines)))
             .map_err(|error| error.to_string());
         let counters = counters::Content::new(&document.counters, document.movement.clone(), (MapSize::of(&document.map), document.map_defines), document.tables);
-        let marker_index = || engaged.as_ref().map(|history| engagements::Index { history: Arc::clone(history), branch });
-        let (land_index, naval_index) = (marker_index(), marker_index());
+        let index = engagements::Index { history: Arc::clone(history), branch };
         let guns = gun_counters::Content::new(&document.counters, Arc::clone(&document.map), document.movement.clone());
         let mut layers: Vec<Box<dyn Draw<Products>>> = vec![
             Box::new(political::Political::new(content)),
@@ -200,14 +195,14 @@ fn layers(
             Box::new(orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy).in_window()),
             Box::new(buildings::BuildingsFed::for_first_picture(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>), policy)),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
-            Box::new(engagements::Engagements::new(engaged.map(|history| engagements::Index { history, branch }), None).reading_vision()),
+            Box::new(engagements::Engagements::new(index.clone(), None).reading_vision()),
             Box::new(intel_icons::Icons::new(Arc::clone(&document) as Arc<dyn intel_icons::Evaluate>, views::Pace::Ready)),
             Box::new(resource_icons::ResourceIcons::new(Arc::clone(&document) as Arc<dyn resource_icons::Source>)),
             Box::new(occupation_marks::OccupationMarks::new(Arc::clone(&document) as Arc<dyn occupation_marks::Source>)),
             Box::new(relations::Relations::new()),
             Box::new(counters::fed::Fed::new(counters::Counters::new(Arc::new(counters)).reading_vision())),
-            Box::new(land_markers::LandMarkers::new(Arc::clone(&document) as Arc<dyn land_markers::Front>, land_index)),
-            Box::new(naval_markers::NavalMarkers::new(Arc::clone(&document) as Arc<dyn naval_markers::Shore>, naval_index)),
+            Box::new(land_markers::LandMarkers::new(Arc::clone(&document) as Arc<dyn land_markers::Front>, index.clone())),
+            Box::new(naval_markers::NavalMarkers::new(Arc::clone(&document) as Arc<dyn naval_markers::Shore>, index)),
             Box::new(base_counters::BaseCountersFed::new(base_counters::BaseCounters::new())),
             Box::new(gun_counters::GunCounters::new(Arc::new(guns))),
             Box::new(air_mission_counters::AirMissionCounters::new(Arc::new(air_mission_counters::Content::new(&document.counters)))),

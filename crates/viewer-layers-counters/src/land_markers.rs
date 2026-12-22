@@ -387,7 +387,7 @@ struct Made {
 
 pub struct LandMarkers {
     field: Arc<dyn Front>,
-    index: Option<Index>,
+    index: Index,
     columns: Option<Columns>,
     refused: Option<String>,
     outcomes: Vec<Option<Made>>,
@@ -427,7 +427,7 @@ pub struct LandMarkers {
 pub type Product = viewer_counter_kit::combat_markers::LandMarkers;
 
 impl LandMarkers {
-    pub fn new(field: Arc<dyn Front>, index: Option<Index>) -> Self {
+    pub fn new(field: Arc<dyn Front>, index: Index) -> Self {
         Self {
             field,
             index,
@@ -471,8 +471,7 @@ impl LandMarkers {
 
 
     pub fn fresh(&self) -> Self {
-        let index = self.index.as_ref().map(|index| Index { history: Arc::clone(&index.history), branch: index.branch });
-        let fresh = Self { columns: self.columns, hidden: self.hidden, camera: self.camera, admits: self.admits.clone(), flags: self.flags.clone(), ..Self::new(Arc::clone(&self.field), index) };
+        let fresh = Self { columns: self.columns, hidden: self.hidden, camera: self.camera, admits: self.admits.clone(), flags: self.flags.clone(), ..Self::new(Arc::clone(&self.field), self.index.clone()) };
         if let Some((choice, vision)) = self.perspective() {
             fresh.set_vision(choice, vision);
         }
@@ -680,7 +679,7 @@ impl LandMarkers {
     }
 
     fn release(&mut self) {
-        let empty = Self::new(Arc::clone(&self.field), None);
+        let empty = Self::new(Arc::clone(&self.field), self.index.clone());
         let kept = std::mem::replace(self, empty);
         (self.index, self.columns, self.hidden, self.flags, self.frame, self.marked) = (kept.index, kept.columns, kept.hidden, kept.flags, kept.frame, kept.marked);
         (self.camera, self.camera_dirty, self.admits) = (kept.camera, kept.camera_dirty, kept.admits);
@@ -731,10 +730,7 @@ impl LandMarkers {
 
     fn kept_of(&self, mirrors: &Mirrors, vision: &Vision, combats: &[u64]) -> HashMap<u64, Kept> {
         let head = mirrors.get(TableId::LandCombats).and_then(Mirror::head);
-        let found = match (&self.index, head) {
-            (Some(index), Some(head)) if !combats.is_empty() => index.history.lookup_icons(LAND_ICON, index.branch, head, vision.ours(), combats).ok(),
-            _ => None,
-        };
+        let found = head.filter(|_| !combats.is_empty()).and_then(|head| self.index.history.lookup_icons(LAND_ICON, self.index.branch, head, vision.ours(), combats).ok());
         match found {
             Some(found) => found.into_iter().collect(),
             None => combats.iter().map(|&combat| (combat, Kept::Unindexed)).collect(),
@@ -742,9 +738,8 @@ impl LandMarkers {
     }
 
     fn take_kept(&mut self, mirrors: &Mirrors, vision: &Vision) -> HashMap<u64, Kept> {
-        let index = self.index.as_ref().map(|index| (&index.history, index.branch));
-        let now = KeptAt::of(index, mirrors.get(TableId::LandCombats).and_then(Mirror::head), vision.ours());
-        let advanced = self.kept_at.advance(now, index, LAND_ICON, vision.ours());
+        let now = KeptAt::of(&self.index, mirrors.get(TableId::LandCombats).and_then(Mirror::head), vision.ours());
+        let advanced = self.kept_at.advance(now, &self.index, LAND_ICON, vision.ours());
         self.kept_at = now;
         let mut owed = std::mem::take(&mut self.kept_owed);
         let mut combats: Vec<u64> = match advanced {

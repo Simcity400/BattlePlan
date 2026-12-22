@@ -733,6 +733,7 @@ fn align(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }
 
+#[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
@@ -899,15 +900,10 @@ impl Terrain {
     fn pipeline(&mut self, device: &wgpu::Device, mode: Mode) -> io::Result<Arc<gpu::Pipeline>> {
         if !self.pipelines.contains_key(&mode) {
             let mut built = self.build_pipeline(device, mode);
-            if let Err(error) = &built
-                && let Some(recorded) = self.effect.fall_back(&error.to_string())
+            while let Err(error) = &built
+                && let Some(next) = self.effect.fall_back(&error.to_string())
             {
-                self.effect = recorded;
-                self.pipelines.clear();
-                self.programs.clear();
-                self.texel_reads.clear();
-                self.clocks.clear();
-                self.kept.clear();
+                self.draw_with(next);
                 built = self.build_pipeline(device, mode);
             }
             self.pipelines
@@ -917,6 +913,15 @@ impl Terrain {
             .as_ref()
             .cloned()
             .map_err(|reason| io::Error::other(reason.clone()))
+    }
+    fn draw_with(&mut self, effect: Arc<Effect>) {
+        self.effect = effect;
+        self.pipelines.clear();
+        self.programs.clear();
+        self.texel_reads.clear();
+        self.clocks.clear();
+        self.kept.clear();
+        self.retained.clear();
     }
     fn build_pipeline(
         &mut self,
@@ -1440,10 +1445,15 @@ impl Terrain {
         mode: Mode,
         inputs: Inputs<'_>,
     ) -> io::Result<Prepared> {
-        let pipeline = self.pipeline(arena.device(), mode)?;
-        self.retained.retain(|kept| kept.used + 2 > arena.frame());
-        let views = self.views(arena, mode, &inputs)?;
-        self.prepare_views(arena, mode, inputs, &pipeline, views)
+        loop {
+            let pipeline = self.pipeline(arena.device(), mode)?;
+            self.retained.retain(|kept| kept.used + 2 > arena.frame());
+            let views = self.views(arena, mode, &inputs)?;
+            match self.prepare_views(arena, mode, inputs, &pipeline, views) {
+                Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => self.draw_with(next),
+                prepared => return prepared,
+            }
+        }
     }
 
     pub fn prepare_kept(
@@ -1497,8 +1507,13 @@ impl Terrain {
         if !draws {
             return Ok(None);
         }
-        self.prepare_views(arena, mode, inputs, &pipeline, views)
-            .map(Some)
+        match self.prepare_views(arena, mode, inputs, &pipeline, views) {
+            Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => {
+                self.draw_with(next);
+                self.prepare_kept(arena, mode, inputs, contents, into)
+            }
+            prepared => prepared.map(Some),
+        }
     }
 
     pub fn submitted(&mut self) {
@@ -1994,12 +2009,14 @@ fn bind_retained(
     let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
     let mut top = 0usize;
     let mut frames = Vec::with_capacity(views.len());
-    for _ in views {
-        let at = align(top, alignment);
-        top = at + reserved[Place::Frame as usize];
-        frames.push(at);
+    if reserved[Place::Frame as usize] != 0 {
+        for _ in views {
+            let at = align(top, alignment);
+            top = at + reserved[Place::Frame as usize];
+            frames.push(at);
+        }
     }
-    let grid = (mode != Mode::Receiver).then(|| {
+    let grid = (reserved[Place::Grid as usize] != 0).then(|| {
         let at = align(top, alignment);
         top = at + reserved[Place::Grid as usize];
         at

@@ -365,7 +365,7 @@ mod os {
             let mut pfd = libc::pollfd { fd: self.pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: pfd is one valid local pollfd referencing an open pidfd owned by self.
             let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
-            ready == 0
+            ready != 1 || pfd.revents & libc::POLLIN == 0
         }
 
         pub fn sample(&self) -> io::Result<ProcessMemory> {
@@ -435,6 +435,18 @@ mod os {
             .map(|kb| kb * 1024)
     }
 
+}
+
+#[cfg(windows)]
+const NO_SUCH_PROCESS: u32 = windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+#[cfg(target_os = "linux")]
+const NO_SUCH_PROCESS: i32 = libc::ESRCH;
+
+pub fn ended(pid: u32) -> bool {
+    match ProcessHandle::from_pid(pid) {
+        Ok(process) => !process.is_alive(),
+        Err(error) => error.raw_os_error() == Some(NO_SUCH_PROCESS as i32),
+    }
 }
 
 pub use os::{anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};

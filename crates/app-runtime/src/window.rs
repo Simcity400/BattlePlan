@@ -1240,9 +1240,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let turned = turns();
     close.leave();
     drop((inputs, controls, arrived, agents));
-    let end = || {
+    std::mem::forget((surface, popped));
+    let end = move || {
         let ended = shell.end(pending.app, pending.events);
-        shell.shutdown();
+        shell.leave();
         ended
     };
     #[cfg(windows)]
@@ -1381,7 +1382,7 @@ fn focused_within(mut tree: TreeUpdate) -> TreeUpdate {
     tree
 }
 
-pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
+pub(crate) fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
