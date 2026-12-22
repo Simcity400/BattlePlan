@@ -1,5 +1,6 @@
 use egui::Id;
 use naval_setup::SCALE;
+use naval_setup::catalogue::Role;
 use naval_setup::setup::{AirGroup, Nation};
 use naval_setup::wording;
 
@@ -23,6 +24,12 @@ fn role(group: &AirGroup) -> &'static str {
     wording::wing(group.carrier, group.patrol, group.fighter)
 }
 
+fn carriers(desk: &Desk<'_>, nation: &Nation) -> Vec<String> {
+    let groups = nation.forces.iter().flat_map(|force| &force.ships).filter_map(|group| Some((group, nation.designs.get(group.design)?)));
+    let decks = groups.filter(|(_, design)| desk.catalogue.hull(&design.hull).is_some_and(|hull| hull.role == Role::Carrier));
+    decks.flat_map(|(group, design)| (0..group.count).map(|number| group.ship_name(&design.name, number))).collect()
+}
+
 pub fn planes(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     let Some(at) = forces::nations(m, desk, side) else { return };
     let place = (side, at);
@@ -38,7 +45,8 @@ pub fn planes(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         let open_id = id.with("open");
         let open = ctx.data(|data| data.get_temp::<bool>(open_id)).unwrap_or_default();
         let art = desk.catalogue.plane(group).and_then(|plane| parts::art(plane.item.icon.as_deref(), &group.name));
-        parts::pictured_line(m, row == 0, (art, Icon::Plane), &group.name, role(group), |m| {
+        let flown = group.aboard.as_ref().map_or_else(|| role(group).to_owned(), |ship| format!("{} · {ship}", role(group)));
+        parts::pictured_line(m, row == 0, (art, Icon::Plane), &group.name, &flown, |m| {
             if let Some(to) = parts::stepper(m, id.with("count"), &format!("{} Count", group.name), f64::from(group.planes), wording::PLANES, "") {
                 changed(desk, place, Some(id.with("count")), |nation| nation.planes[row].planes = to as i32);
             }
@@ -70,6 +78,16 @@ pub fn planes(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
 }
 
 fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usize, group: &AirGroup, id: Id) {
+    if group.carrier {
+        let decks = carriers(desk, &desk.setup.sides[place.0].nations[place.1]);
+        let options: Vec<(Option<String>, String)> =
+            std::iter::once((None, "Any Carrier".to_owned())).chain(decks.into_iter().map(|ship| (Some(ship.clone()), ship))).collect();
+        m.labelled_part("Carrier", |m| {
+            if let Some(ship) = parts::select(m, id.with("aboard"), "Carrier", &group.aboard, &options) {
+                changed(desk, place, None, |nation| nation.planes[row].aboard = ship);
+            }
+        });
+    }
     let mut stat = |m: &mut Menu<'_>, name: &str, value: i64, set: fn(&mut AirGroup, i64)| {
         m.labelled_part(name, |m| {
             if let Some(to) = parts::stepper(m, id.with(name), name, wording::whole(value), wording::PLANE_STAT, "") {

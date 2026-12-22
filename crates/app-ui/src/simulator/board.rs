@@ -92,9 +92,15 @@ pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
                     }
                 });
                 parts::field(m, "Weather", |m| {
-                    let weathers = Weather::ALL.map(|weather| (weather, weather.name().to_owned()));
-                    if let Some(weather) = m.select(id.with("weather"), "Weather", &held.weather, &weathers, c.simulator_condition_width) {
-                        desk.change(None, |setup| setup.conditions.weather = weather);
+                    let changing = !held.weather_changes.is_empty();
+                    let recorded = changing.then(|| (None, wording::RECORDED_WEATHER.to_owned()));
+                    let weathers: Vec<_> = recorded.into_iter().chain(Weather::ALL.map(|weather| (Some(weather), weather.name().to_owned()))).collect();
+                    let now = (!changing).then_some(held.weather);
+                    if let Some(Some(weather)) = m.select(id.with("weather"), "Weather", &now, &weathers, c.simulator_condition_width) {
+                        desk.change(None, |setup| {
+                            setup.conditions.weather = weather;
+                            setup.conditions.weather_changes.clear();
+                        });
                     }
                 });
                 parts::field(m, "Water", |m| {

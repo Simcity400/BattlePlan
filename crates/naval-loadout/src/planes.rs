@@ -112,6 +112,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modu
         surface_detection: stat("surface_detection")?,
         submarine_detection: stat("sub_detection")?,
         equipment: Some(key.to_owned()),
+        aboard: None,
         strike_attack: stat("naval_strike_attack")?,
         strike_targeting: stat("naval_strike_targetting")?,
         air_attack: stat("air_attack")?,

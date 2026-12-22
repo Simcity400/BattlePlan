@@ -30,7 +30,14 @@ pub struct Plan {
     pub night: Factors,
     pub screening_bonus: Factors,
     pub rear_screening_bonus: Factors,
+    pub weather_changes: Vec<(i32, Factors)>,
     pub crews: Crews,
+}
+
+impl Plan {
+    fn weather_change(&self, hours: i32) -> Option<&Factors> {
+        self.weather_changes.iter().take_while(|(from, _)| *from <= hours).last().map(|(_, change)| change)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,9 +344,13 @@ impl<'a> Battle<'a> {
 
     fn survey(&mut self) {
         let darkness = self.darkness();
+        let weather = self.plan.weather_change(self.hours);
         for side in 0..2 {
             for (member, ship) in self.members[side].iter_mut().zip(&self.plan.sides[side].ships) {
                 member.now = member.base;
+                if let Some(weather) = weather {
+                    member.now.add_scaled(weather, ship.exposure);
+                }
                 if ship.role != Role::Convoy {
                     member.now.add_scaled(&self.plan.night, darkness);
                 }
@@ -394,6 +405,9 @@ impl<'a> Battle<'a> {
             let force = &self.plan.sides[side];
             let mut setting = force.country;
             setting.add(&force.setting);
+            if let Some(weather) = weather {
+                setting.add(weather);
+            }
             let mut command = setting;
             command.add(&force.leader);
             let position = standing::position(
@@ -877,7 +891,7 @@ impl<'a> Battle<'a> {
         if self.hours > 0 {
             self.joins();
         }
-        self.air.tick(self.hours, self.darkness());
+        self.air.tick(self.hours, self.darkness(), self.plan.weather_change(self.hours));
         self.survey();
         self.round(self.attacker);
         self.round(1 - self.attacker);

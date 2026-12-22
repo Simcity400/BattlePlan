@@ -292,7 +292,7 @@ pub fn spinner(m: &mut Menu<'_>) {
     m.add(build::fixed(size, size), Mark::Spinner { reduced });
 }
 
-pub fn dropped(m: &mut Menu<'_>, id: Id, trigger: &Response, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
+pub fn dropped(m: &mut Menu<'_>, id: Id, trigger: &Response, (label, width): (&str, f32), add: impl FnOnce(&mut Menu<'_>)) {
     let ctx = m.ctx();
     if trigger.clicked() {
         kit_ui::popover_toggle(&ctx, id, Some(trigger.id));
@@ -300,8 +300,7 @@ pub fn dropped(m: &mut Menu<'_>, id: Id, trigger: &Response, label: &str, add: i
     if !kit_ui::popover_is_open(&ctx, id) {
         return;
     }
-    let c = m.kit.c;
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).width(c.simulator_side_width).opener(kit_ui::popover_opener(&ctx, id));
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).width(width).opener(kit_ui::popover_opener(&ctx, id));
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| m.column(m.kit.c.menu_item_gap, add));
     m.scope.child(&ctx, &out);
     if out.closed {

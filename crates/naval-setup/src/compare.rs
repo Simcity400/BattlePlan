@@ -48,11 +48,12 @@ fn facts(setup: &Setup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
-    let Conditions { terrain, region: _, weather, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
+    let Conditions { terrain, region: _, weather, weather_changes, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
     let hour = |hour: &u8| wording::clock(f64::from(*hour));
     vec![
         ("Sea".into(), catalogue.named(terrain).to_owned()),
         ("Weather".into(), weather.name().to_owned()),
+        ("Weather Changes".into(), weather_changes.last().map_or(NONE.into(), |(last, _)| format!("{}, the last after {last} h", weather_changes.len()))),
         ("Arctic Water".into(), on(*arctic_water)),
         ("Start Hour".into(), hour(start_hour)),
         ("Sunrise".into(), hour(sunrise)),
@@ -137,9 +138,14 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
 }
 
 fn wing(held: &AirGroup) -> Vec<Fact> {
-    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, strike_attack, strike_targeting, air_attack, air_defence, agility, speed } = held;
+    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed } = held;
     let stats = [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection];
-    vec![(name.clone(), format!("{planes} planes")), (format!("{name} Role"), wording::wing(*carrier, *patrol, *fighter).to_owned()), (format!("{name} Stats"), stats.map(|value| wording::fixed(*value)).join(" / "))]
+    let role = wording::wing(*carrier, *patrol, *fighter);
+    vec![
+        (name.clone(), format!("{planes} planes")),
+        (format!("{name} Role"), aboard.as_ref().map_or_else(|| role.to_owned(), |ship| format!("{role}, {ship}"))),
+        (format!("{name} Stats"), stats.map(|value| wording::fixed(*value)).join(" / ")),
+    ]
 }
 
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {

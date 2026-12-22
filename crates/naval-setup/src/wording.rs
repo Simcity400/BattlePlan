@@ -20,6 +20,7 @@ pub const LEAD: Span = span(-100.0, 100.0, 5.0);
 pub const SHIPS: Span = span(0.0, 200.0, 1.0);
 pub const CONVOYS: Span = span(0.0, 1_000.0, 10.0);
 pub const PLANES: Span = span(0.0, 2_000.0, 10.0);
+pub const RECORDED_WEATHER: &str = "As Recorded";
 pub const HOURS_AWAY: Span = span(0.0, 240.0, 1.0);
 pub const CLOCK: Span = span(0.0, 23.0, 1.0);
 pub const SEARCH_DAYS: Span = span(1.0, 365.0, 5.0);

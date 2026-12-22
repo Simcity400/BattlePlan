@@ -1,12 +1,14 @@
-use crate::hour::{Held, text};
+use crate::hour::{Held, rows, text};
 use crate::{Notes, Source};
 use content_reader_defines::defines;
 use content_reader_map::province_geometry::ProvinceGeometry;
 use game_values::calendar::game_date;
 use naval_setup::setup::{Conditions, Weather};
+use recording::{At, Generation, TableId};
 use recorded_content::RecordedStack;
 use replay_data::day_night::{Defines, EPOCH, HourOperands, ProvinceClock};
-use replay_data::rows::{WeatherRegionRow, tables};
+use replay_data::rows::{TableId as Table, WeatherRegionRow, tables};
+use std::ops::RangeInclusive;
 
 const HOURS: u8 = 24;
 
@@ -56,6 +58,28 @@ fn weather(row: &WeatherRegionRow, notes: &mut Notes) -> Weather {
         notes.add("Several kinds of weather were active here, but a setup holds only one, so the harshest is used.");
     }
     first
+}
+
+pub fn weather_changes(source: &Source<'_>, start: &Conditions, hour: i32, later: RangeInclusive<i32>, notes: &mut Notes) -> Vec<(i32, Weather)> {
+    let Some(region) = start.region else { return Vec::new() };
+    let generation = Generation::new(0);
+    let mut batch = source.reader.batch(&generation);
+    let at = |hour: i32| At { revision: source.reader.revision(), line: source.line.id, hour };
+    let asked: Vec<_> = later.map(|hour| (hour, batch.rows(&at(hour), &[TableId::from(Table::WeatherRegions)]))).collect();
+    let mut answers = batch.run(None);
+    let mut changes: Vec<(i32, Weather)> = Vec::new();
+    for (at, asked) in asked {
+        let Ok(read) = answers.take(asked) else {
+            notes.add("The recording does not hold the weather in some hours of this battle, so it stays as it was.");
+            continue;
+        };
+        let Some(row) = rows::<tables::WeatherRegions>(&read).iter().find(|row| row.id == region) else { continue };
+        let now = weather(row, notes);
+        if now != changes.last().map_or(start.weather, |(_, weather)| *weather) {
+            changes.push((at - hour, now));
+        }
+    }
+    changes
 }
 
 fn terrain(held: &Held<'_>, combat: u64, province: u32, region: Option<u32>) -> Option<String> {
