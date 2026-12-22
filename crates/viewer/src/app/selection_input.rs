@@ -347,7 +347,6 @@ impl super::Viewer {
         self.selection_input.pick(&scene.unit_history, &divisions, &library, pass, eye, ray, document.map.width as f32, fallback, order, ours, after)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "a click's whole context, as its siblings take it")]
     pub(super) fn click_model(
         &mut self,
         document: &Document,

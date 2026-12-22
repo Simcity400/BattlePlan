@@ -2880,7 +2880,7 @@ fn exact_organisation_capture_keeps_hostile_later_land_edges_and_independent_ref
 fn model_inputs_test_capture(
     memory: &impl engine_native_memory::Memory,
     sources: &[crate::cequipment_variant::pool::DivisionSource],
-) -> (super::ModelInputsReport, Vec<super::ModelInputsRow>) {
+) -> (super::model_inputs::ModelInputsReport, Vec<super::ModelInputsRow>) {
     model_inputs_after_seeds(memory, memory, sources)
 }
 
@@ -2888,7 +2888,7 @@ fn model_inputs_after_seeds(
     seed_memory: &impl engine_native_memory::Memory,
     memory: &impl engine_native_memory::Memory,
     sources: &[crate::cequipment_variant::pool::DivisionSource],
-) -> (super::ModelInputsReport, Vec<super::ModelInputsRow>) {
+) -> (super::model_inputs::ModelInputsReport, Vec<super::ModelInputsRow>) {
     let mut seeds: Vec<_> = sources
         .iter()
         .map(|source| super::DivisionSeed {

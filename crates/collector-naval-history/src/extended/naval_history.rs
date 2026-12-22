@@ -2111,7 +2111,7 @@ pub use theatres::{
     copy_naval_refresh, decode_naval_payload,
 };
 #[cfg(test)]
-pub(crate) use theatres::{copy_naval_oob, copy_naval_theatres, dedup_first_seen};
+pub(crate) use theatres::dedup_first_seen;
 
 pub(crate) const SUPREMACY_N: usize = 1;
 

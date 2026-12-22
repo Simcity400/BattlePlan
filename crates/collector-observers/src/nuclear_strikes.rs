@@ -1,4 +1,3 @@
-use crate::combat_engagement_refreshes::foreign_test;
 use crate::{
     event_ledger::{Event, EventLedger},
     hook::Hook,
@@ -114,6 +113,13 @@ pub fn restore_sequence(previous: Option<u64>) -> Result<(), &'static str> {
         return Err("nuclear strike sequence restoration requires disabled hooks");
     }
     LEDGER.restore_sequence(previous)
+}
+fn foreign_test() -> bool {
+    #[cfg(test)]
+    if !tests::owns_observation() {
+        return true;
+    }
+    false
 }
 pub fn mark_stranded() {
     if !foreign_test() {
