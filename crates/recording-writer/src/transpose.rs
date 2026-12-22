@@ -2,7 +2,7 @@ use std::io;
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    Carry, Cell, ColumnKind, FileWriter, FormDecl, FormKind, FormRegistry, Hour, Key, LexiconWriter, Ordinal, RunId, RunWriter, Seed, Shape, Sink, Staging, Standing, TableId,
+    Carry, Cell, ColumnKind, FileWriter, FormDecl, FormKind, FormRegistry, Hour, Key, LexiconWriter, Ordinal, RunId, RunWriter, Seed, Shape, Sink, Standing, TableId,
     TableSpec,
 };
 use replay_columnar::manifest::Status;
@@ -112,7 +112,6 @@ pub struct Transposer {
     begun: bool,
     scratch: Vec<[u8; 8]>,
     text_changes: Vec<(Key, Option<u32>)>,
-    staging: Staging,
 }
 
 #[derive(Debug)]
@@ -183,7 +182,7 @@ impl Transposer {
         }
         let strings = run.declare(strings);
         let texts = Texts::declared(run.declare(texts));
-        Ok(Transposer { places, store_to_place, strings, strings_next: 0, apart: Vec::new(), texts, begun: false, scratch: Vec::new(), text_changes: Vec::new(), staging: Staging::default() })
+        Ok(Transposer { places, store_to_place, strings, strings_next: 0, apart: Vec::new(), texts, begun: false, scratch: Vec::new(), text_changes: Vec::new() })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
@@ -308,10 +307,6 @@ impl Transposer {
             res?;
         }
         self.finish_hour(run, strings)
-    }
-
-    pub fn trim(&mut self) {
-        self.staging = Staging::default();
     }
 
     pub fn hour_streaming<S: Sink>(&mut self, store: &Store, file: &mut FileWriter<S>, run_id: RunId, hour: Hour) -> io::Result<()> {
@@ -444,7 +439,6 @@ impl Transposer {
                 }
             }
         } else {
-            table.lend(std::mem::take(&mut self.staging));
             for &(slot, key) in &held.deleted {
                 let ordinal = place.take(slot).or_else(|| table.ordinal(key));
                 if let Some(ordinal) = ordinal.filter(|&ordinal| table.is_alive(ordinal)) {
@@ -459,6 +453,7 @@ impl Transposer {
             for (column, slots) in held.written_columns() {
                 let at = usize::from(column);
                 let kind = *kinds.get(at).ok_or_else(|| invalid(format!("table {} wrote column {column}, which it does not have", place.store)))?;
+                table.expect(column, slots.len());
                 for &slot in slots {
                     if (has_inserted && held.inserted.binary_search(&slot).is_ok()) || !view.live().get(slot) {
                         continue;
@@ -485,6 +480,7 @@ impl Transposer {
                 }
                 for (field, &kind) in kinds.iter().enumerate() {
                     let field_u16 = field as u16;
+                    table.expect(field_u16, born_rows.len());
                     for &(slot, ordinal) in &born_rows {
                         let val = view.value(field, slot);
                         table.set(ordinal, field_u16, wide(kind, val, strings, &mut wide_scratch)?);
@@ -520,7 +516,7 @@ impl Transposer {
             place.read = read;
         }
         if !whole {
-            self.staging = table.apply_staged(hour);
+            table.apply_staged(hour);
         }
         let apart = matches!(view.state().last(), Some(Last::Apart(..)));
         match self.apart.iter().position(|(table, _)| *table == place.store) {

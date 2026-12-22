@@ -589,9 +589,6 @@ impl<S: Sink> HourWriter<S> {
         self.flush_forms_batch()?;
         self.write_resume_entry(store, caller)?;
         let revision = self.file.commit()?;
-        if let Some(transposer) = self.open.as_mut().and_then(|open| open.transposer.as_mut()) {
-            transposer.trim();
-        }
         engine_allocation::collect_now();
         self.committed_hour = self.open.as_ref().map_or(self.committed_hour, |open| open.at.next - 1);
         self.committed_length = self.file.sink().len();
