@@ -248,34 +248,46 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
     for registration in catalogue::datasets().filter(|registration| registration.chain() && catalogue::read_by_rows(registration.name()) && !formed(registration.name())) {
         for whole in recorder_forms::instances(registration.descriptor()) {
             let ask = |instance: &dataset::Instance| Ask { instance: instance.clone(), at: live.at(hour) };
-            let alone = live.apart();
-            let Ok(shown) = alone.answer(&[ask(&whole)], &generation).remove(0) else { continue };
-            let Some(prefix) = shown.state.table.rows().iter().find_map(|row| row.key.as_str().split_once('#').map(|(tag, _)| format!("{tag}#"))) else { continue };
-            let only = whole.clone().only(&prefix);
-            let built = alone.reader().counts().work.built;
-            let later = alone.answer(&[ask(&only)], &generation).remove(0).unwrap();
-            assert_eq!(alone.reader().counts().work.built, built, "{whole}: {prefix:?} asked while the whole table is held at the hour folds nothing");
-            assert_eq!(later.state, shown.state, "{whole}: {prefix:?} asked while the whole table is held at the hour is given that table");
+            let read = |live: &dashboard_engine::Live, instance: &dataset::Instance, generation: &Generation| live.answer(&[ask(instance)], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"));
+            let holding = live.apart();
+            let Ok(shown) = read(&holding, &whole, &generation) else { continue };
+            let built = holding.reader().counts().work.built;
+            let tags: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split_once('#').map(|(tag, _)| tag)).collect();
+            let population = &shown.0.population;
+            let placed = population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none();
+            for tag in &tags {
+                let only = whole.clone().only(&format!("{tag}#"));
+                let alone = read(&live.apart(), &only, &generation);
+                assert_eq!(read(&holding, &only, &generation), alone, "{only} at hour {hour}: asked while the whole table is held, it is the answer read by itself");
+                assert_eq!(holding.reader().counts().work.built > built, !placed, "{only}: the whole table held answers it exactly when that table says nothing of rows it could not place");
+                if !placed {
+                    break;
+                }
+            }
+            let Some(only) = tags.first().map(|tag| whole.clone().only(&format!("{tag}#"))) else { continue };
+            let alone = read(&live.apart(), &only, &generation);
             for asks in [[ask(&only), ask(&whole)], [ask(&whole), ask(&only)]] {
                 let beside = live.apart();
-                let states: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.unwrap().state).collect();
-                assert_eq!(beside.reader().counts().work.built, built, "{whole} asked with {prefix:?} beside it folds no more tables than when it is asked alone");
-                assert!(std::sync::Arc::ptr_eq(&states[0], &states[1]), "{whole}: {prefix:?} is given the whole table's own answer");
-                assert_eq!(states[0], shown.state, "{whole}: the whole table reads the same with {prefix:?} beside it");
+                let at = asks.iter().position(|ask| ask.instance == only).unwrap();
+                let mut answers: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))).collect();
+                assert_eq!(answers.remove(at), alone, "{only} asked beside the whole table is the answer read by itself");
+                assert_eq!(answers.remove(0), Ok(shown.clone()), "{whole} reads the same with {only} beside it");
+                assert_eq!(beside.reader().counts().work.built > built, !placed, "{whole} asked with {only} beside it");
             }
-            let meanwhile = live.apart();
+            let (meanwhile, left) = (live.apart(), Generation::new(0));
             std::thread::scope(|scope| {
-                let making = scope.spawn(|| meanwhile.answer(&[ask(&whole)], &generation).remove(0).unwrap().state);
+                let making = scope.spawn(|| read(&meanwhile, &whole, &generation));
                 while meanwhile.reader().making() == 0 && !making.is_finished() {
                     std::hint::spin_loop();
                 }
-                let joined = meanwhile.answer(&[ask(&only)], &generation).remove(0).unwrap().state;
-                assert_eq!(joined, making.join().unwrap(), "{whole}: {prefix:?} asked while the whole table is being made is given that table");
+                let leaving = scope.spawn(|| read(&meanwhile, &only, &left));
+                left.move_to(1);
+                assert_eq!(read(&meanwhile, &only, &generation), alone, "{only} asked while the whole table is being made is the answer read by itself");
+                let left = leaving.join().unwrap();
+                assert!(left == alone || left.as_ref().is_err_and(|why| why == "Cancelled"), "{only}: a question nobody waits for any more ends there: {left:?}");
+                assert_eq!(making.join().unwrap(), Ok(shown.clone()));
             });
-            assert_eq!(meanwhile.reader().counts().work.built, built, "{whole}: {prefix:?} asked while the whole table is being made folds nothing of its own");
-            let narrow = live.apart();
-            let own = narrow.answer(&[ask(&only)], &generation).remove(0).unwrap();
-            assert!(own.state.table.rows().iter().all(|row| row.key.as_str().starts_with(&prefix)), "{whole}: {prefix:?} asked by itself is read for that country alone");
+            assert_eq!(meanwhile.reader().counts().work.built > built, !placed, "{only}: asked while the whole table is being made");
             shared.push(whole.to_string());
         }
     }

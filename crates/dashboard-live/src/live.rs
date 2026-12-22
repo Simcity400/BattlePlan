@@ -10,6 +10,7 @@ use views::{Scope, Slice};
 use crate::core::{Content, Delivery, Found, Request, Wanted};
 use crate::given;
 pub use crate::on_reader::{Counts, OnReader};
+use crate::on_reader::Reads;
 pub use crate::windows::{Buckets, Coverage, Shut};
 use crate::windows::Stock;
 
@@ -551,7 +552,7 @@ impl Live {
     pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
         self.on.scoped(|| {
             let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at }).collect();
-            let mut tables = self.on.answer(&tables, generation, None, self.registered).into_iter().map(|(answer, _)| answer);
+            let mut tables = self.on.answer_for(&tables, (generation, generation.load()), None, Reads::Ahead, self.registered).into_iter().map(|(answer, _)| answer);
             questions
                 .iter()
                 .map(|q| match &q.request.window {
@@ -563,13 +564,21 @@ impl Live {
     }
 
     pub fn deliver(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
+        self.deliver_for(asks, wanted, Reads::Shown)
+    }
+
+    pub fn deliver_ahead(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
+        self.deliver_for(asks, wanted, Reads::Ahead)
+    }
+
+    fn deliver_for(&self, asks: &[(Instance, Request)], wanted: &Wanted, reads: Reads) -> Vec<Delivery> {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
         }
-        self.on.scoped(|| self.delivered(asks, wanted))
+        self.on.scoped(|| self.delivered(asks, wanted, reads))
     }
 
-    fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
+    fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted, reads: Reads) -> Vec<Delivery> {
         let mut hours: Vec<(u64, i32)> = asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(_, request)| (request.generation, request.hour)).collect();
         hours.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         hours.dedup();
@@ -586,7 +595,7 @@ impl Live {
             let (windowed, at_hour): (Vec<&(Instance, Request)>, Vec<&(Instance, Request)>) = held.into_iter().partition(|(_, request)| request.window.is_some());
             if !at_hour.is_empty() && cancel_gen.load() == expected {
                 let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour) }).collect();
-                let answered = self.on.answer_for(&questions, cancel_gen, expected, None, self.registered);
+                let answered = self.on.answer_for(&questions, (cancel_gen, expected), None, reads, self.registered);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
