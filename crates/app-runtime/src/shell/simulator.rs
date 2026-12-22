@@ -61,7 +61,7 @@ pub fn open(folders: &Folders, reader: Option<&Reader>) -> Result<Bench, String>
             let (pack, played) = crate::art::play(reader.native().recorded(), &content);
             let tables = match pack.as_deref().and_then(|pack| pack.tables().ok()) {
                 Some(tables) => tables,
-                None => engine_executable::executable_tables::installed(&folders.game).map_err(|error| error.to_string())?,
+                None => content_reader_layers::content::executable::installed(&folders.game, &folders.cache).map_err(|error| error.to_string())?,
             };
             let installed = content_reader_layers::content::resolve(&reader.native().recorded().identity, &content.options).ok();
             let starts = installed.map(|held| held.layers).filter(|layers| layers.listed_layer_paths(b"common/bookmarks/").is_ok());

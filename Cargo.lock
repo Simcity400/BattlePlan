@@ -506,7 +506,6 @@ dependencies = [
  "dataset",
  "egui",
  "egui-winit",
- "engine-executable",
  "engine-heap",
  "game-base",
  "game-model",
