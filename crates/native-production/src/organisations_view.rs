@@ -9,7 +9,7 @@ use widget_models::table::TableModel;
 use crate::organisations::{COOLDOWN, FUNDS, ORGANISATIONS, POINTS, POLICY, SIZE, TRAITS, filter_country_rows};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &ORGANISATIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &ORGANISATIONS, params: &[("rows", views::Param::Owned(COUNTRY.name))] }];
 const CHOOSE: &str = "Choose a country to see its organisations.";
 
 pub const DETAIL: &str = "game:industrial-organisation";

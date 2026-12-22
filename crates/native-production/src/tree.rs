@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
@@ -52,6 +52,10 @@ pub(crate) const SCALE: u8 = 5;
 const TOO_LARGE: &str = "The sum is too large to show";
 
 pub(crate) type Id = (u32, u64, u64, u64);
+
+const VALUE_AT: usize = 6;
+
+pub(crate) type Path = [u64; 2];
 
 pub(crate) fn known_text(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
@@ -338,6 +342,12 @@ pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
     keyed.retain(|row| rows.contains(row));
 }
 
+pub(crate) fn drop_removed(keyed: &mut Keyed, shown: &Shown<Id>, changed: &dataset::Changed) {
+    if changed.reset || !changed.removed.is_empty() {
+        kept_to_shown(keyed, shown);
+    }
+}
+
 struct Branch {
     part: Arc<Part>,
     sum: Sum,
@@ -387,6 +397,35 @@ impl Tree {
             let branch = level.entry(part.code).or_insert_with(|| Branch { part: Arc::clone(part), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
             branch.sum.add(value);
             level = &mut branch.kids;
+        }
+    }
+
+    pub(crate) fn shift(&mut self, path: Path, was: &Value, now: &Value) -> bool {
+        let mut level = &mut self.tops;
+        for code in path.into_iter().filter(|&code| code != 0) {
+            let Some(branch) = level.get_mut(&code).filter(|branch| branch.sum.total.is_some()) else { return false };
+            if !branch.sum.shift(was, now) {
+                return false;
+            }
+            level = &mut branch.kids;
+        }
+        self.whole.shift(was, now)
+    }
+
+    pub(crate) fn show_figures(&self, shown: &mut Shown<Id>, slot: u32, paths: &BTreeSet<Path>) {
+        if paths.is_empty() {
+            return;
+        }
+        shown.set_cell((slot, 0, 0, 0), VALUE_AT, Cell::Value(self.whole.value()));
+        let mut last = 0;
+        for &[top, mid] in paths {
+            let Some(branch) = self.tops.get(&top) else { continue };
+            if std::mem::replace(&mut last, top) != top {
+                shown.set_cell((slot, top, 0, 0), VALUE_AT, Cell::Value(branch.sum.value()));
+            }
+            if let Some(leaf) = branch.kids.get(&mid) {
+                shown.set_cell((slot, top, mid, 0), VALUE_AT, Cell::Value(leaf.sum.value()));
+            }
         }
     }
 
