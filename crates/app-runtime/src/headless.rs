@@ -368,6 +368,19 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     last = now;
                 }
             }
+            Some(Step::UntilMapParts { seen, seconds }) => {
+                let began = std::time::Instant::now();
+                let mut last = began;
+                while !seen.seen() {
+                    if (last - began).as_secs_f64() > seconds {
+                        return Err(format!("The map’s held parts were not {seen:?} within {seconds} seconds."));
+                    }
+                    std::thread::sleep(WAIT_FRAME);
+                    let now = std::time::Instant::now();
+                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
+                    last = now;
+                }
+            }
             Some(Step::Resize(size)) => driver.resize(&shell, size),
             Some(Step::Frames { count, dt }) => {
                 for _ in 0..count {

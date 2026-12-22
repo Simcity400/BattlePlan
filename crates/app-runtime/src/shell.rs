@@ -138,6 +138,7 @@ type RecycledGpu = (Gpu, Option<Vec<u8>>);
 #[derive(Default)]
 struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    recycling: Option<std::thread::JoinHandle<()>>,
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
@@ -159,7 +160,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if std::thread::Builder::new()
+        if let Ok(handle) = std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
@@ -176,9 +177,9 @@ impl GpuRecycle {
                 wake();
                 engine_heap::purge_all();
             })
-            .is_ok()
         {
             self.pending = Some(rx);
+            self.recycling = Some(handle);
         }
     }
 
@@ -234,10 +235,10 @@ impl GpuRecycle {
         let windows = std::mem::take(&mut self.windows);
         self.leaving.retain(|service| service.strong_count() > 0);
         self.leaving.extend(windows.iter().map(Arc::downgrade));
-        let earlier = std::mem::take(&mut self.retiring);
+        let (recycling, earlier) = (self.recycling.take(), std::mem::take(&mut self.retiring));
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
-            for handle in earlier {
+            for handle in recycling.into_iter().chain(earlier) {
                 let _ = handle.join();
             }
             if !windows.iter().all(|service| service.close()) {

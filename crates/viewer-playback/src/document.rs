@@ -201,23 +201,35 @@ fn deferred_load<T: 'static>(tables: Option<engine_executable::executable_tables
     })
 }
 
-fn eager_deferred_load<T: Send + Sync + 'static>(
+fn read_or_why<T>(read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    viewer_runtime::errors::caught(read).unwrap_or_else(|why| Err(io::Error::other(format!("reading its files ended in a fault: {why}"))))
+}
+
+fn deferred_read<T: 'static>(
+    tables: Option<engine_executable::executable_tables::Tables>,
+    stage: &'static str,
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> viewer_runtime::deferred::Deferred<io::Result<T>> {
+    deferred_load(tables, stage, move || read_or_why(read))
+}
+
+fn eager_deferred_read<T: Send + Sync + 'static>(
     (eager, late): (bool, &viewer_world::late_work::LateWorkOwner),
     tables: Option<engine_executable::executable_tables::Tables>,
     stage: &'static str,
-    load: impl FnOnce() -> T + Send + 'static,
-) -> viewer_runtime::deferred::Deferred<T> {
+    read: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> viewer_runtime::deferred::Deferred<io::Result<T>> {
     if eager {
         let late = late.work();
         viewer_runtime::deferred::Deferred::spawn(stage, content_reader_layers::content::carry_generation(move || {
             let _entered = late.enter();
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
-                load()
+                read_or_why(read)
             })
         }))
     } else {
-        deferred_load(tables, stage, load)
+        deferred_read(tables, stage, read)
     }
 }
 
@@ -254,6 +266,7 @@ pub struct ScenePrebuild {
     pub graphics: dashboard_core::protocol::MapGraphics,
     pub workers: viewer_runtime::parallel::Workers,
     pub camera: Option<viewer_gpu::camera::Placement>,
+    pub late_works: viewer_world::late_work::LateWorks,
 }
 
 type DeferredAudio = viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>;
@@ -1639,14 +1652,14 @@ impl Content {
         shader_pipeline::artwork::release_caches();
     }
 
-    fn behind_the_picture(self: &Arc<Self>, work: impl Fn(&std::sync::Weak<Self>) + Send + Sync + 'static) {
-        let work = Arc::new(work);
-        let (content, job) = (Arc::downgrade(self), Arc::clone(&work));
-        let spawned = std::thread::Builder::new().name("map release".into()).spawn(move || {
-            job(&content);
-        });
-        if spawned.is_err() {
-            work(&Arc::downgrade(self));
+    fn behind_the_picture(self: &Arc<Self>, work: impl FnOnce(&std::sync::Weak<Self>) + Send + 'static) {
+        let held = Arc::downgrade(self);
+        match std::thread::Builder::new().name("map release".into()).spawn(move || work(&held)) {
+            Ok(thread) => self.late.work().release_by(thread),
+            Err(_) => {
+                self.loading.release_sources();
+                self.release_loading();
+            }
         }
     }
 
@@ -1654,23 +1667,26 @@ impl Content {
         if self.first_frame_reported.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return false;
         }
-        self.behind_the_picture(|held| {
-            let Some(content) = held.upgrade() else { return };
-            let (late, audio) = (content.late.work(), content.audio.clone());
-            drop(content);
-            let sounds = (!audio.is_ready()).then(|| {
-                std::thread::Builder::new().name("map audio".into()).spawn(move || {
-                    let _ = audio.get();
-                })
-            });
-            late.finish();
-            let Some(content) = held.upgrade() else { return };
-            content.release_loading();
-            content.border_meshes.release_vertices();
-            content.river_mesh.release();
-            drop(content);
-            if let Some(Ok(sounds)) = sounds {
-                let _ = sounds.join();
+        let (late, audio) = (self.late.work(), self.audio.clone());
+        let read_sounds = !audio.is_ready();
+        if read_sounds {
+            let work = late.clone();
+            if let Ok(thread) = std::thread::Builder::new().name("map audio".into()).spawn(move || {
+                let _entered = work.enter();
+                let _ = audio.get();
+            }) {
+                late.sounds_by(thread);
+            }
+        }
+        self.behind_the_picture(move |held| {
+            late.finish_scene();
+            if let Some(content) = held.upgrade() {
+                content.release_loading();
+                content.border_meshes.release_vertices();
+                content.river_mesh.release();
+            }
+            if read_sounds {
+                late.finish_sounds();
                 if let Some(content) = held.upgrade() {
                     content.release_loading();
                 }
@@ -2234,11 +2250,14 @@ impl Document {
             let eager_rails = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.rails());
             let eager_weather = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.weather);
             let late = viewer_world::late_work::LateWorkOwner::default();
+            if let Some(prebuild) = &prebuild_gpu {
+                prebuild.late_works.add(late.work());
+            }
             let trains = {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                eager_deferred_load((eager_trains, &late), tables, "deferred.trains", move || {
+                eager_deferred_read((eager_trains, &late), tables, "deferred.trains", move || {
                     d_layers.artwork("supply trains", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -2250,7 +2269,7 @@ impl Document {
             let rail_assets = {
                 let d_layers = content.layers.clone();
                 let map_size = [map.width, map.height];
-                eager_deferred_load((eager_rails, &late), tables, "deferred.rail_assets", move || {
+                eager_deferred_read((eager_rails, &late), tables, "deferred.rail_assets", move || {
                     d_layers.artwork("railways", |stack| RailAssets::load(stack, map_size, decode))
                 })
             };
@@ -2260,7 +2279,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                eager_deferred_load((eager_weather, &late), tables, "deferred.weather", move || {
+                eager_deferred_read((eager_weather, &late), tables, "deferred.weather", move || {
                     let region_provinces =
                         viewer_weather_effects::weather_effects::RegionProvinces::new(
                             &d_regions,
@@ -3002,7 +3021,7 @@ impl Document {
                         })
                     }))
                 {
-                    late.work().run_by(thread);
+                    late.work().scene_by(thread);
                     prebuilt_scene = Some(prebuilt);
                 }
             }
@@ -3134,7 +3153,7 @@ impl Document {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                deferred_load(tables, "deferred.bridges", move || {
+                deferred_read(tables, "deferred.bridges", move || {
                     d_layers.artwork("railway bridges", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3148,7 +3167,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                deferred_load(tables, "deferred.aircraft", move || {
+                deferred_read(tables, "deferred.aircraft", move || {
                     d_layers.artwork("aircraft", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3195,7 +3214,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_loader = product_loader.clone();
-                deferred_load(tables, "deferred.mapbuildings", move || {
+                deferred_read(tables, "deferred.mapbuildings", move || {
                     d_layers.artwork("map buildings", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -3217,7 +3236,7 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
                 let d_trees_path = trees_path;
-                deferred_load(tables, "deferred.trees", move || {
+                deferred_read(tables, "deferred.trees", move || {
                     let d_trees = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
                         &d_trees_path,
@@ -3257,7 +3276,7 @@ impl Document {
                 let d_map = Arc::clone(&map);
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path.clone();
-                deferred_load(tables, "deferred.sprawl", move || {
+                deferred_read(tables, "deferred.sprawl", move || {
                     let (cities, city_styles) = content_reader_map::cities::read(&d_layers)?;
                     let d_rivers = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
@@ -3286,7 +3305,7 @@ impl Document {
                 let d_assets = Arc::clone(&assets);
                 let d_rivers_path = rivers_path;
                 let d_building_types = Arc::clone(&building_types);
-                deferred_load(tables, "deferred.railgeom", move || {
+                deferred_read(tables, "deferred.railgeom", move || {
                     let buildings_read = content_reader_map::positions::read_buildings(&d_layers)?;
                     let d_rivers = content_reader_map::terrain_images::read_indexed_image(
                         &d_layers,
