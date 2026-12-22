@@ -286,7 +286,7 @@ impl Surface {
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
                 Readiness::Waiting(waiting) => {
                     if waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Picture { .. }))
-                        && let Some((_, why)) = self.map.frame(self.view).failed
+                        && let Some((_, why)) = self.map.frame_at(self.view, frame.virtual_time.elapsed_seconds).failed
                     {
                         return Err(control.stopped(why));
                     }
@@ -386,7 +386,7 @@ impl Map {
             let mut quiet = Quiet::default();
             while self.surface.map.follow_provinces().is_none() {
                 control.check()?;
-                if let Some((_, why)) = self.surface.map.frame(self.surface.view).failed {
+                if let Some((_, why)) = self.surface.map.frame_at(self.surface.view, frame.virtual_time.elapsed_seconds).failed {
                     return Err(control.stopped(why));
                 }
                 if quiet.turn(self.surface.woken.wait(), Vec::new()) {

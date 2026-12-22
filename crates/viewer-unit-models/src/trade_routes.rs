@@ -2,9 +2,8 @@
 mod convoys;
 mod geometry;
 
-pub(crate) use convoys::presentation_counter;
 pub use convoys::{
-    CONVOY_ENTITY_SUFFIX, ConvoyDefines, ConvoyFleet, ConvoyLine, ConvoyPose,
+    CONVOY_ENTITY_SUFFIX, ConvoyDefines, ConvoyFleet, ConvoyLine, ConvoyPose, ConvoyStart,
     FALLBACK_CONVOY_ENTITY, convoy_count, convoy_entity, convoy_instances, convoys_shown,
 };
 pub use geometry::{RouteContent, Shaped, Stops, border_province, directed_stops, emit, overlap_offset, stops};

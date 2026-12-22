@@ -1660,6 +1660,10 @@ impl Scene {
         }
     }
 
+    pub fn repeat_radars(&mut self) {
+        self.radar.iter_mut().chain(&mut self.air_ranges).chain(&mut self.air_transfers).for_each(viewer_aircraft::radar_symbols::Pass::repeat);
+    }
+
     pub fn set_radar(
         &mut self,
         field: &viewer_aircraft::radar_symbols::Field,

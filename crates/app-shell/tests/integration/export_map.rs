@@ -101,3 +101,26 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     let nothing = frame(3, 10, 0.0, Vec::new());
     assert_eq!(map.export(view(), &nothing, MAP), Readiness::Failed(vec![Failed { placement: None, name: embed::NO_MAP_IN_FRAME.to_owned() }]));
 }
+
+#[test]
+fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade() {
+    let session = common::map::Session::new("map-film");
+    let recording = session.folder.join("map.battleplan");
+    let names_fade_at = [("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n")];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &names_fade_at, ..Default::default() });
+    session.open(&game, &recording);
+    session.loaded(0, &[]);
+    let film = |name: &str| {
+        let out = session.folder.join(name);
+        let (recording, out_text) = (recording.to_str().unwrap(), out.to_str().unwrap());
+        let made = session.ok(&[
+            "export", recording, "--target", "map", "--from", "0", "--to", "3", "--speed", "2", "--fps", "15", "--size", "320x180",
+            "--framing", "0:32,32,60", "--framing", "3:32,32,400", "--date-stamp", "off", "--out", out_text, "--session", "map-film",
+        ]);
+        assert!(made["frames"].as_u64().is_some_and(|frames| frames > 15), "{made}");
+        std::fs::read(out).unwrap()
+    };
+    let first = film("first.webp");
+    let second = film("second.webp");
+    assert!(first == second, "the same clip gave {} and {} bytes: something in it still follows the computer's clock", first.len(), second.len());
+}

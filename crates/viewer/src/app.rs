@@ -53,6 +53,7 @@ use map_display_data::landscape::Placements;
 use viewer_native_gui::sprites::Batch;
 use viewer_map_icons::labels::LabelReport;
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
+use viewer_unit_models::trade_routes::ConvoyStart;
 use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
@@ -670,6 +671,7 @@ pub struct Viewer {
     convoy_refused: BTreeMap<String, usize>,
     placements: Option<Arc<Placements>>,
     fade: Option<LayerFade>,
+    film_fade: Option<(f64, LayerFade)>,
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
@@ -1395,6 +1397,7 @@ impl Viewer {
             convoy_refused: BTreeMap::new(),
             placements: None,
             fade: None,
+            film_fade: None,
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
@@ -5326,12 +5329,13 @@ impl Viewer {
         self.escape_kept |= escape && (held_pointer || self.start_pick.choosing());
         self.escape_find |= escape && find_visible;
         let paused_motion = self.paused_motion();
+        let film_time = self.for_export().then(|| ctx.input(|input| input.time));
         let presentation_time = self
             .capture
             .as_ref()
             .and_then(|capture| capture.time)
             .map(f64::from)
-            .or_else(|| self.exported.is_some().then(|| ctx.input(|input| input.time)))
+            .or(film_time)
             .unwrap_or_else(|| self.started.elapsed().as_secs_f64());
         let animation_time = presentation_time as f32;
         let ambient_time = self.ambient_time_at(presentation_time);
@@ -5603,7 +5607,7 @@ impl Viewer {
         }
         let frame_delta = self
             .camera_step
-            .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0));
+            .unwrap_or_else(|| if film_time.is_some() { 0.0 } else { self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0) });
         self.last_frame = Instant::now();
         let owner = egui::Id::new(MAP_INPUT_OWNER);
         if slot.pressed_on {
@@ -5975,7 +5979,8 @@ impl Viewer {
                 let heights = document.content.heights();
                 let mut units = prepared.raid_units(unit_models, Some((&heights, tick)));
                 self.convoy_refused.clear();
-                units.extend(prepared.convoy_units(
+                units.extend(prepared.convoy_units_from(
+                    if film_time.is_some() { ConvoyStart::Repeatable } else { ConvoyStart::Fresh },
                     unit_models,
                     ambient_time,
                     &|x, z| heights.surface_height(x, z),
@@ -5990,10 +5995,15 @@ impl Viewer {
         laps.lap("movers_place");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.selection", Some("other"));
-        let fade = self
-            .fade
-            .get_or_insert_with(|| LayerFade::instant(camera))
-            .step(camera, frame_delta);
+        let aimed = LayerFade::instant(camera);
+        let fade = match film_time {
+            None => self.fade.unwrap_or(aimed).step(camera, frame_delta),
+            Some(now) => match (self.film_fade.replace((now, aimed)), self.fade) {
+                (Some((last, _)), Some(fade)) if now > last => fade.step(camera, (now - last) as f32),
+                (Some((last, held)), Some(fade)) if now == last && held == aimed => fade,
+                _ => aimed,
+            },
+        };
         self.fade = Some(fade);
         laps.lap("names_fade");
         let seen = self.shown_vision().ok();
@@ -7394,6 +7404,9 @@ impl Viewer {
         scene.track_paused_motion((paused_motion == PausedMotion::Live).then_some(shown_hour));
         if let Some(field) = layered_radar.as_deref().or(self.prepared_overlay.as_ref().map(|prepared| &*prepared.radar)) {
             apply(scene, SceneInput::SetRadar { field, shown: self.picker.radar, hovered: hovered_radar })?;
+            if film_time.is_some() {
+                scene.repeat_radars();
+            }
         }
         let (plan, raids, routes) = layered.as_ref().map_or((None, None, None), |layered| (layered.plan.clone(), layered.raids.clone(), layered.routes));
         let mut air = None;
