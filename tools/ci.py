@@ -1348,11 +1348,11 @@ def changes(args):
     ctx, _, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:8} {decision.detail}")
+    if args.tested:
+        decisions = [decision for decision in decisions if decision.job.tier != "check"]
+        print("a pull request's run already passed the check tier on these files and this parent, so it does not run again")
     matrix = matrix_legs(ctx.pipeline, decisions)
     held = [leg for leg in matrix if set(leg["jobs"].split()) & DRAFT_SKIPS] if args.draft else []
-    if args.tested:
-        matrix = []
-        print("a pull request's run already passed on these files and this parent, so nothing runs again")
     if held:
         matrix = [leg for leg in matrix if leg not in held]
         print(f"draft: the {', '.join(sorted(DRAFT_SKIPS))} suites wait until the pull request is ready for review, and its check fails until they run")
@@ -1427,7 +1427,7 @@ def job_group(args):
     to_run = [d for d in decisions if d.state == "run"]
     snapshot = write_snapshot(folder, ctx, values, to_run, base)
     runner = Runner(folder, values, ctx.crates, snapshot=snapshot, archives=Path(args.archives) if args.archives else None,
-                    software_vulkan=not args.everything)
+                    software_vulkan=bool(os.environ.get("GITHUB_ACTIONS")) and not args.everything)
     outcomes += run_all(runner, to_run)
     return report(outcomes, f"group {args.group}" + (f" shard {args.shard}" if args.shard else ""))
 
@@ -1623,7 +1623,7 @@ def main(argv=None):
     gating.add_argument("--exact-base", action="store_true", help="compare with the base itself, not the merge base")
     gating.add_argument("--everything", action="store_true", help="run every job across everything it covers, whatever changed")
     gating.add_argument("--draft", action="store_true", help="a draft pull request: plan every job but the test suites, which run once it is ready for review")
-    gating.add_argument("--tested", action="store_true", help="these files passed this check on this base before: plan no job")
+    gating.add_argument("--tested", action="store_true", help="these files passed the check tier on this base before: plan only later tiers")
     grouped = commands.add_parser("job", help="run one leg's jobs, as the workflow does")
     grouped.add_argument("--tier", default="check")
     grouped.add_argument("--group", required=True)

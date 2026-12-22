@@ -52,6 +52,7 @@ const COUNTRIES: [NamedCountry; 2] = [
 const FRAME: &str = "1280x720";
 const LOADS_WITHIN_SECONDS: u32 = 120;
 const LOG_LINES: usize = 60;
+const STILL_ARRIVING: &str = "not read by the map's layers here";
 pub const PANIC: &str = "panicked at";
 
 #[derive(Default)]
@@ -139,7 +140,9 @@ impl Session {
             self.served.get_or_init(|| super::served::Served::start(self.command())).ask(&[args, &["--session", self.name]].concat())
         } else {
             let output = self.command().args(args).output().expect("the program starts");
-            serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+            assert_eq!(output.status.success(), reply["ok"] == true, "{args:?} ended with {}, against its reply: {reply:#}", output.status);
+            reply
         };
         crate::agent_cli::declared(&reply);
         reply
@@ -184,7 +187,8 @@ impl Session {
                 report["warnings"]
             );
             let shown = report["shown"]["hour"]["hour"].as_i64() == Some(i64::from(hour)) && report["shown"]["stale"] == false;
-            if report["loaded"] == true && shown && report["layersHour"].as_i64() == Some(i64::from(hour)) {
+            let arriving = report["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|warning| warning.contains(STILL_ARRIVING));
+            if report["loaded"] == true && !arriving && shown && report["layersHour"].as_i64() == Some(i64::from(hour)) {
                 let missing: Vec<String> = refusals.iter().filter(|&&(layer, part)| !refused_layers.iter().any(|&(name, why)| name == layer && why.contains(part))).map(|(layer, part)| format!("{layer}, refused for {part}")).collect();
                 assert!(missing.is_empty(), "The synthetic map loaded at hour {hour} without refusing what the withheld part should refuse:\n{}\nLayers: {:#}", missing.join("\n"), report["layers"]);
                 return report.clone();

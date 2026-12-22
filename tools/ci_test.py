@@ -853,6 +853,18 @@ class Archives(unittest.TestCase):
                               "build_rest": [] if draft else ["build_rest"], "test_rest": [] if draft else ["test_rest"]}, draft)
             self.assertEqual(lines["held"], "true" if draft else "false")
 
+    def test_files_a_pull_request_passed_run_only_a_later_tiers_jobs(self):
+        ctx, decisions = self.planned(["crates/hub/src/lib.rs"])
+        later = ci.replace(next(d for d in decisions if d.job.name == "test"), job=ci.replace(next(job for job in ctx.pipeline.jobs if job.name == "test"), tier="main"))
+        for planned, expected in ((decisions, set()), ([d for d in decisions if d.job.name != "test"] + [later], {"build", "test", "build_rest", "test_rest"})):
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                args = argparse.Namespace(tier="main", base="base", exact_base=True, everything=False, draft=False, tested=True, github_output=output)
+                with patch.object(ci, "plan", return_value=(ctx, {}, planned, "base")), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci.changes(args), 0)
+                lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual({phase for phase in ci.PHASES if lines[phase] != "[]"}, expected)
+
     def test_the_cache_warms_exactly_what_the_build_legs_build(self):
         original = ci.PIPELINE
         with tempfile.TemporaryDirectory() as folder:

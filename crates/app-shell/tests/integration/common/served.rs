@@ -28,7 +28,7 @@ impl Served {
         let answered = Arc::clone(&waiting);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let message: Value = serde_json::from_str(&line).expect("the command server writes JSON");
+                let Ok(message) = serde_json::from_str::<Value>(&line) else { break };
                 let asker = message["id"].as_u64().and_then(|id| answered.lock().unwrap_or_else(PoisonError::into_inner).remove(&id));
                 if let Some(asker) = asker {
                     let _ = asker.send(message);
@@ -61,6 +61,12 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         drop(self.input.lock().unwrap_or_else(PoisonError::into_inner).take());
-        let _ = self.child.wait();
+        if std::thread::panicking() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        } else {
+            let status = self.child.wait().expect("the command server ends");
+            assert!(status.success(), "the command server ended with {status}");
+        }
     }
 }

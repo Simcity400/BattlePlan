@@ -54,7 +54,9 @@ fn cli(root: &Dir, args: &[&str]) -> Value {
         return root.1.get_or_init(|| common::served::Served::start(root.command())).ask(&[args, &["--session", SESSION]].concat());
     }
     let output = root.command().args(args).output().expect("the program starts");
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(output.status.success(), reply["ok"] == true, "{args:?} ended with {}, against its reply: {reply}", output.status);
+    reply
 }
 
 fn ok(root: &Dir, args: &[&str]) -> Value {
