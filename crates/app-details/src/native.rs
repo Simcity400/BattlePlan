@@ -257,7 +257,7 @@ impl Native {
         shard_path: &Path,
         groups: &[String],
     ) -> Option<Self> {
-        let Viewed { recorded: updated, views } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
+        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
@@ -295,16 +295,16 @@ impl Native {
             memberships: Mutex::new(memberships),
             map: Mutex::new(map),
             commands,
-            forms: self.forms.clone(),
+            forms: shard_path.parent().map(Path::to_owned),
             header_cache: Mutex::new(self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clone()),
         })
     }
 
     fn from_viewed(path: &Path, campaign: RecordingId, joins: &Joins, viewed: Viewed, cache_root: Option<&Path>) -> Result<Opened, String> {
-        let Viewed { recorded, views } = viewed;
+        let Viewed { recorded, views, lacking } = viewed;
         let forms = recorded.reader().file().map(|file| match cache_root {
-            Some(root) => recorder_forms::local_cache::recording_dir_in(root, file),
-            None => recorder_forms::local_cache::recording_dir(file),
+            Some(root) => recorder_forms::local_cache::recording_dir_in(root, file, lacking.as_ref()),
+            None => recorder_forms::local_cache::recording_dir(file, lacking.as_ref()),
         });
         if campaign_of(&recorded) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
@@ -404,9 +404,6 @@ impl Native {
         self.lives.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        if let Some(dir) = &self.forms {
-            crate::header_cache::clear_dir(dir);
-        }
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -509,8 +506,16 @@ impl Native {
         }
     }
 
-    fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], &Path)> {
-        let dir = self.forms.as_deref()?;
+    fn complete_dir(&self) -> Option<PathBuf> {
+        Some(self.forms.as_deref()?.with_file_name(recorder_forms::local_cache::recording_fingerprint(self.reader().file()?, None)))
+    }
+
+    pub fn holds_complete_analytics(&self) -> bool {
+        matches!(self.views, Views::Current) && self.forms == self.complete_dir()
+    }
+
+    fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], PathBuf)> {
+        let dir = self.complete_dir()?;
         let file = self.reader().file()?;
         if !file.root().open.is_empty() {
             return None;
@@ -538,7 +543,7 @@ impl Native {
         drop(map);
         let loaded = self
             .header_cache_key(branch)
-            .and_then(|(key, dir)| crate::header_cache::load(dir, branch, &key))
+            .and_then(|(key, dir)| crate::header_cache::load(&dir, branch, &key))
             .map(Arc::new);
         let mut map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
         map.insert(branch, loaded.clone());
@@ -548,7 +553,7 @@ impl Native {
     pub(crate) fn save_branch_header(&self, branch: u64, header: crate::header_cache::CachedBranchHeader) {
         let Some((key, dir)) = self.header_cache_key(branch) else { return };
         let header = Arc::new(header);
-        crate::header_cache::save(dir, branch, &key, &header);
+        crate::header_cache::save(&dir, branch, &key, &header);
         self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, Some(header));
     }
 

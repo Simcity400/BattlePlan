@@ -966,7 +966,7 @@ pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, insta
     let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
     let cursor = match &log_ask.feed_kinds {
-        Some(kinds) => forms::feed_page_cached(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev, on.rows_in()),
+        Some(kinds) => forms::feed_page_cached(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev, on.rows_in().filter(|_| on.facts().definitions.lacking().is_none())),
         None => forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow),
     }.map_err(refusal)?;
     on.counted(4, 0, 0);

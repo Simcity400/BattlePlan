@@ -159,6 +159,7 @@ impl Reader {
             *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start: cached.game_start }));
             return table;
         }
+        let failed_before = recording_facts::failed_reads();
         let live = self.native.live(branch);
         let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
         let mut computed_without_states = None;
@@ -178,16 +179,18 @@ impl Reader {
             let map_levels = app_state::speeds::MapLevels::from_define(
                 facts.definitions.define_numbers(app_state::speeds::GAME_SPEEDS.0, app_state::speeds::GAME_SPEEDS.1),
             );
-            self.native.save_branch_header(
-                branch,
-                crate::header_cache::CachedBranchHeader {
-                    map_levels,
-                    game_start,
-                    tenures: (*facts.tenures).clone(),
-                    identities: (*facts.identities).clone(),
-                    without_states,
-                },
-            );
+            if facts.definitions.lacking().is_none() && recording_facts::failed_reads() == failed_before {
+                self.native.save_branch_header(
+                    branch,
+                    crate::header_cache::CachedBranchHeader {
+                        map_levels,
+                        game_start,
+                        tenures: (*facts.tenures).clone(),
+                        identities: (*facts.identities).clone(),
+                        without_states,
+                    },
+                );
+            }
         }
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
         table

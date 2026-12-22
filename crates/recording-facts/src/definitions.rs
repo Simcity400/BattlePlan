@@ -2523,6 +2523,10 @@ mod source {
             self.content.release_caches();
         }
 
+        fn lacking(&self) -> Option<[u8; 32]> {
+            self.content.lacking()
+        }
+
         fn digest(&self, hash: &mut Hasher) {
             let language = self.content.language();
             hash.update(b"recording-facts/definitions/v3");

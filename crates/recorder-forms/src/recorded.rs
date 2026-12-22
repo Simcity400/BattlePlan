@@ -12,6 +12,7 @@ use replay::campaign::recorded::{Recorded, Threads, Which};
 use replay_data::codec::invalid_static;
 
 use crate::rebuild::{self, CacheBuildOptions, ProgressSink, RebuildOptions, RebuildReport, ShardReadySink, is_cancelled};
+use crate::local_cache::Lacking;
 use crate::{cache, local_cache};
 
 const DAMAGED_SAVE: &str = "The recording has a damaged revision. Its saved analytics were left in place.";
@@ -45,6 +46,7 @@ pub enum Views {
 pub struct Viewed {
     pub recorded: Recorded,
     pub views: Views,
+    pub lacking: Option<Lacking>,
 }
 
 pub enum Refreshed {
@@ -53,24 +55,24 @@ pub enum Refreshed {
 }
 
 pub fn open_immediate(path: &Path, threads: Threads, cache_root: Option<&Path>) -> io::Result<Viewed> {
-    open_saved(path, threads, None, cache_root)
+    open_saved(path, threads, None, cache_root, &[])
 }
 
 pub fn open(path: &Path, threads: Threads, control: &OpenControl) -> io::Result<Viewed> {
     check_cancelled(control.cancel.as_deref())?;
-    let views = match refresh_for_open(path, control)? {
-        RefreshOutcome::Unchanged => None,
-        RefreshOutcome::Kept(views) => Some(views),
+    let (views, lacking) = match refresh_for_open(path, control)? {
+        RefreshOutcome::Ready(lacking) => (None, lacking),
+        RefreshOutcome::Kept(views) => (Some(views), Vec::new()),
     };
-    open_saved(path, threads, views, control.cache_root.as_deref())
+    open_saved(path, threads, views, control.cache_root.as_deref(), &lacking)
 }
 
 pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting: impl Fn(), opened: Option<&Recorded>) -> io::Result<Refreshed> {
     check_cancelled(control.cancel.as_deref())?;
     let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
     match refresh_locked(path, control, opened)? {
-        RefreshOutcome::Unchanged => {
-            let viewed = open_saved(path, threads, None, control.cache_root.as_deref())?;
+        RefreshOutcome::Ready(lacking) => {
+            let viewed = open_saved(path, threads, None, control.cache_root.as_deref(), &lacking)?;
             Ok(Refreshed::Updated { viewed: Box::new(viewed), replaced_in_place: false })
         }
         RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
@@ -89,7 +91,7 @@ pub fn attach_overlay_path_for_groups(recorded: &Recorded, path: &Path, groups: 
     } else {
         Views::Stale { stale_groups: missing.len(), total_groups: cache::expected_groups().len() }
     };
-    Some(Viewed { recorded: updated, views })
+    Some(Viewed { recorded: updated, views, lacking: None })
 }
 
 pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &RebuildOptions) -> io::Result<RebuildReport> {
@@ -111,13 +113,11 @@ pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &RebuildOpt
     Ok(report)
 }
 
-fn open_saved(path: &Path, threads: Threads, views: Option<Views>, cache_root: Option<&Path>) -> io::Result<Viewed> {
-    let (recorded, newest) = Recorded::open_revision(path, Which::Saved, threads, |primary| match cache_root {
-        Some(root) => local_cache::load_overlays_in(root, primary),
-        None => local_cache::load_overlays(primary),
-    })?;
+fn open_saved(path: &Path, threads: Threads, views: Option<Views>, cache_root: Option<&Path>, lacking: &[Lacking]) -> io::Result<Viewed> {
+    let root = cache_root.map_or_else(local_cache::cache_root, Path::to_owned);
+    let (recorded, newest) = Recorded::open_revision(path, Which::Saved, threads, |primary| local_cache::load_overlays_in(&root, primary, lacking))?;
     let views = views.unwrap_or_else(|| classify_views(path, &recorded, newest.revision, newest.damaged_roots));
-    Ok(Viewed { recorded, views })
+    Ok(Viewed { recorded, views, lacking: lacking.first().copied() })
 }
 
 fn classify_views(path: &Path, recorded: &Recorded, newest: Revision, damaged_roots: usize) -> Views {
@@ -185,11 +185,11 @@ fn rebuild_temporary(src: &RecordingFile, folder: &Path, options: &RebuildOption
 }
 
 enum RefreshOutcome {
-    Unchanged,
+    Ready(Vec<Lacking>),
     Kept(Views),
 }
 
-fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>) -> CacheBuildOptions {
+fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>, lacking: Option<Lacking>) -> CacheBuildOptions {
     CacheBuildOptions {
         wanted_groups,
         priority_groups: control.priority_groups.clone(),
@@ -199,6 +199,7 @@ fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, al
         on_shard_ready: control.on_shard_ready.clone(),
         cache_root: control.cache_root.clone(),
         already_cached,
+        lacking,
     }
 }
 
@@ -221,15 +222,13 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         return Ok(RefreshOutcome::Kept(Views::NotUpdated(CHANGED_WHILE_UPDATING.to_owned())));
     }
     if src.runs().is_empty() {
-        return Ok(RefreshOutcome::Unchanged);
+        return Ok(RefreshOutcome::Ready(Vec::new()));
     }
     let wanted = control.wanted_groups.clone().unwrap_or_else(cache::all_group_names);
-    let already = match control.cache_root.as_deref() {
-        Some(root) => local_cache::cached_groups_on_disk_in(root, src),
-        None => local_cache::cached_groups_on_disk(src),
-    };
-    if wanted.is_subset(&already) {
-        return Ok(RefreshOutcome::Unchanged);
+    let root = control.cache_root.clone().unwrap_or_else(local_cache::cache_root);
+    let complete = local_cache::cached_groups_on_disk_in(&root, src, &[]);
+    if wanted.is_subset(&complete) {
+        return Ok(RefreshOutcome::Ready(Vec::new()));
     }
     if src.damaged_roots() > 0 {
         return Ok(RefreshOutcome::Kept(Views::NotUpdated(DAMAGED_SAVE.to_owned())));
@@ -243,18 +242,26 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
-    let options = cache_options_from(control, wanted, Some(already));
+    let lacking = facts.definitions.lacking();
+    let already = match lacking {
+        None => complete,
+        Some(lacking) => local_cache::cached_groups_on_disk_in(&root, src, &[lacking]),
+    };
+    if wanted.is_subset(&already) {
+        return Ok(RefreshOutcome::Ready(lacking.into_iter().collect()));
+    }
+    let options = cache_options_from(control, wanted, Some(already), lacking);
     let result = rebuild::build_groups_to_cache(src, &facts, &options);
     src.clear_bundle_cache();
     recording_format::codec::release_encoder();
     engine_allocation::collect();
     match result {
-        Ok(_) => {
+        Ok(report) => {
             check_cancelled(control.cancel.as_deref())?;
             if !source.still_same(path) {
                 return Ok(RefreshOutcome::Kept(Views::NotUpdated(CHANGED_WHILE_UPDATING.to_owned())));
             }
-            Ok(RefreshOutcome::Unchanged)
+            Ok(RefreshOutcome::Ready(lacking.into_iter().chain(report.unsettled).collect()))
         }
         Err(error) if is_cancelled(&error) => Err(error),
         Err(error) => Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),

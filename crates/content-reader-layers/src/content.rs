@@ -232,12 +232,12 @@ impl ResolvedContent {
     }
 
     pub fn as_recorded(&self) -> Result<(), String> {
+        if let Some(changed) = self.changed.first() {
+            return Err(changed.to_string());
+        }
         let installed = |layer: &&ResolvedLayer| layer.facts.as_ref().is_some_and(|facts| facts.pack.is_install_backed());
         if !self.layers.layers.iter().any(|layer| installed(&layer)) {
             return Ok(());
-        }
-        if let Some(changed) = self.changed.first() {
-            return Err(changed.to_string());
         }
         let unproven = |layer: &ResolvedLayer| {
             let why = layer.unproven.as_deref()?;
@@ -6881,6 +6881,8 @@ pub fn playback(
             && let Ok(actual) = cache.file(&executable, &mut stats)
         {
             check_hash(&mut changed, "Game", WINDOWS_EXECUTABLE, actual, identity.exe_hash);
+        } else {
+            layers.base_uncompared = true;
         }
         let mut vanilla_files: BTreeMap<LayerPath, [u8; 32]> = BTreeMap::new();
         let mut vanilla_complete = false;

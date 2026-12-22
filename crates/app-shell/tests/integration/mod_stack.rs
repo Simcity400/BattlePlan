@@ -109,6 +109,51 @@ fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
     assert_eq!(months("used"), with_the_mod, "nor is what was saved without it, once it is back");
 }
 
+const LOOKED_UP: [&str; 6] = ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"];
+
+#[test]
+fn what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-returns-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("returns.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let answers = |game: &Path, data: &str| {
+        LOOKED_UP.map(|dataset| {
+            let mut read = recorder::command(&root.0);
+            read.env("BATTLEPLAN_GAME_DIR", game).env("BATTLEPLAN_USER_DIR", game.join("user"));
+            read.args(["data", "read"]).arg(&recording).args([dataset, "--hour", "1", "--data"]).arg(root.0.join(data));
+            let reply = recorder::envelope(&read.output().expect("the program starts"));
+            reply["result"]["readings"].to_string()
+        })
+    };
+    let without = answers(&away, "used");
+    let with = answers(&game, "new");
+    assert_ne!(without, with, "some of these need the game");
+    assert_eq!(answers(&game, "used"), with, "what was worked out without the game does not stay");
+    assert_eq!(answers(&away, "used"), with, "what was worked out with it does");
+}
+
+#[test]
+fn the_header_names_a_country_again_once_the_game_is_back() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-header-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("header.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let header = |game: &Path| {
+        content_reader_layers::with_install_dirs(game.to_owned(), game.join("user"), || {
+            let (opened, reader) = app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&root.0.join("cache")), || Ok(())).unwrap();
+            let countries = reader.countries(opened.branches[0].id).unwrap();
+            countries.at(1).iter().map(|country| country.label()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(header(&away), ["ZZA", "ZZB"], "without the game a country is shown by its tag");
+    assert_eq!(header(&game), ["Bexmark (ZZB)", "Zedland (ZZA)"], "the tags are not kept once the names can be read");
+}
+
 #[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";

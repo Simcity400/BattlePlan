@@ -270,14 +270,14 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
 pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked: &Asked<'_>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use recorder_forms::recorded::{Refreshed, Views, open_immediate};
     use replay::campaign::recorded::Threads;
-    let Viewed { recorded: immediate, views } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
+    let Viewed { recorded: immediate, views, .. } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(views, Views::Stale { .. } | Views::Updating)
         && asked.hours[0] >= span.first()
         && asked.hours[1] <= span.last()
         && needs_group(&stale_before, asked.instance);
-    let (recorded, stale_groups) = if should_refresh {
+    let (recorded, lacking, stale_groups) = if should_refresh {
         let mut narrow_control = control.clone();
         if narrow_control.wanted_groups.is_none() {
             let wanted = required_groups(asked.instance);
@@ -286,15 +286,15 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
             }
         }
         drop(immediate);
-        let current = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
-            Refreshed::Updated { viewed, .. } => viewed.recorded,
-            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?.recorded,
+        let Viewed { recorded: current, lacking, .. } = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
+            Refreshed::Updated { viewed, .. } => *viewed,
+            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
         let stale = recorder_forms::local_cache::missing_groups(current.reader());
-        (current, stale)
+        (current, lacking, stale)
     } else {
-        (immediate, stale_before)
+        (immediate, None, stale_before)
     };
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
@@ -307,8 +307,8 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     }
     facts.show_hidden = asked.show_hidden;
     let forms_dir = recorded.reader().primary_file().map(|p| match control.cache_root.as_deref() {
-        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file()),
-        None => recorder_forms::local_cache::recording_dir(p.recording_file()),
+        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file(), lacking.as_ref()),
+        None => recorder_forms::local_cache::recording_dir(p.recording_file(), lacking.as_ref()),
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);

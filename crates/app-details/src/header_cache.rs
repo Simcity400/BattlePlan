@@ -171,14 +171,3 @@ pub(crate) fn save(dir: &Path, branch: u64, key: &[u8; 32], header: &CachedBranc
         }
     }
 }
-
-pub(crate) fn clear_dir(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("header-") && name.ends_with(".bin") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}

@@ -781,6 +781,7 @@ pub struct CacheBuildOptions {
     pub on_shard_ready: Option<ShardReadySink>,
     pub cache_root: Option<PathBuf>,
     pub already_cached: Option<BTreeSet<String>>,
+    pub lacking: Option<crate::local_cache::Lacking>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -790,6 +791,7 @@ pub struct CacheBuildReport {
     pub shard_paths: Vec<PathBuf>,
     pub runs: usize,
     pub total_hours: usize,
+    pub unsettled: Option<crate::local_cache::Lacking>,
 }
 
 fn bucket_group_names(task: &BucketTask) -> Vec<String> {
@@ -840,7 +842,7 @@ pub fn build_groups_to_cache(
     let root = options.cache_root.clone().unwrap_or_else(crate::local_cache::cache_root);
     let already = match &options.already_cached {
         Some(already) => already.clone(),
-        None => crate::local_cache::cached_groups_on_disk_in(&root, src),
+        None => crate::local_cache::cached_groups_on_disk_in(&root, src, options.lacking.as_slice()),
     };
     let remaining: BTreeSet<String> = options.wanted_groups.difference(&already).cloned().collect();
     let cached_groups = options.wanted_groups.len().saturating_sub(remaining.len());
@@ -851,10 +853,11 @@ pub fn build_groups_to_cache(
             shard_paths: Vec::new(),
             runs: src.runs().len(),
             total_hours,
+            unsettled: None,
         });
     }
 
-    let cache_dir = crate::local_cache::recording_dir_in(&root, src);
+    let cache_dir = crate::local_cache::recording_dir_in(&root, src, options.lacking.as_ref());
     let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
     crate::local_cache::touch_used(&cache_dir);
 
@@ -915,6 +918,7 @@ pub fn build_groups_to_cache(
             shard_paths: Vec::new(),
             runs: ordered_runs.len(),
             total_hours,
+            unsettled: None,
         });
     }
 
@@ -952,7 +956,17 @@ pub fn build_groups_to_cache(
     let ready_paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let on_shard_ready = options.on_shard_ready.as_ref();
 
+    let unsettled: std::sync::OnceLock<crate::local_cache::ActiveCacheGuard> = std::sync::OnceLock::new();
+    let unsettled_path = |names: &[String]| -> io::Result<PathBuf> {
+        let dir = crate::local_cache::recording_dir_in(&root, src, Some(&crate::local_cache::this_run()));
+        if unsettled.get().is_none() {
+            let _ = unsettled.set(crate::local_cache::mark_and_lock_dir(&dir)?);
+        }
+        Ok(dir.join(crate::local_cache::bucket_file_name(names)))
+    };
+
     let run_one = |task: &BucketTask| -> io::Result<()> {
+        let failed_before = recording_facts::failed_reads();
         let names = bucket_group_names(task);
         let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
         if final_path.exists() {
@@ -997,6 +1011,8 @@ pub fn build_groups_to_cache(
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }
+        let settled = facts.definitions.lacking() == options.lacking && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
+        let final_path = if settled { final_path } else { unsettled_path(&names)? };
         crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
         ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
         if let Some(cb) = on_shard_ready {
@@ -1026,7 +1042,7 @@ pub fn build_groups_to_cache(
     check_cancelled(cancel)?;
     tracker.emit(built_groups, total_hours);
 
-    let keep = crate::local_cache::recording_fingerprint(src);
+    let keep = crate::local_cache::recording_fingerprint(src, options.lacking.as_ref());
     crate::local_cache::evict_lru(&root, &keep, crate::local_cache::max_cache_bytes());
 
     let shard_paths = ready_paths.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1036,6 +1052,7 @@ pub fn build_groups_to_cache(
         shard_paths,
         runs: ordered_runs.len(),
         total_hours,
+        unsettled: unsettled.get().map(|_| crate::local_cache::this_run()),
     })
 }
 

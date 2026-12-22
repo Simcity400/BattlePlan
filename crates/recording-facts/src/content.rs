@@ -315,17 +315,34 @@ impl Content {
         language.strip_prefix("l_").unwrap_or(language)
     }
 
+    pub(crate) fn lacking(&self) -> Option<[u8; 32]> {
+        match self.opened() {
+            Err(why) => Some(*blake3::hash(why.as_bytes()).as_bytes()),
+            Ok(opened) => opened.content.as_recorded().err().map(|_| opened.content.layers.context_digest()),
+        }
+    }
+
+    pub(crate) fn watch(&self) {
+        if let Some(Ok(opened)) = self.current_mounted().opened.get() {
+            drop(opened.content.layers.loading());
+        }
+    }
+
+    pub(crate) fn is_as_read(&self) -> bool {
+        match self.current_mounted().opened.get() {
+            None => true,
+            Some(Err(_)) => false,
+            Some(Ok(opened)) => opened.content.as_recorded().is_ok() && opened.content.layers.admit_generation().is_ok(),
+        }
+    }
+
     pub(crate) fn digest(&self, hash: &mut blake3::Hasher) {
         let mut field = |bytes: &[u8]| {
             hash.update(&(bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
         };
-        if let Ok(opened) = self.opened() {
-            let layers = &opened.content.layers;
-            let missing = (0..layers.layers.len()).any(|at| layers.unproven_layer(at).is_some());
-            if missing || !opened.content.changed.is_empty() {
-                field(&layers.context_digest());
-            }
+        if let Some(lacking) = self.lacking() {
+            field(&lacking);
         }
         for why in self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             field(why.as_bytes());

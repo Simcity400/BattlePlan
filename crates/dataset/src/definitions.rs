@@ -886,6 +886,10 @@ pub trait DefinitionSource: Send + Sync {
         false
     }
 
+    fn lacking(&self) -> Option<[u8; 32]> {
+        None
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -1356,6 +1360,13 @@ impl Definitions {
 
     pub fn leader_skill_values(&self) -> Result<Vec<LeaderSkillValues>, String> {
         self.source()?.leader_skill_values()
+    }
+
+    pub fn lacking(&self) -> Option<[u8; 32]> {
+        match &self.backing {
+            Backing::Unavailable(reason) => Some(*blake3::hash(reason.as_bytes()).as_bytes()),
+            Backing::Source(source) => source.lacking(),
+        }
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {

@@ -18,7 +18,7 @@ pub const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
-const CACHE_VERSION: &[u8] = b"bp-form-cache-v4";
+const CACHE_VERSION: &[u8] = b"bp-form-cache-v5";
 const ACTIVE_LOCK: &str = ".active";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -170,10 +170,25 @@ fn is_hex_fingerprint(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn recording_fingerprint(file: &RecordingFile) -> String {
+pub type Lacking = [u8; 32];
+
+pub fn this_run() -> Lacking {
+    static RUN: std::sync::OnceLock<Lacking> = std::sync::OnceLock::new();
+    *RUN.get_or_init(|| {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&std::process::id().to_le_bytes());
+        hasher.update(&SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+        *hasher.finalize().as_bytes()
+    })
+}
+
+pub fn recording_fingerprint(file: &RecordingFile, lacking: Option<&Lacking>) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(CACHE_VERSION);
     hasher.update(&file.identity().root);
+    if let Some(lacking) = lacking {
+        hasher.update(lacking);
+    }
     let mut short = [0u8; 16];
     short.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
     hex_digest(short)
@@ -189,12 +204,12 @@ pub fn reader_identity(reader: &Reader) -> recording::Revision {
     )
 }
 
-pub fn recording_dir_in(root: &Path, file: &RecordingFile) -> PathBuf {
-    root.join(recording_fingerprint(file))
+pub fn recording_dir_in(root: &Path, file: &RecordingFile, lacking: Option<&Lacking>) -> PathBuf {
+    root.join(recording_fingerprint(file, lacking))
 }
 
-pub fn recording_dir(file: &RecordingFile) -> PathBuf {
-    recording_dir_in(&cache_root(), file)
+pub fn recording_dir(file: &RecordingFile, lacking: Option<&Lacking>) -> PathBuf {
+    recording_dir_in(&cache_root(), file, lacking)
 }
 
 pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
@@ -452,17 +467,21 @@ pub fn open_valid_overlay_for_groups(
     }
 }
 
-pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
-    use rayon::prelude::*;
-
+pub fn load_overlays_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking]) -> Vec<Arc<RecordingSource>> {
     if !primary.root().open.is_empty() || primary.runs().is_empty() {
         return Vec::new();
     }
-    let dir = recording_dir_in(root, primary);
+    let complete_first = std::iter::once(None).chain(lacking.iter().map(Some));
+    complete_first.flat_map(|lacking| load_overlays_of(&recording_dir_in(root, primary, lacking), primary)).collect()
+}
+
+fn load_overlays_of(dir: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+    use rayon::prelude::*;
+
     let owned = dir.join(CACHE_MARKER).is_file();
-    let guard = owned.then(|| try_lock_dir_shared(&dir)).flatten();
+    let guard = owned.then(|| try_lock_dir_shared(dir)).flatten();
     let can_clean = owned && guard.is_some();
-    let Ok(entries) = fs::read_dir(&dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
@@ -475,7 +494,7 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
         return Vec::new();
     }
     if can_clean {
-        touch_used(&dir);
+        touch_used(dir);
     }
     let results: Vec<(PathBuf, Option<Arc<RecordingSource>>)> = if paths.len() >= 4 {
         paths
@@ -506,12 +525,8 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     overlays
 }
 
-pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
-    load_overlays_in(&cache_root(), primary)
-}
-
-pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
-    let overlays = load_overlays_in(root, primary);
+pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking]) -> BTreeSet<String> {
+    let overlays = load_overlays_in(root, primary, lacking);
     let mut present: BTreeMap<String, (u32, bool)> = file_verified_forms(primary).unwrap_or_default();
     for overlay in &overlays {
         if let Some(forms) = source_verified_forms(overlay) {
@@ -539,10 +554,6 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSe
         }
     }
     ready
-}
-
-pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
-    cached_groups_on_disk_in(&cache_root(), primary)
 }
 
 pub fn present_groups(reader: &Reader) -> BTreeSet<String> {

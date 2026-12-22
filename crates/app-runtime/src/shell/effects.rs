@@ -211,8 +211,19 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if content_reader_layers::install_dirs() != next_dirs {
                 content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
                 content_reader_layers::release_playback_caches();
-                for reader in shell.readers.values() {
+                let open: Vec<_> = shell.readers.iter().map(|(&role, reader)| (role, std::sync::Arc::clone(reader))).collect();
+                for (role, reader) in open {
                     reader.reload_content();
+                    if let Some(Campaign::Open { recording, .. }) = shell.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+                        let (recording, reader) = (recording.clone(), std::sync::Arc::clone(&reader));
+                        let revision = recording.revision.clone();
+                        let read = move |revision, levels| Done::App(Box::new(AppEvent::Campaign(role, CampaignEvent::LevelsRead { revision, levels: Box::new(levels) })));
+                        let failed = revision.clone();
+                        shell.pool.run(move || read(revision, crate::io::map_levels(reader.native(), &recording)), move |why| read(failed, app_state::speeds::MapLevels::Missing(why)));
+                    }
+                    if !reader.native().holds_complete_analytics() {
+                        shell.queue_analytics_refresh(role, &reader, false);
+                    }
                 }
                 shell.readers_rev = shell.readers_rev.wrapping_add(1);
                 shell.countries.clear();
