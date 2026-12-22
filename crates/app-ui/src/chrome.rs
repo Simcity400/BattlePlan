@@ -186,6 +186,7 @@ pub struct Chrome {
     primitives: Vec<egui::ClippedPrimitive>,
     base: usize,
     base_painted: bool,
+    page_dimmed: bool,
     screen: Option<egui_wgpu::ScreenDescriptor>,
     fresh: bool,
     textures: egui::TexturesDelta,
@@ -247,6 +248,7 @@ impl Chrome {
             primitives: Vec::new(),
             base: 0,
             base_painted: false,
+            page_dimmed: false,
             screen: None,
             fresh: false,
             textures: Default::default(),
@@ -314,9 +316,7 @@ impl Chrome {
         self.laid_key = None;
         self.static_planes = None;
         let catalogue = if families.iter().any(Option::is_some) {
-            let bundled = scene_text::Catalogue::bundled_shared();
-            let all_bundled = families.iter().flatten().all(|name| bundled.family(name).is_some());
-            Some(if all_bundled { bundled } else { scene_text::Catalogue::system() })
+            Some(if scene_text::Catalogue::bundles(families) { scene_text::Catalogue::bundled_shared() } else { scene_text::Catalogue::system() })
         } else {
             None
         };
@@ -650,7 +650,8 @@ impl Chrome {
                                 page_moving = false;
                                 None
                             };
-                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), 0.0, desired, expanded);
+                            let over_window = ui.ctx().pointer_hover_pos().is_some_and(|at| shown.details.iter().any(|window| window.rect.contains(at)));
+                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), 0.0, desired, expanded, !over_window);
                             if !expanded {
                                 sync_page_scroll(entry, offset, max_scroll, desired, &mut page_moving);
                             } else {
@@ -743,7 +744,8 @@ impl Chrome {
             }
             self.menus = crate::menu::host::finish(&ctx, &kit);
             self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
-            crate::menu::host::cover(&ctx, &kit, &self.menus);
+            crate::menu::host::cover(&ctx, &kit, &self.menus, !model.full_screen);
+            self.page_dimmed = !model.full_screen && self.menus.iter().any(|sheet| sheet.scrim.is_some());
             crate::menu::modal::after_frame(&ctx);
             base_shapes = crate::kept::base_shapes(&ctx);
         });
@@ -929,7 +931,7 @@ impl Chrome {
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
             self.menus = crate::menu::host::finish(&ctx, &kit);
-            crate::menu::host::cover(&ctx, &kit, &self.menus);
+            crate::menu::host::cover(&ctx, &kit, &self.menus, false);
         });
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -978,6 +980,10 @@ impl Chrome {
                 Some(kept) => (&mut kept.primitives, kept.base),
                 None => (&mut self.primitives, self.base),
             };
+            let painted = if self.base_painted && !base_only { base } else { 0 };
+            if painted == if base_only { base } else { primitives.len() } {
+                return;
+            }
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("chrome"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1029,6 +1035,10 @@ impl app_base::draw_pass::PreparedPass for Chrome {
         _clip: Option<app_base::draw_pass::PixelClip>,
     ) {
         Chrome::render(self, encoder, target);
+    }
+
+    fn page_dimmed(&self) -> bool {
+        self.page_dimmed
     }
 
     fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
@@ -1174,6 +1184,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn tree(&self) -> Vec<A11y> {
         Chrome::tree(self)
+    }
+
+    fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.mirror.whole()
     }
 
     fn causes(&self) -> &[String] {
@@ -2611,14 +2625,14 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
     crate::menu::toast::hold_lane(ctx, card.rect.height() + c.notice_gap);
 }
 
-fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, window_edge): (f32, f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, window_edge): (f32, f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool, mouse_wheel: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
         data.remove::<egui::Rect>(id);
         held
     });
-    let area = egui::ScrollArea::vertical().id_salt(("grid", page)).auto_shrink([false, false]).animated(false);
+    let area = egui::ScrollArea::vertical().id_salt(("grid", page)).auto_shrink([false, false]).animated(false).scroll_source(egui::scroll_area::ScrollSource { mouse_wheel, ..Default::default() });
     let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
     let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {
@@ -2634,7 +2648,7 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, win
     bar.bar_width = inset;
     let wheel_over_edit = ui.ctx().pointer_hover_pos().filter(|at| viewport.contains(*at)).is_some_and(|at| crate::arrange::over_edit_overlay(ui.ctx(), at));
     let autoscroll = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::new(crate::arrange::EDIT_AUTOSCROLL))).unwrap_or(0.0);
-    let edit_wheel = if wheel_over_edit && !expanded { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 } + autoscroll;
+    let edit_wheel = if wheel_over_edit && mouse_wheel && !expanded { ui.input(|input| input.smooth_scroll_delta.y) } else { 0.0 } + autoscroll;
     let output = area.show(&mut framed, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));

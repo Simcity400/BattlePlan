@@ -268,7 +268,7 @@ impl super::Shell {
                 self.chrome.context().copy_text(code);
                 self.post(About::Fact("simulator code".into()), COPIED.into(), Dismissal::BySender);
             }
-            SimulatorEffect::Write(app_state::document::SaveEffect::Write { token, document }) => self.write(super::Doc::Simulator, token, *document),
+            SimulatorEffect::Write(app_state::document::SaveEffect::Write { token, document }) => self.write(super::Doc::Simulator, token, *document, None),
         }
     }
 }

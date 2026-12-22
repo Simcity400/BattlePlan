@@ -170,12 +170,17 @@ pub trait PreparedPass {
     );
 
     fn render_base(&mut self, _encoder: &mut wgpu::CommandEncoder, _target: &wgpu::TextureView) {}
+
+    fn page_dimmed(&self) -> bool {
+        false
+    }
 }
 
 pub enum Layer<'a> {
     Backdrop { renderer: usize },
     Page { renderer: usize, clip: PixelClip },
     Above { renderer: usize },
+    Overlay { renderer: usize },
     Scene { renderer: usize, backdrop: bool, only: Option<Vec<scene_render::WidgetId>>, clip: Option<PixelClip> },
     Map { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
     Sprite { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
@@ -188,6 +193,7 @@ pub enum Drawn {
     Backdrop { renderer: usize },
     Page { renderer: usize, clip: PixelClip },
     Above { renderer: usize },
+    Overlay { renderer: usize },
     Scene { renderer: usize, widgets: Option<Vec<scene_render::WidgetId>>, clip: PixelClip },
     Map(PixelClip),
     Sprite(PixelClip),
@@ -246,7 +252,7 @@ fn checked(layers: &[Layer<'_>], renderers: usize) -> Result<(), CaptureError> {
             Layer::Chrome(_) if at != last => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
             Layer::ChromeBase if !matches!(layers.last(), Some(Layer::Chrome(_))) => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
             Layer::Scene { backdrop: true, .. } | Layer::Backdrop { .. } if at != 0 => return Err(CaptureError::InvalidLayout(BACKDROP_FIRST.into())),
-            Layer::Backdrop { renderer } | Layer::Above { renderer } | Layer::Page { renderer, .. } if *renderer >= renderers => {
+            Layer::Backdrop { renderer } | Layer::Above { renderer } | Layer::Overlay { renderer } | Layer::Page { renderer, .. } if *renderer >= renderers => {
                 return Err(CaptureError::InvalidLayout(format!("layer {at} names renderer {renderer}, but the frame has {renderers}")));
             }
             Layer::Scene { renderer, .. } if *renderer >= renderers => {
@@ -278,7 +284,7 @@ pub fn encode_frame(
     for layer in &mut layers {
         let clip = match layer {
             Layer::ChromeBase => PixelClip::full(size),
-            Layer::Backdrop { renderer } | Layer::Above { renderer } => {
+            Layer::Backdrop { renderer } | Layer::Above { renderer } | Layer::Overlay { renderer } => {
                 used[*renderer] = true;
                 PixelClip::full(size)
             }
@@ -352,6 +358,10 @@ pub fn encode_frame(
             Layer::Above { renderer } => {
                 renderers[renderer].render_above_page(device, queue, encoder, &scene_target(false));
                 drawn.push(Drawn::Above { renderer });
+            }
+            Layer::Overlay { renderer } => {
+                renderers[renderer].render_overlay(device, queue, encoder, &scene_target(false));
+                drawn.push(Drawn::Overlay { renderer });
             }
             Layer::Page { renderer, .. } => {
                 renderers[renderer].render_page(device, queue, encoder, &scene_target(false), [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height]);
