@@ -3474,23 +3474,7 @@ impl ResolvedLayers {
         if !self.generation_is_current() {
             return Err(invalid("content generation needs to be refreshed"));
         }
-        let force = force || self.generation.has_unwatched_roots();
-        let result = self.generation.changes.validate(force, || {
-            self.generation.witnesses.validate()?;
-            let inventories: Vec<_> = self.generation.inventories
-                .lock().unwrap_or_else(|error| error.into_inner())
-                .iter().filter_map(std::sync::Weak::upgrade).collect();
-            for inventory in inventories {
-                inventory.validate()?;
-            }
-            Ok(())
-        });
-        if result.is_err() {
-            self.generation
-                .stale
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        result
+        self.generation.validate(force)
     }
 
     pub fn enter_generation(&self) -> Generation {

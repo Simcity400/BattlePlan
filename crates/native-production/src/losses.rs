@@ -1522,20 +1522,20 @@ impl Losses {
                 }
             }
         }
-        let holders = at.holders();
         for slot in slots {
-            if let Some(ref prefix) = self.only_prefix {
-                let matched = holders.country(slot).is_some_and(|c| c.key.as_str().starts_with(prefix.as_str()));
-                if !matched {
-                    continue;
-                }
-            }
             self.build(at, ctx, slot);
         }
     }
 
     fn build(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32) {
         let holders = at.holders();
+        if !holders.shows(slot, self.only_prefix.as_deref()) {
+            for id in self.emitted.remove(&slot).unwrap_or_default() {
+                self.shown.remove(id);
+                self.pruned = true;
+            }
+            return;
+        }
         let country = holders.country(slot);
         let links = at.input(LINKS);
         let placed = |id: u32| country.is_some() && (holders.holding().ids_of_slot(slot).any(|held_id| held_id == id) || holders.country_of(&links, id) == Some(slot));

@@ -99,7 +99,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted), instance.rows().map(str::to_owned)), facts, DATASET.inputs),
 };
 
 const COUNTRY_FLAG: usize = 2;
@@ -393,10 +393,11 @@ pub struct EquipmentDesigns {
     customised_err: Option<String>,
     shown: Shown<(u32, u64)>,
     refused: bool,
+    only: Option<String>,
 }
 
 impl EquipmentDesigns {
-    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>, scripted: Arc<Scripted>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>, scripted: Arc<Scripted>, only: Option<String>) -> Self {
         Self {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             definitions,
@@ -425,6 +426,7 @@ impl EquipmentDesigns {
             customised_err: None,
             shown: Shown::full(table_columns()),
             refused: true,
+            only,
         }
     }
 
@@ -592,6 +594,9 @@ impl EquipmentDesigns {
                 };
                 if holders.country(country_slot).is_none() {
                     self.unplaced.insert(variant);
+                    continue;
+                }
+                if !holders.shows(country_slot, self.only.as_deref()) {
                     continue;
                 }
                 self.variant_owner.insert(variant, country_slot);
@@ -1386,7 +1391,7 @@ impl EquipmentDesigns {
                     return Some(None);
                 }
                 match self.designs.slot(at, creator) {
-                    Ok(country_slot) if holders.country(country_slot).is_some() => Some(Some((country_slot, slot_row))),
+                    Ok(country_slot) if holders.country(country_slot).is_some() => Some(holders.shows(country_slot, self.only.as_deref()).then_some((country_slot, slot_row))),
                     _ => {
                         self.unplaced.insert(variant);
                         Some(None)

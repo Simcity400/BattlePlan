@@ -579,7 +579,7 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
         "exactly the eight switches, in order"
     );
     assert!(node_by_label(&chrome, "Map Interface Scale").is_some(), "Map Interface Scale slider is shown");
-    assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings…");
+    assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings");
     for gone in ["Anti-aliasing", "Counters Shown For", "Advanced", "Sound", "Visual Mods", "Shadows"] {
         assert!(node_by_label(&chrome, gone).is_none(), "{gone} lives only in Settings › Map");
     }
@@ -607,7 +607,7 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "the popover stays open after a switch");
     let all = click_node(&chrome, ALL_MAP_SETTINGS);
     let acts = run_chrome(&mut chrome, &app, None, vec![all]);
-    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))))), "All Map Settings… opens Settings on Map: {acts:?}");
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))))), "All Map Settings opens Settings on Map: {acts:?}");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_none(), "and closes the popover");
 }

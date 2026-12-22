@@ -180,11 +180,11 @@ fn opened(case: &Case) {
     let game = common::map::world_with(&recording, &case.variant);
     session.open(&game, &recording);
     let report = session.loaded(0, case.refusals);
-    let (_, unknown) = session.cli(&["app", "map", "--mode", "nosuch"]);
+    let unknown = session.cli(&["app", "map", "--mode", "nosuch"]);
     assert_eq!(unknown["error"]["code"], "map.modeUnknown", "{unknown}");
     let camera = || session.ok(&["app", "state", "--fields", "map"])["map"]["camera"].clone();
     let before = camera();
-    let (_, off) = session.cli(&["app", "drag", "map:50,50", "--by", "0,99999"]);
+    let off = session.cli(&["app", "drag", "map:50,50", "--by", "0,99999"]);
     assert_eq!(off["error"]["code"], "ui.offScreen", "{off}");
     assert_eq!(camera(), before, "a drag that is refused leaves the map's camera where it was");
     session.ok(&["app", "map", "--move", "32,32,100"]);
@@ -213,7 +213,7 @@ fn opened(case: &Case) {
         unpanicked(&session);
     }
     session.ok(&["app", "click", "Pop Out Map"]);
-    let (_, popped) = session.cli(&["app", "click", "map:32,32"]);
+    let popped = session.cli(&["app", "click", "map:32,32"]);
     assert_eq!(popped["error"]["code"], "map.notOpen", "a map in its own window isn't on the page the pointer reaches: {popped}");
 }
 

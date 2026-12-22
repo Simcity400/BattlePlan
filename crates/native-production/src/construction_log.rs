@@ -427,13 +427,23 @@ impl ConstructionLog {
         }
     }
 
-    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell, earlier: Counts, born: i32, held: Option<&[Cell]>) -> (Vec<Cell>, NameKey) {
+    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell, earlier: Counts, born: i32, held: Option<&Project>) -> (Vec<Cell>, NameKey) {
         let live = self.number(rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
         let date = self.number(rows, 6, row).or_else(|| self.number(rows, 7, row)).map_or_else(|| missing("The project's start was not recorded"), Cell::Int);
         let building_key = self.building_key(lexical, self.number(rows, 3, row));
         let place_key = self.place_key(rows, row);
-        let (building, art) = building_cells(&self.names, &self.definitions, &building_key).unwrap_or((missing(NO_BUILDING), Cell::Empty));
-        let place = place_cell(&self.names, &self.definitions, &place_key).unwrap_or_else(|| missing(NO_PLACE));
+        let named = held.and_then(|project| match project.named.as_ref()?.list() {
+            [building, place] => Some((&project.cells, *building == building_key, *place == place_key)),
+            _ => None,
+        });
+        let (building, art) = match named {
+            Some((cells, true, _)) => (cells[BUILDING].clone(), cells[ART].clone()),
+            _ => building_cells(&self.names, &self.definitions, &building_key).unwrap_or((missing(NO_BUILDING), Cell::Empty)),
+        };
+        let place = match named {
+            Some((cells, _, true)) => cells[PLACE].clone(),
+            _ => place_cell(&self.names, &self.definitions, &place_key).unwrap_or_else(|| missing(NO_PLACE)),
+        };
         let factories = match (live, self.number(rows, 9, row)) {
             (false, _) => Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE))),
             (true, Some(count)) => Cell::Int(count),
@@ -446,7 +456,7 @@ impl ConstructionLog {
             NameKey::Spelling(spelling) => Cell::Key(RowKey::new(spelling.to_ascii_lowercase())),
             _ => Cell::Empty,
         });
-        cells.push(self.work(rows, row, held.and_then(|cells| cells.get(WORK))));
+        cells.push(self.work(rows, row, held.and_then(|project| project.cells.get(WORK))));
         cells.push(Cell::Int(i64::from(born)));
         (cells, NameKey::List(vec![building_key, place_key]))
     }
@@ -561,7 +571,7 @@ impl Stream for ConstructionLog {
             match self.open.get(&id) {
                 Some(project) => {
                     let sessions = self.sessions(&rows, row, live, Some(project.sessions));
-                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone(), sessions.earlier, project.born, Some(&project.cells));
+                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone(), sessions.earlier, project.born, Some(project));
                     if cells != project.cells || project.named.as_ref() != Some(&named) || sessions != project.sessions {
                         let born = project.born;
                         if cells != project.cells || project.named.as_ref() != Some(&named) {

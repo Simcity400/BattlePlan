@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::campaign::Start;
@@ -244,6 +244,18 @@ pub struct Conversions {
     stale: Option<String>,
     refused: bool,
     told: Scalars,
+    used: Used,
+}
+
+#[derive(Default)]
+struct Used {
+    lines: HashSet<u64>,
+    designs: HashSet<u64>,
+    types: HashSet<u32>,
+}
+
+fn moved_among(input: &In<'_>, used: impl Fn(u128) -> bool) -> bool {
+    input.whole || input.moved || (!input.quiet() && input.touched().into_iter().chain(input.deleted().iter().copied()).any(|(_, key)| used(key)))
 }
 
 fn type_key(lexical: &In<'_>, literal: usize, token: u32) -> NameKey {
@@ -341,6 +353,7 @@ impl Conversions {
             stale: None,
             refused: false,
             told: Scalars::default(),
+            used: Used::default(),
         }
     }
 
@@ -443,9 +456,16 @@ impl Conversions {
             }
         }
         let mut rows: Vec<((u32, u64, u64, u8, u64), RowKey, Vec<Cell>, NameKey)> = Vec::new();
+        self.used = Used::default();
         for ((slot, target, line, source), sum) in sums {
             let Some(country) = holders.country(slot) else { continue };
             let archetype = archetypes.find(u128::from(target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
+            self.used.lines.insert(line);
+            self.used.designs.insert(target);
+            self.used.types.insert(archetype);
+            if let Source::Design(design) = source {
+                self.used.designs.insert(design);
+            }
             let (_, to) = self.designs.design_keyed(at, holders, target);
             let design = match source {
                 Source::Design(design) => Some(self.designs.design_keyed(at, holders, design).1),
@@ -542,8 +562,12 @@ impl Fold for Conversions {
             let why = links.refusal();
             return self.refuse(&why);
         }
-        let others = [LINES, LEXICAL, ARCHETYPES, LINKS].iter().any(|&input| stirred(&at.input(input)));
-        if !(self.refused || at.fresh || held || moved || others || changed.all || !changed.variants.is_empty()) {
+        let others = stirred(&links)
+            || moved_among(&at.input(LINES), |key| self.used.lines.contains(&(key as u64)))
+            || moved_among(&at.input(LEXICAL), |key| self.used.types.contains(&(key as u32)))
+            || moved_among(&at.input(ARCHETYPES), |key| self.used.designs.contains(&(key as u64)))
+            || changed.variants.iter().any(|variant| self.used.designs.contains(variant));
+        if !(self.refused || at.fresh || held || moved || others || changed.all) {
             return;
         }
         if self.refused {

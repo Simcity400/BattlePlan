@@ -192,7 +192,7 @@ impl PreviewWorker {
                         let key = super::PreviewKey::of(&task.inputs, &task.reader);
                         let reuse = session.as_ref().is_some_and(|held| held.matches(&key));
                         if !reuse {
-                            session = None;
+                            let loaded = session.take().and_then(|held| held.into_loaded_map(&key));
                             let art = (task.art)();
                             let built = super::PreviewSession::new(
                                 key,
@@ -204,6 +204,7 @@ impl PreviewWorker {
                                 task.published,
                                 &preview.control,
                                 task.work,
+                                loaded,
                             )?;
                             session = Some(built);
                         } else if let Some(held) = session.as_mut() {

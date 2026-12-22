@@ -18,7 +18,7 @@ pub const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
-const CACHE_VERSION: &[u8] = b"bp-form-cache-v3";
+const CACHE_VERSION: &[u8] = b"bp-form-cache-v4";
 const ACTIVE_LOCK: &str = ".active";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);

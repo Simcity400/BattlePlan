@@ -1456,7 +1456,8 @@ impl Session {
                 .find(|node| node.label.as_deref() == Some("Preview Date"))
                 .and_then(|node| node.bounds)
                 .ok_or_else(|| "export-scrub could not find the Preview Date slider".to_owned())?;
-            let (x0, x1, y) = (slider.min.x + 12.0, slider.max.x - 12.0, slider.center().y);
+            let inset = slider.width() / 12.0;
+            let (x0, x1, y) = (slider.min.x + inset, slider.max.x - inset, slider.center().y);
             let mut pace = Pace::new();
             let mut seen_preview_hours = Vec::new();
             let mut seen_shown_hours = Vec::new();

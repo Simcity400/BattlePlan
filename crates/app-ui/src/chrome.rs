@@ -28,7 +28,7 @@ pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
-pub const OPEN_REPLAY: &str = "Open a replay…";
+pub const OPEN_REPLAY: &str = "Open A Replay";
 #[cfg(windows)]
 pub const RECORD_CAMPAIGN: &str = "Record my campaign";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
@@ -709,7 +709,7 @@ impl Chrome {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
             let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
-            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
+            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), shown.unavailable, &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
                 ctx.accesskit_node_builder(status.unique_id(), |node| {
@@ -985,7 +985,7 @@ impl app_base::draw_pass::PreparedPass for Chrome {
 impl app_base::chrome_host::ChromeHost for Chrome {
     fn timeline_span(&self) -> Option<playback_clock::Extent> {
         let timeline = self.model.as_ref()?.timeline.as_ref()?;
-        let view = self.frame.goal(timeline);
+        let view = self.frame.zoom.goal(timeline);
         Some(playback_clock::Extent { first: view.from.floor() as i32, last: view.to.ceil() as i32 })
     }
 
@@ -1145,15 +1145,12 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<app_base::chrome_host::BuiltFrame> {
         use crate::frame::paint::{Painter, Plane};
         let c = self.kit.c;
-        let keep = if reduced || dt <= 0.0 { 0.0 } else { (-dt * f64::from(c.line_ease_ratio)).exp() };
-        let follow = (f64::from(c.line_follow_ahead_ratio), f64::from(c.line_follow_behind_ratio));
-        let least = f64::from(c.line_zoom_min_hours_count);
         let timeline = self.model.as_ref().and_then(|model| model.timeline.clone());
-        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.ease(timeline, keep, least, follow, f64::from(c.line_snap_ratio))) || self.frame.motion.moving();
+        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.zoom.ease(timeline, &c, dt, reduced)) || self.frame.motion.moving();
         let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
             return None;
         };
-        let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
+        let view = model.timeline.as_ref().map(|timeline| self.frame.zoom.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced, time: self.time };
         let loading = !reduced && laid.loading_upgrade;
         let peeking = laid.floating();
@@ -1222,7 +1219,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
             return Vec::new();
         };
-        let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
+        let view = model.timeline.as_ref().map(|timeline| self.frame.zoom.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced: self.kit.reduced, time: self.time };
         Plane::ALL.iter().map(|&plane| (frame_plane(plane), painter.build(plane).0)).collect()
     }
@@ -1768,19 +1765,31 @@ fn timeline_of(app: &App, drawn: impl Fn(f64) -> f64, dim: f32) -> Option<crate:
     let extent = app.playback().extent()?;
     let sample = app.sample();
     let (first, last) = (f64::from(extent.first), f64::from(extent.last));
-    let half = f64::midpoint(1.0, 0.0);
     let position = sample.map_or(first, |sample| sample.position).clamp(first, last);
     Some(crate::frame::Timeline {
         extent: crate::frame::line::Extent { first, last },
         position,
         drawn: drawn(position).clamp(first, last),
-        gaps: branch.gaps.iter().map(|gap| ((f64::from(gap.first) - half).max(first), (f64::from(gap.last) + half).min(last))).collect(),
-        loads: branch.fork.into_iter().chain(branch.joins.iter().map(|join| join.at)).map(|hour| (f64::from(hour), loaded_a_save(hour))).collect(),
+        gaps: timeline_gaps(branch.gaps.iter().map(|gap| (gap.first, gap.last)), (first, last)),
+        loads: timeline_loads(branch.fork.into_iter().chain(branch.joins.iter().map(|join| join.at))),
         enabled: sample.is_some() && last > first,
         playing: sample.is_some_and(|sample| sample.playing),
         dim,
         key: timeline_key(role, branch.id),
+        clock: false,
+        trim: None,
+        bands: Vec::new(),
+        framings: Vec::new(),
     })
+}
+
+pub(crate) fn timeline_gaps(gaps: impl Iterator<Item = (i32, i32)>, (first, last): (f64, f64)) -> Vec<(f64, f64)> {
+    let half = f64::midpoint(1.0, 0.0);
+    gaps.map(|(from, to)| ((f64::from(from) - half).max(first), (f64::from(to) + half).min(last))).collect()
+}
+
+pub(crate) fn timeline_loads(loads: impl Iterator<Item = i32>) -> Vec<(f64, String)> {
+    loads.map(|hour| (f64::from(hour), loaded_a_save(hour))).collect()
 }
 
 fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
@@ -2648,10 +2657,10 @@ pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
     let recovery = crate::map::recovery(folders.game.is_some() && folders.user.is_some(), why);
     if recovery == crate::map::Recovery::Folders {
         if app.session().game.is_none() && (folders.game.is_none() || why.contains(dashboard_core::config::MISSING_GAME)) {
-            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find Game…", why), Act::PickFolder(Folder::Game));
+            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find Game", why), Act::PickFolder(Folder::Game));
         }
         if app.session().user.is_none() && (folders.user.is_none() || why.contains(dashboard_core::config::MISSING_USER)) {
-            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Browse…", why), Act::PickFolder(Folder::User));
+            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Browse", why), Act::PickFolder(Folder::User));
         }
     }
     let act = match recovery {

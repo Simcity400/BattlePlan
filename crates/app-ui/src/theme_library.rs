@@ -80,12 +80,11 @@ pub const EDIT: &str = "Edit Theme";
 pub const COPY_JSON: &str = "Copy Theme As JSON";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
-pub const IMPORT_TITLE: &str = "Import A Theme";
 pub const PASTE_HERE: &str = "Paste Theme JSON";
 pub const PASTE_HINT: &str = "Click here, then press Ctrl+V.";
 pub const PASTE_READY: &str = "Press Ctrl+V to paste.";
 pub const DROP_HINT: &str = "You can also drop a theme file anywhere on the window.";
-pub const CHOOSE_FILE: &str = "Choose A File…";
+pub const CHOOSE_FILE: &str = "Choose A File";
 pub const THEME_NOT_READ: &str = "Theme Not Read";
 pub const PASTED: &str = "Pasted Theme";
 pub const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
@@ -140,7 +139,7 @@ pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::A
     let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
         let gap = m.kit.space(SpaceRole::Md);
         m.column(gap, |m| {
-            m.text(IMPORT_TITLE, TypeRole::BodyStrong, c.overlay_ink);
+            m.text(page::IMPORT_THEME, TypeRole::BodyStrong, c.overlay_ink);
             let zone = Style { size: Size { width: auto(), height: length(c.settings_import_drop_height) }, padding: build::pad(gap, gap), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
             let focused = ctx.memory(|memory| memory.has_focus(id.with("paste")));
             let (target, ()) = m.hit(id.with("paste"), Look::Tile { selected: focused, filled: false }, Sense::click(), zone, |m, response| {

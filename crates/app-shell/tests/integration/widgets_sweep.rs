@@ -2,7 +2,8 @@ use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, Share, ViewRef};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ const SHOWN: usize = 40;
 
 type Seen = BTreeMap<(String, usize, usize), (String, Vec<String>)>;
 
-struct Dir(PathBuf);
+struct Dir(PathBuf, OnceLock<common::served::Served>);
 
 impl Dir {
     fn command(&self) -> Command {
@@ -34,6 +35,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        drop(self.1.take());
         let _ = self.command().args(["session", "stop", "--all"]).output();
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -47,19 +49,19 @@ struct Sheet {
     views: Vec<(u32, String)>,
 }
 
-fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
-    let mut all = args.to_vec();
+fn cli(root: &Dir, args: &[&str]) -> Value {
     if args[0] == "app" {
-        all.extend(["--session", SESSION]);
+        return root.1.get_or_init(|| common::served::Served::start(root.command())).ask(&[args, &["--session", SESSION]].concat());
     }
-    let output = root.command().args(&all).output().expect("the program starts");
-    let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
-    (output, reply)
+    let output = root.command().args(args).output().expect("the program starts");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(output.status.success(), reply["ok"] == true, "{args:?} ended with {}, against its reply: {reply}", output.status);
+    reply
 }
 
 fn ok(root: &Dir, args: &[&str]) -> Value {
-    let (output, reply) = cli(root, args);
-    assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply}");
+    let reply = cli(root, args);
+    assert!(reply["ok"] == true, "{args:?} did not succeed: {reply}");
     let defs = app_agent::registry::defs();
     app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
     let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
@@ -306,6 +308,85 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
                 assert!(layout.labels.iter().any(|l| l.art.as_ref() == Some(icon) && l.name.is_none()));
             }
         }
+    }
+}
+
+#[test]
+fn a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, ChartTarget, Role, TimeChart, TimeChartBuilder, Who};
+
+    let countries: Vec<String> = (1..=12).map(|at| format!("Country {at}")).collect();
+    let mut chart = TimeChartBuilder::lines(0, 48, "Factories", Format::Integer);
+    chart.split(true).follow(&countries[11]);
+    for (at, country) in countries.iter().enumerate() {
+        let count = 120 - 10 * at as i32;
+        chart.line(country, Who::named(country, Paint::Series(0))).reading(0, Value::known(Fixed::from(count)));
+        for part in ["Military", "Civilian"] {
+            chart.line(&format!("{country}/{part}"), Who::named(part, Paint::Series(1)).role(Role::Part)).reading(0, Value::known(Fixed::from(count / 2)));
+        }
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, height, whole) in [(260.0, 110.0, false), (300.0, 180.0, false), (420.0, 240.0, false), (640.0, 130.0, false), (900.0, 420.0, true)] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, height);
+        let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+        let panels = &layout.panels.as_ref().unwrap().panels;
+        for (at, panel) in panels.iter().enumerate() {
+            assert!(panel.plot.height() >= styles.time_chart.panel_plot_min_height && panel.plot.y1 <= body.y1, "{width}x{height}: {:?}", panel.plot);
+            for other in &panels[at + 1..] {
+                assert!(panel.plot.x1 <= other.plot.x0 || panel.plot.y1 <= other.head.y0, "{width}x{height}: {:?} meets {:?}", panel.key, other.key);
+            }
+        }
+        assert!(panels.iter().any(|panel| panel.key.as_str() == countries[11]), "{width}x{height}: the followed country is always drawn");
+        assert!(panels.len() == 1 || panels[0].key.as_str() == countries[0], "{width}x{height}: the largest country leads");
+        let folded = layout.label_more.as_ref().map_or(0, |more| more.keys.len());
+        assert_eq!((panels.len() + folded, folded == 0), (countries.len(), whole), "{width}x{height}: every country is drawn or counted");
+        if let Some(more) = &layout.label_more {
+            assert!(panels.iter().all(|panel| more.rect.x0 >= panel.plot.x1 || more.rect.y0 >= panel.plot.y1), "{width}x{height}: the count has its own place");
+            assert_eq!(widget_time_chart::tooltip(&model, &layout, &ChartTarget::LabelMore).unwrap().title, widget_core::paint::more_label(folded), "{width}x{height}: hovering the count names the rest");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Text, TextValue, Value};
+    use widget_table::{TableBuilder, TableFamily};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.text("name", "Equipment").pinned().id();
+    let figures: Vec<_> = ["Factories", "Efficiency", "Output", "Produced", "Lost"].iter().enumerate().map(|(at, label)| table.figure(label, label, Format::Integer).priority(at as u16).id()).collect();
+    for (key, count) in [("Infantry Equipment", 120_000), ("Infantry Fighting Vehicle", 4_500)] {
+        let row = table.row(key).text(name, TextValue::Known(Text::new(key).unwrap()));
+        figures.iter().fold(row, |row, &figure| row.value(figure, Value::known(Fixed::from(count))));
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let whole = cx.text.width("Infantry Fighting Vehicle", &cx.ty(styles.table.name_font));
+    let fit = |width: f32| TableFamily::layout(&model, None, &Default::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 200.0), &cx, None).fit;
+    assert!(fit(900.0).hidden.is_empty(), "a wide table shows every column");
+    for width in 340..900 {
+        let fit = fit(width as f32);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(fit.hidden.is_empty() || fit.content <= fit.room + styles.frame.fit_slack, "at {width} hiding a column leaves the table inside its room");
+        assert!(fit.cols.len() <= 3 || whole - (x1 - x0) < styles.table.column_min_width, "at {width} a table with columns to spare never cuts a name short: {} of {whole}", x1 - x0);
+    }
+    for width in [360.0, 400.0, 440.0] {
+        let fit = fit(width);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(whole - (x1 - x0) < styles.table.column_min_width, "at {width} the longest name keeps its room: {} of {whole}", x1 - x0);
+        let shown: Vec<usize> = fit.cols.iter().map(|col| col.column).collect();
+        assert!(shown.len() >= 3 && shown.is_sorted() && fit.hidden.iter().all(|hidden| shown.iter().all(|shown| shown < hidden)), "at {width} the least important columns go first: {shown:?}");
     }
 }
 
@@ -588,7 +669,7 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows, sample_extended_table};
     use replay_frame::frame::TableView;
 
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())), OnceLock::new());
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("civilian.battleplan");
     let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
@@ -4147,7 +4228,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, in the group it belongs to, carrying its icon, its time choices and any view order, and every default page tile must name a real view. A kind without a row is not offered at all:\n  {}",
         unplaced.join("\n  ")
     );
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())), OnceLock::new());
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("rich.battleplan");
@@ -4172,7 +4253,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         ok(&root, &["app", "playback", "--seek", &hour.to_string(), "--timeout", "120"]);
         for sheet in &sheets {
             ok(&root, &["app", "show", &format!("page:{}", sheet.id), "--timeout", "60"]);
-            let (_, waited) = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
+            let waited = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
             if waited["ok"] != true {
                 let waiting = waited["error"]["details"]["waiting"].as_array().into_iter().flatten();
                 let names: Vec<String> = waiting.map(|w| sheet.views.iter().find(|(n, _)| w["widget"] == *n).map_or_else(|| w["title"].to_string(), |(_, name)| name.clone())).collect();

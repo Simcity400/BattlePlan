@@ -165,9 +165,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             let state = match preview {
                 app_state::export::Preview::Stale => "stale",
                 app_state::export::Preview::Rendering(_) => "rendering",
-                app_state::export::Preview::RenderingWhole(_) => "rendering-whole",
                 app_state::export::Preview::Shown => "shown",
-                app_state::export::Preview::Whole => "whole",
                 app_state::export::Preview::Failed(_) => "failed",
             };
             let (shown_hour, generation) = shell.export_preview_shown().map_or((None, None), |(hour, generation)| (Some(hour), Some(generation)));
@@ -177,6 +175,11 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "generation": generation,
                 "state": state,
                 "renderMs": shell.export_preview_render_ms(),
+                "size": job.size(),
+                "widgets": job.placements().iter().map(|placement| json!({ "id": placement.id.0, "kind": placement.view.kind, "title": placement.title, "zoom": placement.zoom })).collect::<Vec<_>>(),
+                "selected": app.export().selected().map(|id| id.0),
+                "from": job.config.from,
+                "to": job.config.to,
             })
         }
         _ => Value::Null,

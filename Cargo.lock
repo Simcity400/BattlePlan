@@ -449,6 +449,7 @@ dependencies = [
  "app-content",
  "app-details",
  "app-state",
+ "arboard",
  "catalogue",
  "content-reader-layers",
  "content-reader-settings",

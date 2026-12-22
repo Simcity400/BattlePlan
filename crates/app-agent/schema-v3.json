@@ -3412,6 +3412,242 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "flag": {
+            "description": "a country tag, or none to follow the country shown",
+            "type": "string"
+          },
+          "name": {
+            "description": "the new file name, without .battleplan",
+            "type": "string"
+          },
+          "recording": {
+            "description": "a .battleplan recording",
+            "type": "string"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "app.refused",
+          "meaning": "the app doesn't allow that change; the message gives its words, and nothing changed"
+        },
+        {
+          "class": "failed",
+          "code": "recording.notChanged",
+          "meaning": "the recording could not be changed; the message says why"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "recording",
+        "edit",
+        "spain.battleplan",
+        "--name",
+        "Spain 1936"
+      ],
+      "name": "recording edit",
+      "needsOneOf": [
+        "name",
+        "flag"
+      ],
+      "notes": "A rename changes the file itself, from a headless session too. A flag set in a headless session is that session's own.",
+      "positional": [
+        "recording"
+      ],
+      "result": {
+        "properties": {
+          "flag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "flag"
+        ],
+        "type": "object"
+      },
+      "summary": "Renames a recording's file or sets the flag its campaign shows.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
           "kind": {
             "description": "only this kind",
             "enum": [
@@ -4648,6 +4884,16 @@
             "description": "map only: X,Z,HEIGHT camera",
             "type": "string"
           },
+          "corner": {
+            "description": "map only: where --layout corner puts its widget (default top-right)",
+            "enum": [
+              "top-left",
+              "top-right",
+              "bottom-left",
+              "bottom-right"
+            ],
+            "type": "string"
+          },
           "crop": {
             "description": "map only: X,Y,W,H as fractions of that view",
             "type": "string"
@@ -4665,8 +4911,9 @@
             "type": "boolean"
           },
           "framing": {
-            "description": "for a page: the whole page or the viewport",
+            "description": "for a page: the widgets that fit and read well (default), the whole page or the viewport",
             "enum": [
+              "fit",
               "full",
               "viewport"
             ],
@@ -4689,6 +4936,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "layout": {
+            "description": "map only: draw widgets with it, one --slot each (beside means below at 9:16)",
+            "enum": [
+              "map-only",
+              "beside",
+              "two-beside",
+              "corner",
+              "two-corners"
+            ],
+            "type": "string"
           },
           "out": {
             "description": "the .png file to write",
@@ -4720,6 +4978,13 @@
             "description": "WxH output size, up to 3840x2160 (default 1920x1080)",
             "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
+          },
+          "slot": {
+            "description": "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "target": {
             "description": "map, page:PAGE or widget:PAGE/N",
@@ -4943,7 +5208,7 @@
         "map.png"
       ],
       "name": "render",
-      "notes": "Pages come from --data's saved pages, or from the session's pages with --session.",
+      "notes": "Pages come from --data's saved pages, or from the session's pages with --session. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
       "positional": [
         "recording"
       ],
@@ -4957,6 +5222,12 @@
           },
           "bytes": {
             "type": "integer"
+          },
+          "leftOut": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "type": "string"
@@ -4999,6 +5270,16 @@
             "description": "map only: X,Z,HEIGHT camera",
             "type": "string"
           },
+          "corner": {
+            "description": "map only: where --layout corner puts its widget (default top-right)",
+            "enum": [
+              "top-left",
+              "top-right",
+              "bottom-left",
+              "bottom-right"
+            ],
+            "type": "string"
+          },
           "country": {
             "description": "the country --follow follows",
             "type": "string"
@@ -5036,7 +5317,7 @@
             "type": "integer"
           },
           "framing": {
-            "description": "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move",
+            "description": "fit (default), full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move",
             "items": {
               "type": "string"
             },
@@ -5059,6 +5340,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "layout": {
+            "description": "map only: draw widgets with it, one --slot each (beside means below at 9:16)",
+            "enum": [
+              "map-only",
+              "beside",
+              "two-beside",
+              "corner",
+              "two-corners"
+            ],
+            "type": "string"
           },
           "linear": {
             "description": "play at a constant speed",
@@ -5115,6 +5407,13 @@
           "sizeLimit": {
             "description": "megabytes the file must fit in",
             "type": "number"
+          },
+          "slot": {
+            "description": "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "speed": {
             "description": "game hours a second",
@@ -5352,7 +5651,7 @@
         "campaign.mp4"
       ],
       "name": "export",
-      "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
+      "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
       "positional": [
         "recording"
       ],
@@ -5375,6 +5674,12 @@
           },
           "from": {
             "$ref": "#/$defs/Time"
+          },
+          "leftOut": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "type": "string"
@@ -6772,6 +7077,10 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "campaign": {
+            "description": "compare: the .battleplan recording this widget reads, or `shown` for the one the page shows",
+            "type": "string"
+          },
           "expand": {
             "description": "expand the widget",
             "type": "boolean"
@@ -6862,6 +7171,41 @@
       },
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "usage",
+          "code": "recording.notFound",
+          "meaning": "no file is at that path"
+        },
+        {
+          "class": "usage",
+          "code": "recording.notARecording",
+          "meaning": "the file is not a .battleplan recording"
+        },
+        {
+          "class": "failed",
+          "code": "recording.olderFormat",
+          "meaning": "the recording is in an older format this BattlePlan does not open"
+        },
+        {
+          "class": "failed",
+          "code": "recording.newerFormat",
+          "meaning": "the recording was written by a newer BattlePlan"
+        },
+        {
+          "class": "failed",
+          "code": "recording.unreadable",
+          "meaning": "the recording could not be read"
+        },
+        {
+          "class": "usage",
+          "code": "app.refused",
+          "meaning": "the app doesn't allow that change; the message gives its words, and nothing changed"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "the compared recording no longer holds the history chosen for it"
+        },
         {
           "class": "usage",
           "code": "widget.unknown",
@@ -7025,6 +7369,16 @@
           "body": {
             "type": "string"
           },
+          "campaign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "control": {
             "type": "string"
           },
@@ -7183,8 +7537,682 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "add": {
+            "description": "KIND/VIEW: add this widget at the first free place",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delete": {
+            "description": "delete the page",
+            "type": "boolean"
+          },
+          "duplicate": {
+            "description": "copy the page under this title",
+            "type": "string"
+          },
+          "new": {
+            "description": "add an empty page with this title",
+            "type": "string"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "page": {
+            "description": "the page's id or title (default the page shown)",
+            "type": "string"
+          },
+          "place": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "N=X,Y,W,H: put widget N there; X and W are parts of the width such as 1/3, Y and H rows",
+            "type": "object"
+          },
+          "position": {
+            "description": "move it to this place in the page list, from 1",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "remove": {
+            "description": "remove the widget with this number",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "rename": {
+            "description": "give the page this title",
+            "type": "string"
+          },
+          "reset": {
+            "description": "put a built-in page back as it came; a page you made becomes empty",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          },
+          "views": {
+            "description": "add every widget that can be added, as KIND/VIEW",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "app.refused",
+          "meaning": "the app doesn't allow that change; the message gives its words, and nothing changed"
+        },
+        {
+          "class": "usage",
+          "code": "page.unknown",
+          "meaning": "no page has that id or title"
+        },
+        {
+          "class": "busy",
+          "code": "page.editing",
+          "meaning": "the page is open for editing in the app"
+        },
+        {
+          "class": "usage",
+          "code": "view.unknown",
+          "meaning": "no widget is KIND/VIEW; the nearest are in details"
+        },
+        {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "the page has no widget with that number"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "app",
+        "page",
+        "economy",
+        "--place",
+        "3=0,0,1/2,4"
+      ],
+      "exclusive": [
+        [
+          "new",
+          "duplicate",
+          "rename",
+          "position",
+          "delete",
+          "reset",
+          "add"
+        ],
+        [
+          "new",
+          "duplicate",
+          "rename",
+          "position",
+          "delete",
+          "reset",
+          "place"
+        ],
+        [
+          "new",
+          "duplicate",
+          "rename",
+          "position",
+          "delete",
+          "reset",
+          "remove"
+        ]
+      ],
+      "name": "app page",
+      "notes": "Options, title and compared campaign of one widget are `app widget`.",
+      "positional": [
+        "page"
+      ],
+      "result": {
+        "properties": {
+          "page": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "pictured": {
+            "type": "boolean"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "views": {
+            "items": {
+              "properties": {
+                "category": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "view": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "view",
+                "title",
+                "category"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "widgets": {
+            "items": {
+              "properties": {
+                "n": {
+                  "type": "integer"
+                },
+                "place": {
+                  "type": "string"
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "view": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "n",
+                "view",
+                "place",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "page",
+          "position",
+          "widgets",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists a dashboard page's widgets, or changes the page: add, rename, copy, order or delete it, and add, place or remove widgets.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "match": {
+            "description": "only settings whose name contains this",
+            "type": "string"
+          },
+          "noSettle": {
+            "description": "reply at once, without waiting for the change to be pictured",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
+            "type": "string"
+          },
+          "set": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "NAME=VALUE for a setting listed here",
+            "type": "object"
+          },
+          "shot": {
+            "description": "add a screenshot path to the reply",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "add the app's compact state to the reply",
+            "type": "boolean"
+          },
+          "timeout": {
+            "description": "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)",
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "ui": {
+            "description": "add the UI tree (as `app ui`) to the reply",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "effect": "drives-app",
+      "errors": [
+        {
+          "class": "usage",
+          "code": "app.refused",
+          "meaning": "the app doesn't allow that change; the message gives its words, and nothing changed"
+        },
+        {
+          "class": "usage",
+          "code": "setting.unknown",
+          "meaning": "there is no such setting; the nearest are in details"
+        },
+        {
+          "class": "usage",
+          "code": "setting.value",
+          "meaning": "the setting can't take that value; details give its choices"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.ended",
+          "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
+        },
+        {
+          "class": "failed",
+          "code": "session.pipe",
+          "meaning": "the session's pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
+        {
+          "class": "failed",
+          "code": "window.folder",
+          "meaning": "the window's data folder isn't known"
+        },
+        {
+          "class": "failed",
+          "code": "window.pipe",
+          "meaning": "the window's control pipe has no name on this account"
+        },
+        {
+          "class": "failed",
+          "code": "window.launch",
+          "meaning": "the BattlePlan window couldn't be started"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.unknown",
+          "meaning": "no session with that id is running"
+        },
+        {
+          "class": "unavailable",
+          "code": "session.stale",
+          "meaning": "the session runs another BattlePlan build; stop it"
+        },
+        {
+          "class": "busy",
+          "code": "session.busy",
+          "meaning": "the session's queue didn't reach this request in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "window.notOpen",
+          "meaning": "no BattlePlan window is open on the data folder"
+        },
+        {
+          "class": "busy",
+          "code": "window.otherAgent",
+          "meaning": "another agent holds the window"
+        },
+        {
+          "class": "refused",
+          "code": "window.stoppedByUser",
+          "meaning": "the user pressed Stop on the Agent chip; don't retry"
+        },
+        {
+          "class": "failed",
+          "code": "gpu.lost",
+          "meaning": "the graphics device stopped answering"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "a picture or snapshot could not be written to the session's folder"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "app",
+        "settings",
+        "--set",
+        "appearance.scheme=Dark"
+      ],
+      "name": "app settings",
+      "notes": "In a headless session this changes only the session's own settings. `game` follows the game's setting and `default` the app's. A theme is imported or exported with `app click` and --file, on Settings > Appearance.",
+      "positional": [],
+      "result": {
+        "properties": {
+          "pictured": {
+            "type": "boolean"
+          },
+          "settings": {
+            "items": {
+              "properties": {
+                "choices": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "value",
+                "choices"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "shot": {
+            "$ref": "#/$defs/Shot"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "ui": {
+            "$ref": "#/$defs/Ui"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "widget": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "widget",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settings",
+          "settled",
+          "pictured"
+        ],
+        "type": "object"
+      },
+      "summary": "Lists the app's settings with their values and choices, or changes them with --set.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
           "frame": {
-            "description": "province:ID",
+            "description": "province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID, as they are at the hour shown",
             "type": "string"
           },
           "mode": {
@@ -7239,7 +8267,12 @@
         {
           "class": "usage",
           "code": "map.frameUnsupported",
-          "meaning": "only province:ID can be framed; fronts, territory and units come with the export Follow camera"
+          "meaning": "--frame takes province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID"
+        },
+        {
+          "class": "usage",
+          "code": "map.frameMissing",
+          "meaning": "there is nothing of that kind to frame at the hour shown; the message says why"
         },
         {
           "class": "usage",
@@ -7761,7 +8794,7 @@
         ],
         "type": "object"
       },
-      "summary": "Moves the map camera, frames a province or picks the map mode. With no action, reads the camera; --report adds what the map shows.",
+      "summary": "Moves the map camera, frames a province, country, front or unit, or picks the map mode. With no action, reads the camera; --report adds what the map shows.",
       "unstable": false
     },
     {
@@ -7973,7 +9006,7 @@
         "chart"
       ],
       "name": "app hover",
-      "notes": "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
+      "notes": "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`.",
       "positional": [
         "target"
       ],
@@ -8007,6 +9040,12 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "lines": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "rows": {
                     "items": {
@@ -8085,13 +9124,30 @@
             "description": "which button (default primary)",
             "enum": [
               "primary",
-              "secondary"
+              "secondary",
+              "middle"
             ],
             "type": "string"
           },
           "double": {
             "description": "double-click",
             "type": "boolean"
+          },
+          "file": {
+            "description": "for a button that opens a file window: the file or folder to give it",
+            "type": "string"
+          },
+          "hold": {
+            "description": "keys held down meanwhile, e.g. ctrl,shift",
+            "items": {
+              "enum": [
+                "ctrl",
+                "shift",
+                "alt"
+              ],
+              "type": "string"
+            },
+            "type": "array"
           },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
@@ -8170,9 +9226,44 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "refused",
+          "code": "path.exists",
+          "meaning": "--out exists; add --overwrite to replace it"
+        },
+        {
+          "class": "refused",
+          "code": "path.protected",
+          "meaning": "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"
+        },
+        {
+          "class": "refused",
+          "code": "path.extension",
+          "meaning": "--out has the wrong extension for this command"
+        },
+        {
+          "class": "refused",
+          "code": "path.isRecording",
+          "meaning": "--out is a recording; BattlePlan never writes into one"
+        },
+        {
+          "class": "failed",
+          "code": "write.failed",
+          "meaning": "the file could not be written"
+        },
+        {
           "class": "usage",
           "code": "ui.notActionable",
           "meaning": "the node takes no click"
+        },
+        {
+          "class": "usage",
+          "code": "ui.needsFile",
+          "meaning": "it opens a file window, which an agent can't use; give the path with --file"
+        },
+        {
+          "class": "failed",
+          "code": "ui.fileRefused",
+          "meaning": "the app couldn't use the file given; the message says why"
         },
         {
           "class": "failed",
@@ -8253,11 +9344,6 @@
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
-        },
-        {
-          "class": "failed",
-          "code": "write.failed",
-          "meaning": "a picture or snapshot could not be written to the session's folder"
         },
         {
           "class": "usage",
@@ -8371,6 +9457,12 @@
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
           },
+          "seconds": {
+            "description": "hold the last one down this long, e.g. an arrow key to move the map",
+            "maximum": 60.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
           "session": {
             "description": "where to run: window, or a session id (default: the window when open, else the headless session default)",
             "type": "string"
@@ -8401,6 +9493,11 @@
       },
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "usage",
+          "code": "ui.needsFile",
+          "meaning": "it opens a file window, which an agent can't use; give the path with --file"
+        },
         {
           "class": "usage",
           "code": "key.unknown",
@@ -8832,6 +9929,18 @@
             "description": "horizontal amount",
             "type": "number"
           },
+          "hold": {
+            "description": "keys held down meanwhile, e.g. ctrl,shift",
+            "items": {
+              "enum": [
+                "ctrl",
+                "shift",
+                "alt"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
             "type": "boolean"
@@ -9105,9 +10214,30 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "button": {
+            "description": "which button (default primary; middle moves the map)",
+            "enum": [
+              "primary",
+              "secondary",
+              "middle"
+            ],
+            "type": "string"
+          },
           "by": {
             "description": "DX,DY offset in logical pixels",
             "type": "string"
+          },
+          "hold": {
+            "description": "keys held down meanwhile, e.g. ctrl,shift",
+            "items": {
+              "enum": [
+                "ctrl",
+                "shift",
+                "alt"
+              ],
+              "type": "string"
+            },
+            "type": "array"
           },
           "noSettle": {
             "description": "reply at once, without waiting for the change to be pictured",
@@ -9188,6 +10318,11 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "usage",
+          "code": "ui.needsFile",
+          "meaning": "it opens a file window, which an agent can't use; give the path with --file"
         },
         {
           "class": "failed",
@@ -10128,7 +11263,7 @@
             "type": "integer"
           },
           "popout": {
-            "description": "the popped-out map in a headless session",
+            "description": "the popped-out map",
             "type": "boolean"
           },
           "region": {
@@ -10191,7 +11326,7 @@
         {
           "class": "refused",
           "code": "window.popoutUnsupported",
-          "meaning": "only headless sessions can capture a pop-out"
+          "meaning": "the user's window couldn't draw its popped-out map; the message says why"
         },
         {
           "class": "failed",
@@ -10403,6 +11538,16 @@
           "buildWarning": {
             "type": "string"
           },
+          "campaign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "phase": {
             "enum": [
               "noGame",
@@ -10561,6 +11706,16 @@
                   }
                 ]
               },
+              "gameUserFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "recordEveryCampaign": {
                 "anyOf": [
                   {
@@ -10575,6 +11730,36 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "showAfterSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithBattlePlan": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithWindows": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
                   },
                   {
                     "type": "null"
@@ -10752,6 +11937,16 @@
           "buildWarning": {
             "type": "string"
           },
+          "campaign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "phase": {
             "enum": [
               "noGame",
@@ -10910,6 +12105,16 @@
                   }
                 ]
               },
+              "gameUserFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "recordEveryCampaign": {
                 "anyOf": [
                   {
@@ -10924,6 +12129,36 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "showAfterSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithBattlePlan": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithWindows": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
                   },
                   {
                     "type": "null"
@@ -11030,6 +12265,10 @@
             "maximum": 3600.0,
             "minimum": 1.0,
             "type": "number"
+          },
+          "waiting": {
+            "description": "a set-aside recording from `record status`: its campaign id, or its session folder",
+            "type": "string"
           }
         },
         "required": [],
@@ -11051,6 +12290,11 @@
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "recorder.notWaiting",
+          "meaning": "nothing set aside has that campaign id or session folder; details list what is"
         },
         {
           "class": "timeout",
@@ -11113,6 +12357,16 @@
         "properties": {
           "buildWarning": {
             "type": "string"
+          },
+          "campaign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "discarded": {
             "type": "boolean"
@@ -11275,6 +12529,16 @@
                   }
                 ]
               },
+              "gameUserFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "recordEveryCampaign": {
                 "anyOf": [
                   {
@@ -11289,6 +12553,36 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "showAfterSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithBattlePlan": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithWindows": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
                   },
                   {
                     "type": "null"
@@ -11380,7 +12674,465 @@
         ],
         "type": "object"
       },
-      "summary": "Stops the tray app's current recording; it saves by the tray app's rules, or --discard throws it away.",
+      "summary": "Stops the tray app's current recording, or with --waiting finishes one it set aside. It is saved, or --discard throws it away.",
+      "unstable": false
+    },
+    {
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "campaign": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "ID=on or off, whether that campaign is recorded when it loads, and continue or new-file, what its next load records into: ID=on,new-file",
+            "type": "object"
+          },
+          "set": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "NAME=VALUE for a setting the reply lists: on or off, or a folder",
+            "type": "object"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "effect": "records",
+      "errors": [
+        {
+          "class": "unavailable",
+          "code": "recorder.notRunning",
+          "meaning": "the tray app isn't running"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.refused",
+          "meaning": "the tray app refused; the message gives its words"
+        },
+        {
+          "class": "usage",
+          "code": "setting.unknown",
+          "meaning": "there is no such setting; details list them"
+        },
+        {
+          "class": "usage",
+          "code": "setting.value",
+          "meaning": "the setting can't take that value"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the tray app didn't start or answer in time"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the tray app is running but didn't answer"
+        },
+        {
+          "class": "failed",
+          "code": "recorder.pipe",
+          "meaning": "the tray app's control pipe has no name on this account"
+        },
+        {
+          "class": "usage",
+          "code": "args.missing",
+          "meaning": "a needed argument is missing"
+        },
+        {
+          "class": "usage",
+          "code": "args.unknown",
+          "meaning": "the command has no such argument"
+        },
+        {
+          "class": "usage",
+          "code": "args.invalid",
+          "meaning": "an argument has a value it can't take, or two arguments conflict"
+        },
+        {
+          "class": "failed",
+          "code": "schema.older",
+          "meaning": "the caller pinned an older schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "schema.newer",
+          "meaning": "the caller pinned a newer schema version than this program serves"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
+          "class": "failed",
+          "code": "internal",
+          "meaning": "BattlePlan itself went wrong; the message says how"
+        }
+      ],
+      "example": [
+        "record",
+        "settings",
+        "--set",
+        "autoSave=on"
+      ],
+      "name": "record settings",
+      "notes": "A campaign whose `record` is null follows recordEveryCampaign. A change applies from the next campaign loaded; the recording under way is not stopped.",
+      "positional": [],
+      "result": {
+        "properties": {
+          "buildWarning": {
+            "type": "string"
+          },
+          "campaign": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "campaigns": {
+            "items": {
+              "properties": {
+                "campaign": {
+                  "type": "string"
+                },
+                "nextLoad": {
+                  "enum": [
+                    "continue",
+                    "newFile"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "campaign",
+                "record",
+                "nextLoad"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "phase": {
+            "enum": [
+              "noGame",
+              "notRecording",
+              "connecting",
+              "waitingForCampaign",
+              "recording",
+              "saving",
+              "saved",
+              "discarded",
+              "unsaved"
+            ],
+            "type": "string"
+          },
+          "problem": {
+            "properties": {
+              "details": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "reason",
+              "details"
+            ],
+            "type": "object"
+          },
+          "recorder": {
+            "enum": [
+              "running",
+              "notRunning"
+            ],
+            "type": "string"
+          },
+          "recording": {
+            "anyOf": [
+              {
+                "properties": {
+                  "campaign": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "first": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "last": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "session": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "spoolBytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "recording",
+                      "saving"
+                    ],
+                    "type": "string"
+                  },
+                  "stopping": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "state",
+                  "campaign",
+                  "name",
+                  "first",
+                  "last",
+                  "spoolBytes",
+                  "session",
+                  "stopping"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "properties": {
+              "autoSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "gameUserFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recordEveryCampaign": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saveFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "showAfterSave": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithBattlePlan": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startWithWindows": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unread": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "recordEveryCampaign",
+              "autoSave",
+              "saveFolder"
+            ],
+            "type": "object"
+          },
+          "waiting": {
+            "items": {
+              "properties": {
+                "campaign": {
+                  "type": "string"
+                },
+                "first": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "last": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "session": {
+                  "type": "string"
+                },
+                "spoolBytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "waiting",
+                    "recovered",
+                    "saving"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "campaign",
+                "state",
+                "first",
+                "last",
+                "spoolBytes",
+                "session",
+                "folder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "campaigns",
+          "recorder"
+        ],
+        "type": "object"
+      },
+      "summary": "Reads the tray app's settings and which campaigns it records, or changes them with --set and --campaign.",
       "unstable": false
     },
     {

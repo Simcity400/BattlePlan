@@ -526,7 +526,7 @@ impl Draw<'_> {
                         self.act(Act::Stop(false));
                     }
                 }
-                let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard\u{2026}", !busy);
+                let discard = kit::button(ui, self.kit, Kind::Secondary, "Discard", !busy);
                 self.focus(&discard, Focus::Discard);
                 if discard.clicked() {
                     self.act(Act::AskDiscard);
@@ -792,7 +792,7 @@ impl Draw<'_> {
                 if self.model.offers(&save) && self.button(&mut actions, Kind::Primary, label, true) {
                     self.act(save);
                 }
-                let discard = kit::button(&mut actions, self.kit, Kind::Quiet, "Discard\u{2026}", true);
+                let discard = kit::button(&mut actions, self.kit, Kind::Quiet, "Discard", true);
                 self.focus(&discard, Focus::WaitingDiscard);
                 if discard.clicked() {
                     self.act(Act::AskDiscardWaiting(Some(key.clone())));
@@ -882,7 +882,7 @@ impl Draw<'_> {
             let hover = format!("{}\n{}", view.recordings_folder, words::SHARED_WITH_BATTLEPLAN);
             draw.group(ui, Some("Folders"), |draw, ui| {
                 draw.row(ui, "Recordings Folder", Some(&hover), |draw, ui| {
-                    if draw.button(ui, Kind::Secondary, "Change\u{2026}", true) {
+                    if draw.button(ui, Kind::Secondary, "Change", true) {
                         draw.act(Act::SaveFolder);
                     }
                     let name = words::folder_name(&view.recordings_folder);

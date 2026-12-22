@@ -197,6 +197,11 @@ static KEYS: [Info; 17] = [
 ];
 
 impl Key {
+    pub const EVERY: [Key; 17] = [
+        Key::Footers, Key::Highlight, Key::AlwaysShow, Key::Top, Key::RankChanges, Key::RowHeight, Key::Bars, Key::Legend, Key::EndLabels,
+        Key::BarLabels, Key::Area, Key::Ratio, Key::TimeAxis, Key::Art, Key::Ended, Key::CountFor, Key::Names,
+    ];
+
     fn info(self) -> &'static Info {
         &KEYS[self as usize]
     }

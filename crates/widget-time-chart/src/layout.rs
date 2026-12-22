@@ -863,7 +863,7 @@ fn since(model: &TimeChartModel) -> Option<String> {
     (from > 0 && from < model.covered()).then(|| widget_core::date::game_date(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
 }
 
-fn followed(model: &TimeChartModel, key: &RowKey) -> bool {
+pub(crate) fn followed(model: &TimeChartModel, key: &RowKey) -> bool {
     let Some(selected) = &model.spec().followed else { return false };
     if selected == key {
         return true;

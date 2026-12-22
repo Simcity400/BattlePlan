@@ -615,12 +615,26 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn drawn_from(&self) -> Option<Place> {
+        self.0.as_ref()?.viewer.drawn_from().map(|drawn| Place { x: drawn.center[0], z: drawn.center[1], height: drawn.height })
+    }
+
     pub fn report(&self) -> Option<Report> {
         self.0.as_ref()?.viewer.map_report()
     }
 
     pub fn mode_shown(&self) -> Option<String> {
         self.0.as_ref()?.viewer.mode_shown()
+    }
+
+    pub fn has_province(&self, id: u32) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.has_province(id))
+    }
+
+    pub fn card(&self) -> Option<(Vec<String>, bool)> {
+        let (text, whole) = self.0.as_ref()?.viewer.card()?;
+        let lines = text.lines().map(|line| plain(line).trim().to_owned()).filter(|line| !line.chars().all(|c| c == '-'));
+        Some((lines.collect(), whole))
     }
 
     pub fn report_ready(&self) -> bool {

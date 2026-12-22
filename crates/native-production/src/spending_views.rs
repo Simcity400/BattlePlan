@@ -54,19 +54,19 @@ const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "T
 const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC");
 
 pub(crate) const FACTORY_READS: &[Read] = &[
-    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" })] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air"))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("rows", Param::Owned(COUNTRY.name))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &CONVERSION_LINES, params: &[] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("at", Param::RangeStart)] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
 ];
 pub(crate) const DOCKYARD_READS: &[Read] = &[
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes"))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &REPAIRS, params: &[] },
     Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &dataset::refit_history::REFIT_HISTORY, params: &[] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
     Read { dataset: &REPAIRS, params: &[("at", Param::RangeStart)] },
 ];
 

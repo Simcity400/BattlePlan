@@ -12,7 +12,7 @@ use widget_data::model::{Reader as WireReader, Writer as WireWriter};
 use crate::back::{DirectRead, NOT_ASSEMBLED, ask_tables, refused, standing_of, took};
 use crate::drive::{Driver, Folding};
 
-const CACHE_MAGIC: &[u8; 8] = b"BPMON004";
+const CACHE_MAGIC: &[u8; 8] = b"BPMON005";
 const CHUNK_HOURS: usize = 64;
 const CHECKPOINT_STRIDE_MONTHS: i32 = 6;
 const MONTHLY_DATASETS: &[&str] = &[
@@ -74,13 +74,14 @@ impl MonthlyCache {
     }
 }
 
-fn cache_file_name(revision: Revision, line: LineId, registration: Registration, instance: &Instance) -> String {
+fn cache_file_name(revision: Revision, line: LineId, registration: Registration, instance: &Instance, facts: &Facts) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(CACHE_MAGIC);
     hasher.update(&revision.root);
     hasher.update(&revision.number.to_le_bytes());
     hasher.update(&line.0.to_le_bytes());
     hasher.update(&crate::version_of_dataset(registration).to_le_bytes());
+    hasher.update(&recording_facts::content_told(facts));
     hasher.update(instance.to_string().as_bytes());
     let hash = hasher.finalize();
     let mut short = [0u8; 16];
@@ -633,13 +634,15 @@ fn get_or_build(
     if let Some(hit) = cache.entries.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(hit));
     }
-    let file_name = cache_file_name(identity, line.id, registration, instance);
+    let file_name = cache_file_name(identity, line.id, registration, instance, facts);
     if let Some(disk) = load_disk_cache(cache_dir, &file_name) {
         cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&disk));
         return Ok(disk);
     }
     let built = build_timeline(reader, line, facts, registration, instance, generation)?;
-    save_disk_cache(cache_dir, &file_name, &built);
+    if file_name == cache_file_name(identity, line.id, registration, instance, facts) {
+        save_disk_cache(cache_dir, &file_name, &built);
+    }
     cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&built));
     Ok(built)
 }
