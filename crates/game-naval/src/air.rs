@@ -20,6 +20,8 @@ pub struct Wing {
     pub crowding: i64,
     pub weather: i64,
     pub night: i64,
+    pub strike_weather: i64,
+    pub strike_night: i64,
     pub strike_attack: i64,
     pub strike_targeting: i64,
     pub strike_agility: i64,
@@ -339,11 +341,9 @@ impl Battle<'_> {
         let foe = 1 - side;
         let rules = self.rules();
         let flight = &self.air.flights[side][at];
-        let (attack, targeting, carrier) = (
-            self.air.mean(side, &flight.wings, |wing| wing.strike_attack),
-            self.air.mean(side, &flight.wings, |wing| wing.strike_targeting),
-            flight.carrier,
-        );
+        let mean = |value: fn(&Wing) -> i64| self.air.mean(side, &flight.wings, value);
+        let clear = SCALE + mean(|wing| wing.strike_weather) + scaled(mean(|wing| wing.strike_night), self.air.darkness);
+        let (attack, targeting, carrier) = (mean(|wing| wing.strike_attack), scaled(mean(|wing| wing.strike_targeting), clear), flight.carrier);
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);
         let hits = rounded(scaled(i64::from(planes) * aim, self.dice().roll()));

@@ -462,6 +462,8 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option
         crowding: SCALE,
         weather: scenery.weather[Factor::CarrierTraffic],
         night: scenery.content.fixed("night")[Factor::CarrierTraffic] + country[Factor::CarrierNightTraffic],
+        strike_weather: scenery.weather[Factor::NavalStrike],
+        strike_night: scenery.content.fixed("night")[Factor::NavalStrike],
         strike_attack: strike(group.strike_attack / 10, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
         strike_targeting: strike(group.strike_targeting / 10, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
         strike_agility: strike(group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
