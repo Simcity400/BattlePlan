@@ -217,9 +217,9 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
         }
     };
     assert_eq!(derived(), 1);
-    let folder = std::fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).unwrap();
-    let kept = || std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|kind| kind == "form")).collect::<Vec<_>>();
-    let whole = std::fs::read(&kept()[0]).unwrap();
+    let within = |folder: &Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let form = within(&cache).into_iter().filter(|path| path.is_dir()).flat_map(|folder| within(&folder)).find(|path| path.extension().is_some_and(|kind| kind == "form")).unwrap();
+    let (folder, whole) = (form.parent().unwrap().to_owned(), std::fs::read(&form).unwrap());
 
     let mut other = std::process::Command::new(common::battleplan()).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     other.wait().unwrap();
@@ -233,11 +233,11 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     assert!(!half.exists() && !of_an_ended_program.exists(), "what an ended program left half-written is cleared away");
     assert!(of_a_running_program.exists(), "a file another program may still be writing is left alone");
 
-    local_cache::evict_lru(&cache, "", 0);
+    local_cache::evict_lru(&cache, &[], 0);
     assert!(folder.exists(), "a folder that is being written to stays");
     std::fs::remove_file(&of_a_running_program).unwrap();
     std::fs::write(&of_an_ended_program, b"cut off").unwrap();
-    local_cache::evict_lru(&cache, "", 0);
+    local_cache::evict_lru(&cache, &[], 0);
     assert!(!folder.exists(), "a cut-off file does not keep an old campaign's analytics for ever");
 
     let content = root.0.join("content");
