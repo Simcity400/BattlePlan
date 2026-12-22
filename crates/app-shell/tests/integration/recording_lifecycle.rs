@@ -264,6 +264,145 @@ fn closing_a_campaign_while_it_is_derived_keeps_what_was_shown_and_a_cut_file_is
 }
 
 #[test]
+fn a_page_that_changes_takes_its_form_out_of_a_running_dataset_even_with_one_processor() {
+    use recorder_forms::cache::{all_group_names, groups_for_dataset};
+    use recorder_forms::rebuild::{Demand, RebuildProgress};
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    app_shell::install();
+    let root = Folder::new("taken-out");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let forms = all_group_names().iter().map(|name| groups_for_dataset(name.split('?').next().unwrap())).max_by_key(Vec::len).unwrap();
+    assert!(forms.len() > 2);
+    let wanted = forms[forms.len() / 2].clone();
+    let shown = Arc::new((Mutex::new(Vec::<Vec<String>>::new()), Condvar::new()));
+    let demand = Arc::new(Demand::of(BTreeSet::new()));
+    let (page, one, seen, asked) = (Arc::clone(&demand), wanted.clone(), Arc::clone(&shown), AtomicBool::new(false));
+    let told = Arc::clone(&shown);
+    let control = OpenControl {
+        wanted_groups: Some(forms.iter().cloned().collect()),
+        cache_root: Some(root.0.join("cache")),
+        lanes: std::num::NonZeroUsize::new(1),
+        demand,
+        progress: Some(Arc::new(move |update: RebuildProgress| {
+            if update.hours_done == 0 || asked.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            page.set(BTreeSet::from([one.clone()]));
+            let (shown, changed) = &*seen;
+            let _ = changed.wait_timeout_while(shown.lock().unwrap(), std::time::Duration::from_secs(60), |shown| shown.is_empty()).unwrap();
+        })),
+        on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| {
+            told.0.lock().unwrap().push(groups);
+            told.1.notify_all();
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None);
+    assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+    let shown = shown.0.lock().unwrap().clone();
+    assert_eq!(shown, [vec![wanted], forms], "the dataset is still at work when the page's form is shown");
+}
+
+#[test]
+fn a_dataset_shown_before_its_file_has_a_name_reads_the_same_when_more_arrive_and_when_opened_again() {
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    type Read = Option<(Vec<String>, String)>;
+
+    app_shell::install();
+    let _readers = common::recording_readers();
+    let root = Folder::new("shown-early");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let instances: Arc<BTreeMap<String, dataset::Instance>> = Arc::new(recorder_forms::decl::written().flat_map(|(_, dataset)| recorder_forms::instances(dataset.descriptor())).map(|instance| (recorder_forms::form_name(&instance), instance)).collect());
+    let open = || app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&cache), || Ok(())).unwrap();
+    let (opened, reader) = open();
+    let branch = opened.branches[0].id;
+    let read = move |reader: &app_details::io::Reader, name: &str| -> Read {
+        let instance = instances.get(name)?.clone();
+        let live = reader.native().live(branch).ok()?;
+        let answer = live.answer(&[Ask { instance, at: live.at(HOURS - 1) }], &Generation::new(0)).remove(0).ok()?;
+        let rows = answer.state.table.rows().iter().map(|row| format!("{} {:?}", row.key.as_str(), row.cells)).collect();
+        Some((rows, format!("{:?} {:?}", answer.state.missing, answer.standing)))
+    };
+    let primary = reader.native().reader().primary_file().unwrap();
+    let shown: Arc<Mutex<(app_details::io::Reader, BTreeMap<String, Read>)>> = Arc::new(Mutex::new((reader, BTreeMap::new())));
+    let (show, read_early) = (Arc::clone(&shown), read.clone());
+    let control = OpenControl {
+        cache_root: Some(cache.clone()),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+            assert_eq!(path.extension().and_then(|kind| kind.to_str()), Some("tmp"), "it is shown before it has its name");
+            let (reader, early) = &mut *show.lock().unwrap();
+            let shard = app_details::io::open_shard(&primary, &path, groups.clone()).unwrap();
+            *reader = app_details::io::attach_shards(reader, &[shard]).unwrap();
+            early.extend(groups.into_iter().map(|name| (name.clone(), read_early(reader, &name))));
+        })),
+        ..OpenControl::default()
+    };
+    assert!(matches!(recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+    let (extended, early) = &*shown.lock().unwrap();
+    let (_, reopened) = open();
+    assert_eq!(early.keys().cloned().collect::<std::collections::BTreeSet<_>>(), recorder_forms::cache::all_group_names());
+    for (name, first) in early {
+        assert_eq!(&read(extended, name), first, "{name}, with the others beside it");
+        assert_eq!(&read(&reopened, name), first, "{name}, opened again");
+    }
+    let valued = early.values().flatten().filter(|(rows, _)| !rows.is_empty()).count();
+    assert!(valued >= LEAST_VALUED, "only {valued} forms hold rows");
+}
+
+#[test]
+fn a_dataset_whose_file_cannot_be_kept_is_still_shown_and_costs_no_other() {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::{OpenControl, Refreshed, Views};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder::new("not-kept");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let every = recorder_forms::cache::all_group_names();
+    let shown = Arc::new(Mutex::new(BTreeSet::new()));
+    let told = Arc::clone(&shown);
+    let control = OpenControl {
+        cache_root: Some(cache.clone()),
+        demand: Arc::new(Demand::of(BTreeSet::from(["wars.scoreboard".to_owned()]))),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+            if groups == ["wars.scoreboard"] {
+                let name = path.file_name().unwrap().to_str().unwrap().split(".form").next().unwrap();
+                std::fs::create_dir_all(path.with_file_name(format!("{name}.form")).join("in the way")).unwrap();
+            }
+            told.lock().unwrap().extend(groups);
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None);
+    assert!(matches!(refreshed, Ok(Refreshed::Kept(Views::NotUpdated(_)))), "that it could not be kept is said");
+    assert_eq!(*shown.lock().unwrap(), every, "everything is shown");
+    let kept = recorder_forms::local_cache::cached_groups_on_disk_in(&cache, &replay::campaign::file::open_reading(&recording).unwrap(), &[]);
+    assert_eq!(every.difference(&kept).collect::<Vec<_>>(), ["wars.scoreboard"]);
+    let left: Vec<PathBuf> = common::files_in(&cache).into_iter().filter(|path| path.extension().is_some_and(|kind| kind == "tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
 fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_what_reads_it() {
     use recorder_forms::recorded::{Refreshed, Views};
     use recording_format::{Extent, Field, TableId};

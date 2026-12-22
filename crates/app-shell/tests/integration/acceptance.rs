@@ -2615,8 +2615,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
             json!({ "snapshot": run.path("library-menu.json") }),
             json!({ "press": "second" }),
         ],
-        vec![json!("settle")],
-        pictured(run.path("library.json")),
+        vec![frames(1), json!("settle"), json!({ "until-pictured": { "name": "library", "seconds": 10 } }), json!("settle"), json!({ "snapshot": run.path("library.json") })],
     ]);
     run.play(steps, &["--library", &lib]);
     let menu = run.snapshot("library-menu.json");
