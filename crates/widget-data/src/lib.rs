@@ -7,6 +7,9 @@ pub mod family;
 pub mod fixed;
 pub mod format;
 pub mod frame;
+pub mod hash {
+    pub use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
+}
 pub mod hold;
 pub mod icons;
 pub mod legend_at;

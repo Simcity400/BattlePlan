@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use widget_core::hash::HashMap;
 
 use widget_core::Ctx;
 use widget_core::model::{Paint, RowKey};
@@ -31,7 +32,7 @@ impl Paints {
         let mut dealt = book.deal(base.clone().filter(held).map(|k| (k, model.paint(k))));
         dealt.extend(book.deal(base.clone().filter(|k| !held(k)).map(|k| (k, model.paint(k)))));
         let mut lines = BTreeMap::new();
-        let mut partners = HashMap::new();
+        let mut partners = HashMap::default();
         for k in base {
             let own = model.paint(k);
             let colour = softened(dealt.paint(&k, own).unwrap_or(own), model.spec().soft, cx);

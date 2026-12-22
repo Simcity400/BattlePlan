@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use widget_data::hash::HashMap;
 use std::sync::Arc;
 
 use dataset::Descriptor;
@@ -396,7 +397,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
         }
         next
     });
-    let mut open: HashMap<RowKey, Open> = HashMap::new();
+    let mut open: HashMap<RowKey, Open> = HashMap::default();
     for row in model.runs.rows() {
         if let Some(run) = row.cells.first() {
             match run.end {
@@ -601,7 +602,7 @@ pub struct ScoreSteps {
 
 impl ScoreSteps {
     pub fn of(model: &LanesModel) -> ScoreSteps {
-        let mut open = HashMap::new();
+        let mut open = HashMap::default();
         for row in model.scores.rows() {
             if let Some(score) = row.cells.first() {
                 match score.end {

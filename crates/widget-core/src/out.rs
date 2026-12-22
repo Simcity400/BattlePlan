@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -326,7 +326,7 @@ pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Ve
 impl<T> Default for Picture<T> {
     fn default() -> Self {
         Self {
-            targets: HashMap::new(),
+            targets: HashMap::default(),
             moving: Vec::new(),
             slides: Vec::new(),
             lengths: Vec::new(),
@@ -339,13 +339,13 @@ impl<T> Default for Picture<T> {
             domains: Vec::new(),
             projections: Vec::new(),
             stacks: Vec::new(),
-            layers: HashMap::new(),
+            layers: HashMap::default(),
             painted: Vec::new(),
             glide: None,
             level: None,
             partition: None,
             wants: Wants::default(),
-            members: HashSet::new(),
+            members: HashSet::default(),
             hour: None,
         }
     }

@@ -39,22 +39,41 @@ pub fn delta_e(a: Srgb8, b: Srgb8, vision: Vision) -> f32 {
     distance(a, b, vision) as f32
 }
 
-pub fn series_apart(a: Srgb8, b: Srgb8) -> bool {
-    distance(a, b, Vision::Normal) >= crate::generated::GATE.series_apart
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen(Oklab);
+
+impl Seen {
+    pub fn of(srgb: Srgb8) -> Self {
+        Self(seen(srgb, Vision::Normal))
+    }
+
+    pub fn apart(self, other: Self) -> bool {
+        100.0 * self.0.distance(other.0) >= crate::generated::GATE.series_apart
+    }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Palette {
     slots: Vec<Colour>,
+    seen: Vec<Seen>,
+    apart: Vec<bool>,
+}
+
+impl PartialEq for Palette {
+    fn eq(&self, other: &Self) -> bool {
+        self.slots == other.slots
+    }
 }
 
 impl Palette {
     pub(crate) fn new(slots: Vec<Colour>) -> Self {
-        Self { slots }
+        let seen: Vec<Seen> = slots.iter().map(|slot| Seen::of(slot.srgb)).collect();
+        let apart = seen.iter().flat_map(|&a| seen.iter().map(move |&b| a.apart(b))).collect();
+        Self { slots, seen, apart }
     }
 
     pub fn saturated(&self, scale: f32) -> Self {
-        Self { slots: self.slots.iter().map(|slot| Colour::new(slot.srgb.with_chroma(scale), slot.alpha)).collect() }
+        Self::new(self.slots.iter().map(|slot| Colour::new(slot.srgb.with_chroma(scale), slot.alpha)).collect())
     }
 
     pub fn len(&self) -> usize {
@@ -73,8 +92,11 @@ impl Palette {
         &self.slots
     }
 
-    pub fn slot_mut(&mut self, index: usize) -> Option<&mut Colour> {
-        self.slots.get_mut(index)
+    pub fn set_slot(&mut self, index: usize, colour: Colour) {
+        if let Some(slot) = self.slots.get_mut(index) {
+            *slot = colour;
+            *self = Self::new(std::mem::take(&mut self.slots));
+        }
     }
 
     pub fn delta_e(&self, i: usize, j: usize, vision: Vision) -> f32 {
@@ -86,11 +108,11 @@ impl Palette {
     }
 
     pub fn apart(&self, i: usize, j: usize) -> bool {
-        series_apart(self.slots[i].srgb, self.slots[j].srgb)
+        self.apart[i * self.slots.len() + j]
     }
 
-    pub fn apart_from(&self, i: usize, colour: Srgb8) -> bool {
-        series_apart(self.slots[i].srgb, colour)
+    pub fn apart_from(&self, i: usize, colour: Seen) -> bool {
+        self.seen[i].apart(colour)
     }
 
     pub fn touching_safe(&self) -> usize {

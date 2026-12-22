@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use widget_data::hash::{HashSet, HashSetExt};
 use std::sync::Arc;
 
 use dataset::Descriptor;
@@ -192,7 +193,7 @@ fn ordered_lanes(lanes: &[u64], parent: Option<fn(u64) -> Option<u64>>) -> Vec<(
     let mut parents: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     for lane in seeds {
         let mut curr = lane;
-        let mut path: HashSet<u64> = HashSet::new();
+        let mut path: HashSet<u64> = HashSet::default();
         while !parents.contains_key(&curr) {
             path.insert(curr);
             match parent_of(curr) {

@@ -1,7 +1,7 @@
 use skrifa::instance::{Location, Size};
 use skrifa::{FontRef, MetadataProvider, Tag};
 use scene_style::TypeFamily;
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
@@ -398,7 +398,7 @@ impl Catalogue {
 
     fn over(db: fontdb::Database) -> Catalogue {
         let mut families: Vec<InstalledFamily> = Vec::new();
-        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut seen: HashMap<String, usize> = HashMap::default();
         for face in db.faces() {
             let Some((name, _)) = face.families.first() else { continue };
             if name.is_empty() || name.starts_with('@') {
@@ -522,10 +522,10 @@ impl Fonts {
             faces,
             source,
             catalogue: None,
-            loaded: HashMap::new(),
-            coverage: HashMap::new(),
+            loaded: HashMap::default(),
+            coverage: HashMap::default(),
             chosen: Default::default(),
-            picked: HashMap::new(),
+            picked: HashMap::default(),
         }
     }
 
