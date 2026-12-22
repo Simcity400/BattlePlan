@@ -46,9 +46,36 @@ pub fn split(cell: &Cell) -> Option<(i64, std::borrow::Cow<'static, [u8]>)> {
 }
 
 pub fn word(cell: &Cell) -> Vec<u8> {
-    let mut w = Writer { bytes: vec![WORD] };
+    let mut buf = Vec::new();
+    word_into(cell, &mut buf);
+    buf
+}
+
+pub fn word_into(cell: &Cell, out: &mut Vec<u8>) {
+    out.clear();
+    out.push(WORD);
+    let mut w = Writer { bytes: std::mem::take(out) };
     cell.encode(&mut w);
-    w.bytes
+    *out = w.bytes;
+}
+
+pub fn split_into<'a>(cell: &Cell, out: &'a mut Vec<u8>) -> Option<(i64, &'a [u8])> {
+    match cell {
+        Cell::Value(Value::Zero) => Some((0, &KNOWN_STATUS[..])),
+        Cell::Value(Value::Known(n)) => integer(n.get()).map(|n| (n, &KNOWN_STATUS[..])),
+        Cell::Value(Value::Partial { value, reason, bound }) => integer(*value).map(|n| {
+            out.clear();
+            out.push(NUMBER);
+            out.push(PARTIAL);
+            out.push(u8::from(*bound == Bound::AtLeast) | if reason.wording() == Wording::Label { LABEL } else { 0 });
+            let mut w = Writer { bytes: std::mem::take(out) };
+            w.str(reason.as_str());
+            *out = w.bytes;
+            (n, out.as_slice())
+        }),
+        Cell::Int(n) => Some((*n, &INT_STATUS[..])),
+        _ => None,
+    }
 }
 
 pub fn joined(number: Option<i64>, status: &[u8]) -> Result<Cell, CodecError> {

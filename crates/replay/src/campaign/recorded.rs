@@ -209,13 +209,20 @@ impl Recorded {
             file::require_intact(&recording)?;
         }
         let newest = file::newest_in(&recording)?;
-        drop(recording);
         let revision = match which {
             Which::Newest | Which::IntactNewest => newest.revision,
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
-        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read_in(held, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, overlays)?;
+        let (primary, known_saved) = if recording.revision() == revision && file.len().ok() == Some(revision.length) {
+            let primary = Reader::source_from_file(recording).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            (primary, Some(newest.saved))
+        } else {
+            drop(recording);
+            let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
+            let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            (primary, None)
+        };
+        let mut recorded = Self::read_in(primary, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, known_saved, overlays)?;
         if recorded.revision != revision {
             return Err(invalid_static("the recording changed while it was opened"));
         }
@@ -270,22 +277,26 @@ impl Recorded {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read_in(Arc::new(bytes), campaign_id, Threads::Global, 0, |_| Vec::new())
+        let primary = Reader::open_source(Arc::new(bytes)).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+        Self::read_in(primary, campaign_id, Threads::Global, 0, None, |_| Vec::new())
     }
 
     fn read_in(
-        held: Arc<dyn ReadAt + Send + Sync>,
+        primary: Arc<RecordingSource>,
         campaign_id: Vec<u8>,
         threads: Threads,
         damaged_roots: usize,
+        known_saved: Option<Option<Revision>>,
         overlays: impl FnOnce(&RecordingFile) -> Vec<Arc<RecordingSource>>,
     ) -> io::Result<Self> {
-        let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         let overlays = overlays(primary.recording_file());
         let reader = Reader::open_with_overlays(primary, overlays, Limits::ASSIGNED, threads);
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = file.revision();
-        let saved = file::saved_revision(file)?;
+        let saved = match known_saved {
+            Some(saved) => saved,
+            None => file::saved_revision(file)?,
+        };
         let (records, runs) = file::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;
         let first = sessions.first().ok_or_else(|| invalid_static("the recording names no session"))?;

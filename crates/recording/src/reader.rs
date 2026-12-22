@@ -39,6 +39,14 @@ impl Reader {
         Ok(Arc::new(RecordingSource::open(file)?))
     }
 
+    pub fn open_overlay_source(file: Arc<dyn ReadAt + Send + Sync>) -> Result<Arc<RecordingSource>, Refused> {
+        Ok(Arc::new(RecordingSource::open_overlay(file)?))
+    }
+
+    pub fn source_from_file(file: RecordingFile) -> Result<Arc<RecordingSource>, Refused> {
+        Ok(Arc::new(RecordingSource::from_file(file)?))
+    }
+
     pub fn open_with_overlays(primary: Arc<RecordingSource>, overlays: Vec<Arc<RecordingSource>>, limits: Limits, threads: Threads) -> Reader {
         let source = layered(&primary, overlays);
         let query = recording_query::Reader::new(source.clone(), limits, Arc::new(Wall), threads);

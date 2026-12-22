@@ -101,9 +101,25 @@ fn identities(reader: &Reader, line: &Line, localised: &Localised) -> Identities
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> Facts {
-    let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
+    on_reader_cached(reader, line, session, withheld, None, None)
+}
+
+pub fn on_reader_cached(
+    reader: &Reader,
+    line: &Line,
+    session: Option<&Identity>,
+    withheld: Option<&str>,
+    cached_tenures: Option<dataset::tenures::Tenures>,
+    cached_identities: Option<Identities>,
+) -> Facts {
+    let (facts, localised) = recording_facts::on_reader_with_tenures(reader, line, session, withheld, cached_tenures);
     let scripted = dataset::Scripted::with_source(Arc::new(crate::scripted::OnLine::new(reader.clone(), line.clone(), localised.clone())));
-    let (reader, line) = (reader.clone(), line.clone());
-    let identities = Identities::later(move || recording::run_inline(|| localised.scoped(|| identities(&reader, &line, &localised))));
+    let identities = match cached_identities {
+        Some(identities) => identities,
+        None => {
+            let (reader, line) = (reader.clone(), line.clone());
+            Identities::later(move || recording::run_inline(|| localised.scoped(|| identities(&reader, &line, &localised))))
+        }
+    };
     Facts { identities: Arc::new(identities), scripted: Arc::new(scripted), ..facts }
 }

@@ -20,6 +20,7 @@ pub enum Seed {
     HourBefore,
     RunStart,
     BranchStart,
+    RunCarried,
 }
 
 #[derive(Clone, Copy)]
@@ -233,12 +234,14 @@ pub trait Fold: Send {
 
     fn shed(&mut self) {}
 
+    fn series_only(&mut self) {}
+
     fn window(&self) -> Option<i32> {
         None
     }
 
     fn next_wake(&self) -> Option<i32> {
-        Some(i32::MIN)
+        if self.pure_snapshot() { None } else { Some(i32::MIN) }
     }
 
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
@@ -256,6 +259,16 @@ pub trait Fold: Send {
     fn direct_snapshot(&self) -> bool {
         false
     }
+
+    fn advance_constant_hours(&mut self, _hours: u32) {}
+
+    fn sparse_run_tables(&self) -> &'static [TableId] {
+        &[]
+    }
+
+    fn sparse_hour(&mut self, _at: &Hour<'_>) {}
+
+    fn reset_for_run(&mut self) {}
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +310,10 @@ impl<'a> Hour<'a> {
 
     pub fn whole(self) -> Self {
         Self { fresh: true, ..self }
+    }
+
+    pub fn with_fresh(self, fresh: bool) -> Self {
+        Self { fresh, ..self }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
@@ -453,6 +470,14 @@ impl<'a> In<'a> {
 
     pub fn rows(&self) -> Vec<(u32, u128)> {
         self.src.rows()
+    }
+
+    pub fn len(&self) -> usize {
+        self.src.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn touched(&self) -> Vec<(u32, u128)> {
@@ -1189,6 +1214,10 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.shed();
     }
 
+    fn series_only(&mut self) {
+        self.fold.series_only();
+    }
+
     fn window(&self) -> Option<i32> {
         self.fold.window()
     }
@@ -1211,6 +1240,19 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn direct_snapshot(&self) -> bool {
         self.fold.direct_snapshot()
+    }
+
+    fn sparse_run_tables(&self) -> &'static [TableId] {
+        self.fold.sparse_run_tables()
+    }
+
+    fn sparse_hour(&mut self, at: &Hour<'_>) {
+        self.fold.sparse_hour(at);
+    }
+
+    fn reset_for_run(&mut self) {
+        self.own = None;
+        self.fold.reset_for_run();
     }
 }
 

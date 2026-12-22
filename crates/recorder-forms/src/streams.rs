@@ -107,11 +107,12 @@ pub(crate) struct SeriesWriter {
     replay: SeriesReplay,
     light: Light,
     inherit: Option<Inherit>,
+    set_buf: BTreeMap<u64, Option<Reading>>,
 }
 
 impl SeriesWriter {
     pub(crate) fn new(table: u32) -> SeriesWriter {
-        SeriesWriter { table, decoder: Decoder::default(), replay: SeriesReplay::default(), light: Light::Never, inherit: None }
+        SeriesWriter { table, decoder: Decoder::default(), replay: SeriesReplay::default(), light: Light::Never, inherit: None, set_buf: BTreeMap::new() }
     }
 
     pub(crate) fn inherit(&mut self, inherited: Inherited) {
@@ -139,7 +140,8 @@ impl SeriesWriter {
         if records.is_empty() && self.inherit.as_ref().is_none_or(|inherit| inherit.baseline.is_none()) {
             return Ok(());
         }
-        let mut set: BTreeMap<u64, Option<Reading>> = BTreeMap::new();
+        let mut set = std::mem::take(&mut self.set_buf);
+        set.clear();
         let mut gap: Option<Arc<str>> = None;
         self.replay.hour(hour, &records, |event| match event {
             SeriesEvent::Reading { key, reading, .. } => _ = set.insert(key, Some(reading.clone())),
@@ -189,11 +191,11 @@ impl SeriesWriter {
         if let Some(standing) = standing {
             tables.state(self.table).standing(standing);
         }
-        for (key, reading) in set {
-            let key = Key::from(key);
+        for (key, reading) in set.iter() {
+            let key = Key::from(*key);
             match reading {
                 Some(reading) => {
-                    let [number, mark] = reading_cells(tables, &reading);
+                    let [number, mark] = reading_cells(tables, reading);
                     let table = tables.state(self.table);
                     let ordinal = table.born(key);
                     table.set(ordinal, NUMBER, number);
@@ -207,6 +209,8 @@ impl SeriesWriter {
                 }
             }
         }
+        set.clear();
+        self.set_buf = set;
         Ok(())
     }
 

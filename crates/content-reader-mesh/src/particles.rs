@@ -144,7 +144,7 @@ pub struct Particle {
     pub registration: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Catalog {
     objects: BTreeMap<String, Result<(String, f32), String>>,
     ordinals: BTreeMap<String, usize>,
@@ -154,8 +154,46 @@ pub struct Catalog {
     refused: Vec<String>,
 }
 
+const CATALOG_CACHE_VERSION: u32 = 1;
+
+fn catalog_cache_key(context: &[u8; 32]) -> content_reader_layers::disk_cache::Digest {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("particles/catalog/v1");
+    hasher.update_fixed(context);
+    hasher.finish()
+}
+
 impl Catalog {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        let context = layers.context_digest();
+        let cache = layers
+            .cache_dir()
+            .filter(|dir| !dir.as_os_str().is_empty() && context != [0u8; 32]);
+        if let Some(dir) = &cache {
+            let key = catalog_cache_key(&context);
+            let path = content_reader_layers::disk_cache::entry_path(dir, "particles", "catalog");
+            if let Some(hit) = layers.cached_entry_at(&path, CATALOG_CACHE_VERSION, key, |arc, offset| {
+                rmp_serde::from_slice::<Self>(&arc[offset..]).ok()
+            }) {
+                return Ok(hit);
+            }
+            let (built, witnesses) = layers.witnessed(Self::read_uncached);
+            let built = built?;
+            if let Ok(payload) = rmp_serde::to_vec(&built) {
+                content_reader_layers::disk_cache::write_witnessed(
+                    path,
+                    CATALOG_CACHE_VERSION,
+                    key,
+                    &witnesses,
+                    &payload,
+                );
+            }
+            return Ok(built);
+        }
+        Self::read_uncached(layers)
+    }
+
+    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut out = Self::default();
         let interface = layers.descriptor_paths("interface", &[".gfx"])?;
         let gfx = layers.descriptor_paths("gfx", &[".gfx", ".asset"])?;
@@ -165,37 +203,95 @@ impl Catalog {
             .cloned()
             .collect();
         let gfx = object_file_order(&interface, &gfx);
-        for path in gfx {
-            let bytes = match path.read_uncovered(layers) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    out.refused.push(format!("{path}: {error}"));
-                    continue;
-                }
+        let read_gfx: Vec<(ScriptPath, io::Result<Option<content_reader_layers::content::Bytes>>)> =
+            if gfx.is_empty() {
+                Vec::new()
+            } else {
+                std::thread::scope(|scope| {
+                    let n = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(8)
+                        .min(gfx.len());
+                    let chunk_size = gfx.len().div_ceil(n).max(1);
+                    let mut handles = Vec::new();
+                    for chunk in gfx.chunks(chunk_size) {
+                        handles.push(content_reader_layers::parallel::spawn(scope, move || {
+                            chunk
+                                .iter()
+                                .map(|path| {
+                                    let res = path.read_uncovered(layers).map(|bytes| {
+                                        bytes
+                                            .windows(11)
+                                            .any(|word| word.eq_ignore_ascii_case(b"pdxparticle"))
+                                            .then_some(bytes)
+                                    });
+                                    (path.clone(), res)
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(content_reader_layers::parallel::join)
+                        .collect()
+                })
             };
-            if bytes
-                .windows(11)
-                .any(|word| word.eq_ignore_ascii_case(b"pdxparticle"))
-            {
-                out.add_objects(&bytes, &path);
+        for (path, read) in read_gfx {
+            match read {
+                Ok(Some(bytes)) => out.add_objects(&bytes, &path),
+                Ok(None) => {}
+                Err(error) => out.refused.push(format!("{path}: {error}")),
             }
         }
+        let particle_assets: Vec<(ScriptPath, Vec<u8>)> = out
+            .assets
+            .iter()
+            .filter_map(|path| {
+                let lower = path.as_bytes().to_ascii_lowercase();
+                lower.starts_with(b"gfx/particles/").then(|| (path.clone(), lower))
+            })
+            .collect();
+        let read_particles: Vec<(ScriptPath, Vec<u8>, io::Result<(content_reader_layers::content::Bytes, [u8; 32])>)> =
+            if particle_assets.is_empty() {
+                Vec::new()
+            } else {
+                std::thread::scope(|scope| {
+                    let n = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(8)
+                        .min(particle_assets.len());
+                    let chunk_size = particle_assets.len().div_ceil(n).max(1);
+                    let mut handles = Vec::new();
+                    for chunk in particle_assets.chunks(chunk_size) {
+                        handles.push(content_reader_layers::parallel::spawn(scope, move || {
+                            chunk
+                                .iter()
+                                .map(|(path, lower)| {
+                                    let res = path.read_uncovered(layers).map(|bytes| {
+                                        let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+                                        (bytes, digest)
+                                    });
+                                    (path.clone(), lower.clone(), res)
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(content_reader_layers::parallel::join)
+                        .collect()
+                })
+            };
         let mut opened = std::collections::BTreeSet::new();
-        for path in &out.assets.clone() {
-            let lower = path.as_bytes().to_ascii_lowercase();
-            if lower.starts_with(b"gfx/particles/") {
-                let bytes = match path.read_uncovered(layers) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        out.refused.push(format!("{path}: {error}"));
+        for (path, lower, read) in read_particles {
+            match read {
+                Ok((bytes, digest)) => {
+                    if !opened.insert((lower, digest)) {
                         continue;
                     }
-                };
-                let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-                if !opened.insert((lower, digest)) {
-                    continue;
+                    out.add_particles(&bytes, &path);
                 }
-                out.add_particles(&bytes, path);
+                Err(error) => out.refused.push(format!("{path}: {error}")),
             }
         }
         Ok(out)

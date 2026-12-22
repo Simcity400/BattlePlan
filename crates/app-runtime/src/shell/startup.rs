@@ -289,7 +289,11 @@ pub(super) fn assemble(
     }
     let reduced = look.reduced;
     let map_wake = Arc::clone(&wake);
-    let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
+    let mut map = crate::map::MapView::new(Arc::new(move |delay: Duration| {
+        if delay.is_zero() {
+            map_wake();
+        }
+    }));
     map.restyle(&styled.logical, &styled.logical_styles, reduced);
     let mut chrome = dashboard_base::stamps::span("startup: chrome", || crate::chrome::new_chrome(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced));
     let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);

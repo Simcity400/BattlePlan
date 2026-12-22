@@ -18,8 +18,8 @@ use crate::refused::Refused;
 
 pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
 
-const BUNDLE_CACHE_ENTRIES: usize = 512;
-const BUNDLE_CACHE_BYTES: usize = 28 << 20;
+const BUNDLE_CACHE_ENTRIES: usize = 2048;
+const BUNDLE_CACHE_BYTES: usize = 128 << 20;
 
 struct BundleFlight {
     done: Mutex<Option<Option<Arc<Vec<u8>>>>>,

@@ -753,11 +753,14 @@ pub struct PrebuiltScene {
         shader_pipeline::gpu::Arena,
     )>,
     sprite_pass: Option<SpritePass>,
+    railways: Option<RailPass>,
+    weather_effects: Option<viewer_weather_effects::weather_effects::Pass>,
+    trains: Option<(ModelPass, Arc<viewer_rail::trains::TrainAssets>)>,
 }
 
 pub struct PrebuildChannels {
     pub assets: Arc<MapAssets>,
-    pub textures: Arc<SceneTextures>,
+    pub scene_textures: TextureCache,
     pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
     pub lazy: Arc<viewer_native_gui::lazy_icons::LazyTextures>,
     pub warm_pages: Vec<usize>,
@@ -766,6 +769,9 @@ pub struct PrebuildChannels {
     pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverBuffers>>,
     pub orders: std::sync::mpsc::Receiver<Arc<OrderAssets>>,
     pub frame: std::sync::mpsc::Receiver<Arc<FrameAssets>>,
+    pub rail_assets: Option<viewer_runtime::deferred::Deferred<io::Result<RailAssets>>>,
+    pub weather_effects: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_weather_effects::weather_effects::Assets>>>>,
+    pub trains: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_rail::trains::TrainAssets>>>>,
 }
 
 impl PrebuiltScene {
@@ -789,7 +795,7 @@ impl PrebuiltScene {
         let high = graphics.high_gfx_shaders;
         let PrebuildChannels {
             assets,
-            textures,
+            scene_textures,
             effects,
             lazy,
             warm_pages,
@@ -798,10 +804,15 @@ impl PrebuiltScene {
             river_mesh: river_mesh_rx,
             orders: orders_rx,
             frame: frame_assets_rx,
+            rail_assets,
+            weather_effects,
+            trains,
         } = channels;
-        let (from_assets, borders, political, built_rivers, frame, sprite_pass) =
+        let icons = scene_textures.icons(&device, queue)?;
+        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains) =
             std::thread::scope(|scope| -> io::Result<_> {
                 let dev_a = &device;
+                let assets_for_tex = Arc::clone(&assets);
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                     let assets = assets.as_ref();
                     std::thread::scope(|inner| -> io::Result<_> {
@@ -960,14 +971,48 @@ impl PrebuiltScene {
                         arena,
                     )))
                 });
+                let dev_t = &device;
+                let h_textures = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let _s = viewer_runtime::load_record::stage("prebuild.textures");
+                    scene_textures.warm(dev_t, queue, &assets_for_tex)
+                });
                 let dev_s = &device;
-                let icons = Arc::clone(&textures.icon_textures);
                 let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                     let _s = viewer_runtime::load_record::stage("prebuild.sprite");
                     icons.warm_pages(&warm_pages);
                     let mut pass = SpritePass::new(dev_s, queue, &icons, &lazy, OUTPUT_FORMAT)?;
                     pass.warm(dev_s, effects);
                     Ok(pass)
+                });
+                let dev_rl = &device;
+                let h_railways = rail_assets.map(|deferred| {
+                    content_reader_layers::parallel::spawn(scope, move || {
+                        let _s = viewer_runtime::load_record::stage("prebuild.railways");
+                        let assets = deferred.try_load().ok()?;
+                        let pass = RailPass::new(dev_rl, samples, queue, SCENE_FORMAT, assets).ok()?;
+                        pass.warm(dev_rl);
+                        Some(pass)
+                    })
+                });
+                let dev_wx = &device;
+                let h_weather = weather_effects.map(|deferred| {
+                    content_reader_layers::parallel::spawn(scope, move || {
+                        let _s = viewer_runtime::load_record::stage("prebuild.weather");
+                        let assets = Arc::clone(deferred.try_load().ok()?);
+                        let mut pass = viewer_weather_effects::weather_effects::Pass::new(dev_wx, samples, queue, assets).ok()?;
+                        pass.warm(dev_wx);
+                        Some(pass)
+                    })
+                });
+                let dev_tr = &device;
+                let h_trains = trains.map(|deferred| {
+                    content_reader_layers::parallel::spawn(scope, move || {
+                        let _s = viewer_runtime::load_record::stage("prebuild.trains");
+                        let assets = Arc::clone(deferred.try_load().ok()?);
+                        let mut pass = ModelPass::new(&assets.library, "supply trains");
+                        pass.make_all_resident(dev_tr, queue).ok()?;
+                        Some((pass, assets))
+                    })
                 });
                 let political = {
                     let _s = viewer_runtime::load_record::stage("prebuild.political");
@@ -994,7 +1039,11 @@ impl PrebuiltScene {
                     political,
                     content_reader_layers::parallel::join(h_rivers)?,
                     content_reader_layers::parallel::join(h_frame)?,
+                    content_reader_layers::parallel::join(h_textures)?,
                     content_reader_layers::parallel::join(h_sprite)?,
+                    h_railways.and_then(content_reader_layers::parallel::join),
+                    h_weather.and_then(content_reader_layers::parallel::join),
+                    h_trains.and_then(content_reader_layers::parallel::join),
                 ))
             })?;
         let (terrain, post, orders, water, sky, shadow) = from_assets;
@@ -1013,6 +1062,9 @@ impl PrebuiltScene {
             shadow: Some(shadow),
             frame,
             sprite_pass: Some(sprite_pass),
+            railways: pre_railways,
+            weather_effects: pre_weather,
+            trains: pre_trains,
         })
     }
 
@@ -1087,6 +1139,9 @@ impl Scene {
         let pre_shadow = prebuilt.as_mut().and_then(|p| p.shadow.take());
         let pre_frame = prebuilt.as_mut().and_then(|p| p.frame.take());
         let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
+        let pre_railways = prebuilt.as_mut().and_then(|p| p.railways.take());
+        let pre_weather = prebuilt.as_mut().and_then(|p| p.weather_effects.take());
+        let pre_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
         let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
             data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
         };
@@ -1348,8 +1403,8 @@ impl Scene {
             building_history: BuildingHistory::default(),
             buildings_suspended: false,
             mesh_limit: assets.mesh_limit,
-            railways: None,
-            trains: None,
+            railways: pre_railways,
+            trains: pre_trains.map(|(pass, assets)| (pass, assets, Default::default())),
             aircraft: None,
             orders,
             radar,
@@ -1365,7 +1420,7 @@ impl Scene {
                 &assets.movement_arrows,
                 samples,
             ),
-            weather_effects: None,
+            weather_effects: pre_weather,
             pending: BTreeSet::new(),
             encode_lane: viewer_scene_base::lane::Lane::new("map encode"),
             models_lane: viewer_scene_base::lane::Lane::new("map models encode"),

@@ -212,6 +212,10 @@ impl Instance {
     pub fn rows(&self) -> Option<&str> {
         self.rows.as_deref()
     }
+
+    pub fn without_rows(&self) -> Instance {
+        Instance { rows: None, ..self.clone() }
+    }
 }
 
 impl PartialEq for Instance {

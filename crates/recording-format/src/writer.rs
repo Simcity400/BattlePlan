@@ -4278,16 +4278,20 @@ impl RunWriter {
     }
 
     fn place(&mut self, pending: Pending, placed: Option<Extent>) {
+        self.place_slotted(pending, placed, None);
+    }
+
+    fn place_slotted(&mut self, pending: Pending, placed: Option<Extent>, slot: Option<u16>) {
         let extent = placed.unwrap_or(Extent::EMPTY);
         match pending {
             Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
-                let part = EpochPart { after: first, through, changes, extent, slot: None };
+                let part = EpochPart { after: first, through, changes, extent, slot };
                 let entry = EpochEntry { first, last: through, closed, keys, changes, parts: EpochParts::from_one(part) };
                 self.track_delta(table, |delta| delta.epochs.push((column, entry.clone())));
                 self.dir.tables[table as usize].columns[column as usize].recent.push(entry);
             }
             Pending::Epoch { table, column, piece: Piece::Part { first, after, through, changes, closed, .. } } => {
-                let part = placed.map(|extent| EpochPart { after, through, changes, extent, slot: None });
+                let part = placed.map(|extent| EpochPart { after, through, changes, extent, slot });
                 let held = &mut self.dir.tables[table as usize].columns[column as usize].recent;
                 if let Some(entry) = held.iter_mut().rev().find(|entry| entry.first == first) {
                     entry.continue_with(part, through, closed);
@@ -4298,7 +4302,7 @@ impl RunWriter {
                 self.track_delta(table, |delta| delta.continued.push(Continued { column, first, part, through, closed }));
             }
             Pending::Keys { table, first, count, .. } => {
-                let entry = KeyBlockEntry { first, count, extent, slot: None };
+                let entry = KeyBlockEntry { first, count, extent, slot };
                 let held = &mut self.dir.tables[table as usize];
                 held.key_blocks.push(entry);
                 held.keys = first + count;
@@ -4308,7 +4312,7 @@ impl RunWriter {
                 });
             }
             Pending::Rows { table, first_row, rows, first, last, .. } => {
-                let entry = LogBlockEntry { first_row, rows, first, last, extent, slot: None };
+                let entry = LogBlockEntry { first_row, rows, first, last, extent, slot };
                 self.dir.tables[table as usize].log_blocks.push(entry);
                 self.track_delta(table, |delta| delta.log_blocks.push(entry));
             }
@@ -4392,8 +4396,20 @@ enum ShardSink<'a> {
 
 impl ShardSink<'_> {
     fn write(&mut self, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> {
+        self.write_with(codec, raw, false)
+    }
+
+    fn write_final(&mut self, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> {
+        self.write_with(codec, raw, true)
+    }
+
+    fn write_with(&mut self, codec: Codec, raw: Vec<u8>, final_level: bool) -> io::Result<Extent> {
         let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
-        let (codec, stored) = codec.compress(raw);
+        let (codec, stored) = if final_level {
+            crate::codec::compress_zstd_final(codec, raw)
+        } else {
+            codec.compress(raw)
+        };
         let offset = match self {
             Self::Memory(buf) => {
                 let offset = buf.len() as u64;
@@ -4428,6 +4444,11 @@ fn place_year_pages(table: &mut TableDir, first: Hour, mut place: impl FnMut(usi
 pub struct ShardWriter<'a> {
     sink: ShardSink<'a>,
     codec: Codec,
+    packed: bool,
+    pack_buf: Vec<(Pending, Vec<u8>)>,
+    pack_raw: usize,
+    pack_aux: Vec<(Pending, Vec<u8>)>,
+    pack_aux_raw: usize,
     forms: Vec<FormDecl>,
     run: RunWriter,
 }
@@ -4436,7 +4457,17 @@ impl<'a> ShardWriter<'a> {
     pub fn new(run_id: RunId, start: RunStart, shared_lexicon: std::sync::Arc<std::sync::Mutex<LexiconWriter>>) -> ShardWriter<'a> {
         let mut run = RunWriter::new(run_id, start, CloseRules::LIVE, None);
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
-        ShardWriter { sink: ShardSink::Memory(Vec::new()), codec: CHOSEN, forms: Vec::new(), run }
+        ShardWriter {
+            sink: ShardSink::Memory(Vec::new()),
+            codec: CHOSEN,
+            packed: false,
+            pack_buf: Vec::new(),
+            pack_raw: 0,
+            pack_aux: Vec::new(),
+            pack_aux_raw: 0,
+            forms: Vec::new(),
+            run,
+        }
     }
 
     pub fn streaming(
@@ -4448,11 +4479,26 @@ impl<'a> ShardWriter<'a> {
         let mut run = RunWriter::new(run_id, start, CloseRules::LIVE, None);
         run.streaming = true;
         run.lexicon = LexiconWriter::shared_view(shared_lexicon);
-        ShardWriter { sink: ShardSink::Shared(sink), codec: CHOSEN, forms: Vec::new(), run }
+        ShardWriter {
+            sink: ShardSink::Shared(sink),
+            codec: CHOSEN,
+            packed: false,
+            pack_buf: Vec::new(),
+            pack_raw: 0,
+            pack_aux: Vec::new(),
+            pack_aux_raw: 0,
+            forms: Vec::new(),
+            run,
+        }
     }
 
     pub fn with_codec(mut self, codec: Codec) -> ShardWriter<'a> {
         self.codec = codec;
+        self
+    }
+
+    pub fn with_packed(mut self, packed: bool) -> ShardWriter<'a> {
+        self.packed = packed;
         self
     }
 
@@ -4466,16 +4512,102 @@ impl<'a> ShardWriter<'a> {
         self.place(pending)
     }
 
+    fn flush_pack_items(sink: &mut ShardSink<'a>, run: &mut RunWriter, codec: Codec, items: Vec<(Pending, Vec<u8>)>) -> io::Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if items.len() == 1 {
+            let (item, bytes) = items.into_iter().next().expect("single item");
+            let extent = sink.write_final(codec, bytes)?;
+            run.place(item, Some(extent));
+            return Ok(());
+        }
+        let slices: Vec<&[u8]> = items.iter().map(|(_, b)| b.as_slice()).collect();
+        let encoded = crate::bundle::encode_pack(&slices);
+        let extent = sink.write_final(codec, encoded)?;
+        for (slot_idx, (item, _)) in items.into_iter().enumerate() {
+            run.place_slotted(item, Some(extent), Some(slot_idx as u16));
+        }
+        Ok(())
+    }
+
+    fn flush_pack(&mut self) -> io::Result<()> {
+        let items = std::mem::take(&mut self.pack_buf);
+        self.pack_raw = 0;
+        Self::flush_pack_items(&mut self.sink, &mut self.run, self.codec, items)
+    }
+
+    fn flush_aux_pack(&mut self) -> io::Result<()> {
+        let items = std::mem::take(&mut self.pack_aux);
+        self.pack_aux_raw = 0;
+        Self::flush_pack_items(&mut self.sink, &mut self.run, self.codec, items)
+    }
+
     fn place(&mut self, pending: Vec<Pending>) -> io::Result<()> {
         let codec = self.codec;
+        let pack_epochs = self.packed && codec == Codec::Zstd;
         for mut item in pending {
+            let is_epoch = matches!(item, Pending::Epoch { .. });
+            let is_aux = matches!(item, Pending::Keys { .. } | Pending::Rows { .. });
             let raw = match &mut item {
                 Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
                 Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
                 Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => Some(std::mem::take(raw)),
             };
-            let extent = raw.map(|bytes| self.sink.write(codec, bytes)).transpose()?;
-            self.run.place(item, extent);
+            if pack_epochs && is_epoch {
+                match raw {
+                    Some(bytes) if bytes.len() <= (256 << 10) => {
+                        if !self.pack_buf.is_empty()
+                            && (self.pack_buf.len() >= crate::bundle::MAX_PACK_SLOTS || self.pack_raw + bytes.len() > (512 << 10))
+                        {
+                            self.flush_pack()?;
+                        }
+                        self.pack_raw += bytes.len();
+                        self.pack_buf.push((item, bytes));
+                    }
+                    Some(bytes) => {
+                        self.flush_pack()?;
+                        let extent = self.sink.write_final(codec, bytes)?;
+                        self.run.place(item, Some(extent));
+                    }
+                    None => {
+                        self.flush_pack()?;
+                        self.run.place(item, None);
+                    }
+                }
+            } else if pack_epochs && is_aux {
+                match raw {
+                    Some(bytes) if bytes.len() <= (256 << 10) => {
+                        if !self.pack_aux.is_empty()
+                            && (self.pack_aux.len() >= crate::bundle::MAX_PACK_SLOTS || self.pack_aux_raw + bytes.len() > (512 << 10))
+                        {
+                            self.flush_aux_pack()?;
+                        }
+                        self.pack_aux_raw += bytes.len();
+                        self.pack_aux.push((item, bytes));
+                    }
+                    Some(bytes) => {
+                        self.flush_aux_pack()?;
+                        let extent = self.sink.write_final(codec, bytes)?;
+                        self.run.place(item, Some(extent));
+                    }
+                    None => {
+                        self.flush_aux_pack()?;
+                        self.run.place(item, None);
+                    }
+                }
+            } else {
+                let extent = raw
+                    .map(|bytes| {
+                        if pack_epochs {
+                            self.sink.write_final(codec, bytes)
+                        } else {
+                            self.sink.write(codec, bytes)
+                        }
+                    })
+                    .transpose()?;
+                self.run.place(item, extent);
+            }
         }
         Ok(())
     }
@@ -4484,14 +4616,23 @@ impl<'a> ShardWriter<'a> {
         let mut pending = Vec::new();
         self.run.flush(&mut pending, true);
         self.place(pending)?;
+        self.flush_pack()?;
+        self.flush_aux_pack()?;
         self.run.take_standings();
         self.run.dir.through = through;
         self.run.dir.extend_open(through);
         let mut dir = self.run.dir;
         drop(self.run.tables);
         if self.run.streaming {
+            let pack_final = self.packed && self.codec == Codec::Zstd;
             for table in &mut dir.tables {
-                place_year_pages(table, dir.start.first, |_, _, raw| self.sink.write(self.codec, raw).map(Some))?;
+                place_year_pages(table, dir.start.first, |_, _, raw| {
+                    if pack_final {
+                        self.sink.write_final(self.codec, raw).map(Some)
+                    } else {
+                        self.sink.write(self.codec, raw).map(Some)
+                    }
+                })?;
             }
         }
         let (bytes, placed) = match self.sink {

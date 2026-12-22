@@ -93,7 +93,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
         Input { table: TableId::AirCountryRelations, columns: &["other"], keyed: false },
     ],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open: |_, facts| Box::new(NavalSupremacy::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),

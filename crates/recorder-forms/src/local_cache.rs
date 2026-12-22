@@ -26,6 +26,85 @@ pub fn set_cache_root(dir: PathBuf) {
     *CACHE_ROOT.write().unwrap_or_else(PoisonError::into_inner) = (!dir.as_os_str().is_empty()).then_some(dir);
 }
 
+const BLOB_MAGIC: &[u8; 4] = b"BPBL";
+const BLOB_VERSION: u32 = 2;
+
+fn blob_key_digest(prefix: &str, key_bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BLOB_MAGIC);
+    hasher.update(&BLOB_VERSION.to_le_bytes());
+    hasher.update(&(prefix.len() as u32).to_le_bytes());
+    hasher.update(prefix.as_bytes());
+    hasher.update(&(key_bytes.len() as u32).to_le_bytes());
+    hasher.update(key_bytes);
+    *hasher.finalize().as_bytes()
+}
+
+fn blob_path(dir: &Path, prefix: &str, digest: &[u8; 32]) -> PathBuf {
+    let mut short = [0u8; 16];
+    short.copy_from_slice(&digest[..16]);
+    dir.join(format!("{prefix}-{}.bin", hex_digest(short)))
+}
+
+pub fn read_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8]) -> Option<Vec<u8>> {
+    let digest = blob_key_digest(prefix, key_bytes);
+    let path = blob_path(dir, prefix, &digest);
+    let bytes = fs::read(&path).ok()?;
+    if bytes.len() < 12 || &bytes[0..4] != BLOB_MAGIC {
+        return None;
+    }
+    if u32::from_le_bytes(bytes[4..8].try_into().ok()?) != BLOB_VERSION {
+        return None;
+    }
+    let raw_len = usize::try_from(u32::from_le_bytes(bytes[8..12].try_into().ok()?)).ok()?;
+    let raw = recording_format::codec::zstd_decompress_exact(&bytes[12..], raw_len).ok()?;
+    if raw.len() < 64 || &raw[..32] != digest.as_slice() {
+        return None;
+    }
+    let payload = &raw[64..];
+    if blake3::hash(payload).as_bytes() != &raw[32..64] {
+        return None;
+    }
+    Some(payload.to_vec())
+}
+
+pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: &[u8]) {
+    let digest = blob_key_digest(prefix, key_bytes);
+    let payload_hash = blake3::hash(payload);
+    let mut raw = Vec::with_capacity(64 + payload.len());
+    raw.extend_from_slice(&digest);
+    raw.extend_from_slice(payload_hash.as_bytes());
+    raw.extend_from_slice(payload);
+    let Some(compressed) = recording_format::codec::zstd_compress_fast(&raw) else {
+        return;
+    };
+    let Ok(raw_len) = u32::try_from(raw.len()) else {
+        return;
+    };
+    let mut out = Vec::with_capacity(12 + compressed.len());
+    out.extend_from_slice(BLOB_MAGIC);
+    out.extend_from_slice(&BLOB_VERSION.to_le_bytes());
+    out.extend_from_slice(&raw_len.to_le_bytes());
+    out.extend_from_slice(&compressed);
+    let path = blob_path(dir, prefix, &digest);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+        let marker = parent.join(CACHE_MARKER);
+        if !marker.exists() {
+            let _ = fs::write(&marker, b"bp-form-cache-v2");
+        }
+        touch_used(parent);
+    }
+    let tmp = temp_path_for(&path);
+    if fs::write(&tmp, &out).is_ok() {
+        let _ = fs::rename(&tmp, &path).or_else(|_| {
+            let _ = fs::remove_file(&path);
+            fs::rename(&tmp, &path)
+        });
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 pub struct ActiveCacheGuard {
     #[expect(dead_code, reason = "holds shared OS file lock until the cache operation finishes")]
     lock: File,
@@ -92,6 +171,16 @@ fn is_hex_fingerprint(name: &str) -> bool {
 
 pub fn recording_fingerprint(file: &RecordingFile) -> String {
     hex_digest(file.identity().root)
+}
+
+pub fn reader_identity(reader: &Reader) -> recording::Revision {
+    reader.file().map_or_else(
+        || reader.revision(),
+        |file| {
+            let id = file.identity();
+            recording::Revision { number: id.number, length: id.length, root: id.root }
+        },
+    )
 }
 
 pub fn recording_dir_in(root: &Path, file: &RecordingFile) -> PathBuf {
@@ -187,7 +276,46 @@ pub fn publish_shard(
 
 pub fn touch_used(dir: &Path) {
     let marker = dir.join(USED_MARKER);
+    if let Ok(meta) = fs::metadata(&marker)
+        && let Ok(modified) = meta.modified()
+        && let Ok(age) = modified.elapsed()
+        && age < std::time::Duration::from_secs(3600)
+    {
+        return;
+    }
     let _ = fs::write(marker, b"");
+}
+
+fn source_verified_forms(source: &RecordingSource) -> Option<BTreeMap<String, (u32, bool)>> {
+    use recording::source::Source;
+
+    let file = source.recording_file();
+    let non_empty_runs: Vec<&recording::source::RunInfo> = source.runs().iter().filter(|run| run.first <= run.last).collect();
+    let mut present: BTreeMap<String, (u32, bool)> = BTreeMap::new();
+    for (idx, decl) in file.root().forms.iter().enumerate() {
+        if !decl.derived {
+            continue;
+        }
+        let Ok(form_id) = u16::try_from(idx) else {
+            return None;
+        };
+        let table_id = recording::TableId::Form(recording::FormId(form_id));
+        let complete = non_empty_runs
+            .iter()
+            .all(|run| run.tables.iter().any(|t| t.table == table_id));
+        present
+            .entry(decl.name.clone())
+            .and_modify(|(v, ok)| {
+                if *v == decl.version {
+                    *ok |= complete;
+                } else {
+                    *v = decl.version;
+                    *ok = complete;
+                }
+            })
+            .or_insert((decl.version, complete));
+    }
+    Some(present)
 }
 
 fn file_verified_forms(file: &RecordingFile) -> Option<BTreeMap<String, (u32, bool)>> {
@@ -223,7 +351,11 @@ fn file_verified_forms(file: &RecordingFile) -> Option<BTreeMap<String, (u32, bo
     Some(present)
 }
 
-fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> bool {
+fn overlay_matches_primary_forms(
+    primary: &RecordingFile,
+    overlay: &RecordingFile,
+    present: &BTreeMap<String, (u32, bool)>,
+) -> bool {
     if !overlay.root().open.is_empty() {
         return false;
     }
@@ -243,20 +375,15 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
             return false;
         }
     }
-    let Some(present) = file_verified_forms(overlay) else {
-        return false;
-    };
     if present.is_empty() {
         return false;
     }
-    let groups = expected_groups();
     let mut any_complete = false;
-    for (name, &(version, complete)) in &present {
+    for (name, &(version, complete)) in present {
         if version_of(name) != Some(version) {
             return false;
         }
-        let is_mandatory = groups.iter().any(|g| g.mandatory.iter().any(|m| m == name));
-        if is_mandatory && !complete {
+        if crate::cache::is_mandatory(name) && !complete {
             return false;
         }
         any_complete |= complete;
@@ -264,13 +391,9 @@ fn overlay_matches_primary(primary: &RecordingFile, overlay: &RecordingFile) -> 
     any_complete
 }
 
-pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
-    let Some(present) = file_verified_forms(overlay) else {
-        return false;
-    };
-    let expected = expected_groups();
+fn present_covers_groups(present: &BTreeMap<String, (u32, bool)>, groups: &[String]) -> bool {
     for wanted in groups {
-        let Some(group) = expected.iter().find(|g| g.name == *wanted) else {
+        let Some(group) = crate::cache::group_by_name(wanted) else {
             return false;
         };
         let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
@@ -282,14 +405,22 @@ pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool
     !groups.is_empty()
 }
 
+pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
+    let Some(present) = file_verified_forms(overlay) else {
+        return false;
+    };
+    present_covers_groups(&present, groups)
+}
+
 pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
         return None;
     }
     let file = File::open(path).ok()?;
-    let source = Reader::open_source(Arc::new(file)).ok()?;
-    if overlay_matches_primary(primary, source.recording_file()) {
+    let source = Reader::open_overlay_source(Arc::new(file)).ok()?;
+    let present = source_verified_forms(&source)?;
+    if overlay_matches_primary_forms(primary, source.recording_file(), &present) {
         Some(source)
     } else {
         None
@@ -301,8 +432,14 @@ pub fn open_valid_overlay_for_groups(
     path: &Path,
     groups: &[String],
 ) -> Option<Arc<RecordingSource>> {
-    let source = open_valid_overlay(primary, path)?;
-    if overlay_covers_groups(source.recording_file(), groups) {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let source = Reader::open_overlay_source(Arc::new(file)).ok()?;
+    let present = source_verified_forms(&source)?;
+    if overlay_matches_primary_forms(primary, source.recording_file(), &present) && present_covers_groups(&present, groups) {
         Some(source)
     } else {
         None
@@ -310,6 +447,8 @@ pub fn open_valid_overlay_for_groups(
 }
 
 pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+    use rayon::prelude::*;
+
     if !primary.root().open.is_empty() || primary.runs().is_empty() {
         return Vec::new();
     }
@@ -332,9 +471,26 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     if can_clean {
         touch_used(&dir);
     }
-    let mut overlays = Vec::with_capacity(paths.len());
-    for path in paths {
-        if let Some(source) = open_valid_overlay(primary, &path) {
+    let results: Vec<(PathBuf, Option<Arc<RecordingSource>>)> = if paths.len() >= 4 {
+        paths
+            .into_par_iter()
+            .map(|path| {
+                let opened = open_valid_overlay(primary, &path);
+                (path, opened)
+            })
+            .collect()
+    } else {
+        paths
+            .into_iter()
+            .map(|path| {
+                let opened = open_valid_overlay(primary, &path);
+                (path, opened)
+            })
+            .collect()
+    };
+    let mut overlays = Vec::with_capacity(results.len());
+    for (path, opened) in results {
+        if let Some(source) = opened {
             overlays.push(source);
         } else if can_clean {
             let _ = fs::remove_file(&path);
@@ -352,7 +508,7 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSe
     let overlays = load_overlays_in(root, primary);
     let mut present: BTreeMap<String, (u32, bool)> = file_verified_forms(primary).unwrap_or_default();
     for overlay in &overlays {
-        if let Some(forms) = file_verified_forms(overlay.recording_file()) {
+        if let Some(forms) = source_verified_forms(overlay) {
             for (name, (version, complete)) in forms {
                 present
                     .entry(name)
@@ -373,7 +529,7 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSe
         let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
             && group.optional.iter().all(|name| present.get(name).is_none_or(|&(v, _)| v == group.version));
         if ok {
-            ready.insert(group.name);
+            ready.insert(group.name.clone());
         }
     }
     ready
@@ -389,7 +545,7 @@ pub fn present_groups(reader: &Reader) -> BTreeSet<String> {
         let ok = group.mandatory.iter().all(|name| matches!(reader.form(name, group.version), Stored::Current(_)))
             && group.optional.iter().all(|name| !matches!(reader.form(name, group.version), Stored::Stale));
         if ok {
-            ready.insert(group.name);
+            ready.insert(group.name.clone());
         }
     }
     ready
@@ -398,9 +554,10 @@ pub fn present_groups(reader: &Reader) -> BTreeSet<String> {
 pub fn missing_groups(reader: &Reader) -> BTreeSet<String> {
     let present = present_groups(reader);
     expected_groups()
-        .into_iter()
-        .map(|g| g.name)
-        .filter(|name| !present.contains(name))
+        .iter()
+        .map(|g| g.name.as_str())
+        .filter(|name| !present.contains(*name))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -411,6 +568,11 @@ fn is_known_cache_file(path: &Path) -> bool {
     name == USED_MARKER
         || name == CACHE_MARKER
         || name == ACTIVE_LOCK
+        || (name.starts_with("header-") && name.ends_with(".bin"))
+        || (name.starts_with("carry-") && name.ends_with(".bin"))
+        || (name.starts_with("monthly-") && name.ends_with(".bin"))
+        || (name.starts_with("shut-") && name.ends_with(".bin"))
+        || (name.starts_with("feed-") && name.ends_with(".bin"))
         || matches!(path.extension().and_then(|e| e.to_str()), Some("form" | "rows"))
 }
 
