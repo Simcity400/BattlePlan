@@ -56,6 +56,7 @@ pub struct CloseCoordinator {
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     requests: Mutex<VecDeque<CloseRequest>>,
     committed: AtomicBool,
+    left: AtomicBool,
     finished: AtomicBool,
     draft_query: AtomicU64,
     #[cfg(windows)]
@@ -84,6 +85,7 @@ impl CloseCoordinator {
             wake: Mutex::new(None),
             requests: Mutex::new(VecDeque::new()),
             committed: AtomicBool::new(false),
+            left: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             draft_query: AtomicU64::new(0),
             #[cfg(windows)]
@@ -128,6 +130,14 @@ impl CloseCoordinator {
 
     pub fn has_pending(&self) -> bool {
         !self.requests.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Release);
+    }
+
+    pub fn takes_no_more(&self) -> bool {
+        self.left.load(Ordering::Acquire) || self.committed()
     }
 
     pub fn committed(&self) -> bool {

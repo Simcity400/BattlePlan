@@ -6,6 +6,7 @@ use crate::console::{self, Stream};
 use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
+const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
@@ -126,6 +127,27 @@ fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::
     running.hand_off(&arrival, crate::instance::ACKNOWLEDGE_WITHIN)
 }
 
+fn own_or_hand_off(args: &Args, config: &std::path::Path) -> Result<Option<crate::instance::Owner>, String> {
+    use crate::instance::{CLOSING, Claimed, GONE, NOT_ACKNOWLEDGED};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(crate::shell::FINISH_SECONDS);
+    let mut closing = false;
+    loop {
+        let why = match crate::instance::claim(config) {
+            Ok(Claimed::Owner(owner)) => return Ok(Some(owner)),
+            Ok(Claimed::Running(running)) => match hand_off(running, args, config) {
+                Ok(()) => return Ok(None),
+                Err(why) => why,
+            },
+            Err(why) => why,
+        };
+        closing |= why == CLOSING || why == GONE || why.starts_with(NOT_ACKNOWLEDGED);
+        if !closing || std::time::Instant::now() >= deadline {
+            return Err(why);
+        }
+        std::thread::sleep(CLOSING_POLL);
+    }
+}
+
 #[cfg(windows)]
 fn start_recorder(chosen: &platform::Folders) {
     if let Err(refusal) = crate::recorder_launch::start_with_replay(chosen) {
@@ -148,9 +170,9 @@ fn run(args: Args) -> Result<(), String> {
     let owner = if args.headless {
         None
     } else {
-        match crate::instance::claim(&chosen.config().map_err(|error| error.to_string())?)? {
-            crate::instance::Claimed::Running(running) => return hand_off(running, &args, &chosen.config().map_err(|error| error.to_string())?),
-            crate::instance::Claimed::Owner(owner) => Some(owner),
+        match own_or_hand_off(&args, &chosen.config().map_err(|error| error.to_string())?)? {
+            Some(owner) => Some(owner),
+            None => return Ok(()),
         }
     };
     #[cfg(windows)]

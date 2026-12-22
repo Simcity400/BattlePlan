@@ -7259,11 +7259,25 @@ fn a_second_battleplan_hands_its_recording_to_the_running_one_and_exits() {
     assert!(bare.status.success(), "{}", spoken(&bare.stderr));
     assert_eq!(arrivals.take(), [Arrival::Activate], "a second launch without a recording raises the first");
 
-    arrivals.refuse_when(|| true);
-    let refused = run.command().arg("--data").arg(&data).arg("--recording").arg(here.join(relative)).output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "a refused handoff exits non-zero");
-    assert!(spoken(&refused.stderr).contains(app_shell::instance::CLOSING), "the second says why by name: {}", spoken(&refused.stderr));
-    assert!(arrivals.take().is_empty());
+}
+
+#[test]
+fn a_launch_while_the_running_one_closes_waits_for_it_instead_of_being_refused() {
+    app_shell::install();
+    use app_shell::instance::Arrival;
+    let run = CommandLine::new("closing");
+    let data = run.0.join("data");
+    let arrivals = primary(&run.config());
+    let recording = run.0.join("campaign.battleplan");
+    for (extra, expected) in [(vec!["--recording".into(), recording.clone().into_os_string()], Arrival::Open(recording)), (Vec::new(), Arrival::Activate)] {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&asked);
+        arrivals.refuse_when(move || counted.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 3);
+        let second = run.command().arg("--data").arg(&data).args(&extra).output().unwrap();
+        assert!(second.status.success(), "the second launch outlasts the closing one: {:?} {}", second.status, spoken(&second.stderr));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Acquire), 4, "it asked again until the first stopped closing");
+        assert_eq!(arrivals.take(), [expected]);
+    }
 }
 
 #[test]
@@ -7512,4 +7526,15 @@ fn the_graphics_driver_is_given_a_shader_folder_that_exists() {
     assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
     let shaders = run.data().join(platform::Layout::CURRENT.app_folder()).join("driver-shaders");
     assert!(shaders.is_dir(), "a driver told to keep its shaders in a folder that is not there keeps none: {}", shaders.display());
+    let left: Vec<_> = std::fs::read_dir(&shaders).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name != "GLCache").collect();
+    assert!(left.is_empty(), "the folder holds only what the driver made: {left:?}");
+}
+
+#[test]
+fn a_frame_thread_that_panics_ends_with_its_reason() {
+    app_shell::install();
+    let why = app_shell::window::ended(|| panic!("a frame failed")).expect("a panic is a failure");
+    assert!(why.starts_with(app_shell::window::STOPPED) && why.contains("a frame failed"), "{why}");
+    assert_eq!(app_shell::window::ended(|| Err("no device".to_owned())).as_deref(), Some("no device"));
+    assert_eq!(app_shell::window::ended(|| Ok(())), None);
 }

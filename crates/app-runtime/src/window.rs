@@ -54,6 +54,7 @@ impl winit::raw_window_handle::HasDisplayHandle for Drawable {
     }
 }
 pub const LONGEST_WAIT: f64 = 1.0;
+pub const STOPPED: &str = "BattlePlan stopped unexpectedly, so it closed";
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
 pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
@@ -451,7 +452,7 @@ impl ApplicationHandler<Back> for Main {
         let (proxy, failed, close) = (self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
             viewer_runtime::worker_priority::frame_priority();
-            if let Err(error) = frames(drawn, prepared_gpu, inputs, build, &proxy, close) {
+            if let Some(error) = ended(|| frames(drawn, prepared_gpu, inputs, build, &proxy, close)) {
                 *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
             }
             let _ = proxy.send_event(Back::Exit);
@@ -765,6 +766,16 @@ impl Main {
             if !events.is_empty() {
                 send(Message::Events(which, events));
             }
+        }
+    }
+}
+
+pub fn ended(run: impl FnOnce() -> Result<(), String>) -> Option<String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(ran) => ran.err(),
+        Err(payload) => {
+            let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+            Some(format!("{STOPPED}: {said}"))
         }
     }
 }
@@ -1112,6 +1123,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     }
     };
     let turned = turns();
+    close.leave();
     let _ = proxy.send_event(Back::Hide);
     drop(agents);
     let ended = shell.end(pending.app, pending.events);
@@ -1233,7 +1245,7 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
     if let Some(arrivals) = &arrivals {
         let (proxy, leaving) = (event_loop.create_proxy(), Arc::clone(&close));
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
-        arrivals.refuse_when(move || leaving.committed());
+        arrivals.refuse_when(move || leaving.takes_no_more());
     }
     let mut main = Main { build: Some(build), prepared_gpu: Some(prepared_gpu), wake, script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());

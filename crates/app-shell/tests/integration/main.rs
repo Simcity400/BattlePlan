@@ -12,7 +12,7 @@ pub use startup::install;
 pub use app_base::{args, catalogue, console, header, input, map_settings, missing, publish, style, theme_file};
 pub use app_content::{art, shield_flag};
 pub use app_details::{io, native};
-pub use app_runtime::{dashboard, export_nv12, headless, instance, map, script, shell, update_host};
+pub use app_runtime::{dashboard, export_nv12, headless, instance, map, script, shell, update_host, window};
 pub use app_ui::{
     access, add_widgets, arrange, chrome, components, frame, kept, map_controls, map_gear, map_mods,
     map_rows, menu, overlay, popovers, settings_page, theme_editor, theme_library, welcome,
