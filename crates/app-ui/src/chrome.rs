@@ -662,6 +662,7 @@ impl Chrome {
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                     }
+                    Location::Simulator => crate::simulator::page(ui, &kit, shown, &mut acts),
                     Location::Map | Location::Analytics | Location::Settings(_) => {
                         page(ui, &kit, shown, &mut acts);
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
@@ -722,7 +723,7 @@ impl Chrome {
                     let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders, version: shown.version };
                     crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
                 }
-                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
+                Location::Map | Location::Analytics | Location::Simulator => crate::settings_page::closed(&ctx),
             }
             crate::welcome::settle(app, &mut acts);
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
@@ -1186,16 +1187,28 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn has_menus(&self) -> bool {
-        !self.menus.is_empty() || !self.spotlight.is_empty()
+        self.menus.iter().any(|sheet| !sheet.page) || !self.spotlight.is_empty()
+    }
+
+    fn build_page(&self, cx: &widget_core::Ctx<'_>, s: f32) -> Option<(scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>)> {
+        crate::menu::paint::Painter { cx, c: &self.kit.c, frame: &self.kit.frame, s }.build_page(&self.menus)
     }
 
     fn campaign_flag(&self) -> Option<widget_core::art::Art> {
         self.model.as_ref().and_then(|model| model.side.as_ref()).and_then(|side| side.campaign.as_ref()).and_then(|campaign| campaign.flag.clone())
     }
 
+    fn stage(&self) -> Option<(scene_marks::Rect, scene_marks::Rect)> {
+        let sheet = self.menus.iter().find(|sheet| sheet.page)?;
+        let key = crate::simulator::stage();
+        let (rect, seen) = (sheet.laid.get(key)?.rect, sheet.laid.shown(key)?);
+        let (x, y) = sheet.origin;
+        Some((rect.translate(x, y), seen.translate(x, y)))
+    }
+
     fn drawn_bounds(&self) -> Option<scene_marks::Rect> {
         let reach = self.kit.c.popover_edge + self.kit.c.popover_edge + self.kit.c.popover_edge;
-        self.menus.iter().map(|sheet| sheet.rect()).map(|rect| scene_marks::Rect::new(rect.x0 - reach, rect.y0 - reach, rect.x1 + reach, rect.y1 + reach)).reduce(|a, b| scene_marks::Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
+        self.menus.iter().filter(|sheet| !sheet.page).map(|sheet| sheet.rect()).map(|rect| scene_marks::Rect::new(rect.x0 - reach, rect.y0 - reach, rect.x1 + reach, rect.y1 + reach)).reduce(|a, b| scene_marks::Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
     }
 
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>) {
@@ -1321,6 +1334,7 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
 pub const SETTINGS: &str = "Settings";
 pub const OPEN_RECORDER: &str = "Open BattlePlan Recorder";
 pub const CAMPAIGN_MAP: &str = "Campaign Map";
+pub const NAVAL_SIMULATOR: &str = "Naval Simulator";
 pub const ANALYTICS: &str = "Analytics";
 pub const COUNTRIES: &str = "Countries";
 pub const LIBRARY: &str = "Archive";
@@ -1812,6 +1826,9 @@ pub(crate) struct FrameInputs<'a> {
 }
 
 fn place_names(app: &App) -> Option<(String, String)> {
+    if app.location() == Location::Simulator {
+        return Some((String::new(), NAVAL_SIMULATOR.to_owned()));
+    }
     if app.campaigns().shown().is_none() {
         return Some((String::new(), app_name().to_owned()));
     }
@@ -1821,6 +1838,7 @@ fn place_names(app: &App) -> Option<(String, String)> {
             document.pages.iter().find(|page| page.id == document.shown).map(|page| (ANALYTICS.to_owned(), app.pages().label(page).to_owned()))
         }
         Location::Map => Some((String::new(), CAMPAIGN_MAP.to_owned())),
+        Location::Simulator => Some((String::new(), NAVAL_SIMULATOR.to_owned())),
         Location::Settings(section) => Some((SETTINGS.to_owned(), crate::settings_page::section_label(section).to_owned())),
     }
 }
@@ -1940,6 +1958,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             campaign,
             tint_at: current_page(app).and(motion.tint.map(|tint| tint.value())),
             map_current: location == Location::Map,
+            simulator_current: location == Location::Simulator,
             analytics_open: crate::frame::input::analytics_open(ctx),
             pages,
             archive,
@@ -1948,6 +1967,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             settings_current: matches!(app.location(), Location::Settings(_)),
             icons: crate::frame::SideIcons {
                 map: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::MAP.into()).style(settings), crate::icons::Icon::Map),
+                simulator: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::SIMULATOR.into()).style(settings), crate::icons::Icon::Ship),
                 analytics: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::ANALYTICS.into()).style(settings), crate::icons::Icon::Grid),
                 library: crate::icon_style::drawn(&crate::icon_style::Target::Sidebar(crate::icon_style::LIBRARY.into()).style(settings), if archive { crate::icons::Icon::FolderOpen } else { crate::icons::Icon::Folder }),
             },
@@ -2686,8 +2706,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         },
         Location::Analytics if opening => opening_plate(ui, kit, egui::Id::new("empty analytics opening")),
         Location::Analytics if !open => crate::welcome::show(ui, kit, app, "analytics", acts),
-        Location::Analytics => {}
-        Location::Settings(_) => {}
+        Location::Analytics | Location::Simulator | Location::Settings(_) => {}
     }
 }
 
@@ -2791,7 +2810,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
         interactable: true,
         scrim: false,
         radius: None,
-        material: scene_style::FloatingSurface::Menu,
+        material: scene_style::FloatingSurface::Menu, page: false,
         elevation: Some(scene_style::ElevationRole::Chrome),
     };
     let scope = kit_ui::PopoverScope::opened(false, kit_ui::keyboard_led(ctx));

@@ -10,7 +10,8 @@ use dashboard_base::products::artwork::{ArtResolution, resolve_equipment_icon, r
 use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
 use dashboard_base::world::country_flags::ShieldStyle;
-use content_reader_layers::content::{ResolvedContent, facts::Pack};
+use content_reader_layers::content::{GatherOptions, ResolvedContent, facts::Pack};
+use engine_executable::executable_tables::{self, Tables};
 use playback_reader::Campaign;
 use dataset::art::EquipmentIcon;
 use scene_marks::{ArtId, ArtSize};
@@ -37,6 +38,8 @@ pub trait Loader: Send + Sync {
     fn unit(&self, unit: &str, edge: u32) -> Result<Image, Unavailable>;
 
     fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable>;
+
+    fn first_sprite(&self, names: &[&str], edge: u32) -> Result<Image, Unavailable>;
 
     fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable>;
 
@@ -70,6 +73,7 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
             dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
             dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
             dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
+            dataset::art::Handle::FirstSprite(names) => loader.first_sprite(&names, ICON_EDGE),
             dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
             dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
             dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
@@ -148,7 +152,7 @@ struct InstalledCaches {
 }
 
 pub struct Installed {
-    pack: Option<Arc<Pack>>,
+    tables: Option<Tables>,
     flags: Result<Flags, String>,
     build: Build,
     caches: RwLock<Arc<InstalledCaches>>,
@@ -194,7 +198,7 @@ fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
 
 impl Installed {
     fn in_scope<T>(&self, work: impl FnOnce() -> T) -> T {
-        dashboard_base::facts::in_scope(self.pack.as_deref(), work)
+        executable_tables::scope(self.tables, work)
     }
 
     fn caches(&self) -> Arc<InstalledCaches> {
@@ -206,11 +210,7 @@ impl Installed {
         caches
             .catalogue
             .get_or_init(|| {
-                let result = self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
-                if let Some(pack) = &self.pack {
-                    pack.clear_kept();
-                }
-                result
+                self.in_scope(|| dashboard_base::stamps::span("art: catalogue", || (self.build)())).map_err(unread_art)
             })
             .as_ref()
             .map(Arc::clone)
@@ -240,6 +240,16 @@ impl Loader for Installed {
     fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         decode_resolution(self.in_scope(|| resolve_sprite(&catalogue, name, frame, edge)))
+    }
+
+    fn first_sprite(&self, names: &[&str], edge: u32) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        for name in names {
+            if catalogue.sprites.find(name).map_err(unavailable)?.is_some() {
+                return self.sprite(name, 0, edge);
+            }
+        }
+        Err(unavailable(format!("interface/*.gfx declares none of {}", names.join(", "))))
     }
 
     fn portrait(&self, kind: u32, identity: &str, edge: u32) -> Result<Image, Unavailable> {
@@ -374,42 +384,58 @@ pub fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::produc
     dashboard_base::products::ContentOptions { options, allow_unverified: true }
 }
 
-fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {
-    Arc::new(Installed { pack, flags, build, caches: RwLock::new(Arc::new(InstalledCaches::default())) })
+fn unread_art(error: std::io::Error) -> String {
+    format!("Couldn’t read the art of the installation: {error}")
 }
 
 pub fn play(recorded: &dyn Campaign, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
     let pack = recording_facts::session_pack(recorded.reader());
-    let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(recorded.identity(), Ok(pack), &content.options).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
+    let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(recorded.identity(), Ok(pack), &content.options).map_err(unread_art));
     (pack.ok(), played)
 }
 
-pub fn catalogue_of(recorded: &dyn Campaign, played: Result<Arc<ResolvedContent>, String>, content: dashboard_base::products::ContentOptions) -> Build {
-    let identity = recorded.identity().clone();
-    let sessions: Vec<replay_identity::Identity> = recorded.sessions().iter().map(|session| session.identity.clone()).collect();
-    Box::new(move || {
-        let played = played.clone().map_err(std::io::Error::other)?;
-        let result = dashboard_base::catalogue::installed_art(Arc::clone(&played), &identity, &sessions, &content).map(Arc::new);
+fn installed(tables: Option<Tables>, played: Result<Arc<ResolvedContent>, String>, language: String, verification: Result<Vec<String>, String>, content: dashboard_base::products::ContentOptions) -> Arc<dyn Loader> {
+    let flags = played.clone().and_then(|played| {
+        let _gen = played.layers.enter_generation();
+        let _ = played.layers.admit_generation();
+        let result = executable_tables::scope(tables, || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
         played.layers.release_caches();
         result
-    })
+    });
+    let build: Build = Box::new(move || {
+        let played = played.clone().map_err(std::io::Error::other)?;
+        let verification = verification.clone().map_err(std::io::Error::other)?;
+        let result = dashboard_base::catalogue::installed_art(Arc::clone(&played), language.clone(), verification, &content).map(Arc::new);
+        played.layers.release_caches();
+        result
+    });
+    Arc::new(Installed { tables, flags, build, caches: RwLock::default() })
 }
 
 pub fn read_native(recorded: &dyn Campaign, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
     let content = options(game, user, cache);
     let (pack, played) = dashboard_base::stamps::span("art: content", || play(recorded, &content));
-    let flags = played.clone().and_then(|played| {
-        let _gen = played.layers.enter_generation();
-        let _ = played.layers.admit_generation();
-        let result = dashboard_base::facts::in_scope(pack.as_deref(), || dashboard_base::stamps::span("art: flags", || Flags::read(&played))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-        played.layers.release_caches();
-        result
-    });
+    let tables = pack.as_deref().and_then(|pack| pack.tables().ok());
+    let mut verification = Vec::new();
+    let checked = dashboard_base::content::check_identities(recorded.identity(), recorded.sessions().iter().map(|session| &session.identity), content.allow_unverified, &mut verification);
+    let verification = checked.map(|()| verification).map_err(|error| error.to_string());
+    let loader = installed(tables, played, dashboard_base::content::language_of(recorded.identity()), verification, content);
     if let Some(pack) = &pack {
         pack.clear_kept();
     }
-    let build = catalogue_of(recorded, played, content);
-    installed(pack, flags, build)
+    loader
+}
+
+pub fn read_installed(game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
+    let gathered = dashboard_base::stamps::span("art: content", || {
+        content_reader_layers::content::gather(&GatherOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned(), dlc_order: None })
+    });
+    let (language, played) = match gathered {
+        Ok(gathered) => (gathered.language, Ok(Arc::new(ResolvedContent { layers: gathered.layers, stats: gathered.stats, changed: gathered.changed, notes: gathered.notes }))),
+        Err(error) => (String::new(), Err(unread_art(error))),
+    };
+    let language = language.strip_prefix("l_").unwrap_or(&language).to_owned();
+    installed(executable_tables::installed(game).ok(), played, language, Ok(Vec::new()), options(game, user, cache))
 }
 
 impl Art {

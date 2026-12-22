@@ -190,6 +190,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         pages: Restored::Missing,
         settings: Restored::Missing,
         notes: Restored::Missing,
+        simulator: Restored::Missing,
         updates_off: None,
         content_ready: true,
         launch: None,
@@ -247,6 +248,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         maximised: false,
         full_screen: false,
         agent: None,
+        stage: &app_base::ui_types::Stage::Setting,
     };
     let _ = chrome.run(&shown, Vec::new(), size, pixels_per_point, 1.0, 0.0, true);
     chrome

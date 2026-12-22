@@ -1,0 +1,196 @@
+use crate::air::{Air, Wings};
+use crate::battle::{Battle, Cause, Firepower, Phase, Standing};
+use crate::dice::Dice;
+use crate::encounter::{Contact, Hunt};
+use crate::operation::{Opening, Operation};
+use crate::rules::Rules;
+use crate::ship::Ship;
+use crate::targeting::Role;
+use game_base::fixed5::SCALE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fate {
+    pub phase: Phase,
+    pub strength: i64,
+    pub organisation: i64,
+    pub dealt: [i64; 6],
+    pub received: [i64; 6],
+    pub criticals: u32,
+    pub sunk_by: Option<(Cause, Option<usize>)>,
+    pub sunk_hour: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub seed: u32,
+    pub contact: Contact,
+    pub fought: bool,
+    pub hours: i32,
+    pub winner: Option<usize>,
+    pub fates: [Vec<Fate>; 2],
+    pub lost_cost: [i64; 2],
+    pub lost_planes: [i32; 2],
+    pub least_cover: [i64; 2],
+    pub first_position: [i64; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sight {
+    pub phase: Phase,
+    pub strength: i64,
+    pub organisation: i64,
+    pub escape: i64,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub hour: i32,
+    pub clock: u8,
+    pub darkness: i64,
+    pub balance: i64,
+    pub standing: [Standing; 2],
+    pub ships: [Vec<Sight>; 2],
+    pub planes: [Vec<i32>; 2],
+    pub firepower: [Firepower; 2],
+}
+
+fn frame(battle: &Battle<'_>) -> Frame {
+    Frame {
+        hour: battle.hours,
+        clock: battle.clock(),
+        darkness: battle.darkness(),
+        balance: battle.balance(),
+        standing: battle.standing.clone(),
+        ships: [0, 1].map(|side: usize| {
+            battle.members[side]
+                .iter()
+                .map(|member| Sight {
+                    phase: member.phase,
+                    strength: member.hull.strength,
+                    organisation: member.hull.organisation,
+                    escape: member.escape,
+                    hidden: member.revealed == Some(0),
+                })
+                .collect()
+        }),
+        planes: [0, 1].map(|side: usize| battle.air.planes(side).collect()),
+        firepower: [0, 1].map(|side: usize| battle.firepower(side)),
+    }
+}
+
+fn phase_of(rules: &Rules, seed: u32) -> i32 {
+    let period = (rules.air_delay * 2).max(1);
+    i32::try_from(seed.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or(0).rem_euclid(period)
+}
+
+fn finish(battle: &Battle<'_>, contact: Contact, seed: u32, least_cover: [i64; 2], first_position: [i64; 2]) -> Outcome {
+    let sunk = [0, 1].map(|side: usize| battle.members[side].iter().filter(|member| member.phase == Phase::Sunk).count());
+    let cost = |side: usize| -> i64 {
+        let lost = |(at, member): (usize, &crate::battle::Member)| {
+            let ship: &Ship = battle.ship(side, at);
+            (member.phase == Phase::Sunk).then_some(ship.stats.cost)
+        };
+        battle.members[side].iter().enumerate().filter_map(lost).sum()
+    };
+    Outcome {
+        seed,
+        contact,
+        fought: true,
+        hours: battle.hours,
+        winner: match sunk[0].cmp(&sunk[1]) {
+            std::cmp::Ordering::Less => Some(0),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(1),
+        },
+        fates: [0, 1].map(|side: usize| {
+            battle.members[side]
+                .iter()
+                .map(|member| Fate {
+                    phase: member.phase,
+                    strength: member.hull.strength,
+                    organisation: member.hull.organisation,
+                    dealt: member.dealt,
+                    received: member.received,
+                    criticals: member.criticals,
+                    sunk_by: member.sunk_by,
+                    sunk_hour: member.sunk_hour,
+                })
+                .collect()
+        }),
+        lost_cost: [cost(0), cost(1)],
+        lost_planes: battle.air.lost,
+        least_cover,
+        first_position,
+    }
+}
+
+fn unmet(seed: u32, contact: Contact) -> Outcome {
+    Outcome {
+        seed,
+        contact,
+        fought: false,
+        hours: 0,
+        winner: None,
+        fates: [Vec::new(), Vec::new()],
+        lost_cost: [0; 2],
+        lost_planes: [0; 2],
+        least_cover: [SCALE; 2],
+        first_position: [0; 2],
+    }
+}
+
+pub struct Trial<'a> {
+    pub rules: &'a Rules,
+    pub operation: &'a Operation,
+    pub wings: &'a Wings,
+    hunt: Hunt<'a>,
+}
+
+impl<'a> Trial<'a> {
+    pub fn new(rules: &'a Rules, operation: &'a Operation, wings: &'a Wings) -> Self {
+        let limit = match operation.opening {
+            Opening::InBattle(_) => 0,
+            Opening::Hunting(hours) => hours,
+        };
+        Self { rules, operation, wings, hunt: operation.hunt(rules, limit) }
+    }
+
+    fn play(&self, seed: u32, mut seen: impl FnMut(&Battle<'_>)) -> Outcome {
+        let mut dice = Dice::new(seed);
+        let (contact, muster) = self.operation.muster(self.rules, &self.hunt, &mut dice);
+        let Some(muster) = muster else { return unmet(seed, contact) };
+        let start = contact.engagement.as_ref().map_or(0, |met| met.hours);
+        let air = Air::new(self.rules, self.wings, phase_of(self.rules, seed), muster.attacker);
+        let mut battle = Battle::new(self.rules, &self.operation.plan, muster, air, dice, start);
+        let first_position = [0, 1].map(|side: usize| battle.standing[side].position.value);
+        let mut least_cover = [0, 1].map(|side: usize| battle.standing[side].cover.capitals);
+        seen(&battle);
+        loop {
+            let more = battle.hour();
+            for (least, standing) in least_cover.iter_mut().zip(&battle.standing) {
+                if standing.fleet.capitals + standing.fleet.carriers + standing.fleet.convoys > 0 {
+                    *least = (*least).min(standing.cover.capitals);
+                }
+            }
+            seen(&battle);
+            if !more {
+                return finish(&battle, contact, seed, least_cover, first_position);
+            }
+        }
+    }
+
+    pub fn fight(&self, seed: u32) -> Outcome {
+        self.play(seed, |_| {})
+    }
+
+    pub fn watch(&self, seed: u32) -> (Outcome, Vec<Frame>) {
+        let mut frames = Vec::new();
+        let outcome = self.play(seed, |battle| frames.push(frame(battle)));
+        (outcome, frames)
+    }
+}
+
+pub fn cost(ships: &[Ship]) -> i64 {
+    ships.iter().filter(|ship| ship.role != Role::Convoy).map(|ship| ship.stats.cost).sum()
+}

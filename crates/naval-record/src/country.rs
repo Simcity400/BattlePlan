@@ -1,0 +1,186 @@
+use crate::hour::{Held, recorded, text};
+use crate::{Notes, Source};
+use content_reader_military::doctrines::{self, Database};
+use content_reader_parser::tokens::Token;
+use game_naval::factors::Factors;
+use naval_loadout::spirits as country_spirits;
+use naval_setup::setup::{Design, Doctrine, Maker, Track};
+use recorded_content::RecordedStack;
+use recording::{Cell, ColumnId, Field, Generation, Point, Scalar, TableId};
+use replay_data::rows::{HiredAdvisorRow, List, Recorded, TableId as Table, VariantDesignState, tables};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub fn technologies(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> {
+    let names: BTreeMap<u32, &[u8]> =
+        held.noted::<tables::TechnologyDefinitions>("technology names", notes).iter().map(|row| (row.technology_handle, row.id.as_slice())).collect();
+    held.noted::<tables::ResearchTechnologies>("research", notes)
+        .iter()
+        .filter(|row| row.researched != 0 && held.slot(row.country) == Some(slot))
+        .filter_map(|row| text(names.get(&row.technology_handle)?))
+        .collect()
+}
+
+pub fn ideas(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> {
+    let active = held.noted::<tables::ActiveIdeas>("national spirits and laws", notes).iter().map(|row| (row.country, &row.token));
+    let timed = held.rows::<tables::TimedIdeas>().iter().map(|row| (row.country, &row.token));
+    let hired = held.rows::<tables::HiredAdvisors>().iter().filter(|row| trained(held, row).is_none_or(|values| values.is_empty())).map(|row| (row.country, &row.idea));
+    active.chain(timed).chain(hired).filter(|(country, _)| held.slot(*country) == Some(slot)).filter_map(|(_, token)| text(token)).collect()
+}
+
+fn trained(held: &Held<'_>, hired: &HiredAdvisorRow) -> Option<BTreeMap<String, i64>> {
+    let roles = held.rows::<tables::AdvisorRoles>().iter();
+    let role = roles.filter(|role| role.character == hired.character).find(|role| role.idea.eq_ignore_ascii_case(&hired.idea))?;
+    let mut sum = Factors::default();
+    for entry in recorded(&role.modifier_cache)?.entries {
+        let name = held.row::<tables::ModifierDefinitions>(u128::from(entry.definition)).and_then(|row| held.token(row.token))?;
+        if let Some(factor) = Factors::named(&name) {
+            sum[factor] += entry.value;
+        }
+    }
+    Some(sum.iter().map(|(factor, value)| (factor.name().to_owned(), value)).collect())
+}
+
+pub fn bonuses(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeMap<String, BTreeMap<String, i64>> {
+    let mut out = BTreeMap::new();
+    for hired in held.rows::<tables::HiredAdvisors>().iter().filter(|row| held.slot(row.country) == Some(slot)) {
+        if let (Some(token), Some(values)) = (text(&hired.idea), trained(held, hired)) {
+            out.insert(token, values);
+        }
+    }
+    spirits(held, slot, notes, &mut out);
+    out.retain(|_, values| !values.is_empty());
+    out
+}
+
+fn spirits(held: &Held<'_>, slot: u32, notes: &mut Notes, out: &mut BTreeMap<String, BTreeMap<String, i64>>) {
+    let rows: Vec<_> = held.rows::<tables::DynamicModifiers>().iter().filter(|row| row.enabled != 0 && held.slot(row.country) == Some(slot)).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let read = RecordedStack::of(&held.source.facts.definitions)
+        .and_then(|stack| engine_executable::executable_tables::scope(stack.tables, || country_spirits::dynamics(&stack.content.layers)).ok());
+    let Some(known) = read else {
+        notes.add("The recording's country modifiers could not be read, so their naval bonuses are left out.");
+        return;
+    };
+    for row in rows {
+        let Some(token) = text(&row.token) else { continue };
+        match known.find(&token) {
+            Ok(Some(found)) if country_spirits::naval(found) && found.scoped_modifiers.len() == row.values.len() => {
+                out.insert(token, country_spirits::valued(found, |at, _| row.values[at]));
+            }
+            Ok(Some(found)) if !country_spirits::naval(found) => {}
+            _ => notes.add(format!("The naval bonuses of {token} are left out because its definition does not match the recording.")),
+        }
+    }
+}
+
+fn library(source: &Source<'_>) -> Option<Arc<Result<Database, String>>> {
+    let stack = RecordedStack::of(&source.facts.definitions)?;
+    let layers = &stack.content.layers;
+    engine_executable::executable_tables::scope(stack.tables, || {
+        layers.product("naval record doctrines", 1, &[], |_| Ok(doctrines::read(layers).map_err(|error| error.to_string()))).ok()
+    })
+}
+
+pub fn doctrine(held: &Held<'_>, slot: u32, notes: &mut Notes) -> Doctrine {
+    let folders = held.noted::<tables::DoctrineFolders>("doctrines", notes);
+    let chosen: Vec<(u32, String)> = folders
+        .iter()
+        .filter(|row| row.slot == slot)
+        .filter_map(|row| Some((row.ordinal, held.token(row.grand_doctrine?)?)))
+        .collect();
+    if chosen.is_empty() {
+        return Doctrine::default();
+    }
+    let library = library(&held.source);
+    let Some(Ok(library)) = library.as_deref() else {
+        notes.add("The recording's doctrine files could not be read, so no naval doctrine is set.");
+        return Doctrine::default();
+    };
+    let naval = chosen.into_iter().find_map(|(folder, grand)| {
+        let sources = library.tactic_sources.grand.get(&Token::c_str(grand.as_bytes()))?;
+        sources.xp_type.eq_ignore_ascii_case(b"navy").then_some((folder, grand, sources))
+    });
+    let Some((folder, grand, sources)) = naval else { return Doctrine::default() };
+    let mut tracks = BTreeMap::new();
+    for row in held.noted::<tables::DoctrineTracks>("doctrine tracks", notes).iter().filter(|row| row.slot == slot && row.folder == folder) {
+        let Some(subdoctrine) = row.sub_doctrine.and_then(|token| held.token(token)) else { continue };
+        let track = usize::try_from(row.ordinal).ok().and_then(|at| sources.tracks.get(at));
+        let Some(Token::Name(track)) = track else {
+            notes.add(format!("{subdoctrine} is on a doctrine track its files do not define, so it is left out."));
+            continue;
+        };
+        let rewards = u8::try_from(row.rewards.max(0)).unwrap_or(u8::MAX);
+        tracks.insert(String::from_utf8_lossy(track).into_owned(), Track { subdoctrine, rewards });
+    }
+    Doctrine { grand: Some(grand), tracks }
+}
+
+fn earlier(held: &Held<'_>, organisation: u64, count: usize) -> Option<Vec<u32>> {
+    let table = Table::IndustrialOrganisationDetails;
+    let field = u16::try_from(dataset::fold::column(table, "unlocked")).ok()?;
+    let column = ColumnId { table: TableId::from(table), field: Field::Value(field) };
+    let first = held.source.line.stretches.first()?.first;
+    let generation = Generation::new(0);
+    let mut batch = held.source.reader.batch(&generation);
+    let asked = batch.history(held.source.line, column, u128::from(organisation), first..=held.hour);
+    let history = batch.run(None).take(asked).ok()?;
+    history.points.iter().rev().find_map(|point| match point {
+        Point::Value { cell: Cell::Value(Scalar::Bytes(bytes)), .. } => {
+            List::<u32>::Encoded(bytes).to_vec().ok().filter(|held| held.len() == count)
+        }
+        _ => None,
+    })
+}
+
+fn maker(held: &Held<'_>, state: &VariantDesignState, name: &str, notes: &mut Notes) -> Option<Maker> {
+    if !state.design_team_serialized || state.design_team == 0 {
+        return None;
+    }
+    let key = u128::from(state.design_team);
+    let organisation = held.row::<tables::IndustrialOrganisations>(key).and_then(|row| held.token(row.token));
+    let Some(organisation) = organisation else {
+        notes.add(format!("The recording does not name the designer of {name}, so it has none."));
+        return None;
+    };
+    let count = usize::try_from(state.design_team_traits).unwrap_or(0);
+    let now = held.row::<tables::IndustrialOrganisationDetails>(key).map(|row| row.unlocked.clone());
+    let traits = now.filter(|held| held.len() == count).or_else(|| earlier(held, state.design_team, count));
+    if traits.is_none() {
+        notes.add(format!("The recording does not hold which designer traits {name} was drawn up with, so it has none."));
+    }
+    Some(Maker { organisation, traits: traits.unwrap_or_default().into_iter().filter_map(|token| held.token(token)).collect() })
+}
+
+pub fn design(held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<Design> {
+    let row = held.row::<tables::VariantDefinitions>(u128::from(variant));
+    let Some((row, hull)) = row.and_then(|row| Some((row, held.token(row.equipment_token)?))) else {
+        notes.add("Some ships are left out because the recording does not hold their design.");
+        return None;
+    };
+    let name = held.design_name(row).unwrap_or_else(|| hull.clone());
+    let modules = held.noted::<tables::VariantModules>("ship modules", notes).iter();
+    let upgrades = held.noted::<tables::VariantUpgrades>("ship upgrades", notes).iter();
+    let maker = match &row.design {
+        Recorded::Value(state) => maker(held, state, &name, notes),
+        Recorded::NotRecorded => {
+            notes.add("The recording does not hold who designed these ships, so they have no designer.");
+            None
+        }
+    };
+    Some(Design {
+        modules: modules
+            .filter(|held| held.variant == variant && held.definition_active != 0)
+            .filter_map(|row| Some((held.token(row.slot)?, held.token(row.definition_token)?)))
+            .collect(),
+        upgrades: upgrades
+            .filter(|held| held.variant == variant && held.level > 0)
+            .filter_map(|row| Some((held.token(u32::try_from(row.definition_token).ok()?)?, row.level)))
+            .collect(),
+        maker,
+        hull,
+        name,
+    })
+}

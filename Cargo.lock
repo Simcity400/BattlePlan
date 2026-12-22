@@ -288,12 +288,12 @@ dependencies = [
  "dashboard-base",
  "dataset",
  "egui",
+ "engine-executable",
  "playback-reader",
  "png",
  "recording-facts",
  "recording-query",
  "replay-data",
- "replay-identity",
  "scene-marks",
  "scene-render",
  "serde_json",
@@ -505,12 +505,17 @@ dependencies = [
  "dataset",
  "egui",
  "egui-winit",
+ "engine-executable",
  "engine-heap",
+ "game-base",
  "game-model",
  "job-priority",
  "libc",
  "native-land",
  "native-naval",
+ "naval-lab",
+ "naval-record",
+ "naval-setup",
  "platform",
  "playback-clock",
  "playback-frames",
@@ -626,6 +631,7 @@ dependencies = [
 name = "app-state"
 version = "0.1.0"
 dependencies = [
+ "naval-setup",
  "playback-clock",
  "scene-style",
  "serde",
@@ -647,6 +653,7 @@ dependencies = [
  "dashboard-core",
  "egui",
  "egui-wgpu",
+ "naval-setup",
  "playback-clock",
  "scene-controls",
  "scene-marks",
@@ -5971,6 +5978,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-naval"
+version = "0.1.0"
+dependencies = [
+ "content-reader-define-values",
+ "game-base",
+]
+
+[[package]]
 name = "game-values"
 version = "0.1.0"
 
@@ -7205,6 +7220,77 @@ dependencies = [
  "views",
  "widget-data",
  "widget-models",
+]
+
+[[package]]
+name = "naval-lab"
+version = "0.1.0"
+dependencies = [
+ "content-reader-defines",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-localisation",
+ "content-reader-military",
+ "content-reader-parser",
+ "content-reader-script",
+ "dataset",
+ "engine-executable",
+ "game-base",
+ "game-naval",
+ "naval-loadout",
+ "naval-setup",
+ "rayon",
+]
+
+[[package]]
+name = "naval-loadout"
+version = "0.1.0"
+dependencies = [
+ "content-reader-defines",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-map",
+ "content-reader-military",
+ "content-reader-parser",
+ "content-reader-politics",
+ "content-reader-script",
+ "engine-executable",
+ "game-base",
+ "game-naval",
+ "naval-setup",
+ "serde",
+]
+
+[[package]]
+name = "naval-record"
+version = "0.1.0"
+dependencies = [
+ "content-reader-defines",
+ "content-reader-map",
+ "content-reader-military",
+ "content-reader-parser",
+ "dataset",
+ "engine-executable",
+ "game-base",
+ "game-model",
+ "game-naval",
+ "game-values",
+ "naval-loadout",
+ "naval-setup",
+ "recorded-content",
+ "recording-query",
+ "replay-data",
+ "replay-derive",
+ "replay-frame",
+]
+
+[[package]]
+name = "naval-setup"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zstd",
 ]
 
 [[package]]

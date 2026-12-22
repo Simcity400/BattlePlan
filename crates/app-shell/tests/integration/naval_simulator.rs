@@ -1,0 +1,690 @@
+use crate::common::map::{PANIC, Session};
+use crate::common::navy::{self, BATTLESHIP, CARRIER, CRUISER, DESTROYER, LONG_GUN, OWN, OWN_NAME, RIVAL, RIVAL_NAME, SCALE, SUBMARINE, TWIN_GUN, World};
+use crate::common::{self, battleplan};
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use app_shell::chrome::NAVAL_SIMULATOR;
+use app_state::simulator::{Panel, Tab};
+use app_ui::menu::controls::INCREASE;
+use app_ui::simulator::{ALIKE, BATTLE_NAME, COMPARE_THIS, COPY_BATTLE, COULD_NOT_READ, FIND, FLEETS_TO_TRY, NOBODY_LOOKING, NOT_DRAWN, PASTE_CODE, PLAY, RECORDED_BATTLES, SAVE, SAVED, SEND_PATROLS, SHARE, START_IN_BATTLE, UNDO, USE_CODE, USE_FLEET, WHOLE_ENCOUNTER};
+use serde_json::{Value, json};
+
+const FIGHT: &str = "InBattle";
+const HUNT: &str = "Hunting";
+const LINE: &str = "StrikeForce";
+const TO_THE_END: &str = "AlwaysEngage";
+const SAVED_NAME: &str = "Zed Clash";
+
+struct Bench {
+    session: Session,
+    world: World,
+    profile: String,
+}
+
+impl Bench {
+    fn new(name: &'static str) -> Self {
+        Self::with(name, Vec::new())
+    }
+
+    fn with(name: &'static str, layers: Vec<synthetic_game::Mod>) -> Self {
+        app_shell::install();
+        let session = Session::new(name);
+        let world = navy::world(&session.folder, name, layers);
+        let profile = session.profile(&world.game);
+        Self { session, world, profile }
+    }
+
+    fn file(&self, name: &str, held: &Value) -> String {
+        let path = self.session.folder.join(format!("{name}.json"));
+        std::fs::write(&path, serde_json::to_vec(held).unwrap()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn args(&self, command: &str, more: &[&str]) -> Vec<String> {
+        let recording = self.world.recording.to_string_lossy();
+        ["simulator", command].iter().chain(more).chain(&["--recording", &*recording, "--data", &self.profile]).map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn sim(&self, command: &str, more: &[&str]) -> Value {
+        let args = self.args(command, more);
+        self.session.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    fn refusal(&self, args: &[String]) -> (Option<i32>, String, String) {
+        let (output, reply) = self.session.cli(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(reply["ok"], false, "{args:?} is refused: {reply:#}");
+        let text = |key: &str| reply["error"][key].as_str().unwrap_or_default().to_owned();
+        (output.status.code(), text("code"), text("message"))
+    }
+
+    fn run(&self, name: &str, battle: &Value) -> Value {
+        let setup = self.file(name, battle);
+        let report = self.sim("run", &[&setup, "--full"])["report"].clone();
+        assert_eq!(report["problems"], json!([]), "every ship in {name} is read");
+        report
+    }
+
+    fn code(&self, held: &str) -> Value {
+        self.session.ok(&["simulator", "setup", held])
+    }
+}
+
+fn number(value: &Value) -> f64 {
+    value.as_f64().unwrap_or_else(|| panic!("{value} is a number"))
+}
+
+fn wins(report: &Value) -> [f64; 2] {
+    [0, 1].map(|side: usize| number(&report["wins"][side]))
+}
+
+fn classes(report: &Value, side: usize) -> &Vec<Value> {
+    report["sides"][side]["classes"].as_array().expect("a side lists its classes")
+}
+
+fn stat(class: &Value, key: &str) -> i64 {
+    class["stats"].as_array().unwrap().iter().find(|line| line["key"] == key).and_then(|line| line["value"].as_i64()).unwrap_or_else(|| panic!("{key} is listed: {class:#}"))
+}
+
+fn versus(own: &[(usize, u32)], rival: &[(usize, u32)]) -> Value {
+    navy::battle([navy::fleet(OWN, LINE, TO_THE_END, own), navy::fleet(RIVAL, LINE, TO_THE_END, rival)], FIGHT)
+}
+
+#[test]
+fn a_stronger_fleet_wins_clearly_the_same_way_twice_and_loses_what_its_sunk_ships_cost() {
+    let bench = Bench::new("sim-run");
+    let battle = versus(&[(BATTLESHIP, 4), (CRUISER, 2), (DESTROYER, 10)], &[(BATTLESHIP, 1), (DESTROYER, 4), (SUBMARINE, 2), (CARRIER, 1)]);
+    let report = bench.run("lopsided", &battle);
+    let [own, rival] = wins(&report);
+    assert!(own > 0.9 && rival < 0.05, "four battleships beat one: {own} against {rival}");
+    assert_eq!(bench.run("lopsided", &battle), report, "the same battle gives the same report");
+    assert_eq!(report["finished"], true);
+    for (side, held) in [0, 1].map(|side: usize| (side, &report["sides"][side])) {
+        let sunk: f64 = classes(&report, side).iter().map(|class| number(&class["meanSunk"]) * number(&class["cost"])).sum();
+        let lost = number(&held["meanLost"]);
+        assert!((lost - sunk).abs() <= sunk.max(1.0) * 0.01, "side {side} lost {lost} of production and its sunk ships cost {sunk}");
+        let count: u64 = classes(&report, side).iter().map(|class| class["count"].as_u64().unwrap()).sum();
+        assert_eq!(count, [16, 8][side], "every ship of side {side} is in the battle");
+    }
+    assert!(number(&report["sides"][1]["meanLost"]) > number(&report["sides"][0]["meanLost"]), "the weaker fleet loses more");
+}
+
+#[test]
+fn the_same_fleet_on_both_sides_is_a_fair_fight() {
+    let bench = Bench::new("sim-mirror");
+    let fleet = [(BATTLESHIP, 2), (CRUISER, 2), (DESTROYER, 6)];
+    let report = bench.run("mirror", &versus(&fleet, &fleet));
+    let [own, rival] = wins(&report);
+    assert!((own - rival).abs() < 0.05, "neither side is favoured: {own} against {rival} over {} battles", report["battles"]);
+    let lost = [0, 1].map(|side: usize| number(&report["sides"][side]["meanLost"]));
+    assert!((lost[0] - lost[1]).abs() < lost[0].max(lost[1]) * 0.05, "both sides lose alike: {lost:?}");
+}
+
+#[test]
+fn every_game_setting_typed_back_as_it_is_shown_changes_nothing() {
+    let bench = Bench::new("sim-settings");
+    let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 3)]);
+    let plain = bench.run("plain", &battle);
+    let settings = plain["settings"].as_array().unwrap();
+    assert!(!settings.is_empty(), "the settings used are listed");
+    battle["edits"] = settings.iter().map(|setting| json!({ "Setting": setting })).collect();
+    let typed = bench.run("typed", &battle);
+    assert_eq!([&typed["wins"], &typed["meanHours"], &typed["sides"]], [&plain["wins"], &plain["meanHours"], &plain["sides"]]);
+}
+
+#[test]
+fn damage_from_planes_counts_for_the_carrier_and_the_side_that_sent_them() {
+    let bench = Bench::new("sim-planes");
+    let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 6)]);
+    battle["sides"][0]["nations"][0]["planes"] = json!([{ "name": "Kite", "planes": 60, "fighter": false, "carrier": true, "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE }]);
+    let report = bench.run("planes", &battle);
+    let aircraft = 4;
+    let carriers = classes(&report, 0).iter().find(|class| class["role"] == "Carrier").expect("the carriers fight");
+    assert!(number(&carriers["dealt"][aircraft]) > 0.0, "the carriers' planes hit: {carriers:#}");
+    for (side, cause) in (0..2).flat_map(|side: usize| (0..6).map(move |cause: usize| (side, cause))) {
+        let received: f64 = classes(&report, 1 - side).iter().map(|class| number(&class["received"][cause])).sum();
+        let dealt = number(&report["sides"][side]["dealt"][cause]);
+        assert!((dealt - received).abs() <= received * 0.001 + 0.001, "side {side} dealt {dealt} by cause {cause} and the other side took {received}");
+    }
+}
+
+#[test]
+fn advisors_and_country_spirits_count_from_a_start_and_from_a_recording() {
+    let bench = Bench::new("sim-spirits");
+    let nation = |named: &str| bench.sim("setup", &[named])["held"]["Battle"]["sides"][0]["nations"][0].clone();
+    let spirit = |hits: i64| json!({ "naval_hit_chance": hits, "naval_defense_factor": 5_000 });
+    let (start, recorded) = (nation("ZZA:1936 vs ZZB:1936"), nation("battle 0"));
+    assert!(start["ideas"].as_array().unwrap().contains(&json!(navy::HARBOUR_MASTER)), "the advisor the country starts with comes along: {}", start["ideas"]);
+    assert_eq!(start["bonuses"], json!({ navy::SEA_SPIRIT: spirit(15_000) }), "the country's spirit has its starting strength");
+    let trained = json!({ navy::SEA_SPIRIT: spirit(20_000), navy::HARBOUR_MASTER: { "naval_damage_factor": 25_000 } });
+    assert_eq!(recorded["bonuses"], trained, "the spirit and the advisor are as strong as they were in the recording");
+    assert_eq!(recorded["ideas"], json!([]), "the advisor counts once");
+    let report = bench.sim("run", &["ZZA:1936 vs ZZB:1936"])["report"].clone();
+    let terms = classes(&report, 0)[0]["terms"].as_array().unwrap();
+    let from = |bonus: &str, source: &str| terms.iter().filter(|term| term["key"] == bonus).flat_map(|term| term["sources"].as_array().unwrap()).find(|held| held[1] == source).map(|held| held[2].clone());
+    assert_eq!(from("naval_damage_factor", navy::HARBOUR_MASTER), Some(json!(11_000)), "the advisor's trait counts in battle: {terms:#?}");
+    assert_eq!(from("naval_hit_chance", navy::SEA_SPIRIT), Some(json!(15_000)), "the country's spirit counts in battle: {terms:#?}");
+}
+
+#[test]
+fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price() {
+    let bench = Bench::new("sim-improved");
+    let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
+    battle["sides"][0]["nations"][0]["ideas"] = json!(["zz_bold_captains"]);
+    battle["sides"][0]["nations"][0]["doctrine"] = json!({ "grand": "zz_long_watch", "tracks": { "zz_gunline_track": { "subdoctrine": "zz_broadside_school", "rewards": 0 } } });
+    battle["sides"][0]["nations"][0]["technologies"].as_array_mut().unwrap().push(json!(navy::DEEP_PLANT));
+    let report = bench.run("improved", &battle);
+    let of = |side: usize, name: &str| classes(&report, side).iter().find(|class| class["name"] == name).unwrap_or_else(|| panic!("{name} fights"));
+    let gained = |name: &str, key: &str| stat(of(0, name), key) as f64 / stat(of(1, name), key) as f64;
+    assert_eq!([gained("Anvil", "hg_attack"), gained("Picket", "lg_attack")], [1.5, 1.5], "the doctrine and the spirit each improve the ships they name");
+    assert_eq!([gained("Anvil", "lg_attack"), gained("Picket", "naval_speed")], [1.0, 1.0], "and nothing else");
+    assert_eq!(number(&of(0, "Anvil")["cost"]) / number(&of(1, "Anvil")["cost"]), 1.25, "a dearer ship costs more to lose");
+}
+
+#[test]
+fn a_bonus_to_carrier_planes_strengthens_strikes_from_carriers_only() {
+    let bench = Bench::new("sim-aboard");
+    let struck = |name: &str, carrier: bool, bonus: Option<&str>| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        let nation = &mut battle["sides"][0]["nations"][0];
+        nation["planes"] = json!([{ "name": "Kite", "planes": 60, "fighter": false, "carrier": carrier, "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE }]);
+        if let Some(bonus) = bonus {
+            nation["bonuses"] = json!({ "own_bonuses": { bonus: SCALE } });
+        }
+        number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
+    };
+    let [plain, harder, surer] = [None, Some("navy_carrier_air_attack_factor"), Some("navy_carrier_air_targetting_factor")].map(|bonus| struck("deck", true, bonus));
+    assert!(plain > 0.0 && harder > plain * 1.2 && surer > plain * 1.2, "planes from a carrier hit harder and more often: {plain}, {harder}, {surer}");
+    let [ashore, unmoved] = [None, Some("navy_carrier_air_attack_factor")].map(|bonus| struck("land", false, bonus));
+    assert!(ashore > 0.0 && ashore == unmoved, "planes from land are as they were: {ashore}, {unmoved}");
+}
+
+#[test]
+fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
+    let bench = Bench::new("sim-hours");
+    let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
+    battle["sides"][1]["convoys"] = json!(5);
+    let nation = &mut battle["sides"][0]["nations"][0];
+    let mut late = nation["forces"][0].clone();
+    late["ships"] = json!([{ "design": CARRIER, "count": 1 }]);
+    late["arrives"] = json!(6);
+    nation["forces"].as_array_mut().unwrap().push(late);
+    nation["planes"] = json!([{ "name": "Kite", "planes": 40, "fighter": false, "carrier": true, "strike_attack": SCALE, "strike_targeting": SCALE, "air_attack": 0, "air_defence": SCALE, "agility": SCALE, "speed": SCALE }]);
+    let hours = bench.run("hours", &battle)["hours"].clone();
+    let hours = hours.as_array().unwrap();
+    let standing = |hour: &Value, side: usize, wanted: &str| hour["sides"][side]["tokens"].as_array().unwrap().iter().any(|token| token["standing"] == wanted);
+    let guns = |hour: &Value| number(&hour["sides"][0]["firepower"]["heavyGuns"]);
+    assert!(!standing(&hours[0], 0, "engaged") && guns(&hours[0]) == 0.0, "ships waiting to engage add no guns: {:#}", hours[0]);
+    assert!(hours.iter().any(|hour| standing(hour, 0, "engaged") && guns(hour) > 0.0), "engaged ships do");
+    let planes = |hour: &Value| hour["sides"][0]["planes"][0][1].as_u64().unwrap();
+    assert!(planes(&hours[0]) == 0 && hours.iter().any(|hour| planes(hour) == 40), "planes show once their carrier has arrived");
+    let convoys = |hour: &Value| hour["sides"][1]["tokens"].as_array().unwrap().iter().filter(|token| token["class"].is_null()).map(|token| token["count"].as_u64().unwrap()).sum::<u64>();
+    assert!(hours.iter().all(|hour| convoys(hour) == 5), "every convoy is accounted for, whatever becomes of it");
+}
+
+#[test]
+fn whoever_attacks_first_has_the_edge_between_identical_fleets() {
+    let bench = Bench::new("sim-attacker");
+    let fleet = [(BATTLESHIP, 2), (CRUISER, 2), (DESTROYER, 6)];
+    let lead = |attacker: &str| {
+        let mut battle = versus(&fleet, &fleet);
+        battle["conditions"]["attacker"] = json!(attacker);
+        let [own, rival] = wins(&bench.run(attacker, &battle));
+        own - rival
+    };
+    let (attacking, defending) = (lead("Own"), lead("Enemy"));
+    assert!(attacking > 0.0 && defending < 0.0, "attacking helps whichever side does it: {attacking} when yours does, {defending} when the enemy does");
+}
+
+#[test]
+fn a_mod_that_doubles_gun_damage_changes_the_battle_and_its_new_gun_is_offered() {
+    let (plain, modded) = (Bench::new("sim-plain"), Bench::with("sim-modded", vec![navy::gun_mod()]));
+    let battle = versus(&[(BATTLESHIP, 3)], &[(BATTLESHIP, 3)]);
+    let [before, after] = [&plain, &modded].map(|bench| bench.run("guns", &battle));
+    let guns = [&before, &after].map(|report| stat(&classes(report, 0)[0], "hg_attack"));
+    assert_eq!(guns[1], guns[0] * 2, "the mod's gun hits twice as hard");
+    let hours = [&before, &after].map(|report| number(&report["meanHours"]));
+    assert!(hours[1] < hours[0] * 0.8, "harder guns end the battle sooner: {hours:?}");
+    let modules = |bench: &Bench| bench.sim("catalogue", &["--fields", "modules"])["modules"].clone();
+    assert!(modules(&plain)[TWIN_GUN].is_null() && modules(&plain)[LONG_GUN]["item"]["name"] == "Long Gun", "without the mod only the game's guns are offered");
+    let offered = modules(&modded);
+    assert_eq!(offered[TWIN_GUN]["item"]["name"], "Twin Gun", "{offered:#}");
+    assert_eq!(offered[TWIN_GUN]["year"], 1936);
+}
+
+#[test]
+fn without_the_recordings_mods_its_ships_still_fight_and_starting_navies_say_what_is_missing() {
+    let bench = Bench::with("sim-unmodded", vec![navy::gun_mod()]);
+    let navy = |tag: &str| bench.sim("setup", &[tag])["held"]["Fleet"]["nations"][0]["forces"][0]["ships"].as_array().unwrap().len();
+    assert_eq!(navy("ZZA:1936"), 2, "with the mod installed the starting navy is read");
+    std::fs::remove_dir_all(bench.world.game.mod_folder(navy::GUN_MOD)).unwrap();
+    let report = bench.run("modded", &versus(&[(BATTLESHIP, 3)], &[(BATTLESHIP, 3)]));
+    assert_eq!(stat(&classes(&report, 0)[0], "hg_attack"), 94 * SCALE, "the recording still carries its mod's gun");
+    let (_, refused, message) = bench.refusal(&bench.args("setup", &["ZZA:1936"]));
+    assert_eq!(refused, "simulator.navy");
+    assert!(message.contains("mods of this recording are not installed"), "{message}");
+    let chosen = Page::new(&bench).choose_recorded();
+    assert!(!shows(&chosen, COULD_NOT_READ) && shows(&chosen, "Zed Van"), "the page still opens and loads the recorded battle: {chosen:?}");
+}
+
+#[test]
+fn a_weak_patrol_on_low_risk_declines_and_on_always_engage_fights() {
+    let bench = Bench::new("sim-risk");
+    let meeting = |risk: &str| {
+        let patrol = navy::fleet(OWN, "Patrol", risk, &[(DESTROYER, 1)]);
+        let escort = navy::fleet(RIVAL, "ConvoyEscort", TO_THE_END, &[(BATTLESHIP, 3), (DESTROYER, 6)]);
+        bench.run(risk, &navy::battle([patrol, escort], HUNT))["meeting"].clone()
+    };
+    let shy = meeting("Low");
+    assert_eq!(number(&shy["met"]), 0.0, "a lone destroyer on low risk leaves the battleships alone: {shy:#}");
+    assert!(number(&shy["declined"][0]) > 0.9, "it finds them and declines: {shy:#}");
+    let bold = meeting(TO_THE_END);
+    assert!(number(&bold["met"]) > 0.9, "told to always engage, it attacks: {bold:#}");
+    assert!(number(&bold["attacked"][0]) > 0.9, "the patrol is the attacker: {bold:#}");
+}
+
+#[test]
+fn the_search_keeps_to_its_limits_and_its_best_fleet_is_no_worse_than_the_start() {
+    let bench = Bench::new("sim-search");
+    let start = versus(&[(BATTLESHIP, 2), (DESTROYER, 2)], &[(BATTLESHIP, 2), (DESTROYER, 8)]);
+    let setup = bench.file("start", &start);
+    let before = wins(&bench.run("start", &start))[0];
+    let production = 13_000;
+    let found = bench.sim("search", &[&setup, "--change", "numbers", "--goal", "win-chance", "--most", &format!("production={production}"), "--most", "experience=0", "--fleets", "150"]);
+    let best = found["best"].as_array().unwrap();
+    assert!(!best.is_empty(), "the search finds a fleet at least as good: {found:#}");
+    let nation = |setup: &Value| setup["Battle"]["sides"][0]["nations"][0].clone();
+    let held = bench.code(&setup)["held"].clone();
+    for fleet in best {
+        assert!(number(&fleet["score"]["cost"]) <= f64::from(production), "the fleet is within its production: {fleet:#}");
+        assert_eq!(fleet["experience"], 0, "changing numbers costs no experience");
+        let changed = nation(&bench.code(fleet["code"].as_str().unwrap())["held"]);
+        for kept in ["designs", "technologies", "doctrine", "ideas", "planes"] {
+            assert_eq!(changed[kept], nation(&held)[kept], "only numbers change, not {kept}");
+        }
+        for (force, was) in changed["forces"].as_array().unwrap().iter().zip(nation(&held)["forces"].as_array().unwrap()) {
+            assert_eq!([&force["mission"], &force["risk"], &force["stance"]], [&was["mission"], &was["risk"], &was["stance"]], "orders are kept");
+        }
+    }
+    let after = wins(&bench.sim("run", &[best[0]["code"].as_str().unwrap()])["report"])[0];
+    assert!(after + 0.02 >= before, "fought again, the best fleet wins {after} and the start {before}");
+
+    let few = bench.sim("search", &[&setup, "--change", "numbers", "--fleets", "2"]);
+    assert_eq!(few["tried"], 2, "it tries as many fleets as it was asked to");
+    assert!(few["battles"].as_u64().unwrap() >= 400 + 2 * 40, "the battles counted are the ones fought: {}", few["battles"]);
+
+    let mut led = start;
+    led["sides"][0]["commander"] = json!({ "name": "Aldo Marsk", "level": 5, "attack": 5, "defence": 5, "maneuvering": 5, "coordination": 5 });
+    led["sides"][0]["admirals"] = json!([led["sides"][0]["commander"], { "name": "Junior", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1 }]);
+    let promoted = bench.sim("search", &[&bench.file("led", &led), "--change", "admiral,numbers", "--goal", "cheapest-win", "--most", "admiral=2", "--fleets", "100"]);
+    for fleet in promoted["best"].as_array().unwrap() {
+        let admiral = bench.code(fleet["code"].as_str().unwrap())["held"]["Battle"]["sides"][0]["commander"].clone();
+        assert!(admiral["level"].as_i64().unwrap() <= 2, "no admiral is above the limit: {admiral:#}");
+    }
+
+    let refit = bench.sim("search", &[&setup, "--change", "designs", "--most", "experience=7", "--fleets", "150"]);
+    for fleet in refit["best"].as_array().unwrap() {
+        assert!(fleet["experience"].as_i64().unwrap() <= 7 * SCALE, "refits stay within the experience: {fleet:#}");
+        let changed = nation(&bench.code(fleet["code"].as_str().unwrap())["held"]);
+        let (mut added, mut swapped, mut removed) = (0, 0, 0);
+        for (now, was) in changed["designs"].as_array().unwrap().iter().zip(nation(&held)["designs"].as_array().unwrap()).filter(|(now, _)| [json!("Anvil"), json!("Picket")].contains(&now["name"])) {
+            let (now, was) = (now["modules"].as_object().unwrap(), was["modules"].as_object().unwrap());
+            added += now.keys().filter(|slot| !was.contains_key(*slot)).count() as i64;
+            removed += was.keys().filter(|slot| !now.contains_key(*slot)).count() as i64;
+            swapped += now.iter().filter(|(slot, module)| was.get(*slot).is_some_and(|before| before != *module)).count() as i64;
+        }
+        assert_eq!(fleet["experience"], (added * 4 + swapped * 3 + removed) * SCALE, "adding, replacing and removing each cost what the game asks: {fleet:#}");
+        let counts = |nation: &Value| nation["forces"][0]["ships"].as_array().unwrap().iter().map(|group| group["count"].clone()).collect::<Vec<_>>();
+        assert_eq!(counts(&changed), counts(&nation(&held)), "only designs change, not numbers");
+    }
+}
+
+#[test]
+fn a_search_that_fits_new_parts_also_researches_them() {
+    let bench = Bench::with("sim-study", vec![navy::gun_mod()]);
+    let mut start = versus(&[(BATTLESHIP, 3)], &[(BATTLESHIP, 3)]);
+    start["sides"][0]["nations"][0]["technologies"] = json!([]);
+    start["sides"][0]["nations"][0]["designs"][BATTLESHIP]["modules"]["zz_main_slot"] = json!("zz_short_gun");
+    let found = bench.sim("search", &[&bench.file("start", &start), "--change", "designs,research", "--goal", "win-chance", "--most", "production=1000000", "--most", "year=1940", "--fleets", "150"]);
+    let best = found["best"].as_array().unwrap();
+    let gun = |nation: &Value| nation["designs"][BATTLESHIP]["modules"]["zz_main_slot"].clone();
+    let nations: Vec<Value> = best.iter().map(|fleet| bench.code(fleet["code"].as_str().unwrap())["held"]["Battle"]["sides"][0]["nations"][0].clone()).collect();
+    assert!(nations.iter().any(|nation| gun(nation) != "zz_short_gun"), "a heavier gun is found: {found:#}");
+    for nation in nations.iter().filter(|nation| gun(nation) != "zz_short_gun") {
+        let needed = if gun(nation) == TWIN_GUN { "zz_twin_mounts" } else { "zz_shipwrights" };
+        assert!(nation["technologies"].as_array().unwrap().contains(&json!(needed)), "{needed} is researched for {}", gun(nation));
+    }
+}
+
+#[test]
+fn codes_carry_a_battle_a_fleet_and_a_design_and_a_bad_code_says_why_it_is_refused() {
+    let bench = Bench::new("sim-codes");
+    let battle = versus(&[(BATTLESHIP, 1)], &[(DESTROYER, 3)]);
+    let shared = [
+        ("battle", json!({ "Battle": battle })),
+        ("fleet", json!({ "Fleet": navy::fleet(OWN, LINE, "High", &[(CRUISER, 2)]) })),
+        ("design", json!({ "Design": navy::designs()[BATTLESHIP] })),
+    ];
+    let [battle, ..] = shared.map(|(name, held)| {
+        let made = bench.code(&bench.file(name, &held));
+        let read = bench.code(made["code"].as_str().unwrap());
+        assert_eq!(read, made, "a {name} reads back from its code as it was");
+        made
+    });
+    assert_eq!(battle["held"]["Battle"]["sides"][0]["nations"][0]["designs"][BATTLESHIP]["modules"]["zz_main_slot"], LONG_GUN);
+
+    let code = battle["code"].as_str().unwrap();
+    let middle = code.len() / 2;
+    let swapped = if &code[middle..=middle] == "A" { "B" } else { "A" };
+    let damaged = format!("{}{swapped}{}", &code[..middle], &code[middle + 1..]);
+    let (status, refused, message) = bench.refusal(&["simulator".into(), "setup".into(), damaged]);
+    assert_eq!((status, refused.as_str()), (Some(2), "simulator.setup"));
+    assert!(message.contains("missing or changed"), "{message}");
+
+    let mut lost = versus(&[(BATTLESHIP, 1)], &[(DESTROYER, 3)]);
+    lost["sides"][0]["nations"][0]["designs"][BATTLESHIP]["modules"]["zz_main_slot"] = json!("zz_vanished_gun");
+    let code = bench.code(&bench.file("lost", &lost))["code"].as_str().unwrap().to_owned();
+    let (status, refused, message) = bench.refusal(&bench.args("run", &[&code]));
+    assert_eq!((status, refused.as_str()), (Some(2), "simulator.missing"));
+    assert!(message.contains("zz_vanished_gun"), "{message}");
+
+    let mut lost = versus(&[(BATTLESHIP, 1)], &[(DESTROYER, 3)]);
+    lost["sides"][0]["nations"][0]["doctrine"] = json!({ "grand": "zz_vanished_doctrine", "tracks": {} });
+    lost["sides"][1]["nations"][0]["ideas"] = json!(["zz_vanished_spirit"]);
+    let (_, refused, message) = bench.refusal(&bench.args("run", &[&bench.file("bonuses", &lost)]));
+    assert_eq!(refused, "simulator.missing");
+    assert!(message.contains("zz_vanished_doctrine") && message.contains("zz_vanished_spirit"), "{message}");
+
+    let fleet = bench.code(&bench.file("own", &json!({ "Fleet": navy::fleet(OWN, LINE, "High", &[(CRUISER, 2)]) })))["code"].as_str().unwrap().to_owned();
+    let matched = bench.sim("setup", &[&format!("{fleet} vs ZZB:1936")])["held"]["Battle"]["sides"].clone();
+    assert_eq!([&matched[0]["nations"][0]["tag"], &matched[1]["nations"][0]["tag"]], [OWN, RIVAL], "a fleet code can take either side");
+}
+
+#[test]
+fn a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use() {
+    let bench = Bench::new("sim-refused");
+    let refuse = |args: &[&str], wanted: &str| {
+        let (status, code, message) = bench.refusal(&args.iter().chain(&["--data", &*bench.profile]).map(|arg| (*arg).to_owned()).collect::<Vec<_>>());
+        assert_eq!(code, wanted, "{args:?}: {message}");
+        assert!(status.is_some_and(|status| status != 0) && !message.is_empty(), "{args:?} fails and says why");
+    };
+    let recording = bench.world.recording.to_string_lossy();
+    let even = bench.file("even", &versus(&[(DESTROYER, 1)], &[(DESTROYER, 1)]));
+    let empty = bench.file("empty", &versus(&[], &[(DESTROYER, 1)]));
+    refuse(&["simulator", "setup", "ZZX:1936", "--recording", &recording], "simulator.navy");
+    refuse(&["simulator", "setup", "battle 9", "--recording", &recording], "simulator.battle");
+    refuse(&["simulator", "setup", "battle 0", "--recording", &recording, "--hour", "1900.1.1"], "hour.outside");
+    refuse(&["simulator", "search", &even, "--recording", &recording, "--against", "Zed Nobody"], "simulator.setup");
+    refuse(&["simulator", "search", &empty, "--recording", &recording, "--side", "own"], "simulator.noShips");
+    refuse(&["simulator", "catalogue", "--recording", &format!("{recording}.gone")], "recording.notFound");
+    refuse(&["simulator", "catalogue", "--hour", "5"], "args.missing");
+    refuse(&["simulator", "catalogue", "--fields", "boats"], "args.invalid");
+    refuse(&["simulator", "run", &even, "--battles", "0"], "args.invalid");
+    refuse(&["simulator", "search", &even, "--change", "weather"], "args.invalid");
+    refuse(&["simulator", "catalogue"], "simulator.unread");
+    let unset = bench.session.folder.join("unset").to_string_lossy().into_owned();
+    let (status, code, _) = bench.refusal(&["simulator", "catalogue", "--data", &unset].map(str::to_owned));
+    assert_eq!((status, code.as_str()), (Some(4), "simulator.noGame"));
+}
+
+struct Page<'a> {
+    bench: &'a Bench,
+    folder: PathBuf,
+}
+
+impl<'a> Page<'a> {
+    fn new(bench: &'a Bench) -> Self {
+        let folder = bench.session.folder.join("page");
+        std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
+        Self { bench, folder }
+    }
+
+    fn snapshot(&self, name: &str) -> Value {
+        json!({ "snapshot": self.folder.join(format!("{name}.json")).to_string_lossy() })
+    }
+
+    fn read(&self, name: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.folder.join(format!("{name}.json"))).unwrap()).unwrap()
+    }
+
+    fn notices(&self, name: &str) -> Vec<String> {
+        self.read(name)["app"]["notices"].as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn seen(&self, name: &str) -> Vec<String> {
+        assert_eq!(self.notices(name), Vec::<String>::new(), "nothing is refused by {name}");
+        self.labels(name)
+    }
+
+    fn labels(&self, name: &str) -> Vec<String> {
+        self.read(name)["accessibility"].as_array().unwrap().iter().flat_map(|node| [&node["label"], &node["value"]]).filter_map(Value::as_str).map(str::to_owned).collect()
+    }
+
+    fn choose_recorded(&self) -> Vec<String> {
+        let choice = format!("{OWN_NAME} against {RIVAL_NAME}, Quarter Sea");
+        let mut steps = vec![press(RECORDED_BATTLES), until(&choice)];
+        steps.extend(pressed(&choice));
+        steps.extend(pressed(&on(OWN_NAME, Panel::Forces)));
+        self.play(steps);
+        self.labels("end")
+    }
+
+    fn play(&self, steps: Vec<Value>) {
+        let mut script = vec![json!({ "scratch": self.folder.to_string_lossy() }), json!("settle"), frames(2), press(NAVAL_SIMULATOR), until(SHARE)];
+        script.extend(settled());
+        script.extend(steps);
+        script.push(self.snapshot("end"));
+        let path = self.folder.join("script.json");
+        std::fs::write(&path, serde_json::to_vec(&script).unwrap()).unwrap();
+        let elsewhere = self.folder.join("elsewhere");
+        let world = &self.bench.world;
+        let mut command = Command::new(battleplan());
+        command.arg("--headless").arg("--data").arg(self.folder.join("data")).arg("--script").arg(&path).arg("--snapshot").arg(self.folder.join("last.json"));
+        command.args(["--size", "1600x1000", "--scale", &common::one_pixel_per_point()]);
+        command.arg("--recording").arg(&world.recording).arg("--game").arg(&world.game.game_dir).arg("--user").arg(&world.game.user_dir);
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
+        command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+        command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        let out = command.output().expect("the program starts");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !said.contains(PANIC), "the page's script plays to its end: {said}");
+    }
+}
+
+fn frames(count: u32) -> Value {
+    json!({ "frames": { "count": count, "dt": 1.0 / 60.0 } })
+}
+
+fn press(label: &str) -> Value {
+    json!({ "press": label })
+}
+
+fn until(label: &str) -> Value {
+    json!({ "until": { "label": label, "frames": 6000 } })
+}
+
+fn settled() -> Vec<Value> {
+    vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]
+}
+
+fn pressed(label: &str) -> Vec<Value> {
+    std::iter::once(press(label)).chain(settled()).collect()
+}
+
+fn typed(field: &str, text: &str) -> Vec<Value> {
+    vec![press(field), frames(1), json!({ "key": { "name": "A", "ctrl": true } }), json!({ "text": text }), frames(2)]
+}
+
+fn on(side: &str, panel: Panel) -> String {
+    format!("{side} {}", panel.label())
+}
+
+fn both_sides() -> Vec<String> {
+    [OWN_NAME, RIVAL_NAME].iter().flat_map(|side| Panel::ALL.map(|(panel, _)| on(side, panel))).collect()
+}
+
+fn pasted(code: &str) -> Vec<Value> {
+    [pressed(SHARE), typed(PASTE_CODE, code), pressed(USE_CODE)].concat()
+}
+
+fn figures(seen: &[String]) -> Vec<&String> {
+    seen.iter().filter(|text| text.contains(" of ") || text.ends_with('%')).collect()
+}
+
+fn shows(seen: &[String], wanted: &str) -> bool {
+    seen.iter().any(|text| text == wanted)
+}
+
+#[test]
+fn with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighting() {
+    let bench = Bench::new("sim-start");
+    let page = Page::new(&bench);
+    page.play(Vec::new());
+    let seen = page.seen("end");
+    for panel in both_sides() {
+        assert!(shows(&seen, &panel), "both sides have a starting navy, with {panel}: {seen:?}");
+    }
+    assert!(!figures(&seen).is_empty(), "they have already fought: {seen:?}");
+    assert!(shows(&seen, PLAY) && !shows(&seen, NOT_DRAWN), "a typical battle can be played in the game's battle window: {seen:?}");
+    assert!(seen.iter().any(|text| text.lines().filter(|line| line.ends_with(" Anvil")).count() == 2), "the window shows each side's battleships: {seen:?}");
+    let report = bench.sim("run", &["ZZA:1936 vs ZZB:1936"])["report"].clone();
+    let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
+    assert_eq!(ships, [vec![("Anvil", 3), ("Picket", 8)], vec![("Anvil", 2), ("Picket", 5), ("Picket 2", 1)]], "the starting navies come from the game's history");
+}
+
+#[test]
+fn the_page_fights_edits_undoes_saves_and_shares_a_battle_and_keeps_it_through_a_restart() {
+    let bench = Bench::new("sim-page");
+    let page = Page::new(&bench);
+    let forces = on(OWN_NAME, Panel::Forces);
+    let code = |name: &str, battle: Value| bench.code(&bench.file(name, &json!({ "Battle": battle })))["code"].as_str().unwrap().to_owned();
+    let mut steps = pasted(&code("first", versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)])));
+    steps.push(page.snapshot("opened"));
+    steps.extend(pressed(&forces));
+    steps.push(page.snapshot("editing"));
+    steps.extend(pressed(&format!("{INCREASE} Anvil Count")));
+    steps.extend(pressed(&forces));
+    steps.push(page.snapshot("more"));
+    steps.extend(pressed(UNDO));
+    steps.push(page.snapshot("undone"));
+    steps.extend(pressed(SAVED));
+    steps.extend(typed(BATTLE_NAME, SAVED_NAME));
+    steps.extend(pressed(SAVE));
+    steps.push(json!({ "key": { "name": "Escape" } }));
+    steps.extend(settled());
+    let places: Vec<String> = both_sides().into_iter().chain(Tab::ALL.iter().rev().map(|(_, label)| (*label).to_owned())).collect();
+    for place in &places {
+        steps.extend(pressed(place));
+        steps.push(page.snapshot(place));
+    }
+    page.play(steps);
+
+    let opened = page.seen("opened");
+    for panel in both_sides() {
+        assert!(shows(&opened, &panel), "both sides show, with {panel}: {opened:?}");
+    }
+    assert!(!figures(&opened).is_empty(), "the battle's results show: {opened:?}");
+    let (editing, more, undone) = (page.seen("editing"), page.seen("more"), page.seen("undone"));
+    assert!(shows(&editing, "Anvil Count"), "the ships of the side can be changed: {editing:?}");
+    assert_ne!(figures(&more), figures(&opened), "another battleship changes the results");
+    assert_eq!(figures(&undone), figures(&opened), "undo brings the first results back");
+    for place in &places {
+        page.seen(place);
+    }
+    page.seen("end");
+
+    let mut steps = pressed(SAVED);
+    steps.push(page.snapshot("restarted"));
+    steps.push(json!({ "key": { "name": "Escape" } }));
+    steps.extend(settled());
+    steps.push(page.snapshot("reopened"));
+    steps.extend(pasted(&code("second", versus(&[(CRUISER, 5)], &[(SUBMARINE, 3)]))));
+    steps.extend(pressed(&forces));
+    steps.push(page.snapshot("pasted"));
+    steps.extend(pressed(SHARE));
+    steps.extend(pressed(COPY_BATTLE));
+    steps.push(page.snapshot("copied"));
+    page.play(steps);
+    let restarted = page.seen("restarted");
+    assert!(restarted.iter().any(|text| text.contains(SAVED_NAME)), "the saved battle is still there after a restart: {restarted:?}");
+    assert_eq!(figures(&page.seen("reopened")), figures(&opened), "the battle that was on screen is fought again as it was");
+    let pasted = page.seen("pasted");
+    assert!(shows(&pasted, "Rover Count") && !shows(&pasted, "Anvil Count"), "the pasted battle replaces the one on screen: {pasted:?}");
+    let said = page.notices("copied");
+    assert!(said.len() == 1 && said[0].starts_with("Copied"), "copying the battle says so and nothing else: {said:?}");
+}
+
+#[test]
+fn the_page_sends_patrols_out_and_a_search_finds_a_fleet_to_use() {
+    let bench = Bench::new("sim-page-search");
+    let page = Page::new(&bench);
+    let fleet = [(BATTLESHIP, 2), (DESTROYER, 4)];
+    let start = bench.code(&bench.file("start", &json!({ "Battle": versus(&fleet, &fleet) })))["code"].as_str().unwrap().to_owned();
+    let best = format!("{USE_FLEET} 1");
+    let mut tired = versus(&fleet, &fleet);
+    tired["sides"][1]["nations"][0]["forces"][0]["fuel"] = json!(SCALE / 2);
+    let weary = bench.code(&bench.file("weary", &json!({ "Battle": tired })))["code"].as_str().unwrap().to_owned();
+    let place = |tab: Tab| Tab::ALL.iter().find(|(held, _)| *held == tab).unwrap().1;
+    let steps = [
+        pasted(&start),
+        pressed(WHOLE_ENCOUNTER),
+        vec![page.snapshot("ashore")],
+        pressed(SEND_PATROLS),
+        vec![page.snapshot("met")],
+        pressed(START_IN_BATTLE),
+        vec![page.snapshot("before")],
+        pressed(place(Tab::Search)),
+        typed(FLEETS_TO_TRY, "100"),
+        vec![json!({ "key": { "name": "Enter" } })],
+        settled(),
+        pressed(FIND),
+        vec![until(&best), page.snapshot("found")],
+        pressed(RIVAL_NAME),
+        pressed(&best),
+        pressed(place(Tab::Battle)),
+        vec![page.snapshot("used")],
+        pressed(COMPARE_THIS),
+        pasted(&weary),
+        pressed(place(Tab::Search)),
+        vec![page.snapshot("cleared")],
+        pressed(place(Tab::Battle)),
+        pressed(COMPARE_THIS),
+        pressed(place(Tab::Compare)),
+    ];
+    page.play(steps.concat());
+    let [ashore, met, before, found, used, cleared, compared] = ["ashore", "met", "before", "found", "used", "cleared", "end"].map(|name| page.seen(name));
+    let ships = |seen: &[String]| seen.iter().filter(|text| text.ends_with(" ships")).cloned().collect::<Vec<_>>();
+    assert_eq!(ships(&used).last(), ships(&before).last(), "the fleet found is used for the side that was searched, whichever side is picked now");
+    assert!(!shows(&cleared, &best), "another battle clears what was found for the last one: {cleared:?}");
+    let fuel = format!("Enemy: {RIVAL} Line: Fuel");
+    assert!(shows(&compared, &fuel) && !shows(&compared, ALIKE), "a difference in fuel is listed: {compared:?}");
+    assert!(shows(&ashore, NOBODY_LOOKING), "two strike forces wait in port and the page says so: {ashore:?}");
+    assert!(!shows(&met, NOBODY_LOOKING) && !figures(&met).is_empty(), "patrols find each other and fight: {met:?}");
+    assert!(shows(&found, &best), "the search offers a fleet: {found:?}");
+    assert_ne!(figures(&used), figures(&before), "the chosen fleet is the one now fighting");
+}
+
+#[test]
+fn a_recorded_battle_can_be_chosen_and_fought_again() {
+    let bench = Bench::new("sim-recorded");
+    let listed = bench.sim("catalogue", &["--fields", "recorded"])["recorded"].clone();
+    let battles = listed["battles"].as_array().unwrap();
+    assert_eq!(battles.len(), 1, "{listed:#}");
+    assert_eq!((&battles[0]["sides"], &battles[0]["ships"]), (&json!([[OWN], [RIVAL]]), &json!(navy::BATTLE_SHIPS)));
+    assert_eq!((battles[0]["startHour"].as_i64(), battles[0]["endHour"].as_i64()), (Some(navy::BATTLE_FROM.into()), Some(navy::BATTLE_TO.into())));
+    assert_eq!(bench.sim("setup", &["battle 0"])["held"]["Battle"]["conditions"]["attacker"], "Own", "the recorded attacker attacks");
+    let report = bench.sim("run", &["battle 0"])["report"].clone();
+    assert_eq!(report["problems"], json!([]));
+    let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
+    assert_eq!(ships, [vec![("Anvil", 1), ("Picket", 1), ("Picket 2", 1)], vec![("Anvil", 1), ("Picket", 1)]], "the recorded ships fight with their recorded designs");
+    assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
+
+    let page = Page::new(&bench);
+    page.choose_recorded();
+    let chosen = page.seen("end");
+    assert!(shows(&chosen, "Zed Van"), "the recorded task force is on the page: {chosen:?}");
+}

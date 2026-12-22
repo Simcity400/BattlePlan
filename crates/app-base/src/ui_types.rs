@@ -274,6 +274,13 @@ pub struct MapGearInputs<'a> {
     pub visual_notes: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
+    Setting,
+    Failed(String),
+    Shown { size: [f32; 2], said: String },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportPreview {
     pub texture: egui::TextureId,

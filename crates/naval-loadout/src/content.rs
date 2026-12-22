@@ -1,0 +1,140 @@
+use crate::spirits::{self, Officials};
+use crate::units::{self, Units};
+use content_reader_defines::defines::{self, Defines};
+use content_reader_key_names::equipment::{Database as Equipment, Groups};
+use content_reader_key_names::unit_leader::Leaders;
+use content_reader_layers::ResolvedLayers;
+use content_reader_military::doctrines::{self, Database as Doctrines};
+use content_reader_military::mio_traits::{self, Catalog as Organisations};
+use content_reader_politics::dynamic_modifiers::Database as Dynamics;
+use content_reader_politics::ideas::{self, IdeaContent};
+use content_reader_politics::static_modifiers;
+use content_reader_script::modifiers::Modifiers;
+use content_reader_script::terrain::TerrainDefinitions;
+use game_naval::factors::Factors;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+
+pub const STATICS: [&str; 15] = [
+    "night",
+    "screening_bonus",
+    "capital_screening_bonus",
+    "pride_of_the_fleet",
+    "ship_experience_bonus_max",
+    "ship_experience_malus_min",
+    "carrier_experience_bonus_max",
+    "carrier_experience_malus_min",
+    "weather_rain_light",
+    "weather_rain_heavy",
+    "weather_snow",
+    "weather_blizzard",
+    "weather_sandstorm",
+    "weather_arctic_water",
+    "naval_mines_effect",
+];
+
+pub struct Content {
+    pub defines: Defines,
+    pub equipment: Arc<Equipment>,
+    pub years: BTreeMap<String, i32>,
+    pub doctrines: Doctrines,
+    pub leaders: Leaders,
+    pub ideas: IdeaContent,
+    pub officials: Officials,
+    pub dynamics: Arc<Dynamics>,
+    pub terrain: TerrainDefinitions,
+    pub organisations: Organisations,
+    pub units: Units,
+    pub statics: BTreeMap<&'static str, Factors>,
+    pub projects: BTreeSet<String>,
+    pub groups: Groups,
+}
+
+pub fn gathered(modifiers: &Modifiers) -> Factors {
+    let mut sum = Factors::default();
+    for value in &modifiers.values {
+        if let Some(factor) = Factors::named(&value.name) {
+            sum[factor] = sum[factor].wrapping_add(value.value);
+        }
+    }
+    for child in &modifiers.children {
+        sum.add(&gathered(child));
+    }
+    sum
+}
+
+fn research_years(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, i32>> {
+    let mut years = BTreeMap::new();
+    for path in layers.directory_files("common/technologies", ".txt")? {
+        let document = content_reader_parser::parser::parse(&path.read(layers)?)
+            .map_err(|error| io::Error::other(format!("{path}: {error}")))?;
+        let mut constants = BTreeMap::new();
+        for item in &document.items {
+            if let (Some(key), Some(value)) = (item.key.as_deref(), item.value.scalar_str())
+                && key.starts_with(b"@")
+            {
+                constants.insert(String::from_utf8_lossy(key).into_owned(), value.to_owned());
+            }
+        }
+        for root in document.items.iter().filter(|root| root.keyword_is("technologies")) {
+            for technology in root.value.items().unwrap_or_default() {
+                let Some(key) = technology.keyword() else { continue };
+                for field in technology.value.items().unwrap_or_default().iter().filter(|field| field.keyword_is("start_year")) {
+                    let text = field.value.scalar_str().unwrap_or_default();
+                    let text = constants.get(text).map_or(text, String::as_str);
+                    if let Ok(year) = text.parse() {
+                        years.insert(String::from_utf8_lossy(&key.folded()).into_owned(), year);
+                    }
+                }
+            }
+        }
+    }
+    Ok(years)
+}
+
+fn projects(layers: &ResolvedLayers) -> io::Result<BTreeSet<String>> {
+    let mut projects = BTreeSet::new();
+    for path in layers.directory_files("common/special_projects/projects", ".txt")? {
+        let document = content_reader_parser::parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
+        projects.extend(document.items.iter().filter_map(|item| Some(String::from_utf8_lossy(&item.keyword()?.folded()).into_owned())));
+    }
+    Ok(projects)
+}
+
+impl Content {
+    pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+        let terrain = content_reader_map::terrain::read_definitions(layers)?;
+        let known: BTreeSet<String> =
+            terrain.categories.iter().map(|category| String::from_utf8_lossy(&category.name).to_ascii_lowercase()).collect();
+        let blocks = static_modifiers::read_blocks(layers, &STATICS)?;
+        let statics = STATICS
+            .into_iter()
+            .zip(blocks.blocks)
+            .map(|(name, block)| {
+                let block = block.map_err(|refusal| io::Error::other(format!("static modifier {name}: {}", refusal.reason)))?;
+                Ok((name, gathered(&block)))
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Self {
+            defines: defines::read(layers)?,
+            equipment: Equipment::shared_complete(layers, defines::read)?,
+            years: research_years(layers)?,
+            doctrines: doctrines::read(layers)?,
+            leaders: Leaders::load(layers, defines::read, &|name| known.contains(&name.to_ascii_lowercase()).then(|| name.to_owned()))?,
+            ideas: ideas::read(layers, &[])?.0,
+            officials: Officials::read(layers)?,
+            dynamics: spirits::dynamics(layers)?,
+            terrain,
+            organisations: mio_traits::read(layers)?,
+            units: units::read(layers)?,
+            statics,
+            projects: projects(layers)?,
+            groups: Groups::load(layers)?,
+        })
+    }
+
+    pub fn fixed(&self, name: &str) -> Factors {
+        self.statics.get(name).copied().unwrap_or_default()
+    }
+}

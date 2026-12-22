@@ -33,6 +33,7 @@ use viewer_native_gui::{
 };
 
 pub mod facts;
+pub mod naval_battle;
 mod panel;
 mod tooltip;
 
@@ -538,6 +539,13 @@ pub struct CachedWindow {
     tooltip: Result<Arc<TooltipArt>, String>,
     tooltip_defines: Result<TooltipDefines, String>,
     tooltip_icons: BTreeSet<Vec<u8>>,
+    illustrated: Option<Illustrated>,
+}
+
+struct Illustrated {
+    base: usize,
+    images: Vec<content_reader_image::dds::Texture>,
+    textures: IconTextures,
 }
 
 fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
@@ -649,6 +657,7 @@ impl CachedWindow {
             tooltip,
             tooltip_defines,
             tooltip_icons: BTreeSet::new(),
+            illustrated: None,
         })
     }
 
@@ -2820,11 +2829,25 @@ impl Service {
         });
         let mut textures = cached.textures.clone();
         if !plan.illustrations.is_empty() {
-            let start = textures.page_count();
-            let images = plan.illustrations.iter().map(|(_, image)| image);
-            textures = self.with_gpu(|gpu| textures.with_images(gpu.device(), gpu.queue(), images).map_err(|why| GameWindowError::failed(why.to_string())))?;
+            let (base, start) = (textures.identity(), textures.page_count());
+            let mut images = Vec::new();
+            let mut placed = Vec::with_capacity(plan.illustrations.len());
+            for (rect, image) in plan.illustrations {
+                let at = images.iter().position(|held| *held == image).unwrap_or_else(|| {
+                    images.push(image);
+                    images.len() - 1
+                });
+                placed.push((at, rect));
+            }
+            if cached.illustrated.as_ref().is_none_or(|held| held.base != base || held.images != images) {
+                let textures = self.with_gpu(|gpu| textures.with_images(gpu.device(), gpu.queue(), images.iter()).map_err(|why| GameWindowError::failed(why.to_string())))?;
+                cached.illustrated = Some(Illustrated { base, images, textures });
+            }
+            if let Some(held) = &cached.illustrated {
+                textures = held.textures.clone();
+            }
             let assets = cached.gui_assets(physical_viewport);
-            for (index, ([x, y, w, h], _)) in plan.illustrations.into_iter().enumerate() {
+            for (index, [x, y, w, h]) in placed {
                 let rect = [x - min_x as f32, y - min_y as f32, w, h];
                 native_gui::draw_image(start + index, rect, &assets, &mut batch).map_err(GameWindowError::failed)?;
             }

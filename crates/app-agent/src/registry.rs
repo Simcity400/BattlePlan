@@ -151,6 +151,7 @@ pub enum Group {
     Discovery,
     Library,
     Data,
+    Simulator,
     Export,
     Session,
     App,
@@ -165,6 +166,7 @@ impl Group {
             Group::Discovery => "schema",
             Group::Library => "library",
             Group::Data => "data",
+            Group::Simulator => "simulator",
             Group::Export => "export",
             Group::Session => "session",
             Group::App => "app",
@@ -174,14 +176,15 @@ impl Group {
         }
     }
 
-    pub const NAMES: [&'static str; 8] = ["schema", "library", "data", "export", "session", "app", "record", "dev"];
-    pub const SHOWN: [Group; 8] = [Group::Discovery, Group::Library, Group::Data, Group::Export, Group::Session, Group::App, Group::Record, Group::Dev];
+    pub const NAMES: [&'static str; 9] = ["schema", "library", "data", "simulator", "export", "session", "app", "record", "dev"];
+    pub const SHOWN: [Group; 9] = [Group::Discovery, Group::Library, Group::Data, Group::Simulator, Group::Export, Group::Session, Group::App, Group::Record, Group::Dev];
 
     pub fn title(self) -> &'static str {
         match self {
             Group::Discovery => "Discovery",
             Group::Library => "Library and recordings",
             Group::Data => "Data",
+            Group::Simulator => "Naval simulator",
             Group::Export => "Render and export",
             Group::Session => "Headless sessions",
             Group::App => "The app (headless session or the user's window)",
@@ -319,6 +322,9 @@ const BRANCH: Arg = Arg::flag("branch", Kind::Int, "a history number from `recor
 const JOIN: Arg = Arg::flag("join", Kind::Text, "CHILD:PARENT history numbers: where a history goes on from").repeated();
 const LIMIT: Arg = Arg::flag("limit", Kind::Int, "at most this many entries in the reply (0 = all)").within(Range::AtLeast(0.0));
 const AFTER: Arg = Arg::flag("after", Kind::Text, "the next cursor of a cut reply, for the following page");
+const SETUP: Arg = Arg::spot("setup", Kind::Text, "a battle: a BPN1 code, a JSON file, `OWN vs ENEMY` or `battle N` of the recording");
+const MODS: Arg = Arg::flag("recording", Kind::Path, "read this recording's mods, fleets and battles instead of the installed game's");
+const READ_AT: Arg = Arg::flag("hour", Kind::When, "read the recording at this game hour or date (YEAR.MONTH.DAY[.HOUR])");
 const TIMEOUT: Arg = Arg::flag("timeout", Kind::Number, "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)").within(SECONDS);
 const NO_SETTLE: Arg = Arg::switch("no-settle", "reply at once, without waiting for the change to be pictured");
 const STATE: Arg = Arg::switch("state", "add the app's compact state to the reply");
@@ -433,6 +439,24 @@ fn settled(mut fields: Vec<(&'static str, Value)>) -> Value {
         ("shot?", reference("Shot")),
     ]);
     obj(&fields)
+}
+
+fn battle_report() -> Value {
+    let terms = || arr(obj(&[("key", s()), ("value", int()), ("sources", arr(arr(any()))), ("edited", boolean())]));
+    let class = obj(&[
+        ("nation", int()), ("design", int()), ("name", s()), ("sprite", s()), ("role", s()), ("count", int()), ("cost", num()), ("meanSunk", num()), ("dealt", arr(num())), ("received", arr(num())),
+        ("stats", arr(obj(&[("key", s()), ("value", int()), ("designed", int()), ("edited", boolean())]))), ("terms", terms()),
+    ]);
+    let side = obj(&[
+        ("cost", num()), ("meanLost", num()), ("lostRange", arr(num())), ("meanPlanesLost", num()), ("meanSunk", num()), ("meanConvoysSunk", num()), ("classes", arr(class)), ("dealt", arr(num())), ("command", terms()),
+        ("positioning", arr(arr(any()))), ("leastScreening", num()), ("firstPositioning", num()), ("wings", arr(obj(&[("name", s()), ("icons", strings())]))), ("convoy", s()),
+    ]);
+    obj(&[
+        ("battles", int()), ("wins", arr(num())), ("draws", num()), ("margin", num()), ("meanHours", num()),
+        ("meeting", opt(obj(&[("met", num()), ("meanHours", num()), ("attacked", arr(num())), ("declined", arr(num())), ("spotting", arr(arr(arr(any()))))]))),
+        ("sides", arr(side)), ("sinkings", arr(obj(&[("hour", int()), ("side", int()), ("ship", s()), ("class", opt(int())), ("cause", s()), ("by", opt(s()))]))),
+        ("reasons", arr(any())), ("problems", strings()), ("finished", boolean()), ("hours?", arr(any())), ("losses?", arr(arr(num()))), ("settings?", arr(obj(&[("section", s()), ("key", s()), ("values", arr(int()))]))),
+    ])
 }
 
 fn recording_now() -> Value {
@@ -576,6 +600,18 @@ macro_rules! errors {
     }};
 }
 
+const SIMULATOR_ERRORS: [(&str, Class, &str); 4] = [
+    ("simulator.noGame", Class::Unavailable, "no game folder is set"),
+    ("simulator.unread", Class::Failed, "the game's ships could not be read"),
+    ("data.unreadable", Class::Failed, "the recorded fleets and battles could not be read"),
+    ("hour.outside", Class::Usage, "the hour is outside the history read"),
+];
+const SIMULATOR_SETUP_ERRORS: [(&str, Class, &str); 3] = [
+    ("simulator.setup", Class::Usage, "the code or file could not be read, or holds something else"),
+    ("simulator.navy", Class::Usage, "the country or start year has no navy to read"),
+    ("simulator.battle", Class::Usage, "the recording holds no such battle"),
+];
+const SIMULATOR_FIGHT_ERRORS: [(&str, Class, &str); 1] = [("simulator.missing", Class::Usage, "the game and its mods don't have some of what the battle uses")];
 const PATH_ERRORS: [(&str, Class, &str); 5] = [
     ("path.exists", Class::Refused, "--out exists; add --overwrite to replace it"),
     ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
@@ -766,6 +802,87 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             errors: &[("command.unknown", Class::Usage, "no command has that name")],
             notes: "The whole document is large; ask for the commands you need.",
             example: "schema data read",
+        },
+        Command {
+            name: "simulator setup",
+            group: Group::Simulator,
+            summary: "Makes a naval battle to simulate, as JSON to edit and a code to share.",
+            effect: Effect::Read,
+            runs: Runs::Here,
+            args: vec![Arg { help: "a BPN1 code, a JSON file, a fleet, `FLEET vs FLEET` (yours first; a fleet is TAG:YEAR, a ready-made enemy or a code) or `battle N` of the recording", ..SETUP }, MODS, READ_AT],
+            actions: &[],
+            result: || obj(&[("held", any()), ("code", s())]),
+            errors: errors!(RECORDING_ERRORS, SIMULATOR_ERRORS, SIMULATOR_SETUP_ERRORS),
+            notes: "TAG:YEAR is a country's navy at a start of the game, such as GER:1936. `simulator catalogue` lists the ready-made enemies and a recording's battles.",
+            example: "simulator setup battle.json",
+        },
+        Command {
+            name: "simulator run",
+            group: Group::Simulator,
+            summary: "Fights a naval battle many times with the game's maths: win chance, losses and why.",
+            effect: Effect::Read,
+            runs: Runs::Here,
+            args: vec![
+                Arg { help: "as simulator_setup takes", ..SETUP },
+                MODS,
+                READ_AT,
+                Arg::flag("battles", Kind::Int, "at most this many").within(Range::AtLeast(1.0)),
+                Arg::switch("full", "add each hour, every battle's losses and the settings used"),
+            ],
+            actions: &[],
+            result: || obj(&[("report", battle_report()), ("code", s())]),
+            errors: errors!(RECORDING_ERRORS, SIMULATOR_ERRORS, SIMULATOR_SETUP_ERRORS, SIMULATOR_FIGHT_ERRORS),
+            notes: "Side 0 is yours. Without --battles it fights until the result is steady.",
+            example: "simulator run battle.json",
+        },
+        Command {
+            name: "simulator search",
+            group: Group::Simulator,
+            summary: "Finds the best fleet for a goal by changing yours within limits and fighting each one.",
+            effect: Effect::Read,
+            runs: Runs::Here,
+            args: vec![
+                Arg { help: "as simulator_setup takes", ..SETUP },
+                MODS,
+                READ_AT,
+                Arg::flag("side", Kind::Choice(&["own", "enemy"]), "the side to improve"),
+                Arg::flag("goal", Kind::Choice(&["trade", "win-chance", "fewest-losses", "capitals-sunk", "convoys-sunk", "cheapest-win"]), "default trade: production sunk per production lost"),
+                Arg::flag("change", Kind::ListOf(&["numbers", "designs", "orders", "doctrine", "research", "admiral", "spirits"]), "what it may change (default numbers, designs, orders)"),
+                Arg::flag("most", Kind::Pairs, "limits: production, experience, year, admiral").repeated(),
+                Arg::flag("against", Kind::List, "more ready-made enemies to test against"),
+                Arg::flag("fleets", Kind::Int, "how many to try (default 500)").within(Range::AtLeast(1.0)),
+            ],
+            actions: &[],
+            result: || {
+                let score = || obj(&[("cost", num()), ("lost", num()), ("enemyLost", num()), ("win", num()), ("capitalsSunk", num()), ("convoysSunk", num())]);
+                let change = obj(&[("what", s()), ("before", s()), ("after", s())]);
+                let found = obj(&[("score", score()), ("against", arr(arr(any()))), ("changes", arr(change)), ("experience", int()), ("code", s())]);
+                obj(&[("tried", int()), ("battles", int()), ("yours", score()), ("best", arr(found))])
+            },
+            errors: errors!(RECORDING_ERRORS, SIMULATOR_ERRORS, SIMULATOR_SETUP_ERRORS, SIMULATOR_FIGHT_ERRORS, [("simulator.noShips", Class::Usage, "the side to improve has no ships that can fight")]),
+            notes: "--most production=20000 caps what the fleet costs (default what it costs now), experience the navy experience spent, year the research and admiral the admiral's level.",
+            example: "simulator search battle.json --goal win-chance",
+        },
+        Command {
+            name: "simulator catalogue",
+            group: Group::Simulator,
+            summary: "Lists the ships, parts, research and enemies to simulate with, and a recording's fleets and battles.",
+            effect: Effect::Read,
+            runs: Runs::Here,
+            args: vec![Arg::flag("fields", Kind::List, "only these lists (all of them is large)"), MODS, READ_AT],
+            actions: &[],
+            result: || {
+                let lists = ["countries?", "hulls?", "planes?", "designers?", "technologies?", "grandDoctrines?", "tracks?", "subdoctrines?", "spirits?", "traits?", "terrains?", "parts?", "enemies?"].map(|list| (list, arr(any())));
+                let battle = obj(&[("startHour", int()), ("endHour", int()), ("region", s()), ("sides", arr(strings())), ("ships", arr(int())), ("sunk", arr(int())), ("convoys", boolean())]);
+                let fleet = obj(&[("id", int()), ("tag", s()), ("country", s()), ("name", s()), ("mission", opt(s())), ("ships", int()), ("region", opt(s()))]);
+                let recorded = obj(&[("branch", int()), ("hour", int()), ("fleets", arr(fleet)), ("battles", arr(battle))]);
+                let mut fields = vec![("content?", s()), ("years?", arr(int())), ("modules?", any()), ("upgrades?", any()), ("labels?", any()), ("notes?", strings()), ("bonuses?", strings()), ("recorded?", recorded)];
+                fields.extend(lists);
+                obj(&fields)
+            },
+            errors: errors!(RECORDING_ERRORS, SIMULATOR_ERRORS),
+            notes: "With --recording, `recorded` holds its fleets at --hour (default the last) and all its naval battles, numbered from 0 for `battle N`.",
+            example: "simulator catalogue --fields hulls,modules",
         },
         Command {
             name: "library list",

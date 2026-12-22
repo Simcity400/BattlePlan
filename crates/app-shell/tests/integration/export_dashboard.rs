@@ -145,6 +145,9 @@ impl Loader for Stub {
     fn sprite(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
         none("sprites")
     }
+    fn first_sprite(&self, _: &[&str], _: u32) -> Result<Image, Unavailable> {
+        none("sprites")
+    }
     fn portrait(&self, _: u32, _: &str, _: u32) -> Result<Image, Unavailable> {
         none("portraits")
     }
@@ -193,7 +196,7 @@ impl Rig {
         let export = Export::new(placements, times, presentations, timeline::Span::new(0, 100).unwrap(), &mut renderer).expect("the export page builds");
         let mut art = Art::default();
         let root = std::env::temp_dir().join(format!("bp-export-dashboard-{}", std::process::id()));
-        art.show(Some(Set { recording: root.join("recording.battleplan"), game: Some(root.join("game")), user: Some(root.join("user")) }));
+        art.show(Some(Set { recording: Some(root.join("recording.battleplan")), game: Some(root.join("game")), user: Some(root.join("user")) }));
         let token = art.token();
         art.reply(Done::Read { token, result: Ok(Arc::new(Stub)), cpu_ns: 0 }, &mut renderer, gpu.queue());
         Rig { styles: FamilyStyles::at(Scale::ONE), gpu, tokens, text, art, renderer, export, accepted: Vec::new() }

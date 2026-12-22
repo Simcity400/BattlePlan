@@ -1,0 +1,97 @@
+use crate::hour::{Held, text};
+use crate::{Notes, Source};
+use content_reader_defines::defines;
+use content_reader_map::province_geometry::ProvinceGeometry;
+use game_values::calendar::game_date;
+use naval_setup::setup::{Conditions, Weather};
+use recorded_content::RecordedStack;
+use replay_data::day_night::{Defines, EPOCH, HourOperands, ProvinceClock};
+use replay_data::rows::{WeatherRegionRow, tables};
+
+const HOURS: u8 = 24;
+
+fn clock(source: &Source<'_>, province: u32) -> Result<(ProvinceClock, Defines), String> {
+    let stack = RecordedStack::of(&source.facts.definitions).ok_or("the recording holds no map")?;
+    let layers = &stack.content.layers;
+    engine_executable::executable_tables::scope(stack.tables, || {
+        let defines = defines::read(layers).map_err(|error| error.to_string())?;
+        let defines = Defines::read(|section, name| defines.int32(section, name), |section, name| defines.fixed5(section, name))
+            .map_err(|error| error.to_string())?;
+        let geometry = ProvinceGeometry::shared(layers).map_err(|error| error.to_string())?;
+        let centre = geometry.centroids.get(&province).copied().ok_or("the map does not place this battle")?;
+        Ok((ProvinceClock::new(centre, [geometry.width, geometry.height], &defines), defines))
+    })
+}
+
+fn daylight(source: &Source<'_>, province: u32, hour: i32) -> Result<[u8; 3], String> {
+    let (clock, defines) = clock(source, province)?;
+    let local = |hour: i32| -> Result<(u8, bool), String> {
+        let now = clock.update(&HourOperands::new(hour, &defines).map_err(str::to_owned)?);
+        let at = u8::try_from(now.local_hour.rem_euclid(i32::from(HOURS))).map_err(|error| error.to_string())?;
+        Ok((at, now.icon_frame() == 1))
+    };
+    let midnight = hour - (hour - EPOCH).rem_euclid(i32::from(HOURS));
+    let mut light = [false; HOURS as usize];
+    for hour in midnight..midnight + i32::from(HOURS) {
+        let (at, day) = local(hour)?;
+        light[usize::from(at)] = day;
+    }
+    let first = (0..HOURS).find(|&at| light[usize::from(at)]);
+    let last = (0..HOURS).rev().find(|&at| light[usize::from(at)]);
+    let (sunrise, sunset) = first.zip(last).map_or((0, 0), |(first, last)| (first, last + 1));
+    Ok([local(hour)?.0, sunrise, sunset])
+}
+
+fn weather(row: &WeatherRegionRow, notes: &mut Notes) -> Weather {
+    let falling = [
+        (row.blizzard, Weather::Blizzard),
+        (row.heavy_rain, Weather::HeavyRain),
+        (row.sandstorm, Weather::Sandstorm),
+        (row.snow, Weather::Snow),
+        (row.light_rain, Weather::LightRain),
+    ];
+    let mut active = falling.into_iter().filter(|(on, _)| *on != 0).map(|(_, weather)| weather);
+    let first = active.next().unwrap_or_default();
+    if active.next().is_some() {
+        notes.add("Several kinds of weather were active here, but a setup holds only one, so the harshest is used.");
+    }
+    first
+}
+
+fn terrain(held: &Held<'_>, combat: u64, province: u32, region: Option<u32>) -> Option<String> {
+    let definitions = &held.source.facts.definitions;
+    let members = held.rows::<tables::NavalCombatShips>();
+    members
+        .iter()
+        .filter(|row| row.combat == combat)
+        .find_map(|row| text(&row.weapon_context.terrain_name))
+        .or_else(|| definitions.strategic_region(region?).ok().flatten()?.naval_terrain)
+        .or_else(|| definitions.province_terrain(province).ok().flatten())
+}
+
+pub fn read(held: &Held<'_>, combat: u64, province: u32, notes: &mut Notes) -> Conditions {
+    let mut conditions = Conditions::default();
+    if let Some(date) = game_date(held.hour) {
+        (conditions.year, conditions.month, conditions.day) = (date.year, date.month, date.day);
+        conditions.start_hour = date.hour % HOURS;
+    }
+    conditions.region = held.source.facts.definitions.province_strategic_region(province).ok().flatten();
+    match terrain(held, combat, province, conditions.region) {
+        Some(terrain) => conditions.terrain = terrain,
+        None => notes.add(format!("The recording does not hold the sea terrain here, so it is {}.", conditions.terrain)),
+    }
+    match conditions.region.and_then(|region| held.row::<tables::WeatherRegions>(u128::from(region))) {
+        Some(row) => {
+            conditions.weather = weather(row, notes);
+            conditions.arctic_water = row.arctic_water != 0;
+        }
+        None => notes.add("The recording does not hold the weather here, so it is clear."),
+    }
+    match daylight(&held.source, province, held.hour) {
+        Ok([start_hour, sunrise, sunset]) => {
+            (conditions.start_hour, conditions.sunrise, conditions.sunset) = (start_hour, sunrise, sunset);
+        }
+        Err(why) => notes.add(format!("Sunrise and sunset could not be worked out: {why}.")),
+    }
+    conditions
+}

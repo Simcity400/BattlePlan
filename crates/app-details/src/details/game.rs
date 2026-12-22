@@ -1591,6 +1591,13 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
     Ok(art)
 }
 
+pub fn naval_battle(shown: &games::naval_battle::Shown, service: &Service, art: &Art, scale: f32, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    crate::pool::off_frame();
+    let asked = Asked { kind: "naval battle".into(), subject: String::new(), recording: art.source_id.clone(), revision: art.revision.clone(), branch: 0, hour: 0 };
+    let (window, facts) = (hooks().open)(Subject::NavalBattle(shown), &Reading { asked: &asked, frames: None, definitions: None })?;
+    window.compose(service, art, &facts, &View { scale, ..View::default() }, cancel)
+}
+
 pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, GameWindowError> {
     crate::pool::off_frame();
     if job.cancel.load(Ordering::SeqCst) {

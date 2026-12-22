@@ -4,6 +4,8 @@ mod effects;
 mod frame;
 mod replies;
 mod shutdown;
+pub(crate) mod simulator;
+pub(crate) mod stage;
 mod startup;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -283,6 +285,7 @@ pub enum Doc {
     Settings,
     Layouts,
     Notes,
+    Simulator,
 }
 
 impl Doc {
@@ -291,6 +294,7 @@ impl Doc {
             Doc::Settings => app_state::settings::Settings::NAME,
             Doc::Layouts => app_state::layout::PagesDocument::NAME,
             Doc::Notes => app_state::session::CampaignNotes::NAME,
+            Doc::Simulator => app_state::simulator::Shelf::NAME,
         }
     }
 }
@@ -324,10 +328,11 @@ pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Load
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
-    let set = crate::art::Set { recording: reader.path(), game: Some(game.clone()), user: Some(user.clone()) };
+    let path = reader.path();
+    let set = crate::art::Set { recording: Some(path.clone()), game: Some(game.clone()), user: Some(user.clone()) };
     let revision = reader.revision();
     let started = platform::meter::thread_cpu_ns();
-    let result = match guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err()) {
+    let result = match guard.check(&cache).err().or_else(|| crate::revision::follow(&path, &revision).err()) {
         Some(why) => Err(why),
         None => Ok(reader.native().scoped(|| crate::art::read_native(reader.native().recorded(), &game, &user, &cache))),
     };
@@ -545,6 +550,7 @@ pub enum Done {
     BattleRows { id: app_state::details::DetailId, result: Result<Arc<crate::details::battle_rows::BattleRows>, String> },
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
+    Staged(Box<stage::Reply>),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
@@ -1147,6 +1153,8 @@ pub struct Shell {
     tab_prewarm: TabPrewarm,
     art_held: Option<(RecordingId, f64)>,
     art_told: Option<u64>,
+    simulator: simulator::Host,
+    stage: stage::Theatre,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
@@ -1222,6 +1230,7 @@ pub struct Shell {
     overlaying: Option<Overlaying>,
     popout_central: egui::Rect,
     popout_menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
+    page_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
     popout_window_asks: Vec<crate::chrome::WindowAsk>,
     overlay_pixels: Option<crate::overlay_window::Pixels>,
     frame_scenes: Vec<(app_base::chrome_host::FramePlane, scene_render::WidgetId, scene_marks::Scene, bool)>,
@@ -1977,6 +1986,7 @@ impl Shell {
         self.art.drop_atlas();
         self.frame_scenes.clear();
         self.menu_scene = None;
+        self.page_scene = None;
         self.popout_menu_scene = None;
         self.brand_art = None;
         self.renderer_size = [0, 0];
@@ -2357,6 +2367,7 @@ impl Shell {
             maximised: self.maximised,
             full_screen: self.full_screen == Some(FullScreen::Main),
             agent: self.agent.as_deref(),
+            stage: &self.stage.view,
         };
         then(&mut *self.chrome, &shown)
     }
@@ -2377,7 +2388,7 @@ impl Shell {
 
     fn install_prewarmed_art(&mut self, reader: &Arc<Reader>) {
         let folders = self.app.folders();
-        let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
+        let set = crate::art::Set { recording: Some(reader.path()), game: folders.game.clone(), user: folders.user };
         let Some(preloaded) = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set) else {
             if set.game.is_none() || set.user.is_none() {
                 let _ = self.art.show(Some(set));
@@ -2422,33 +2433,24 @@ impl Shell {
                 return;
             }
         }
-        let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
+        let set = crate::art::Set { recording: Some(reader.path()), game: folders.game.clone(), user: folders.user };
         let preloaded = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set);
         if let Some(set) = self.art.show(Some(set)) {
-            let token = self.art.token();
             if let Some((_, result, cpu_ns)) = preloaded {
+                let token = self.art.token();
                 let queue = self.gpu.queue().clone();
                 if let Some(why) = self.art.reply(crate::art::Done::Read { token, result, cpu_ns }, &mut self.renderer, &queue) {
                     self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
                 }
             } else {
-                let (cache, guard, revision, held) = (self.folders.content_cache.clone(), self.guard(), reader.revision(), Arc::clone(reader));
-                self.pool.run(move || {
-                    let started = platform::meter::thread_cpu_ns();
-                    let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
-                        (_, _, Some(why)) => Err(why),
-                        (Some(game), Some(user), None) => Ok(held.native().scoped(|| crate::art::read_native(held.native().recorded(), game, user, &cache))),
-                        (None, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
-                        (_, None, None) => Err(crate::art::NO_USER_FOLDER.to_owned()),
-                    };
-                    Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
-                }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
+                let (revision, held) = (reader.revision(), Arc::clone(reader));
+                self.read_art(set, move |game, user, cache| {
+                    crate::revision::follow(&held.path(), &revision)?;
+                    Ok(held.native().scoped(|| crate::art::read_native(held.native().recorded(), game, user, cache)))
+                });
             }
         }
-        if let Some(why) = self.art.trouble().filter(|_| self.art_told != Some(self.art.token())) {
-            self.art_told = Some(self.art.token());
-            self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
-        }
+        self.tell_art_trouble();
         if !self.first_frame_drawn && self.held_pool.is_none() && self.art.reading() {
             let token = self.art.token();
             let deadline = std::time::Instant::now() + self.answer_wait.unwrap_or(std::time::Duration::from_secs(5));
@@ -2461,6 +2463,34 @@ impl Shell {
             }
         }
         self.load_wanted_art();
+    }
+
+    pub fn want_installed_art(&mut self) {
+        let folders = self.app.folders();
+        if self.app.campaigns().shown().is_some() || folders.game.is_none() || folders.user.is_none() {
+            return;
+        }
+        if let Some(set) = self.art.show(Some(crate::art::Set { recording: None, game: folders.game, user: folders.user })) {
+            self.read_art(set, |game, user, cache| Ok(crate::art::read_installed(game, user, cache)));
+        }
+        self.tell_art_trouble();
+    }
+
+    fn read_art(&mut self, set: crate::art::Set, read: impl FnOnce(&Path, &Path, &Path) -> Result<Arc<dyn crate::art::Loader>, String> + Send + 'static) {
+        let (Some(game), Some(user)) = (set.game, set.user) else { return };
+        let (token, cache, guard) = (self.art.token(), self.folders.content_cache.clone(), self.guard());
+        self.pool.run(move || {
+            let started = platform::meter::thread_cpu_ns();
+            let result = guard.check(&cache).and_then(|()| read(&game, &user, &cache));
+            Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
+        }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
+    }
+
+    fn tell_art_trouble(&mut self) {
+        if let Some(why) = self.art.trouble().filter(|_| self.art_told != Some(self.art.token())) {
+            self.art_told = Some(self.art.token());
+            self.post(About::Fact(FLAGS.into()), why, Dismissal::ByUser);
+        }
     }
 
     fn load_wanted_art(&mut self) {
@@ -2703,6 +2733,9 @@ impl Shell {
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
         let Some((scope, reader)) = self.country_scope() else {
+            if self.app.page() == Location::Simulator {
+                self.want_installed_art();
+            }
             self.load_wanted_art();
             return None;
         };
@@ -3666,7 +3699,7 @@ impl Shell {
         })
     }
 
-    fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {
+    fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, paged: bool) {
         use crate::details::Pane;
         use crate::details::battle::Pass;
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip, PreparedPass};
@@ -3676,7 +3709,7 @@ impl Shell {
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
-        let page = analytics.then(|| self.central_pixels()).flatten();
+        let page = paged.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
@@ -3684,6 +3717,9 @@ impl Shell {
             Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
             _ => None,
         };
+        let place = self.chrome.stage().filter(|_| self.app.page() == Location::Simulator);
+        let mut stage = self.stage.pass(place, ppp, size);
+        let map_pass = map_pass.or_else(|| stage.as_mut().map(|(pass, clip)| (pass as &mut dyn PreparedPass, Some(*clip))));
         let battle_panes = if shown { self.battles.panes(self.app.details(), size, lent) } else { Vec::new() };
         let mut passes: Vec<(app_state::details::DetailId, Pass<'_>)> = Vec::new();
         let mut lent_pass: Option<(app_state::details::DetailId, Lent<'_>)> = None;
@@ -4071,6 +4107,34 @@ impl Shell {
             },
         };
         app_base::usage::used(&before, &after).contains(&key)
+    }
+
+    fn paint_page(&mut self, size: [u32; 2], pixels_per_point: f32) {
+        let collected = self.collected();
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
+        let Some((build, wants)) = self.chrome.build_page(&cx, pixels_per_point) else {
+            if let Some((id, _)) = self.page_scene.take() {
+                let _ = self.renderer.remove_widget(id);
+            }
+            return;
+        };
+        let rect = scene_marks::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
+        let placement = scene_render::Placement { rect, layer: scene_render::Layer::Page };
+        if self.page_scene.is_none()
+            && let Ok(id) = self.renderer.add_widget(placement)
+        {
+            self.page_scene = Some((id, scene_marks::Scene::new()));
+        }
+        let Some((id, scene)) = self.page_scene.as_mut() else { return };
+        let _ = self.renderer.set_placement(*id, placement);
+        scene.reconcile(build, scene_marks::Fades::NONE);
+        let patch = scene.patch();
+        if !patch.is_empty()
+            && let Err(why) = self.renderer.apply(*id, &patch)
+        {
+            self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
+        }
+        self.frame_wants.extend(wants);
     }
 
     fn paint_menus(&mut self, which: FullScreen, size: [u32; 2], pixels_per_point: f32) {
@@ -5577,7 +5641,7 @@ impl Shell {
                     None => Surface::Dashboard,
                 }
             }
-            Location::Map | Location::Analytics | Location::Settings(_) => Surface::Chrome,
+            Location::Map | Location::Analytics | Location::Simulator | Location::Settings(_) => Surface::Chrome,
         }
     }
 
@@ -6338,7 +6402,7 @@ impl Shell {
 
     fn export_art(&self, reader: &Arc<Reader>) -> impl FnOnce() -> Option<Arc<dyn crate::art::Loader>> + use<> {
         let folders = self.app.folders();
-        let set = crate::art::Set { recording: reader.path(), game: folders.game, user: folders.user };
+        let set = crate::art::Set { recording: Some(reader.path()), game: folders.game, user: folders.user };
         let ready = self.art.loader_for(&set);
         let reader = Arc::clone(reader);
         let cache = self.folders.content_cache.clone();
@@ -7261,6 +7325,7 @@ impl Shell {
             Doc::Settings => (self.folders.documents.settings.clone(), app_state::snapshot::Request::Settings),
             Doc::Layouts => (self.folders.documents.layouts.clone(), app_state::snapshot::Request::Layouts),
             Doc::Notes => (self.folders.documents.notes.clone(), app_state::snapshot::Request::Notes),
+            Doc::Simulator => (self.folders.documents.simulator.clone(), app_state::snapshot::Request::Simulator),
         };
         let destination = path.clone();
         let label = format!("{} {token:?}", T::NAME);

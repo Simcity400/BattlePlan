@@ -58,6 +58,7 @@ fn ready_map_app() -> (App, Token, u64) {
         session: Folders::default(),
         set_aside: Folders::default(),
         notes: Restored::Missing,
+        simulator: Restored::Missing,
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
@@ -169,6 +170,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         maximised: false,
         full_screen,
         agent: None,
+        stage: &app_base::ui_types::Stage::Setting,
     };
     chrome.run(&shown, events, [1500, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }
@@ -789,6 +791,7 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         session: Folders { recordings: Some(PathBuf::from("/recordings")), ..Folders::default() },
         set_aside: Folders::default(),
         notes: Restored::Missing,
+        simulator: Restored::Missing,
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,

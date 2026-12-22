@@ -1138,7 +1138,7 @@ impl Page {
         let countries = FrameCountries::new(&inputs.catalogue, content, rects, run.reader.countries(content.branch).ok(), inputs.follow.clone(), inputs.player, || run.reader.groups(content.branch));
         let mut art = Art::default();
         let installed = run.art.as_ref().map(|_| PathBuf::new());
-        art.show(Some(Set { recording: run.reader.path(), game: installed.clone(), user: installed }));
+        art.show(Some(Set { recording: Some(run.reader.path()), game: installed.clone(), user: installed }));
         if let Some(loader) = run.art.clone() {
             let token = art.token();
             art.reply(ArtDone::Read { token, result: Ok(loader), cpu_ns: 0 }, &mut renderer, &device.queue);

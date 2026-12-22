@@ -1,0 +1,179 @@
+use crate::battle::{Arrival, Muster, Plan, Wound};
+use crate::dice::Dice;
+use crate::encounter::{
+    self, Choice, Contact, Convoys, Decryption, Hangar, Hunt, Mission, Posture, Quarry, Region, RepairPriority, Side,
+    SpottingPlanes, TaskForce,
+};
+use crate::factors::{Factor, Factors};
+use crate::retreat::Risk;
+use crate::rules::Rules;
+use crate::scaled;
+use game_base::fixed5::SCALE;
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Station {
+    pub ships: Range<usize>,
+    pub command: Factors,
+    pub mission: Mission,
+    pub risk: Risk,
+    pub posture: Posture,
+    pub repair_priority: RepairPriority,
+    pub supply: i64,
+    pub terrain_speed: i64,
+    pub hangars: Vec<Hangar>,
+    pub efficiency: i64,
+    pub hours_away: i32,
+    pub mines: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waters {
+    pub stations: Vec<Station>,
+    pub convoys: Option<Convoys>,
+    pub convoy_ships: Range<usize>,
+    pub radar: i64,
+    pub decryption: i64,
+    pub dominance: i64,
+    pub planes: Vec<SpottingPlanes>,
+    pub air_superiority: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    InBattle(Option<usize>),
+    Hunting(i32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    pub plan: Plan,
+    pub waters: [Waters; 2],
+    pub region: Region,
+    pub opening: Opening,
+}
+
+pub fn mine_share(rules: &Rules, laid: i64, ships: &[crate::ship::Ship], country: &Factors) -> i64 {
+    if laid <= 0 || ships.is_empty() {
+        return 0;
+    }
+    let sweeping: i64 = ships.iter().map(|ship| ship.condition(&ship.parts).mine_sweeping).sum();
+    let cleared = scaled(sweeping, rules.mines.sweeping) / i64::try_from(ships.len()).unwrap_or(1);
+    let reduced = SCALE - country[Factor::MineReduction] - cleared;
+    scaled(reduced, laid.min(SCALE)).clamp(0, SCALE)
+}
+
+impl Operation {
+    fn force<'a>(&'a self, side: usize, station: &Station) -> TaskForce<'a> {
+        let ships = &self.plan.sides[side].ships[station.ships.clone()];
+        let hangars = station.hangars.clone();
+        TaskForce {
+            ships,
+            command: station.command,
+            leader: self.plan.sides[side].leader,
+            mission: station.mission,
+            risk: station.risk,
+            posture: station.posture,
+            repair_priority: station.repair_priority,
+            supply: station.supply,
+            terrain_speed: station.terrain_speed,
+            hangars,
+            efficiency: station.efficiency,
+            hours_away: station.hours_away,
+            mine_chance: station.mines,
+        }
+    }
+
+    pub fn hunt(&self, rules: &Rules, limit: i32) -> Hunt<'_> {
+        Hunt {
+            sides: [0, 1].map(|at: usize| {
+                let waters = &self.waters[at];
+                Side {
+                    forces: waters.stations.iter().map(|station| self.force(at, station)).collect(),
+                    convoys: waters.convoys,
+                    radar: waters.radar,
+                    decryption: Decryption::Share(waters.decryption),
+                    controls_region: waters.dominance >= rules.hunting.control_threshold,
+                    planes: waters.planes.clone(),
+                    air_reach: SCALE,
+                    air_superiority: waters.air_superiority,
+                    mine_damage: SCALE + self.plan.sides[1 - at].country[Factor::MineDamage],
+                }
+            }),
+            region: self.region,
+            limit,
+        }
+    }
+
+    fn arrives(&self, rules: &Rules, hunt: &Hunt<'_>, muster: &mut Muster, who: (usize, usize), hour: i32, dice: &mut Dice) {
+        let (side, force) = who;
+        let station = &self.waters[side].stations[force];
+        let waits = encounter::line_up(rules, &hunt.sides[side].forces[force], hour, dice);
+        let ships = station.ships.clone().zip(waits).collect();
+        muster.arrivals.push(Arrival { hour, side, ships });
+        if station.mission == Mission::ConvoyEscort && hour < 2 && muster.escort[side] == 0 {
+            let (own, rival) = (self.waters[side].dominance, self.waters[1 - side].dominance);
+            muster.escort[side] = encounter::escort_positioning(rules, own, rival);
+        }
+    }
+
+    fn sails(&self, muster: &mut Muster, side: usize, count: usize) {
+        let ships = self.waters[side].convoy_ships.clone().take(count).map(|ship| (ship, 0)).collect::<Vec<_>>();
+        if !ships.is_empty() {
+            muster.arrivals.push(Arrival { hour: 0, side, ships });
+        }
+    }
+
+    pub fn muster(&self, rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> (Contact, Option<Muster>) {
+        let mut muster = Muster::default();
+        if let Opening::InBattle(attacker) = self.opening {
+            muster.attacker = attacker.unwrap_or_else(|| usize::from(dice.roll() < SCALE / 2));
+            for side in 0..2 {
+                for (force, station) in self.waters[side].stations.iter().enumerate() {
+                    self.arrives(rules, hunt, &mut muster, (side, force), station.hours_away.max(0), dice);
+                }
+                self.sails(&mut muster, side, usize::MAX);
+            }
+            return (Contact::default(), Some(muster));
+        }
+        let contact = encounter::hunt(rules, hunt, dice);
+        let Some(met) = &contact.engagement else { return (contact, None) };
+        muster.attacker = met.attacker;
+        let foe = 1 - met.attacker;
+        let travel = |force: usize| {
+            let held = &self.waters[met.attacker].stations[force];
+            if held.mission == Mission::StrikeForce { held.hours_away.max(0) } else { 0 }
+        };
+        let first = met.forces.iter().map(|&force| travel(force)).min().unwrap_or(0);
+        for &force in &met.forces {
+            self.arrives(rules, hunt, &mut muster, (met.attacker, force), travel(force) - first, dice);
+        }
+        match met.quarry {
+            Quarry::TaskForce(prey) => self.arrives(rules, hunt, &mut muster, (foe, prey), 0, dice),
+            Quarry::Convoys(caught) => {
+                self.sails(&mut muster, foe, usize::try_from(caught).unwrap_or(0));
+                if met.choices[foe] == Choice::Fights {
+                    for (force, station) in self.waters[foe].stations.iter().enumerate() {
+                        if station.mission == Mission::ConvoyEscort && station.efficiency > 0 {
+                            self.arrives(rules, hunt, &mut muster, (foe, force), 0, dice);
+                        }
+                    }
+                }
+            }
+        }
+        for held in &contact.reinforcements {
+            self.arrives(rules, hunt, &mut muster, (held.side, held.force), held.hours, dice);
+        }
+        muster.wounds = contact
+            .mined
+            .iter()
+            .map(|hit| Wound {
+                side: hit.side,
+                ship: self.waters[hit.side].stations[hit.force].ships.start + hit.ship,
+                strength: hit.strength,
+                organisation_factor: hit.organisation_factor,
+            })
+            .collect();
+        (contact, Some(muster))
+    }
+}

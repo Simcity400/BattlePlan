@@ -29,6 +29,7 @@ pub enum Target {
 }
 
 pub const MAP: &str = "map";
+pub const SIMULATOR: &str = "simulator";
 pub const ANALYTICS: &str = "analytics";
 pub const LIBRARY: &str = "library";
 

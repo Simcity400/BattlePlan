@@ -159,6 +159,7 @@ pub struct Sheet {
     pub elevation: Option<scene_style::ElevationRole>,
     pub scrim: Option<Rect>,
     pub layer: egui::LayerId,
+    pub page: bool,
 }
 
 impl Sheet {

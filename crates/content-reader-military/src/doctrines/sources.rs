@@ -1,7 +1,7 @@
 
 use super::*;
 use content_reader_script::localization_binding::BoundLocalization;
-use content_reader_parser::parser::Item;
+use content_reader_parser::parser::{Item, Unheld};
 
 #[derive(Clone, Debug, Default)]
 pub struct DefinitionSources {
@@ -30,6 +30,7 @@ pub struct Benefits {
     pub prose: Option<BoundLocalization>,
     pub units: Vec<Item>,
     pub modifiers: content_reader_script::modifiers::Modifiers,
+    pub equipment: Vec<content_reader_script::modifiers::EquipmentBonus>,
     pub effects: Vec<Item>,
     pub tactics: Vec<Vec<u8>>,
 }
@@ -55,6 +56,9 @@ fn benefits(target: &mut Benefits, fields: &[Item], names: &KeyNames) {
             target
                 .effects
                 .extend(field.value.items().unwrap_or_default().iter().cloned());
+        } else if field.keyword_is("equipment_bonus") {
+            let fields = field.value.items().unwrap_or_default();
+            target.equipment.extend(content_reader_script::modifiers::equipment_bonuses(fields, &mut Unheld::default()));
         } else if field.keyword_is("enable_tactic") {
             if let Some(value) = field.value.scalar() {
                 target.tactics.push(parser::c_string(value).to_vec());

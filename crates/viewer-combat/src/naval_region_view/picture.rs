@@ -1,7 +1,8 @@
 use viewer_foundation::tables::whole_rows;
 use super::{Content, Element};
 use crate::binding::{self, Bindings};
-use crate::naval_environment::{MODIFIER_ENTRY, night_picture, picture_names, region_custom_sea, weather_entries, weather_suffix};
+use crate::naval_environment::{MODIFIER_ENTRY, night_picture, region_custom_sea, weather_entries, weather_suffix};
+use viewer_native_gui::naval_window::picture_names;
 use crate::state_view::{paths_named, withhold_named};
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;

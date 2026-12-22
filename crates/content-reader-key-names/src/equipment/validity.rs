@@ -216,7 +216,7 @@ impl Database {
                 self.equipment[at]
                     .default_modules
                     .iter()
-                    .find(|(key, _)| Token::c_str(key) == Token::c_str(slot))
+                    .find(|(key, module)| Token::c_str(key) == Token::c_str(slot) && !module.eq_ignore_ascii_case(b"inherit"))
             })
             .map(|(_, module)| module.as_slice())
             .filter(|module| !module.eq_ignore_ascii_case(b"empty"))

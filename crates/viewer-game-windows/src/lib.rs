@@ -11,6 +11,7 @@ pub mod equipment_designer;
 pub mod event_window;
 pub mod facts;
 pub mod industrial_organisation;
+pub mod naval_battle;
 pub mod refusal;
 
 pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
@@ -23,6 +24,7 @@ pub fn open(subject: Subject<'_>, reading: &Reading<'_>) -> Result<(&'static dyn
         Subject::Organisation => Ok((&industrial_organisation::ORGANISATION, through_reader(reading)?)),
         Subject::Event => Ok((&event_window::EVENT, event_of_row(reading)?)),
         Subject::Division => Ok((&division_designer::DESIGNER, template_of_row(reading)?)),
+        Subject::NavalBattle(shown) => Ok((&naval_battle::NAVAL_BATTLE, Facts::new(reading.asked.clone(), None, shown.clone(), Vec::new()))),
         Subject::Refused { title, why } => {
             let refusal = refusal::Refused { title: title.to_owned(), why: why.to_owned() };
             Ok((&refusal::REFUSAL, Facts::new(reading.asked.clone(), None, refusal, Vec::new())))

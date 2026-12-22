@@ -1,0 +1,1079 @@
+use std::fmt::Write as _;
+use std::path::Path;
+
+use dashboard_base::test_fixtures::{NamedCountry, named_frame};
+use replay_capture_spool::spool::Record;
+use replay_data::cadence::is_refresh;
+use replay_data::rows::{
+    AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CampaignRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
+    LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow,
+    NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
+    ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
+    WeatherRegionRow,
+};
+use replay_frame::frame::{DecodedFrame, TableView};
+use replay_recording::identity::Verification;
+use serde_json::{Value, json};
+
+pub const SCALE: i64 = 100_000;
+pub const OWN: &str = "ZZA";
+pub const RIVAL: &str = "ZZB";
+pub const OWN_NAME: &str = "Zedland";
+pub const RIVAL_NAME: &str = "Bexmark";
+pub const BATTLESHIP: usize = 0;
+pub const CRUISER: usize = 1;
+pub const DESTROYER: usize = 2;
+pub const SUBMARINE: usize = 3;
+pub const CARRIER: usize = 4;
+pub const LONG_GUN: &str = "zz_long_gun";
+pub const TWIN_GUN: &str = "zz_twin_gun";
+pub const BATTLE_FROM: i32 = 5;
+pub const BATTLE_TO: i32 = 14;
+pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
+
+const HOURS: i32 = 24;
+const CAMPAIGN: &str = "7b3f6e20-8d4c-4f9b-a012-4e5f6a7b8c3d";
+const EXECUTABLE: &[u8] = b"synthetic navy executable";
+const LANGUAGES: &str = "\u{feff}l_english:\n l_english: \"English\"\n";
+const SEA: u32 = 4;
+const COMBAT: u64 = 90;
+const FULL: i64 = SCALE;
+const ENGAGED: u32 = 1;
+const HIGH_RISK: i32 = 3;
+
+const COUNTRIES: [NamedCountry; 2] = [
+    NamedCountry { slot: 7, id: 701, tag: OWN, name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 },
+    NamedCountry { slot: 8, id: 801, tag: RIVAL, name_tag: "", colour: [0.75, 0.35, 0.25], group: "calm", military: 3 },
+];
+
+const STATS: [(usize, &str); 37] = [
+    (0, "max_organisation"),
+    (1, "max_strength"),
+    (2, "lg_attack"),
+    (3, "hg_attack"),
+    (4, "torpedo_attack"),
+    (5, "sub_attack"),
+    (17, "anti_air_attack"),
+    (18, "lg_armor_piercing"),
+    (19, "hg_armor_piercing"),
+    (20, "armor_value"),
+    (21, "naval_speed"),
+    (22, "surface_detection"),
+    (23, "sub_detection"),
+    (24, "surface_visibility"),
+    (25, "sub_visibility"),
+    (26, "carrier_surface_detection"),
+    (27, "carrier_sub_detection"),
+    (28, "mines_sweeping"),
+    (29, "naval_strike_attack"),
+    (30, "naval_strike_targetting"),
+    (31, "air_attack"),
+    (32, "air_defence"),
+    (33, "air_agility"),
+    (34, "maximum_speed"),
+    (35, "naval_light_gun_hit_chance_factor"),
+    (36, "naval_heavy_gun_hit_chance_factor"),
+    (37, "naval_torpedo_hit_chance_factor"),
+    (38, "naval_torpedo_damage_reduction_factor"),
+    (39, "naval_torpedo_enemy_critical_chance_factor"),
+    (40, "naval_weather_penalty_factor"),
+    (44, "soft_attack"),
+    (45, "hard_attack"),
+    (46, "ap_attack"),
+    (47, "defense"),
+    (48, "breakthrough"),
+    (49, "hardness"),
+    (50, "supply_consumption"),
+];
+
+const MODIFIERS: [&str; 12] = [
+    "naval_hit_chance",
+    "naval_damage_factor",
+    "naval_defense_factor",
+    "naval_detection",
+    "naval_speed_factor",
+    "naval_retreat_chance",
+    "navy_org_factor",
+    "navy_visibility",
+    "positioning",
+    "screening_efficiency",
+    "carrier_traffic",
+    "naval_accidents_chance",
+];
+
+const NAVY: &[(&str, &str)] = &[
+    ("COMBAT_BASE_HIT_CHANCE", "0.12"),
+    ("COMBAT_MIN_HIT_CHANCE", "0.011"),
+    ("MIN_HIT_PROFILE_MULT", "0.17"),
+    ("COMBAT_LOW_ORG_HIT_CHANCE_PENALTY", "-0.43"),
+    ("COMBAT_LOW_MANPOWER_HIT_CHANCE_PENALTY", "-0.27"),
+    ("GUN_HIT_PROFILES", "{ 77, 97, 43 }"),
+    ("BASE_GUN_COOLDOWNS", "{ 1.2, 4.2, 1.1 }"),
+    ("MIN_GUN_COOLDOWN", "0.22"),
+    ("COMBAT_BASE_CRITICAL_CHANCE", "0.13"),
+    ("COMBAT_CRITICAL_DAMAGE_MULT", "4.3"),
+    ("COMBAT_TORPEDO_CRITICAL_CHANCE", "0.17"),
+    ("COMBAT_TORPEDO_CRITICAL_DAMAGE_MULT", "1.7"),
+    ("CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT", "0.13"),
+    ("COMBAT_ARMOR_PIERCING_DAMAGE_REDUCTION", "-0.77"),
+    ("COMBAT_ARMOR_PIERCING_CRITICAL_BONUS", "1.13"),
+    ("NAVY_PIERCING_THRESHOLDS", "{ 2.1, 1.0, 0.63, 0.21, 0.0 }"),
+    ("NAVY_PIERCING_THRESHOLD_DAMAGE_VALUES", "{ 1.0, 1.0, 0.72, 0.43, 0.13 }"),
+    ("NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES", "{ 1.6, 1.0, 0.71, 0.42, 0.12 }"),
+    ("COMBAT_DAMAGE_RANDOMNESS", "0.33"),
+    ("COMBAT_DAMAGE_TO_STR_FACTOR", "0.72"),
+    ("COMBAT_DAMAGE_TO_ORG_FACTOR", "1.13"),
+    ("DAMAGE_PENALTY_ON_MINIMUM_POSITIONING", "0.43"),
+    ("DEPTH_CHARGES_DAMAGE_MULT", "0.83"),
+    ("DEPTH_CHARGES_HIT_CHANCE_MULT", "1.23"),
+    ("DEPTH_CHARGES_HIT_PROFILE", "93"),
+    ("EXPERIENCE_LOSS_FACTOR", "0.87"),
+    ("MANPOWER_LOSS_RATIO_ON_STR_LOSS", "0.43"),
+    ("MIN_MANPOWER_RATIO_TO_DROP", "0.23"),
+    ("SUBMARINE_BASE_STEALTH_VALUE", "83"),
+    ("SUBMARINE_REVEAL_DETECTION_MULTIPLIER", "0.37"),
+    ("SUBMARINE_REVEAL_TORPEDO_FIRING_DETECTION_MULTIPLIER", "2.3"),
+    ("SUBMARINE_REVEAL_ON_MINIMUM_POSITIONING", "1.7"),
+    ("SUBMARINE_HIDE_TIMEOUT", "17"),
+    ("SUBMARINE_REVEALED_TIMEOUT", "13"),
+    ("REPAIR_AND_RETURN_PRIO_LOW_COMBAT", "0.23"),
+    ("REPAIR_AND_RETURN_PRIO_MEDIUM_COMBAT", "0.43"),
+    ("REPAIR_AND_RETURN_PRIO_HIGH_COMBAT", "0.63"),
+    ("CAPITAL_SHIP_COMBAT_RETREAT_MULT", "0.83"),
+    ("COMBAT_RETREAT_DECISION_CHANCE", "0.23"),
+    ("COMBAT_INITIAL_DURATION", "7"),
+    ("CARRIER_ONLY_COMBAT_ACTIVATE_TIME", "1"),
+    ("CAPITAL_ONLY_COMBAT_ACTIVATE_TIME", "3"),
+    ("ALL_SHIPS_ACTIVATE_TIME", "5"),
+    ("OUT_OF_FUEL_ATTACK_FACTOR", "-0.53"),
+    ("OUT_OF_FUEL_TORPEDO_FACTOR", "-0.47"),
+    ("OUT_OF_FUEL_SPEED_FACTOR", "-0.57"),
+    ("HIT_PROFILE_MULT", "113"),
+    ("HIT_PROFILE_SPEED_FACTOR", "0.63"),
+    ("HIT_PROFILE_SPEED_BASE", "17"),
+    ("CONVOY_HIT_PROFILE", "117"),
+    ("BASE_ESCAPE_SPEED", "0.073"),
+    ("SPEED_TO_ESCAPE_SPEED", "0.87"),
+    ("ESCAPE_SPEED_PER_COMBAT_DAY", "0.17"),
+    ("MAX_ESCAPE_SPEED_FROM_COMBAT_DURATION", "0.27"),
+    ("ESCAPE_SPEED_SUB_BASE", "0.13"),
+    ("ESCAPE_SPEED_HIDDEN_SUB", "0.33"),
+    ("BASE_POSITIONING", "1.0"),
+    ("RELATIVE_SURFACE_DETECTION_TO_POSITIONING_FACTOR", "0.017"),
+    ("MAX_POSITIONING_BONUS_FROM_SURFACE_DETECTION", "0.13"),
+    ("HIGHER_SHIP_RATIO_POSITIONING_PENALTY_FACTOR", "0.23"),
+    ("MAX_POSITIONING_PENALTY_FROM_HIGHER_SHIP_RATIO", "0.63"),
+    ("MIN_SHIPS_FOR_HIGHER_SHIP_RATIO_PENALTY", "4"),
+    ("HIGHER_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR", "0.17"),
+    ("MAX_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR", "0.17"),
+    ("POSITIONING_PENALTY_FOR_SHIPS_JOINED_COMBAT_AFTER_IT_STARTS", "0.043"),
+    ("POSITIONING_PENALTY_HOURLY_DECAY_FOR_NEWLY_JOINED_SHIPS", "0.023"),
+    ("MAX_POSITIONING_PENALTY_FOR_NEWLY_JOINED_SHIPS", "0.43"),
+    ("SCREENING_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING", "0.43"),
+    ("SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS", "2.6"),
+    ("SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS", "0.37"),
+    ("CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CARRIERS", "1.3"),
+    ("CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS", "0.23"),
+    ("NAVAL_COMBAT_SUB_DETECTION_FACTOR", "0.87"),
+    ("SHIP_TO_FLEET_ANTI_AIR_RATIO", "0.27"),
+    ("AGGRESSION_SETTINGS_VALUES", "{ 0.0, 0.57, 1.17, 2.7, 97.0 }"),
+    ("SUBMARINE_ESCAPE_RATIOS", "{ 4.3, 3.3, 2.3, 1.3, 0.7 }"),
+    ("AGGRESION_MULTIPLIER_FOR_COMBAT", "1.17"),
+    ("AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_LIGHT_SHIPS", "1.13"),
+    ("AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_HEAVY_SHIPS", "0.27"),
+    ("AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_LIGHT_SHIPS", "0.33"),
+    ("AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_HEAVY_SHIPS", "1.27"),
+    ("AGGRESSION_TORPEDO_EFFICIENCY_ON_LIGHT_SHIPS", "0.17"),
+    ("AGGRESSION_TORPEDO_EFFICIENCY_ON_HEAVY_SHIPS", "1.23"),
+    ("CONVOY_SINKING_SPILLOVER", "0.57"),
+    ("COMBAT_MIN_DURATION", "9"),
+    ("MINIMUM_SHIP_SPEED", "3"),
+    ("CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO", "{ 0.12, 0.31, 0.5, 0.69, 0.88 }"),
+    ("SELECTED_SORTIE_INITIAL_TIME", "11"),
+    ("BASE_CARRIER_SORTIE_EFFICIENCY", "0.57"),
+    ("NAVAL_COMBAT_PLANE_MIN_STACKING_PENALTY", "53"),
+    ("NAVAL_COMBAT_PLANE_STACKING_PENALTY_EFFECT", "0.0033"),
+    ("ANTI_AIR_TARGETING", "0.83"),
+    ("ANTI_AIR_TARGETTING_TO_CHANCE", "0.13"),
+    ("ANTI_AIR_ATTACK_TO_AMOUNT", "0.0073"),
+    ("ANTI_AIR_POW_ON_INCOMING_AIR_DAMAGE", "0.23"),
+    ("ANTI_AIR_MULT_ON_INCOMING_AIR_DAMAGE", "0.17"),
+    ("MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE", "0.43"),
+    ("CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT_FROM_AIR", "0.17"),
+    ("NAVAL_COMBAT_AIR_STRENGTH_TARGET_SCORE", "8.3"),
+    ("NAVAL_COMBAT_AIR_LOW_AA_TARGET_SCORE", "7.3"),
+    ("NAVAL_COMBAT_AIR_SUB_TARGET_BASE", "1.3"),
+    ("NAVAL_COMBAT_AIR_SUB_TARGET_SCALE", "2.3"),
+    ("NAVAL_COMBAT_AIR_SCREEN_TARGET_BASE", "3.3"),
+    ("NAVAL_COMBAT_AIR_SCREEN_TARGET_SCALE", "4.3"),
+    ("NAVAL_COMBAT_AIR_CAPITAL_TARGET_BASE", "53"),
+    ("NAVAL_COMBAT_AIR_CAPITAL_TARGET_SCALE", "23"),
+    ("NAVAL_COMBAT_AIR_CARRIER_TARGET_BASE", "93"),
+    ("NAVAL_COMBAT_AIR_CARRIER_TARGET_SCALE", "33"),
+    ("NAVAL_COMBAT_AIR_CONVOY_TARGET_BASE", "2.3"),
+    ("NAVAL_COMBAT_AIR_CONVOY_TARGET_SCALE", "3.7"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_EXTERNAL_FACTOR", "0.23"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_INTERNAL_EFFICIENCY_FACTOR", "0.37"),
+    ("NAVAL_COMBAT_AIR_AGILITY_TO_SUB_DETECTION", "0.013"),
+    ("NAVAL_COMBAT_AIR_STRIKE_ATTACK_TO_SUB_DETECTION", "0.023"),
+    ("NAVAL_COMBAT_AIR_STRIKE_TARGETING_TO_SUB_DETECTION", "0.033"),
+    ("NAVAL_COMBAT_AIR_MAX_SPEED_TO_SUB_DETECTION", "0.0013"),
+    ("NAVAL_COMBAT_AIR_PLANE_COUNT_TO_SUB_DETECTION", "0.043"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_SLOPE", "13"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_MAX", "11"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_DECAY_RATE", "0.23"),
+    ("NAVAL_COMBAT_AIR_SUB_DETECTION_FACTOR", "0.87"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_CAPITAL", "73"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_SCREEN", "27"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_CARRIER", "97"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_SUPPORT", "43"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_CONVOY", "33"),
+    ("SHIP_SILHOUETTE_VALUE_PLANES_SUBMARINE", "13"),
+    ("SCREEN_CAP_REDUCTION_FACTOR", "0.43"),
+    ("BASE_SPOTTING", "3.3"),
+    ("BASE_SPOTTING_FROM_RADAR", "13"),
+    ("BASE_SPOTTING_FROM_NAVY", "33"),
+    ("BASE_SPOTTING_FROM_AIR", "37"),
+    ("BASE_SPOTTING_FROM_DECRYPTION", "9.3"),
+    ("NAVY_SPOTTER_DETECTION_FACTOR", "0.0053"),
+    ("AIR_SPOTTER_DETECTION_FACTOR", "0.0063"),
+    ("NAVAL_DOMINANCE_SPOTTING_BONUS", "0.13"),
+    ("VISIBILITY_MULTIPLIER_FOR_SPOTTING", "0.13"),
+    ("NAVY_VISIBILITY_BONUS_ON_RETURN_FOR_REPAIR", "0.63"),
+    ("DETECTION_CHANCE_MULT_BASE", "0.13"),
+    ("DETECTION_CHANCE_MULT_RADAR_BONUS", "0.17"),
+    ("DETECTION_CHANCE_MULT_AIR_SUPERIORITY_BONUS", "0.23"),
+    ("BASE_SPOTTING_SPEED", "4.3"),
+    ("SPOTTING_MULTIPLIER_FOR_SURFACE", "1.3"),
+    ("SPOTTING_MULTIPLIER_FOR_SUB", "1.27"),
+    ("SPOTTING_ENEMY_SPOTTING_MULTIPLIER_FOR_RUNNING_AWAY", "0.27"),
+    ("SPOTTING_SPEED_MULT_FOR_CATCHING_UP", "0.043"),
+    ("SPOTTING_SPEED_MULT_FOR_RUNNING_AWAY", "0.033"),
+    ("COORDINATION_EFFECT_ON_PATROL_SPOTTING", "0.43"),
+    ("MIN_SPOTTING_PROGRESS", "0.53"),
+    ("NAVAL_SPEED_MODIFIER", "0.13"),
+    ("SUB_DETECTION_CHANCE_BASE", "13"),
+    ("SUB_DETECTION_CHANCE_BASE_SPOTTING_EFFECT", "0.43"),
+    ("SUB_DETECTION_CHANCE_BASE_SPOTTING_POW_EFFECT", "1.23"),
+    ("SUB_DETECTION_CHANCE_SPOTTING_SPEED_EFFECT", "2.7"),
+    ("CONVOY_DETECTION_CHANCE_BASE", "33"),
+    ("BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING", "0.93"),
+    ("SPOTTING_SPEED_EFFECT_FOR_INITIAL_CONVOY_SPOTTING", "1.13"),
+    ("BASE_CONVOY_SPOTTING_SPEED", "2.3"),
+    ("CONVOY_SPOTTING_SPEED_MULT", "1.37"),
+    ("SPOTTING_MOD_FOR_CONVOY_COUNT", "0.33"),
+    ("COMBAT_DETECTED_CONVOYS_FROM_SURFACE_DETECTION_STAT", "0.023"),
+    ("CONVOY_ATTACK_BASE_FACTOR", "0.23"),
+    ("CONVOY_ROUTE_SIZE_CONVOY_SCALE", "0.43"),
+    ("MISSION_DEFAULT_SPREAD_BASE", "0.73"),
+    ("EFFICIENCY_TO_JOIN_COMBAT_RATIO_PENALTY", "0.43"),
+    ("EFFICIENCY_TO_TIME_TO_JOIN_COMBAT_PENALTY", "7.3"),
+    ("LOW_ORG_FACTOR_ON_JOIN_COMBAT_DURATION", "2.3"),
+    ("COORDINATION_EFFECT_ON_TIME_TO_JOIN_COMBAT", "0.63"),
+    ("DOMINANCE_CONTROLLED_THRESHOLD_RATIO", "0.57"),
+    ("DOMINANCE_EFFECT_ON_POSITIONING_FOR_CONVOY_ESCORT", "0.13"),
+    ("DOMINANCE_EFFECT_ON_POSITIONING_FOR_CONVOY_ESCORT_MAX_RATIO", "0.83"),
+    ("AIR_SPOTTER_NORMALIZED_AIRWING_SIZE", "130"),
+    ("BASE_JOIN_COMBAT_HOURS", "7"),
+    ("AIR_MISSION_SPOTTING_FACTORS", "{ 0.23, 0.0, 0.13, 0.0, 0.63, 0.0, 0.0, 0.0, 0.33, 0.0, 0.0, 0.0, 0.13, 0.13, 0.43, 1.0, 0.0, 0.0 }"),
+    ("MISSION_SPREADS", "{ 0.0, 0.43, 0.0, 0.53, 0.63 }"),
+    ("MIN_REPAIR_FOR_JOINING_COMBATS", "{ 0.0, 0.27, 0.47, 0.77 }"),
+    ("ACCIDENTS_CHANCE_BALANCE_FACTOR", "0.023"),
+    ("NAVAL_MINES_ACCIDENT_CRITICAL_HIT_CHANCES", "0.23"),
+    ("NAVAL_MINES_ACCIDENT_CRITICAL_HIT_DAMAGE_SCALE", "4.3"),
+    ("NAVAL_MINES_ACCIDENT_STRENGTH_LOSS", "43"),
+    ("NAVAL_MINES_ACCIDENT_ORG_LOSS_FACTOR", "0.33"),
+    ("NAVAL_MINES_SWEEPERS_REDUCTION_ON_PENALTY_EFFECT", "0.0033"),
+    ("NAVAL_ACCIDENT_CHANCE_REDUCTION_ON_POTF", "0.63"),
+    ("NAVAL_ACCIDENT_CRITICAL_HIT_CHANCE_REDUCTION_POTF", "0.63"),
+];
+
+const AIR: &[(&str, &str)] = &[
+    ("CARRIER_PERCENTAGE_DEFEND", "0.23"),
+    ("COMBAT_MULTIPLANE_CAP", "4.3"),
+    ("CARRIER_COMBAT_DAMAGE_STATS_MULTIPLIER", "0.23"),
+    ("COMBAT_BETTER_AGILITY_DAMAGE_REDUCTION", "0.43"),
+    ("COMBAT_BETTER_SPEED_DAMAGE_INCREASE", "0.63"),
+    ("BIGGEST_AGILITY_FACTOR_DIFF", "2.3"),
+    ("BIGGEST_SPEED_FACTOR_DIFF", "2.2"),
+    ("TOP_SPEED_DAMAGE_BONUS_FACTOR", "0.023"),
+    ("AIR_WING_MAX_STATS_SPEED", "1130"),
+    ("NAVAL_STRIKE_TARGETTING_TO_AMOUNT", "0.23"),
+    ("NAVAL_STRIKE_DAMAGE_TO_STR", "1.23"),
+    ("NAVAL_STRIKE_DAMAGE_TO_ORG", "1.63"),
+    ("NAVAL_STRIKE_CARRIER_MULTIPLIER", "4.3"),
+    ("CARRIER_PLANES_AMOUNT_FOR_POSITIONING", "83"),
+    ("CARRIER_HOURS_DELAY_AFTER_EACH_COMBAT", "3"),
+    ("HOURS_DELAY_AFTER_EACH_COMBAT", "5"),
+    ("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO", "0.063"),
+    ("NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO_PER_DAY", "0.33"),
+    ("NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP", "13"),
+    ("CARRIER_SIZE_STAT_INCREMENT", "12"),
+    ("CAPACITY_PENALTY", "2.3"),
+];
+
+const MILITARY: &[(&str, &str)] = &[
+    ("COMBAT_MINIMUM_TIME", "5"),
+    ("UNIT_EXP_LEVELS", "{ 0.17, 0.37, 0.57, 0.77 }"),
+    ("ARMY_EXP_BASE_LEVEL", "1"),
+    ("COMMANDER_LEVEL_UP_STAT_COUNT", "2"),
+];
+
+const INTEL: &[(&str, &str)] = &[("NAVY_INTEL_BASE_SPOTTING_BONUS_MIN_INTEL_FOR_BONUS", "13"), ("NAVY_INTEL_BASE_SPOTTING_BONUS_MAX_INTEL_FOR_BONUS", "83")];
+
+const PRODUCTION: &[(&str, &str)] =
+    &[("EQUIPMENT_MODULE_ADD_XP_COST", "4"), ("EQUIPMENT_MODULE_REPLACE_XP_COST", "3"), ("EQUIPMENT_MODULE_CONVERT_XP_COST", "2"), ("EQUIPMENT_MODULE_REMOVE_XP_COST", "1")];
+
+const DOCTRINES: &[(&str, &str)] = &[("DEFAULT_REWARD_MASTERY", "110")];
+
+const HULLS: &str = "equipments = {
+	zz_battle_hull = {
+		is_archetype = yes
+		type = capital_ship
+		module_slots = {
+			zz_main_slot = { required = yes allowed_module_categories = { zz_heavy_guns } }
+			zz_side_slot = { required = no allowed_module_categories = { zz_light_guns zz_tubes } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_main_slot = zz_long_gun zz_side_slot = zz_quick_gun zz_engine_slot = zz_boilers }
+		manpower = 900
+		max_strength = 210
+		max_organisation = 43
+		reliability = 0.83
+		armor_value = 31
+		anti_air_attack = 3
+		naval_speed = 13
+		surface_detection = 13
+		surface_visibility = 37
+		sub_visibility = 1
+		build_cost_ic = 2700
+	}
+	zz_battle_hull_1 = { archetype = zz_battle_hull module_slots = inherit year = 1934 }
+	zz_cruise_hull = {
+		is_archetype = yes
+		type = screen_ship
+		module_slots = {
+			zz_main_slot = { required = yes allowed_module_categories = { zz_light_guns } }
+			zz_side_slot = { required = no allowed_module_categories = { zz_tubes zz_charges } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_main_slot = zz_quick_gun zz_side_slot = empty zz_engine_slot = zz_boilers }
+		manpower = 400
+		max_strength = 110
+		max_organisation = 41
+		reliability = 0.83
+		armor_value = 7
+		anti_air_attack = 2
+		naval_speed = 19
+		surface_detection = 23
+		surface_visibility = 19
+		sub_visibility = 1
+		build_cost_ic = 1300
+	}
+	zz_cruise_hull_1 = { archetype = zz_cruise_hull module_slots = inherit year = 1934 }
+	zz_picket_hull = {
+		is_archetype = yes
+		type = screen_ship
+		module_slots = {
+			zz_main_slot = { required = yes allowed_module_categories = { zz_light_guns } }
+			zz_side_slot = { required = no allowed_module_categories = { zz_tubes } }
+			zz_stern_slot = { required = no allowed_module_categories = { zz_charges } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_main_slot = zz_quick_gun zz_side_slot = zz_tube zz_stern_slot = zz_charge zz_engine_slot = zz_boilers }
+		manpower = 170
+		max_strength = 43
+		max_organisation = 37
+		reliability = 0.83
+		naval_speed = 23
+		surface_detection = 17
+		sub_detection = 3
+		surface_visibility = 11
+		sub_visibility = 1
+		build_cost_ic = 430
+	}
+	zz_picket_hull_1 = { archetype = zz_picket_hull module_slots = inherit year = 1934 }
+	zz_diving_hull = {
+		is_archetype = yes
+		type = submarine
+		module_slots = {
+			zz_side_slot = { required = yes allowed_module_categories = { zz_tubes } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_side_slot = zz_tube zz_engine_slot = zz_boilers }
+		manpower = 90
+		max_strength = 19
+		max_organisation = 33
+		reliability = 0.83
+		naval_speed = 7
+		surface_detection = 7
+		surface_visibility = 7
+		sub_visibility = 23
+		build_cost_ic = 270
+	}
+	zz_diving_hull_1 = { archetype = zz_diving_hull module_slots = inherit year = 1934 }
+	zz_deck_hull = {
+		is_archetype = yes
+		type = { capital_ship carrier }
+		module_slots = {
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_engine_slot = zz_boilers }
+		manpower = 1100
+		max_strength = 170
+		max_organisation = 43
+		reliability = 0.83
+		armor_value = 3
+		anti_air_attack = 5
+		naval_speed = 17
+		surface_detection = 17
+		surface_visibility = 41
+		sub_visibility = 1
+		carrier_size = 3
+		carrier_surface_detection = 11
+		build_cost_ic = 3700
+	}
+	zz_deck_hull_1 = { archetype = zz_deck_hull module_slots = inherit year = 1934 }
+	zz_freighter_hull = {
+		is_archetype = yes
+		type = convoy
+		sprite = zz_freighter
+		offensive_weapons = no
+		max_strength = 23
+		max_organisation = 7
+		reliability = 0.83
+		naval_speed = 11
+		surface_visibility = 47
+		surface_detection = 3
+		build_cost_ic = 71
+	}
+	zz_freighter_hull_1 = { archetype = zz_freighter_hull year = 1934 }
+	zz_kite = {
+		is_archetype = yes
+		type = naval_bomber
+		carrier_capable = yes
+		air_defence = 7
+		air_attack = 3
+		air_agility = 31
+		maximum_speed = 310
+		naval_strike_attack = 13
+		naval_strike_targetting = 11
+		surface_detection = 9
+		build_cost_ic = 27
+	}
+	zz_kite_1 = { archetype = zz_kite year = 1934 }
+}
+";
+
+const MODULES: &str = "equipment_modules = {
+	zz_long_gun = {
+		category = zz_heavy_guns
+		critical_parts = { zz_magazine }
+		add_stats = { hg_attack = 47 hg_armor_piercing = 33 build_cost_ic = 900 }
+	}
+	zz_short_gun = {
+		category = zz_heavy_guns
+		critical_parts = { zz_magazine }
+		add_stats = { hg_attack = 23 hg_armor_piercing = 17 build_cost_ic = 400 }
+	}
+	zz_quick_gun = {
+		category = zz_light_guns
+		add_stats = { lg_attack = 19 lg_armor_piercing = 5 build_cost_ic = 90 }
+	}
+	zz_tube = {
+		category = zz_tubes
+		add_stats = { torpedo_attack = 41 build_cost_ic = 70 }
+	}
+	zz_charge = {
+		category = zz_charges
+		add_stats = { sub_attack = 17 sub_detection = 5 build_cost_ic = 40 }
+	}
+	zz_boilers = {
+		category = zz_engines
+		add_stats = { naval_speed = 13 build_cost_ic = 110 }
+	}
+}
+";
+
+const DOUBLED_GUNS: &str = "equipment_modules = {
+	zz_long_gun = {
+		category = zz_heavy_guns
+		critical_parts = { zz_magazine }
+		add_stats = { hg_attack = 94 hg_armor_piercing = 33 build_cost_ic = 900 }
+	}
+	zz_twin_gun = {
+		category = zz_heavy_guns
+		add_stats = { hg_attack = 61 hg_armor_piercing = 37 build_cost_ic = 1300 }
+	}
+}
+";
+
+const TWIN_TECHNOLOGY: &str = "technologies = {
+	zz_twin_mounts = {
+		start_year = 1936
+		research_cost = 1
+		folder = { name = zz_naval_folder position = { x = 2 y = 0 } }
+		enable_equipment_modules = { zz_twin_gun }
+	}
+}
+";
+
+const PARTS: &str = "critical_parts = {
+	zz_magazine = {
+		chance = 1
+		str_damage = 11
+		org_damage = 7
+		max_damage_instance = 2
+		stat_penalties = { hg_attack = -0.23 }
+		modifier = { naval_speed_factor = -0.13 }
+	}
+}
+";
+
+const UNITS: &str = "sub_units = {
+	zz_battleship = { sprite = zz_battleship type = { capital_ship } need = { zz_battle_hull = 1 } priority = 3 }
+	zz_cruiser = { sprite = zz_cruiser type = { screen_ship } need = { zz_cruise_hull = 1 } priority = 2 }
+	zz_destroyer = { sprite = zz_destroyer type = { screen_ship } need = { zz_picket_hull = 1 } priority = 1 }
+	zz_submarine = { sprite = zz_submarine type = { submarine } need = { zz_diving_hull = 1 } priority = 1 }
+	zz_carrier = { sprite = zz_carrier type = { capital_ship carrier } need = { zz_deck_hull = 1 } priority = 4 }
+}
+";
+
+const TECHNOLOGIES: &str = "technologies = {
+	zz_shipwrights = {
+		start_year = 1934
+		research_cost = 1
+		folder = { name = zz_naval_folder position = { x = 0 y = 0 } }
+		enable_equipments = { zz_battle_hull_1 zz_cruise_hull_1 zz_picket_hull_1 zz_diving_hull_1 zz_deck_hull_1 zz_freighter_hull_1 zz_kite_1 }
+		enable_equipment_modules = { zz_long_gun zz_short_gun zz_quick_gun zz_tube zz_charge zz_boilers }
+		path = { leads_to_tech = zz_range_tables research_cost_coeff = 1 }
+	}
+	zz_range_tables = {
+		start_year = 1938
+		research_cost = 1
+		folder = { name = zz_naval_folder position = { x = 0 y = 2 } }
+		naval_hit_chance = 0.13
+	}
+}
+";
+
+const IDEA_TAGS: &str = "idea_categories = {
+	zz_staff = { slot = zz_staff_slot type = navy_spirit cost = 13 }
+}
+";
+
+const IDEAS: &str = "ideas = {
+	zz_staff_slot = {
+		zz_bold_captains = { cost = 13 modifier = { naval_damage_factor = 0.07 } equipment_bonus = { zz_light_ships = { instant = yes lg_attack = 0.5 } } }
+	}
+}
+";
+
+const OFFICIAL_TRAITS: &str = "leader_traits = {
+	zz_harbour_hand = { naval_damage_factor = 0.11 }
+}
+";
+
+const COUNTRY_SPIRITS: &str = "zz_sea_spirit = {
+	enable = { always = yes }
+	naval_hit_chance = zz_sea_hits
+	naval_defense_factor = 0.05
+}
+";
+
+const ADVISOR: &str = "ZZA_harbour = { name = \"Cato Quay\" advisor = { slot = navy_chief idea_token = zz_harbour_master traits = { zz_harbour_hand } } }\n";
+const SHIP_GROUPS: &str = "zz_light_ships = { equipment_type = { zz_cruise_hull zz_picket_hull } }
+";
+
+const PROJECT: &str = "zz_deep_plant = {
+	available = { has_tech = zz_range_tables }
+	project_output = { enable_equipment_modules = { zz_boilers } }
+}
+";
+pub const DEEP_PLANT: &str = "zz_deep_plant";
+pub const HARBOUR_MASTER: &str = "zz_harbour_master";
+pub const SEA_SPIRIT: &str = "zz_sea_spirit";
+
+const DOCTRINE_FOLDER: &str = "zz_naval_folder = { name = zz_naval_folder ledger = navy }
+";
+
+const TRACKS: &str = "zz_gunline_track = { name = zz_gunline_track }
+";
+
+const GRAND_DOCTRINE: &str = "zz_long_watch = {
+	folder = zz_naval_folder
+	name = zz_long_watch
+	xp_type = navy
+	xp_cost = 23
+	tracks = { zz_gunline_track }
+	positioning = 0.03
+}
+";
+
+const SUBDOCTRINE: &str = "zz_broadside_school = {
+	name = zz_broadside_school
+	xp_type = navy
+	xp_cost = 17
+	track = zz_gunline_track
+	naval_damage_factor = 0.03
+	equipment_bonus = { zz_battle_hull = { instant = yes hg_attack = 0.5 build_cost_ic = 0.25 } }
+	rewards = {
+		zz_gun_drill = { mastery = 90 naval_hit_chance = 0.03 }
+		zz_salvo_drill = { mastery = 130 naval_damage_factor = 0.03 }
+	}
+}
+";
+
+const TRAITS: &str = "leader_traits = {
+	zz_sea_wolf = { type = navy modifier = { naval_damage_factor = 0.03 } }
+}
+leader_skills = {
+	1 = { cost = 90 type = navy }
+	2 = { cost = 190 type = navy }
+	3 = { cost = 290 type = navy }
+}
+leader_attack_skills = {
+	1 = { type = navy modifier = { naval_damage_factor = 0.013 } }
+	2 = { type = navy modifier = { naval_damage_factor = 0.023 } }
+	3 = { type = navy modifier = { naval_damage_factor = 0.033 } }
+}
+leader_defense_skills = {
+	1 = { type = navy modifier = { naval_defense_factor = 0.013 } }
+	2 = { type = navy modifier = { naval_defense_factor = 0.023 } }
+	3 = { type = navy modifier = { naval_defense_factor = 0.033 } }
+}
+leader_maneuvering_skills = {
+	1 = { type = navy modifier = { positioning = 0.013 } }
+	2 = { type = navy modifier = { positioning = 0.023 } }
+	3 = { type = navy modifier = { positioning = 0.033 } }
+}
+leader_coordination_skills = {
+	1 = { type = navy modifier = { screening_efficiency = 0.013 } }
+	2 = { type = navy modifier = { screening_efficiency = 0.023 } }
+	3 = { type = navy modifier = { screening_efficiency = 0.033 } }
+}
+";
+
+const TERRAIN: &str = "categories = {
+	zz_deeps = {
+		color = { 10 30 70 }
+		movement_cost = 1
+		naval_terrain = yes
+		naval_detection = -0.03
+	}
+}
+";
+
+const STATICS: &str = "night = { naval_detection = -0.23 naval_hit_chance = -0.07 }
+screening_bonus = { naval_hit_chance = 0.17 }
+capital_screening_bonus = { naval_hit_chance = 0.07 }
+pride_of_the_fleet = { naval_damage_factor = 0.07 }
+ship_experience_bonus_max = { naval_damage_factor = 0.27 }
+ship_experience_malus_min = { naval_damage_factor = -0.17 }
+carrier_experience_bonus_max = { carrier_traffic = 0.07 }
+carrier_experience_malus_min = { carrier_traffic = -0.07 }
+weather_rain_light = { naval_detection = -0.07 }
+weather_rain_heavy = { naval_detection = -0.17 }
+weather_snow = { naval_detection = -0.13 }
+weather_blizzard = { naval_detection = -0.33 }
+weather_sandstorm = { naval_detection = -0.27 }
+weather_arctic_water = { naval_accidents_chance = 0.07 }
+naval_mines_effect = { naval_accidents_chance = 0.27 }
+";
+
+const NAMES: &[(&str, &str)] = &[
+    (OWN, OWN_NAME),
+    (RIVAL, RIVAL_NAME),
+    ("ZZ_REGION_SEA", "Quarter Sea"),
+    ("zz_battle_hull_1", "Slab Hull"),
+    ("zz_cruise_hull_1", "Rover Hull"),
+    ("zz_picket_hull_1", "Picket Hull"),
+    ("zz_diving_hull_1", "Diving Hull"),
+    ("zz_deck_hull_1", "Deck Hull"),
+    ("zz_freighter_hull_1", "Freight Hull"),
+    ("zz_kite_1", "Kite Mk I"),
+    (LONG_GUN, "Long Gun"),
+    ("zz_short_gun", "Short Gun"),
+    ("zz_quick_gun", "Quick Gun"),
+    ("zz_tube", "Tube Rack"),
+    ("zz_charge", "Charge Rack"),
+    ("zz_boilers", "Zed Boilers"),
+    (TWIN_GUN, "Twin Gun"),
+    ("zz_shipwrights", "Zed Shipwrights"),
+    ("zz_range_tables", "Range Tables"),
+    ("zz_naval_folder", "Zed Yards"),
+    (DEEP_PLANT, "Deep Plant"),
+    ("zz_long_watch", "Long Watch"),
+    ("zz_gunline_track", "Gunline"),
+    ("zz_broadside_school", "Broadside School"),
+    ("zz_bold_captains", "Bold Captains"),
+    ("zz_sea_wolf", "Grey Gull"),
+    ("zz_deeps", "Zed Deeps"),
+    ("ocean", "Zed Ocean"),
+];
+
+const PICTURE: &str = "gfx/interface/zz_counter.dds";
+pub const GUN_MOD: &str = "zz_guns";
+
+pub struct World {
+    pub game: synthetic_game::Built,
+    pub recording: std::path::PathBuf,
+}
+
+fn window() -> String {
+    let at = |x: i32, y: i32| format!("position = {{ x = {x} y = {y} }}");
+    let grid = |name: &str, x: i32| format!("gridBoxType = {{ name = \"{name}\" {} size = {{ width = 90 height = 80 }} slotsize = {{ width = 1 height = 1 }} max_slots_horizontal = 1 format = \"UPPER_LEFT\" }}", at(x, 0));
+    let holder = |name: &str, y: i32, held: &str| format!("containerWindowType = {{ name = \"{name}\" {} size = {{ width = 640 height = 90 }} {held} }}\n", at(0, y));
+    let sides = |grids: &dyn Fn(i32) -> String| [("left_wnd", 0), ("right_wnd", 320)].map(|(name, x)| holder(name, 0, &grids(x))).concat();
+    let battle = [
+        holder("top_wnd", 0, &sides(&|x| [grid("grid_carrier", x), grid("grid_battle", x + 100), grid("grid_screen", x + 200)].concat())),
+        holder("middle_wnd", 90, &sides(&|x| [grid("grid_hidden", x), grid("grid_visible", x + 100)].concat())),
+        holder("outside_wnd", 180, &sides(&|x| grid("grid", x))),
+    ];
+    let label = |name: &str| format!("instantTextboxType = {{ name = \"{name}\" {} font = \"zz_font\" maxWidth = 90 maxHeight = 14 }}", at(0, 0));
+    let icon = |name: &str, sprite: &str| format!("iconType = {{ name = \"{name}\" {} spriteType = \"{sprite}\" }}", at(0, 0));
+    let entry = [icon("icon", "GFX_navalcombat_ship_icon_zz_battleship"), label("desc_left"), label("desc_right")].concat();
+    format!(
+        "guiTypes = {{\ncontainerWindowType = {{ name = \"navalcombatview\" {} size = {{ width = 640 height = 480 }} background = {{ name = \"Background\" spriteType = \"GFX_zz_counter\" }}\n{}containerWindowType = {{ name = \"battle_window\" {} size = {{ width = 640 height = 270 }}\n{} }}\n{} }}\ncontainerWindowType = {{ name = \"navalcombat_ship_entry\" {} size = {{ width = 1 height = 3 }} {entry} }}\n}}\n",
+        at(0, 0),
+        holder("header_container", 0, &label("naval_battle_title")),
+        at(0, 90),
+        battle.concat(),
+        holder("bottom_wnd", 380, &sides(&|x| grid("grid", x))),
+        at(0, 0),
+    )
+}
+
+pub fn gun_mod() -> synthetic_game::Mod {
+    synthetic_game::Mod::new(GUN_MOD, "Zed Big Guns")
+        .file("common/units/equipment/modules/zz_zz_guns.txt", DOUBLED_GUNS)
+        .file("common/technologies/zz_zz_guns.txt", TWIN_TECHNOLOGY)
+}
+
+fn defines() -> String {
+    let mut text = String::new();
+    for (section, held) in [("NNavy", NAVY), ("NAir", AIR), ("NMilitary", MILITARY), ("NIntel", INTEL), ("NProduction", PRODUCTION), ("NDoctrines", DOCTRINES)] {
+        writeln!(text, "NDefines.{section} = NDefines.{section} or {{}}").expect("writing to a String cannot fail");
+        for (key, value) in held {
+            writeln!(text, "NDefines.{section}.{key} = {value}").expect("writing to a String cannot fail");
+        }
+    }
+    text
+}
+
+fn pictures() -> String {
+    let mut text = String::from("spriteTypes = {\n");
+    for (key, _) in NAMES {
+        for name in [format!("GFX_{key}"), format!("GFX_{key}_medium"), format!("GFX_EMI_{key}"), format!("GFX_idea_{key}"), format!("GFX_trait_{key}"), format!("GFX_adjuster_{key}_bg")] {
+            writeln!(text, "\tspriteType = {{ name = \"{name}\" texturefile = \"{PICTURE}\" }}").expect("writing to a String cannot fail");
+        }
+    }
+    for kind in ["battleship", "cruiser", "destroyer", "submarine", "carrier", "freighter"] {
+        writeln!(text, "\tspriteType = {{ name = \"GFX_navalcombat_ship_icon_zz_{kind}\" texturefile = \"{PICTURE}\" noOfFrames = 2 }}").expect("writing to a String cannot fail");
+    }
+    text.push_str("}\n");
+    text
+}
+
+fn variant(name: &str, hull: &str, modules: &str) -> String {
+    format!("create_equipment_variant = {{ name = \"{name}\" type = {hull} modules = {{ {modules} }} }}\n")
+}
+
+fn history(admiral: &str, fleet: &str) -> String {
+    let mut text = String::from("capital = 1\nset_politics = { ruling_party = zeal }\nset_technology = { zz_shipwrights = 1 }\nadd_ideas = { zz_bold_captains zz_harbour_master }\nset_variable = { zz_sea_hits = 0.15 }\nadd_dynamic_modifier = { modifier = zz_sea_spirit }\nset_grand_doctrine = zz_long_watch\nset_sub_doctrine = { sub_doctrine = zz_broadside_school }\nadd_mastery = { amount = 100 }\n");
+    text.push_str(&variant("Anvil", "zz_battle_hull_1", "zz_main_slot = zz_long_gun zz_side_slot = zz_quick_gun zz_engine_slot = zz_boilers"));
+    text.push_str(&variant("Picket", "zz_picket_hull_1", "zz_main_slot = zz_quick_gun zz_side_slot = zz_tube zz_stern_slot = zz_charge zz_engine_slot = zz_boilers"));
+    text.push_str(&variant("Picket", "zz_cruise_hull_1", "zz_main_slot = zz_quick_gun zz_engine_slot = zz_boilers"));
+    writeln!(text, "recruit_character = {admiral}\nset_naval_oob = \"{fleet}\"").expect("writing to a String cannot fail");
+    text
+}
+
+fn order_of_battle(tag: &str, slabs: usize, pickets: usize, large: usize) -> String {
+    let ship = |name: &str, number: usize, class: &str, hull: &str| {
+        format!("ship = {{ name = \"{name} {number}\" definition = {class} start_experience_factor = 0.2 equipment = {{ {hull} = {{ amount = 1 owner = {tag} version_name = \"{name}\" }} }} }}\n")
+    };
+    let mut ships = String::new();
+    for number in 1..=slabs {
+        ships.push_str(&ship("Anvil", number, "zz_battleship", "zz_battle_hull_1"));
+    }
+    for number in 1..=pickets {
+        ships.push_str(&ship("Picket", number, "zz_destroyer", "zz_picket_hull_1"));
+    }
+    for number in 1..=large {
+        ships.push_str(&ship("Picket", pickets + number, "zz_cruiser", "zz_cruise_hull_1"));
+    }
+    format!("units = {{ fleet = {{ name = \"{tag} Fleet\" naval_base = 1 task_force = {{ name = \"{tag} Main Line\" location = 4\n{ships} }} }} }}\n")
+}
+
+fn admiral(token: &str, name: &str) -> String {
+    format!("{token} = {{ name = \"{name}\" navy_leader = {{ traits = {{ zz_sea_wolf }} skill = 2 attack_skill = 2 defense_skill = 1 maneuvering_skill = 2 coordination_skill = 1 }} }}\n")
+}
+
+fn tables() -> engine_executable::executable_tables::Tables {
+    static TABLES: std::sync::OnceLock<engine_executable::executable_tables::Tables> = std::sync::OnceLock::new();
+    *TABLES.get_or_init(|| {
+        dashboard_base::test_fixtures::game::executable()
+            .words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key))
+            .modifiers(MODIFIERS)
+            .auxiliary(|tables| {
+                let known = tables.stat_metadata.clone().expect("the synthetic stats are given");
+                let placed = |at: usize| STATS.iter().find(|(held, _)| *held == at).map(|&(_, name)| (name, "STAT_SYNTHETIC", true));
+                let kept = |name: &str| name.starts_with("synthetic_stat_") || matches!(name, "reliability" | "reliability_factor" | "carrier_size" | "build_cost_ic");
+                let spare = |at: usize| -> &'static str { Box::leak(format!("synthetic_spare_{at}").into_boxed_str()) };
+                let stats = known.iter().enumerate().map(|(at, &held)| placed(at).unwrap_or_else(|| if kept(held.0) { held } else { (spare(at), "STAT_SYNTHETIC", false) }));
+                tables.stat_metadata = Ok(stats.collect());
+                tables.equipment_missions = Ok(vec![("naval_bomber", 1), ("naval_patrol", 2)]);
+            })
+            .executable(EXECUTABLE)
+            .build()
+    })
+}
+
+pub fn world(folder: &Path, name: &str, layers: Vec<synthetic_game::Mod>) -> World {
+    let tag_file = |name: &str| format!("countries/{name}.txt");
+    let installation = synthetic_game::Installation::new("navy")
+        .executable(EXECUTABLE)
+        .with_map(&synthetic_game::Map::quarters())
+        .file("localisation/languages.yml", LANGUAGES)
+        .localisation("l_english", "zz_navy", NAMES)
+        .file("common/defines/zz_navy.lua", defines())
+        .file("interface/zz_navy.gfx", pictures())
+        .file("interface/zz_navy.gui", window())
+        .file("common/country_tags/zz_tags.txt", format!("{OWN} = \"{}\"\n{RIVAL} = \"{}\"\n", tag_file(OWN_NAME), tag_file(RIVAL_NAME)))
+        .file(&format!("common/{}", tag_file(OWN_NAME)), "color = { 60 120 190 }\n")
+        .file(&format!("common/{}", tag_file(RIVAL_NAME)), "color = { 190 90 60 }\n")
+        .file("common/bookmarks/zz_start.txt", "bookmarks = { bookmark = { name = \"ZZ_START\" date = 1936.1.1.12 } }\n")
+        .file("common/units/zz_navy.txt", UNITS)
+        .file("common/units/critical_parts/zz_parts.txt", PARTS)
+        .file("common/units/equipment/zz_hulls.txt", HULLS)
+        .file("common/units/equipment/modules/zz_modules.txt", MODULES)
+        .file("common/technologies/zz_naval.txt", TECHNOLOGIES)
+        .file("common/equipment_groups/zz_groups.txt", SHIP_GROUPS)
+        .file("common/special_projects/projects/zz_projects.txt", PROJECT)
+        .file("common/idea_tags/zz_tags.txt", IDEA_TAGS)
+        .file("common/ideas/zz_ideas.txt", IDEAS)
+        .file("common/country_leader/zz_officials.txt", OFFICIAL_TRAITS)
+        .file("common/dynamic_modifiers/zz_spirits.txt", COUNTRY_SPIRITS)
+        .file("common/doctrines/folders/zz_folders.txt", DOCTRINE_FOLDER)
+        .file("common/doctrines/tracks/zz_tracks.txt", TRACKS)
+        .file("common/doctrines/grand_doctrines/zz_grand.txt", GRAND_DOCTRINE)
+        .file("common/doctrines/subdoctrines/zz_naval/zz_schools.txt", SUBDOCTRINE)
+        .file("common/unit_leader/zz_traits.txt", TRAITS)
+        .file("common/characters/zz_admirals.txt", format!("characters = {{\n{ADVISOR}{}{}}}\n", admiral("ZZA_marsk", "Aldo Marsk"), admiral("ZZB_teel", "Bryn Teel")))
+        .file("common/terrain/zz_navy_terrain.txt", TERRAIN)
+        .file("common/modifiers/zz_statics.txt", STATICS)
+        .file(&format!("history/countries/{OWN} - {OWN_NAME}.txt"), history("ZZA_marsk", "ZZA_fleet"))
+        .file(&format!("history/countries/{RIVAL} - {RIVAL_NAME}.txt"), history("ZZB_teel", "ZZB_fleet"))
+        .file("history/units/ZZA_fleet.txt", order_of_battle(OWN, 3, 8, 0))
+        .file("history/units/ZZB_fleet.txt", order_of_battle(RIVAL, 2, 5, 1));
+    let game = layers.into_iter().fold(installation, synthetic_game::Installation::with_mod).build();
+    let recording = folder.join(format!("{name}.battleplan"));
+    record(&game, &recording);
+    World { game, recording }
+}
+
+fn record(game: &synthetic_game::Built, recording: &Path) {
+    let tables = tables();
+    engine_executable::executable_tables::enter(Some(tables));
+    let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
+        game_dir: game.game_dir.clone(),
+        user_dir: game.user_dir.clone(),
+        cache_dir: game.cache_dir.clone(),
+        dlc_order: Some(Vec::new()),
+    })
+    .expect("the synthetic navy installation's content is gathered");
+    let executable = tables.identity();
+    let mut identity = gathered.identity("synthetic".into(), executable.sha256, executable.size, "test".into(), [1; 32]).expect("the synthetic navy installation has an identity");
+    identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
+    let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
+    let (pack, _) = content_reader_layers::content::facts::write(
+        &source,
+        &identity,
+        Ok(engine_executable::executable_tables::recorded::encode(tables)),
+        &game.cache_dir,
+        &|| false,
+        |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
+    )
+    .expect("the game facts of the synthetic navy installation are packed");
+    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(frame).collect());
+    let Record::SessionStart(session) = &mut records[0] else {
+        unreachable!("a capture's records start with its session")
+    };
+    session.identity = identity;
+    replay_live::fixtures::record_with_facts(recording, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], pack).expect("the synthetic navy recording is written with its game facts");
+}
+
+const TRAINED: &str = "naval_damage_factor";
+const TOKENS: [&str; 11] = [
+    "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED,
+];
+const FIRST_TOKEN: u32 = 10;
+
+fn token(name: &str) -> u32 {
+    let at = TOKENS.iter().position(|held| *held == name).unwrap_or_else(|| panic!("{name} has a recorded token"));
+    FIRST_TOKEN + u32::try_from(at).expect("a few tokens")
+}
+
+const ANVIL: u64 = 41;
+const PICKET: u64 = 42;
+const BARE_PICKET: u64 = 43;
+const OFFICIAL: u32 = 61;
+const TRAINED_AT: u32 = 3;
+
+struct Afloat {
+    ship: u64,
+    side: u8,
+    variant: u64,
+    name: &'static str,
+}
+
+const FLEET: [Afloat; 5] = [
+    Afloat { ship: 21, side: 0, variant: ANVIL, name: "Zed Hammer" },
+    Afloat { ship: 22, side: 0, variant: PICKET, name: "Zed Wren" },
+    Afloat { ship: 23, side: 0, variant: BARE_PICKET, name: "Zed Finch" },
+    Afloat { ship: 24, side: 1, variant: ANVIL, name: "Bex Wedge" },
+    Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
+];
+
+fn frame(hour: i32) -> DecodedFrame {
+    let mut frame = named_frame(hour, &COUNTRIES);
+    for table in TableId::ALL {
+        if table.key_bits() != 0 && !table.retired() && !table.is_derived() && matches!(&*frame.tables[table.index()], TableView::Unavailable { .. }) {
+            frame.tables[table.index()] = TableView::Complete(TableRows::empty(table)).into();
+        }
+    }
+    for rows in campaign(hour) {
+        let at = rows.table().index();
+        frame.tables[at] = TableView::Complete(rows).into();
+    }
+    for table in TableId::ALL {
+        if (hour == 0 || is_refresh(table, hour)) && matches!(&*frame.tables[table.index()], TableView::Complete(_)) {
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+    }
+    frame
+}
+
+fn campaign(hour: i32) -> Vec<TableRows> {
+    let [own, rival] = COUNTRIES.map(|country| country.id);
+    let owner = |side: u8| if side == 0 { own } else { rival };
+    let force = |side: u8| 11 + u64::from(side);
+    let province = |id: u32, state: u32, owner: u32| ProvinceRow { id, state, owner, controller: owner, ..Default::default() };
+    let state = |id: u32, owner: u32| StateRow { id, owner, controller: owner, ..Default::default() };
+    let mut rows = vec![
+        TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.as_bytes().to_vec(), start: Default::default() }]),
+        TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]),
+        TableRows::LocalPlayer(vec![LocalPlayerRow { country: own, observer_country: 0 }]),
+        TableRows::WeatherRegions(vec![WeatherRegionRow { id: 1, ..Default::default() }, WeatherRegionRow { id: 2, ..Default::default() }]),
+        TableRows::Provinces(vec![province(1, 1, own), province(2, 1, own), province(3, 2, rival), province(SEA, 0, 0)]),
+        TableRows::States(vec![state(1, own), state(2, rival)]),
+        TableRows::LexicalTokens(TOKENS.iter().map(|name| LexicalTokenRow { token: token(name), literal: name.as_bytes().to_vec() }).collect()),
+        TableRows::TechnologyDefinitions(vec![TechnologyDefinitionRow { technology_handle: 5, database_index: 1, year: 1934, max_level: 1, id: b"zz_shipwrights".to_vec(), ..Default::default() }]),
+        TableRows::ResearchTechnologies([own, rival].map(|country| ResearchTechnologyRow { country, technology_handle: 5, database_index: 1, level: 1, researched: 1, ..Default::default() }).to_vec()),
+        TableRows::HiredAdvisors(vec![HiredAdvisorRow { country: own, character: OFFICIAL, idea: HARBOUR_MASTER.as_bytes().to_vec(), slot: b"navy_chief".to_vec(), ..Default::default() }]),
+        TableRows::AdvisorRoles(vec![AdvisorRoleRow {
+            character: OFFICIAL,
+            country: own,
+            idea: HARBOUR_MASTER.as_bytes().to_vec(),
+            slot: b"navy_chief".to_vec(),
+            modifier_cache: Recorded::Value(Some(AdvisorModifierCache { entries: vec![CachedModifier { definition: TRAINED_AT, value: SCALE / 4 }] })),
+            ..Default::default()
+        }]),
+        TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: TRAINED_AT, token: token(TRAINED), ..Default::default() }]),
+        TableRows::DynamicModifiers(vec![DynamicModifierRow { country: own, enabled: 1, token: SEA_SPIRIT.as_bytes().to_vec(), values: vec![SCALE / 5], ..Default::default() }]),
+        TableRows::Fleets([0, 1].map(|side: u8| FleetRow { id: 7 + u64::from(side), owner: owner(side), name: Recorded::Value(Some(b"Zed Line".to_vec())), ..Default::default() }).to_vec()),
+        TableRows::TaskForces([0, 1].map(|side: u8| TaskForceRow { id: force(side), fleet: 7 + u64::from(side), roster_owner: owner(side), logical_owner: owner(side), province: SEA, ..Default::default() }).to_vec()),
+        TableRows::TaskForceCounterInputs(
+            [(0, "Zed Van"), (1, "Bex Van")]
+                .map(|(side, name): (u8, &str)| TaskForceCounterInputRow { task_force: force(side), engagement_rule: HIGH_RISK, received_supply_ratio: FULL, name: Recorded::Value(Some(name.as_bytes().to_vec())), ..Default::default() })
+                .to_vec(),
+        ),
+        TableRows::Ships(
+            FLEET
+                .iter()
+                .map(|held| ShipRow { id: held.ship, task_force: force(held.side), strength: FULL, organisation: FULL, experience: SCALE / 5, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
+                .collect(),
+        ),
+        TableRows::ShipModels(
+            FLEET
+                .iter()
+                .map(|held| ShipModelRow {
+                    ship: held.ship,
+                    variant: held.variant,
+                    counter: Some(ShipCounterInputs { definition_valid: 1, maximum_strength: FULL, maximum_organisation: FULL, ..Default::default() }),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        TableRows::VariantDefinitions(
+            [(ANVIL, "zz_battle_hull_1", "Anvil"), (PICKET, "zz_picket_hull_1", "Picket"), (BARE_PICKET, "zz_picket_hull_1", "Picket")]
+                .map(|(id, hull, name)| VariantDefinitionRow { id, equipment_token: token(hull), creator_link: own, origin_link: own, display_name: name.as_bytes().to_vec(), ..Default::default() })
+                .to_vec(),
+        ),
+        TableRows::VariantModules(
+            [
+                (ANVIL, 0, "zz_main_slot", LONG_GUN),
+                (ANVIL, 1, "zz_side_slot", "zz_quick_gun"),
+                (ANVIL, 2, "zz_engine_slot", "zz_boilers"),
+                (PICKET, 0, "zz_main_slot", "zz_quick_gun"),
+                (PICKET, 1, "zz_side_slot", "zz_tube"),
+                (PICKET, 2, "zz_engine_slot", "zz_boilers"),
+                (BARE_PICKET, 0, "zz_main_slot", "zz_quick_gun"),
+                (BARE_PICKET, 1, "zz_engine_slot", "zz_boilers"),
+            ]
+            .map(|(variant, source_ordinal, slot, module)| VariantModuleRow { variant, source_ordinal, slot: token(slot), definition_token: token(module), definition_active: 1 })
+            .to_vec(),
+        ),
+    ];
+    if (BATTLE_FROM..=BATTLE_TO).contains(&hour) {
+        let slot = |held: &Afloat| u32::try_from(FLEET.iter().filter(|other| other.side == held.side && other.ship < held.ship).count()).expect("a few ships");
+        rows.extend([
+            TableRows::NavalCombats(vec![NavalCombatRow { id: COMBAT, province: SEA, ..Default::default() }]),
+            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: COMBAT, province: SEA, duration: hour - BATTLE_FROM, custom_sea_error: 1, ..Default::default() }]),
+            TableRows::NavalCombatParticipants(
+                FLEET.iter().map(|held| NavalCombatParticipantRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: ENGAGED }).collect(),
+            ),
+            TableRows::NavalCombatShips(
+                FLEET
+                    .iter()
+                    .map(|held| NavalCombatShipRow { combat: COMBAT, side: held.side, battle_slot: slot(held), ship: held.ship, owner: owner(held.side), state: ENGAGED, variant: held.variant, ..Default::default() })
+                    .collect(),
+            ),
+        ]);
+    }
+    rows
+}
+
+pub fn designs() -> Vec<Value> {
+    let design = |name: &str, hull: &str, modules: &[(&str, &str)]| {
+        let modules: serde_json::Map<String, Value> = modules.iter().chain(&[("zz_engine_slot", "zz_boilers")]).map(|(slot, module)| ((*slot).to_owned(), json!(module))).collect();
+        json!({ "name": name, "hull": hull, "modules": modules, "upgrades": {}, "maker": null })
+    };
+    vec![
+        design("Anvil", "zz_battle_hull_1", &[("zz_main_slot", LONG_GUN), ("zz_side_slot", "zz_quick_gun")]),
+        design("Rover", "zz_cruise_hull_1", &[("zz_main_slot", "zz_quick_gun")]),
+        design("Picket", "zz_picket_hull_1", &[("zz_main_slot", "zz_quick_gun"), ("zz_side_slot", "zz_tube"), ("zz_stern_slot", "zz_charge")]),
+        design("Eel", "zz_diving_hull_1", &[("zz_side_slot", "zz_tube")]),
+        design("Perch", "zz_deck_hull_1", &[]),
+    ]
+}
+
+pub fn fleet(tag: &str, mission: &str, risk: &str, ships: &[(usize, u32)]) -> Value {
+    let ships: Vec<Value> = ships.iter().map(|(design, count)| json!({ "design": design, "count": count })).collect();
+    json!({
+        "nations": [{
+            "tag": tag,
+            "technologies": ["zz_shipwrights"],
+            "designs": designs(),
+            "forces": [{ "name": format!("{tag} Line"), "mission": mission, "risk": risk, "ships": ships }],
+        }],
+    })
+}
+
+pub fn battle(sides: [Value; 2], opening: &str) -> Value {
+    json!({
+        "name": "",
+        "sides": sides,
+        "conditions": { "terrain": "zz_deeps", "month": 6, "day": 12, "start_hour": 7, "sunrise": 5, "sunset": 20, "opening": opening },
+    })
+}

@@ -7434,9 +7434,14 @@ fn gather_selected(
     };
     let _ = fs::create_dir_all(&options.cache_dir);
     let cache_path = options.cache_dir.join(HASH_CACHE);
-    let mut cache: HashCache = fs::read(&cache_path)
-        .ok()
-        .and_then(|bytes| HashCache::decode(&bytes))
+    static UNHASHED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let hashed = || fs::read(&cache_path).ok().and_then(|bytes| HashCache::decode(&bytes));
+    let mut first = None;
+    let mut cache: HashCache = hashed()
+        .or_else(|| {
+            first = Some(UNHASHED.lock().unwrap_or_else(|error| error.into_inner()));
+            hashed()
+        })
         .unwrap_or_else(|| HashCache {
             dirty: true,
             ..HashCache::default()
@@ -7942,6 +7947,7 @@ fn gather_selected(
     } else {
         None
     };
+    drop(first);
     result.map(|mut content: GatheredContent| {
         content.stats.elapsed_ms = started.elapsed().as_millis();
         content.stats.cache_unsaved = unsaved;

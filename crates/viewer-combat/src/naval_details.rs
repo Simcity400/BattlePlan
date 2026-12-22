@@ -13,7 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
-use viewer_native_gui::native_gui::container_frame;
+use viewer_native_gui::{native_gui::container_frame, naval_window::NavalLayout};
 use dashboard_text::table_access::Available;
 use viewer_foundation::tooltip_text::TextIcons;
 use viewer_foundation::tooltip_text::localise;
@@ -231,9 +231,9 @@ fn push_air_entry(
     let grid = format!("battle_window/top_wnd/{wnd}_wnd/grid_carrier");
     out.naval_entries.push(NavalEntry {
         layout: if side == 0 {
-            super::binding::NavalLayout::AirLeft
+            NavalLayout::AirLeft
         } else {
-            super::binding::NavalLayout::AirRight
+            NavalLayout::AirRight
         },
         side,
         unknown: false,
@@ -1180,9 +1180,9 @@ fn active(
         };
         out.naval_entries.push(NavalEntry {
             layout: if key.column == "sunk" {
-                super::binding::NavalLayout::Sunk
+                NavalLayout::Sunk
             } else {
-                super::binding::NavalLayout::Ship
+                NavalLayout::Ship
             },
             side: key.side,
             unknown: key.unknown,

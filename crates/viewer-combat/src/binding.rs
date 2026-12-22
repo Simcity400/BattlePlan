@@ -13,6 +13,7 @@ use viewer_foundation::templates::custom_icon_index;
 use viewer_foundation::tooltip_text::{TextIcons, builtin, token};
 use super::content::Content as StaticContent;
 use viewer_foundation::tables::rows;
+use viewer_native_gui::naval_window::NavalLayout;
 
 pub(super) type NavalPenalty = (i64, i32, i32);
 
@@ -106,14 +107,6 @@ fn bind<T>(
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NavalLayout {
-    Ship,
-    Sunk,
-    AirLeft,
-    AirRight,
-}
-
 #[derive(Debug)]
 pub struct NavalEntry {
     pub layout: NavalLayout,

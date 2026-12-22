@@ -188,6 +188,7 @@ pub struct Shown<'a> {
     pub maximised: bool,
     pub full_screen: bool,
     pub agent: Option<&'a str>,
+    pub stage: &'a crate::ui_types::Stage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -262,7 +263,9 @@ pub trait ChromeHost: PreparedPass {
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
+    fn build_page(&self, cx: &widget_core::Ctx<'_>, s: f32) -> Option<(scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>)>;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
+    fn stage(&self) -> Option<(scene_marks::Rect, scene_marks::Rect)>;
     fn campaign_flag(&self) -> Option<widget_data::art::Art>;
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
     fn probe_frame(&self, cx: &widget_core::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;

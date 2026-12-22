@@ -1,0 +1,120 @@
+use egui::Id;
+use naval_setup::SCALE;
+use naval_setup::setup::{AirGroup, Nation};
+use naval_setup::wording;
+use scene_style::TypeRole;
+
+use super::{Desk, forces, parts};
+use crate::components::Availability;
+use crate::icons::Icon;
+use crate::menu::{Menu, build};
+
+pub const ADD_PLANES: &str = "Add Planes";
+pub const NO_PLANES: &str = "No planes. Carrier planes fly from this country’s carriers; land-based planes join from outside.";
+
+fn changed(desk: &mut Desk<'_>, (side, at): (usize, usize), step: Option<Id>, change: impl FnOnce(&mut Nation)) {
+    desk.change(step, |setup| {
+        if let Some(nation) = forces::nation(setup, side, at) {
+            change(nation);
+        }
+    });
+}
+
+fn role(group: &AirGroup) -> &'static str {
+    wording::wing(group.carrier, group.patrol, group.fighter)
+}
+
+pub fn planes(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+    let Some(at) = forces::nations(m, desk, side) else { return };
+    let place = (side, at);
+    let c = m.kit.c;
+    let id = Id::new(("simulator planes", side, at));
+    let held = &desk.setup.sides[side].nations[at].planes;
+    if held.is_empty() {
+        parts::empty(m, NO_PLANES);
+    }
+    let ctx = m.ctx();
+    for (row, group) in held.iter().enumerate() {
+        let id = id.with(row);
+        let open_id = id.with("open");
+        let open = ctx.data(|data| data.get_temp::<bool>(open_id)).unwrap_or_default();
+        parts::noted_line(m, row == 0, &group.name, role(group), |m| {
+            if let Some(to) = parts::stepper(m, id.with("count"), &format!("{} Count", group.name), f64::from(group.planes), wording::PLANES, "") {
+                changed(desk, place, Some(id.with("count")), |nation| nation.planes[row].planes = to as i32);
+            }
+            if m.icon_toggle(open_id.with("button"), Icon::Sliders, &format!("Stats Of {}", group.name), open, Availability::Open).clicked() {
+                ctx.data_mut(|data| data.insert_temp(open_id, !open));
+            }
+            if m.icon_button(id.with("remove"), Icon::Trash, &format!("Remove {}", group.name), true, Availability::Open).clicked() {
+                changed(desk, place, None, |nation| {
+                    nation.planes.remove(row);
+                });
+            }
+        });
+        if open {
+            parts::padded(m, |m| stats(m, desk, place, row, group, id));
+        }
+    }
+    crate::settings_page::hairline(m, true);
+    let options: Vec<(Option<usize>, String)> = desk.catalogue.planes.iter().enumerate().map(|(at, plane)| (Some(at), format!("{} · {}", plane.item.name, role(&plane.group)))).collect();
+    let marks = build::Marks { shown: Some(ADD_PLANES), find: Some("Search Planes"), ..Default::default() };
+    parts::padded(m, |m| {
+        m.row(c.button_gap, |m| {
+            if let Some(Some(chosen)) = m.select_marked(id.with("add"), ADD_PLANES, &None, &options, c.simulator_select_width, &marks) {
+                let plane = &desk.catalogue.planes[chosen];
+                let group = AirGroup { name: plane.item.name.clone(), planes: wording::PLANES.step as i32, ..plane.group.clone() };
+                changed(desk, place, None, |nation| nation.planes.push(group));
+            }
+        });
+    });
+}
+
+fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usize, group: &AirGroup, id: Id) {
+    let mut stat = |m: &mut Menu<'_>, name: &str, value: i64, set: fn(&mut AirGroup, i64)| {
+        m.labelled_part(name, |m| {
+            if let Some(to) = parts::stepper(m, id.with(name), name, wording::whole(value), wording::PLANE_STAT, "") {
+                changed(desk, place, Some(id.with(name)), |nation| set(&mut nation.planes[row], wording::of_whole(to)));
+            }
+        });
+    };
+    stat(m, "Naval Attack", group.strike_attack, |group, to| group.strike_attack = to);
+    stat(m, "Naval Targeting", group.strike_targeting, |group, to| group.strike_targeting = to);
+    stat(m, "Air Attack", group.air_attack, |group, to| group.air_attack = to);
+    stat(m, "Air Defence", group.air_defence, |group, to| group.air_defence = to);
+    stat(m, "Agility", group.agility, |group, to| group.agility = to);
+    stat(m, "Speed", group.speed, |group, to| group.speed = to);
+    stat(m, "Surface Detection", group.surface_detection, |group, to| group.surface_detection = to);
+    stat(m, "Submarine Detection", group.submarine_detection, |group, to| group.submarine_detection = to);
+}
+
+pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+    let id = Id::new(("simulator situation", side));
+    let held = desk.setup.sides[side].clone();
+    let conditions = desk.setup.conditions.clone();
+    parts::noted_line(m, true, "Convoys", "Merchant ships this side has in the fight.", |m| {
+        if let Some(to) = parts::slider(m, id.with("convoys"), "Convoys", f64::from(held.convoys), wording::CONVOYS, "") {
+            desk.change(Some(id.with("convoys")), |setup| setup.sides[side].convoys = to as u32);
+        }
+    });
+    let mut share = |m: &mut Menu<'_>, name: &str, note: &str, value: i64, set: &dyn Fn(&mut naval_setup::setup::Setup, i64)| {
+        parts::noted_line(m, false, name, note, |m| {
+            if let Some(to) = parts::percent(m, id.with(name), name, value) {
+                desk.change(Some(id.with(name)), |setup| set(setup, to));
+            }
+        });
+    };
+    share(m, "Radar Cover", "Helps find the enemy.", held.radar, &|setup, to| setup.sides[side].radar = to);
+    share(m, "Air Superiority", "This side’s hold on the sky over the region.", held.air_superiority, &|setup, to| setup.sides[side].air_superiority = to);
+    share(m, "Mines Laid", "Damage enemy ships while they search.", held.mines, &|setup, to| setup.sides[side].mines = to);
+    let own = |value: i64| if side == 0 { value } else { SCALE - value };
+    share(m, "Naval Dominance", "At 60% this side controls the region. Both sides add up to 100%.", own(conditions.dominance), &|setup, to| setup.conditions.dominance = own(to));
+    let toward = |value: i64| if side == 0 { value } else { -value };
+    parts::noted_line(m, false, "Codebreaking Lead", "Above zero this side reads more of the enemy’s messages.", |m| {
+        let value = wording::shares(toward(conditions.decryption)).round();
+        if let Some(to) = parts::slider(m, id.with("codes"), "Codebreaking Lead", value, wording::LEAD, "%") {
+            desk.change(Some(id.with("codes")), |setup| setup.conditions.decryption = toward(wording::of_shares(to)));
+        }
+    });
+    let ink = m.kit.c.quiet_ink;
+    parts::padded(m, |m| m.wrapped("Radar, air superiority, mines, dominance and codebreaking matter while the fleets look for each other, not once a battle has begun.", TypeRole::Label, ink));
+}
