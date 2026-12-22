@@ -163,6 +163,10 @@ pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnO
 }
 
 pub fn install_dirs() -> (PathBuf, PathBuf) {
+    let nowhere = |(game, user): &(PathBuf, PathBuf)| game.as_os_str().is_empty() && user.as_os_str().is_empty();
+    if scoped_install_dirs().as_ref().is_some_and(nowhere) {
+        return Default::default();
+    }
     let (mut game, mut user) = SCOPED_INSTALL_DIRS.with(|slot| {
         slot.borrow().clone().unwrap_or_else(|| {
             INSTALL_DIRS

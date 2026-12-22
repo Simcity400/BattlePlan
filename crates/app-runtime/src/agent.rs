@@ -108,19 +108,21 @@ pub(crate) fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
             user = detected.user;
         }
     }
-    (game.unwrap_or_default(), user.unwrap_or_default())
+    let named = |variable: &str| std::env::var_os(variable).filter(|folder| !folder.is_empty()).map(PathBuf::from);
+    (game.or_else(|| named("BATTLEPLAN_GAME_DIR")).unwrap_or_default(), user.or_else(|| named("BATTLEPLAN_USER_DIR")).unwrap_or_default())
 }
 
 fn with_users_content<T>(request: &Request, work: impl FnOnce() -> T) -> T {
     let (game, user) = resolved_install_dirs(request.data.as_deref());
-    content_reader_layers::with_install_dirs(game, user, || {
-        let (game, user) = content_reader_layers::install_dirs();
-        let folders = app_state::settings::Folders { game: Some(game), user: Some(user), recordings: None };
-        let protection = crate::publish::Protection::of(Vec::new(), &folders, &Default::default());
-        let cache = cache_root_for(request).and_then(|forms| forms.parent().map(Path::to_owned)).filter(|cache| crate::publish::data_inside(cache, &protection).is_ok()).unwrap_or_default();
-        content_reader_layers::set_hash_cache_dir(cache);
-        work()
-    })
+    content_reader_layers::set_hash_cache_dir(content_cache_for(request, [&game, &user]).unwrap_or_default());
+    content_reader_layers::with_install_dirs(game, user, work)
+}
+
+fn content_cache_for(request: &Request, read: [&PathBuf; 2]) -> Option<PathBuf> {
+    let (mut protection, _) = protected_roots(request.data.as_deref()).ok()?;
+    protection.folders.extend(read.into_iter().cloned());
+    let cache = cache_root_for(request)?.parent()?.to_owned();
+    crate::publish::data_inside(&cache, &protection).is_ok().then_some(cache)
 }
 
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot) -> Reply {
@@ -1687,7 +1689,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
         let served = app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data);
-        content_reader_layers::disk_cache::flush_async();
+        content_reader_layers::disk_cache::flush_async_within(Duration::from_secs(crate::shell::FINISH_SECONDS));
         return match served {
             Ok(()) => 0,
             Err(error) => {
@@ -1703,7 +1705,7 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             .spawn_scoped(scope, || run_command(&request))
             .map(|command| command.join())
     });
-    content_reader_layers::disk_cache::flush_async();
+    content_reader_layers::disk_cache::flush_async_within(Duration::from_secs(crate::shell::FINISH_SECONDS));
     match ran {
         Ok(Ok(exit)) => exit,
         Ok(Err(panic)) => std::panic::resume_unwind(panic),

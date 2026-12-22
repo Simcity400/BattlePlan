@@ -1,4 +1,4 @@
-use crate::common::recorder;
+use crate::common::{self, recorder};
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -91,8 +91,8 @@ fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
     let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
     recorder::Campaign::relying_on_the_installation(&root.0).without_a_fight(&recording, first..first + 48);
     let months = |data: &str| {
+        common::save_folders(&root.0.join(data), &game, &game.join("user"));
         let mut read = recorder::command(&root.0);
-        read.env("BATTLEPLAN_GAME_DIR", &game).env("BATTLEPLAN_USER_DIR", game.join("user"));
         read.args(["data", "read"]).arg(&recording).args(["land.losses-month-totals", "--hour", &(first + 47).to_string(), "--data"]).arg(root.0.join(data));
         let reply = recorder::envelope(&read.output().expect("the program starts"));
         assert_eq!(reply["ok"], true, "the months are read: {reply}");
@@ -145,15 +145,15 @@ fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
         frame
     }).collect();
     recorder::Campaign::holding(&root.0, &files).showing(&recording, frames);
-    let design = |game: &Path| {
+    let design = |game: &Path, data: &str| {
+        common::save_folders(&root.0.join(data), game, &game.join("user"));
         let mut read = recorder::command(&root.0);
-        read.env("BATTLEPLAN_GAME_DIR", game).env("BATTLEPLAN_USER_DIR", game.join("user"));
-        read.args(["data", "read"]).arg(&recording).args(["production.designs", "--hour", "1", "--data"]).arg(root.0.join("data"));
+        read.args(["data", "read"]).arg(&recording).args(["production.designs", "--hour", "1", "--data"]).arg(root.0.join(data));
         let reply = recorder::envelope(&read.output().expect("the program starts"));
         assert_eq!(reply["ok"], true, "the designs are read: {reply}");
         reply["result"]["readings"][0]["rows"].to_string()
     };
-    let (installed, removed) = (design(&game), design(&root.0.join("removed")));
+    let (installed, removed) = (design(&game, "with"), design(&root.0.join("removed"), "without"));
     assert!(installed.contains(PICTURE), "the game's file is found: {installed}");
     assert!(removed.contains("Kestrel") && !removed.contains(PICTURE), "without the game the design is still read, and its picture is not guessed: {removed}");
 }

@@ -229,6 +229,7 @@ pub fn command(root: &Path) -> Command {
     std::fs::create_dir_all(&elsewhere).unwrap();
     let mut command = Command::new(super::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
+    command.env_remove("BATTLEPLAN_GAME_DIR").env_remove("BATTLEPLAN_USER_DIR");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
