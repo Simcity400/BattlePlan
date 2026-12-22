@@ -1703,7 +1703,7 @@ pub fn read_cached(
         return read(layers, language);
     };
     let build = *build;
-    let context = layers.context_digest();
+    let context = layers.recorded_cache_digest();
     let use_packed = !cache_dir.as_os_str().is_empty()
         && context != [0u8; 32]
         && !layers.shows_visual_mods();
