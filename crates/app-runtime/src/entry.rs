@@ -293,10 +293,27 @@ pub fn cli() -> ExitCode {
     read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
-    ExitCode::from(crate::agent::cli(std::env::args_os().skip(1).collect()))
+    ended(crate::agent::cli(std::env::args_os().skip(1).collect()))
+}
+
+#[cfg(target_os = "linux")]
+pub fn ended(code: u8) -> ExitCode {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: _exit takes a plain number, reads no memory of this process and never returns.
+    unsafe { libc::_exit(i32::from(code)) }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn ended(code: u8) -> ExitCode {
+    ExitCode::from(code)
 }
 
 pub fn main() -> ExitCode {
+    ended(started())
+}
+
+fn started() -> u8 {
     read_weather();
     dashboard_base::stamps::start();
     platform::meter::anchor();
@@ -306,23 +323,23 @@ pub fn main() -> ExitCode {
         if console_command {
             console::attach();
         }
-        return ExitCode::from(command(raw.collect()));
+        return command(raw.collect());
     }
     if raw.peek().is_some_and(|first| is_agent_command(first)) {
         engine_heap::return_freed_memory_promptly();
         console::attach();
-        return ExitCode::from(crate::agent::cli(raw.collect()));
+        return crate::agent::cli(raw.collect());
     }
     engine_heap::return_freed_memory_promptly();
     let parsed = match args::parse(raw) {
         Ok(Asked::Run(parsed)) => *parsed,
         Ok(Asked::Help) => {
             console::show(Stream::Out, args::USAGE);
-            return ExitCode::SUCCESS;
+            return 0;
         }
         Err(why) => {
             console::show(Stream::Err, &format!("battleplan: {why}"));
-            return ExitCode::from(2);
+            return 2;
         }
     };
     if parsed.headless {
@@ -330,10 +347,10 @@ pub fn main() -> ExitCode {
         reached("headless run started");
     }
     match run(parsed) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(why) => {
             console::show(Stream::Err, &format!("battleplan: {why}"));
-            ExitCode::FAILURE
+            1
         }
     }
 }

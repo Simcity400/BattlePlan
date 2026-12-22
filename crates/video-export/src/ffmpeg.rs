@@ -8,8 +8,13 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+static PROBES: Mutex<Vec<EncoderControl>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +58,15 @@ pub fn locate_in(explicit: Option<&Path>, search: Option<&OsStr>) -> io::Result<
 }
 
 pub fn probe(explicit: Option<&Path>) -> io::Result<FfmpegInfo> {
-    probe_controlled(explicit, &EncoderControl::new())
+    let control = EncoderControl::new();
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).push(control.clone());
+    let found = probe_controlled(explicit, &control);
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).retain(|held| !held.is(&control));
+    found
+}
+
+pub fn stop_probes() {
+    PROBES.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(EncoderControl::terminate);
 }
 
 pub(crate) fn probe_controlled(explicit: Option<&Path>, control: &EncoderControl) -> io::Result<FfmpegInfo> {

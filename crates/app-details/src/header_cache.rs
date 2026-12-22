@@ -167,7 +167,7 @@ pub(crate) fn save(dir: &Path, branch: u64, key: &[u8; 32], header: &CachedBranc
         return;
     }
     let final_path = cache_path(dir, branch, key);
-    let tmp_path = final_path.with_extension(format!("tmp.{}", std::process::id()));
+    let tmp_path = recorder_forms::local_cache::temp_path_for(&final_path);
     let encoded = encode(key, header);
     if std::fs::write(&tmp_path, encoded).is_ok() && std::fs::rename(&tmp_path, &final_path).is_err() {
         let _ = std::fs::remove_file(&final_path);

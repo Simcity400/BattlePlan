@@ -9,6 +9,7 @@ pub struct Job<D> {
     pub request: Request,
     pub token: Token,
     pub label: String,
+    pub saves: bool,
     pub run: Box<dyn FnOnce() -> D + Send>,
     pub failed: Box<dyn FnOnce(String) -> D + Send>,
     pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,

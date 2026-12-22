@@ -501,7 +501,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Val
     }
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
-    shell.shutdown();
+    shell.leave();
     if pipe_lost {
         return Err("the session ended because no request could reach it".into());
     }

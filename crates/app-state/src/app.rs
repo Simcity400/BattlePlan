@@ -779,9 +779,9 @@ impl App {
         let writes = [(Settings::NAME, self.settings.status()), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
         items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
         let file = match self.files.state() {
-            crate::files::Files::Busy { job, .. } => Some((job, Pending::InFlight)),
+            crate::files::Files::Busy { job, .. } if self.files.saving() => Some((job, Pending::InFlight)),
             crate::files::Files::Failed { job, .. } => Some((job, Pending::Failed)),
-            crate::files::Files::Idle => None,
+            crate::files::Files::Busy { .. } | crate::files::Files::Idle => None,
         };
         items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
         items.extend(match self.export.state() {
