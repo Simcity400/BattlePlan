@@ -232,25 +232,6 @@ impl ResolvedContent {
         }
     }
 
-    pub fn as_recorded(&self) -> Result<(), String> {
-        let installed = |layer: &&ResolvedLayer| layer.facts.as_ref().is_some_and(|facts| facts.pack.is_install_backed());
-        if !self.layers.layers.iter().any(|layer| installed(&layer)) {
-            return Ok(());
-        }
-        if let Some(changed) = self.changed.first() {
-            return Err(changed.to_string());
-        }
-        let unproven = |layer: &ResolvedLayer| {
-            let why = layer.unproven.as_deref()?;
-            Some(format!("{} cannot be compared with the recording's: {why}", layer.display_name().unwrap_or(&layer.id)))
-        };
-        match self.layers.layers.iter().filter(installed).find_map(unproven) {
-            Some(why) => Err(why),
-            None if self.layers.base_uncompared => Err("The installed game was not compared with the recording's".to_owned()),
-            None => Ok(()),
-        }
-    }
-
     pub fn append_changed_to(&self, warnings: &mut Vec<String>) {
         warnings.retain(|line| {
             !line.ends_with(CHANGED_LAYER) && !self.notes.iter().any(|note| note == line)
@@ -1159,7 +1140,6 @@ impl ReadTrace {
 #[derive(Clone, Debug, Default)]
 pub struct ResolvedLayers {
     context: [u8; 32],
-    base_uncompared: bool,
     recorded_projection: Arc<std::sync::OnceLock<Result<Arc<ResolvedLayers>, Arc<io::Error>>>>,
     generation: Arc<graph::Graph>,
     read_trace: Option<ReadTrace>,
@@ -7093,11 +7073,8 @@ pub fn playback(
                 }
             }
         }
-        match layer_hash(&vanilla_files) {
-            Ok(actual) if vanilla_complete && !vanilla_broken => {
-                check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
-            }
-            _ => layers.base_uncompared = true,
+        if vanilla_complete && !vanilla_broken && let Ok(actual) = layer_hash(&vanilla_files) {
+            check_hash(&mut changed, "Game", "vanilla", actual, identity.vanilla_hash);
         }
         if cache.dirty
             && let Some(path) = cache_path
@@ -7609,7 +7586,6 @@ fn gather_selected(
         let mut vanilla_files = (*vanilla.hashes).clone();
         let mut layers = ResolvedLayers {
             context: [0; 32],
-            base_uncompared: false,
             recorded_projection: Default::default(),
             generation: Default::default(),
             coverage,
