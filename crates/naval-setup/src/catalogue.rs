@@ -179,6 +179,10 @@ pub struct Navy {
 }
 
 impl Catalogue {
+    pub fn plane(&self, group: &AirGroup) -> Option<&Plane> {
+        self.planes.iter().find(|plane| group.equipment.as_ref() == Some(&plane.item.key)).or_else(|| self.planes.iter().find(|plane| plane.item.name == group.name))
+    }
+
     pub fn label<'a>(&'a self, key: &'a str) -> &'a str {
         self.labels.get(key).map_or(key, String::as_str)
     }

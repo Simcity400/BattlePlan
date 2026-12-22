@@ -4,39 +4,21 @@ use naval_setup::setup::{Nation, OWN_BONUSES, Track};
 use naval_setup::wording;
 use scene_style::TypeRole;
 use std::collections::BTreeSet;
-use taffy::prelude::*;
 
 use super::{Desk, forces, parts};
 use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub const NO_GRAND_DOCTRINE: &str = "No Grand Doctrine";
 pub const ADD_BONUS: &str = "Add A Bonus";
 pub const NOT_CHOSEN: &str = "Not Chosen";
 pub const CLEAR_RESEARCH: &str = "Clear";
-
-pub fn item(m: &mut Menu<'_>, id: Id, first: bool, held: &Named, on: bool) -> Option<bool> {
-    if !first {
-        crate::settings_page::hairline(m, true);
-    }
-    let c = m.kit.c;
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_row_height) }, padding: build::pad(c.settings_row_pad_x, m.kit.space(scene_style::SpaceRole::Xs)), ..build::row(c.simulator_gap) };
-    m.boxed(style, |m| {
-        parts::picture(m, held.icon.as_deref(), &held.name, c.simulator_row_height, c.simulator_icon_size);
-        m.boxed(build::grow(build::column(0.0)), |m| {
-            m.label(&held.name, TypeRole::Body, c.overlay_ink, false);
-            m.lines(&parts::told(held).replace('\n', ", "), TypeRole::Label, c.quiet_ink, wording::SHORT_NOTE);
-        });
-        m.switch(id, on, &held.name, Availability::Open).to
-    })
-}
 
 fn matches(held: &Named, wanted: &str) -> bool {
     wanted.is_empty() || held.name.to_lowercase().contains(wanted) || held.detail.iter().any(|line| line.label.to_lowercase().contains(wanted))
 }
 
-pub fn research(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+pub fn research(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     let Some(at) = forces::nations(m, desk, side) else { return };
     let id = Id::new(("simulator research", side, at));
     let known = &desk.setup.sides[side].nations[at].technologies;
@@ -75,10 +57,12 @@ pub fn research(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         }
         crate::settings_page::hairline(m, true);
         let title = year.map_or_else(|| "Any Year".to_owned(), |year| year.to_string());
-        parts::caption(m, &title);
-        for (row, held) in here.into_iter().enumerate() {
+        let done = here.iter().filter(|held| known.contains(&held.item.key)).count();
+        parts::section(m, &title, &format!("{done} Of {}", here.len()));
+        let least = m.kit.c.simulator_choice_min_width;
+        parts::grid(m, width, least, here, |m, held| {
             let on = known.contains(&held.item.key);
-            if let Some(to) = item(m, id.with(held.item.key.as_str()), row == 0, &held.item, on) {
+            if let Some(to) = parts::choice(m, id.with(held.item.key.as_str()), &held.item, Icon::Flask, on) {
                 let key = held.item.key.clone();
                 desk.change(None, |setup| {
                     if let Some(nation) = forces::nation(setup, side, at) {
@@ -90,25 +74,25 @@ pub fn research(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
                     }
                 });
             }
-        }
+        });
     }
 }
 
-pub fn doctrine(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+pub fn doctrine(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     let Some(at) = forces::nations(m, desk, side) else { return };
     let id = Id::new(("simulator doctrine", side, at));
     let held = desk.setup.sides[side].nations[at].doctrine.clone();
-    let mut options = vec![(None, NO_GRAND_DOCTRINE.to_owned())];
-    options.extend(desk.catalogue.grand_doctrines.iter().map(|grand| (Some(grand.item.key.clone()), grand.item.name.clone())));
     let grand = desk.catalogue.grand_doctrines.iter().find(|grand| Some(&grand.item.key) == held.grand.as_ref());
-    parts::line(m, true, "Grand Doctrine", |m| {
-        parts::picture(m, grand.and_then(|grand| grand.item.icon.as_deref()), "doctrine", m.kit.c.simulator_row_height, m.kit.c.simulator_icon_size);
-        if let Some(to) = parts::select(m, id.with("grand"), "Grand Doctrine", &held.grand, &options) {
-            let tracks = desk.catalogue.grand_doctrines.iter().find(|grand| Some(&grand.item.key) == to.as_ref()).map(|grand| grand.tracks.clone());
+    let least = m.kit.c.simulator_choice_min_width;
+    parts::section(m, "Grand Doctrine", grand.map_or(NOT_CHOSEN, |grand| grand.item.name.as_str()));
+    parts::grid(m, width, least, &desk.catalogue.grand_doctrines, |m, choice| {
+        let on = held.grand.as_ref() == Some(&choice.item.key);
+        if let Some(to) = parts::choice(m, id.with(("grand", choice.item.key.as_str())), &choice.item, Icon::Medal, on) {
+            let (key, tracks) = (choice.item.key.clone(), choice.tracks.clone());
             desk.change(None, |setup| {
                 if let Some(nation) = forces::nation(setup, side, at) {
-                    nation.doctrine.grand = to;
-                    if let Some(tracks) = tracks {
+                    nation.doctrine.grand = to.then_some(key);
+                    if to {
                         nation.doctrine.tracks.retain(|track, _| tracks.contains(track));
                     }
                 }
@@ -116,31 +100,31 @@ pub fn doctrine(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         }
     });
     if let Some(grand) = grand {
-        parts::padded(m, |m| parts::effects(m, &grand.item.detail, usize::MAX));
+        parts::effect_grid(m, &grand.item.detail, width);
     }
     for track in &desk.catalogue.tracks {
         if grand.is_some_and(|grand| !grand.tracks.contains(&track.key)) {
             continue;
         }
-        self::track(m, desk, (side, at), track, held.tracks.get(&track.key), id);
+        self::track(m, desk, (side, at), track, held.tracks.get(&track.key), id, width);
     }
 }
 
-fn track(m: &mut Menu<'_>, desk: &mut Desk<'_>, (side, at): (usize, usize), track: &Named, held: Option<&Track>, id: Id) {
+fn track(m: &mut Menu<'_>, desk: &mut Desk<'_>, (side, at): (usize, usize), track: &Named, held: Option<&Track>, id: Id, width: f32) {
     let choices: Vec<_> = desk.catalogue.subdoctrines.iter().filter(|sub| sub.track == track.key).collect();
-    let mut options = vec![(None, NOT_CHOSEN.to_owned())];
-    options.extend(choices.iter().map(|sub| (Some(sub.item.key.clone()), sub.item.name.clone())));
     let chosen = choices.iter().find(|sub| held.is_some_and(|held| held.subdoctrine == sub.item.key));
-    let current = held.map(|held| held.subdoctrine.clone());
     let id = id.with(track.key.as_str());
-    parts::line(m, false, &track.name, |m| {
-        parts::picture(m, chosen.and_then(|sub| sub.item.icon.as_deref()), "doctrine", m.kit.c.simulator_row_height, m.kit.c.simulator_icon_size);
-        if let Some(to) = parts::select(m, id.with("sub"), &track.name, &current, &options) {
-            let rewards = to.as_ref().and_then(|key| choices.iter().find(|sub| sub.item.key == *key)).map_or(0, |sub| sub.rewards.len());
+    crate::settings_page::hairline(m, true);
+    parts::section(m, &track.name, chosen.map_or(NOT_CHOSEN, |sub| sub.item.name.as_str()));
+    let least = m.kit.c.simulator_choice_min_width;
+    parts::grid(m, width, least, &choices, |m, sub| {
+        let on = chosen.is_some_and(|chosen| chosen.item.key == sub.item.key);
+        if let Some(to) = parts::choice(m, id.with(("sub", sub.item.key.as_str())), &sub.item, Icon::Medal, on) {
+            let taken = to.then(|| Track { subdoctrine: sub.item.key.clone(), rewards: sub.rewards.len() as u8 });
             desk.change(None, |setup| {
                 if let Some(nation) = forces::nation(setup, side, at) {
-                    match to {
-                        Some(subdoctrine) => nation.doctrine.tracks.insert(track.key.clone(), Track { subdoctrine, rewards: rewards as u8 }),
+                    match taken {
+                        Some(taken) => nation.doctrine.tracks.insert(track.key.clone(), taken),
                         None => nation.doctrine.tracks.remove(&track.key),
                     };
                 }
@@ -148,6 +132,7 @@ fn track(m: &mut Menu<'_>, desk: &mut Desk<'_>, (side, at): (usize, usize), trac
         }
     });
     let (Some(held), Some(chosen)) = (held, chosen) else { return };
+    parts::effect_grid(m, &chosen.item.detail, width);
     parts::padded(m, |m| {
         m.labelled_part("Mastery Rewards", |m| {
             let span = wording::Span { low: 0.0, high: chosen.rewards.len() as f64, step: 1.0 };
@@ -159,15 +144,14 @@ fn track(m: &mut Menu<'_>, desk: &mut Desk<'_>, (side, at): (usize, usize), trac
                 });
             }
         });
-        parts::effects(m, &chosen.item.detail, usize::MAX);
         for (number, reward) in chosen.rewards.iter().enumerate() {
             let earned = number < usize::from(held.rewards);
             m.dimmed(!earned, |m| {
-                let ink = if earned { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink };
-                m.text(&reward.name, TypeRole::Label, ink);
-                if earned {
-                    parts::effects(m, &reward.detail, usize::MAX);
-                }
+                m.row(m.kit.menu.gap, |m| {
+                    let ink = if earned { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink };
+                    m.text(&reward.name, if earned { TypeRole::LabelStrong } else { TypeRole::Label }, ink);
+                    parts::quiet_label(m, &parts::told(reward).replace('\n', " · "));
+                });
             });
         }
     });
@@ -215,7 +199,7 @@ fn bonuses(m: &mut Menu<'_>, desk: &mut Desk<'_>, (side, at): (usize, usize), na
     crate::settings_page::hairline(m, true);
 }
 
-pub fn spirits(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
+pub fn spirits(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     let Some(at) = forces::nations(m, desk, side) else { return };
     let id = Id::new(("simulator spirits", side, at));
     let nation = &desk.setup.sides[side].nations[at];
@@ -233,19 +217,31 @@ pub fn spirits(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     held.sort_by_key(|(on, _)| !on);
     let mut listed = BTreeSet::new();
     held.retain(|(on, spirit)| listed.insert((&spirit.item.name, parts::told(&spirit.item))) || *on);
-    for (on, spirit) in held {
-        if let Some(to) = item(m, id.with(spirit.item.key.as_str()), false, &spirit.item, on) {
-            let key = spirit.item.key.clone();
-            desk.change(None, |setup| {
-                if let Some(nation) = forces::nation(setup, side, at) {
-                    if to {
-                        nation.ideas.insert(key);
-                    } else {
-                        nation.ideas.remove(&key);
-                        nation.bonuses.remove(&key);
-                    }
-                }
-            });
+    let active = held.iter().filter(|(on, _)| *on).count();
+    for (title, wanted) in [("Active", true), ("Available", false)] {
+        let here: Vec<_> = held.iter().filter(|(on, _)| *on == wanted).collect();
+        if here.is_empty() {
+            continue;
         }
+        if !wanted && active > 0 {
+            crate::settings_page::hairline(m, true);
+        }
+        parts::section(m, title, &wording::count(here.len() as u32));
+        let least = m.kit.c.simulator_choice_min_width;
+        parts::grid(m, width, least, here, |m, (on, spirit)| {
+            if let Some(to) = parts::choice(m, id.with(spirit.item.key.as_str()), &spirit.item, Icon::Flag, *on) {
+                let key = spirit.item.key.clone();
+                desk.change(None, |setup| {
+                    if let Some(nation) = forces::nation(setup, side, at) {
+                        if to {
+                            nation.ideas.insert(key);
+                        } else {
+                            nation.ideas.remove(&key);
+                            nation.bonuses.remove(&key);
+                        }
+                    }
+                });
+            }
+        });
     }
 }

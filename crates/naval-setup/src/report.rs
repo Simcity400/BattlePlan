@@ -177,6 +177,15 @@ pub enum Reason {
     Declined { side: u8, share: i64 },
 }
 
+impl Reason {
+    pub const fn side(&self) -> u8 {
+        match self {
+            Self::MainWeapon { side, .. } | Self::ThinScreens { side, .. } | Self::CannotPierce { side, .. } | Self::HeaviestLoss { side, .. } | Self::PlanesLost { side, .. } | Self::GotAway { side, .. } | Self::Declined { side, .. } => *side,
+            Self::Positioning { better, .. } => *better,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meeting {

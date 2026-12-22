@@ -431,13 +431,14 @@ fn a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use() {
 struct Page<'a> {
     bench: &'a Bench,
     folder: PathBuf,
+    drawn: bool,
 }
 
 impl<'a> Page<'a> {
     fn new(bench: &'a Bench) -> Self {
         let folder = bench.session.folder.join("page");
         std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
-        Self { bench, folder }
+        Self { bench, folder, drawn: false }
     }
 
     fn snapshot(&self, name: &str) -> Value {
@@ -488,7 +489,9 @@ impl<'a> Page<'a> {
         }
         command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
-        command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        if !self.drawn {
+            command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+        }
         let out = command.output().expect("the program starts");
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() && !said.contains(PANIC), "the page's script plays to its end: {said}");
@@ -554,6 +557,27 @@ fn with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighti
     let report = bench.sim("run", &["ZZA:1936 vs ZZB:1936"])["report"].clone();
     let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
     assert_eq!(ships, [vec![("Anvil", 3), ("Picket", 8)], vec![("Anvil", 2), ("Picket", 5), ("Picket 2", 1)]], "the starting navies come from the game's history");
+}
+
+#[test]
+fn every_kind_of_ship_in_the_battle_window_faces_the_enemy() {
+    let bench = Bench::new("sim-facing");
+    let page = Page { drawn: true, ..Page::new(&bench) };
+    let line = [(BATTLESHIP, 2), (CRUISER, 2), (DESTROYER, 4), (CARRIER, 1)];
+    let code = bench.code(&bench.file("line", &json!({ "Battle": versus(&line, &line) })))["code"].as_str().unwrap().to_owned();
+    let picture = page.folder.join("window.png");
+    page.play([pasted(&code), settled(), vec![json!({ "wait": 2000 }), frames(4), json!({ "shot": picture.to_string_lossy() })]].concat());
+    let window = page.read("end")["accessibility"].as_array().unwrap().iter().find(|node| node["value"].as_str().is_some_and(|said| said.lines().filter(|line| line.ends_with(" Anvil")).count() == 2)).expect("the battle window says which ships it shows")["bounds"].clone();
+    let shot = app_capture::Shot::read_png(&picture).expect("the picture reads back");
+    let [left, top, right, bottom] = [0, 1, 2, 3].map(|side: usize| window[side].as_f64().unwrap() as u32);
+    let columns = |wanted: [u8; 3]| -> Vec<u32> {
+        let near = |pixel: &[u8]| pixel.iter().zip(wanted).all(|(held, wanted)| held.abs_diff(wanted) < 60);
+        (top..bottom.min(shot.height)).flat_map(|y| (left..right.min(shot.width)).map(move |x| (x, y))).filter(|(x, y)| near(&shot.rgba[((y * shot.width + x) * 4) as usize..][..3])).map(|(x, _)| x).collect()
+    };
+    let (rightward, leftward) = (columns(navy::FACES_RIGHT), columns(navy::FACES_LEFT));
+    let middle = u32::midpoint(left, right);
+    assert!(!rightward.is_empty() && rightward.iter().all(|x| *x < middle), "ships facing right are all on the left: {:?} of {middle}", rightward.iter().max());
+    assert!(!leftward.is_empty() && leftward.iter().all(|x| *x > middle), "ships facing left are all on the right: {:?} of {middle}", leftward.iter().min());
 }
 
 #[test]

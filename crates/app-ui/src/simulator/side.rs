@@ -16,7 +16,7 @@ pub const ADD_ALLY: &str = "Add An Ally";
 pub const TYPICAL: &str = "Typical Enemies";
 pub const NO_FLEET: &str = "No Fleet";
 
-const fn icon(panel: Panel) -> Icon {
+pub(super) const fn icon(panel: Panel) -> Icon {
     match panel {
         Panel::Forces => Icon::Ship,
         Panel::Designs => Icon::Edit,
@@ -47,22 +47,50 @@ fn role_count(desk: &Desk<'_>, side: usize, role: Role) -> u32 {
 
 fn summary(desk: &Desk<'_>, side: usize, panel: Panel) -> String {
     let held = &desk.setup.sides[side];
-    let nation = held.nations.get(desk.sim.view().nation[side]);
+    let Some(nation) = held.nations.get(desk.sim.view().nation[side]) else { return "None".to_owned() };
+    let several = |count: usize, one: &str, many: &str| if count == 0 { "None".to_owned() } else { format!("{} {}", wording::count(count as u32), if count == 1 { one } else { many }) };
     match panel {
-        Panel::Forces => format!("{} ships", wording::count(ships(held))),
-        Panel::Designs => nation.map_or_else(String::new, |nation| nation.designs.len().to_string()),
-        Panel::Research => nation.map_or_else(String::new, |nation| {
+        Panel::Forces => several(held.nations.iter().map(|nation| nation.forces.len()).sum(), "Task Force", "Task Forces"),
+        Panel::Designs => several(nation.designs.len(), "Design", "Designs"),
+        Panel::Research => {
             let known = desk.catalogue.technologies.iter().filter(|held| nation.technologies.contains(&held.item.key)).count();
-            format!("{known} of {}", desk.catalogue.technologies.len())
-        }),
+            format!("{known} Of {} Researched", desk.catalogue.technologies.len())
+        }
         Panel::Doctrine => nation
-            .and_then(|nation| nation.doctrine.grand.as_ref())
+            .doctrine
+            .grand
+            .as_ref()
             .and_then(|key| desk.catalogue.grand_doctrines.iter().find(|held| held.item.key == *key))
             .map_or_else(|| "None".to_owned(), |held| held.item.name.clone()),
-        Panel::Admiral => if held.commander.name.is_empty() { "None".to_owned() } else { held.commander.name.clone() },
-        Panel::Spirits => nation.map_or_else(String::new, |nation| (nation.bonuses.len() + desk.catalogue.spirits.iter().filter(|held| nation.ideas.contains(&held.item.key) && !nation.bonuses.contains_key(&held.item.key)).count()).to_string()),
-        Panel::Planes => format!("{} planes", held.nations.iter().flat_map(|nation| &nation.planes).map(|group| group.planes).sum::<i32>()),
-        Panel::Situation => if held.convoys > 0 { format!("{} convoys", wording::count(held.convoys)) } else { String::new() },
+        Panel::Admiral => if held.commander.name.is_empty() { "None".to_owned() } else { format!("{} · Level {}", held.commander.name, held.commander.level) },
+        Panel::Spirits => several(nation.bonuses.len() + desk.catalogue.spirits.iter().filter(|held| nation.ideas.contains(&held.item.key) && !nation.bonuses.contains_key(&held.item.key)).count(), "Active", "Active"),
+        Panel::Planes => {
+            let planes: i32 = held.nations.iter().flat_map(|nation| &nation.planes).map(|group| group.planes).sum();
+            several(usize::try_from(planes).unwrap_or(0), "Plane", "Planes")
+        }
+        Panel::Situation => several(held.convoys as usize, "Convoy", "Convoys"),
+    }
+}
+
+fn emblem<'a>(desk: &Desk<'a>, side: usize, panel: Panel) -> Option<&'a str> {
+    let held = &desk.setup.sides[side];
+    let nation = held.nations.get(desk.sim.view().nation[side])?;
+    let hulls = || nation.designs.iter().filter_map(|design| desk.catalogue.hull(&design.hull));
+    let ship = |wanted: &[Role]| wanted.iter().find_map(|role| hulls().find(|hull| hull.role == *role && hull.item.icon.is_some())).and_then(|hull| hull.item.icon.as_deref());
+    match panel {
+        Panel::Forces => ship(&[Role::Capital, Role::Carrier, Role::Screen, Role::Submarine]),
+        Panel::Designs => ship(&[Role::Carrier, Role::Screen, Role::Capital, Role::Submarine]),
+        Panel::Doctrine => {
+            let key = nation.doctrine.grand.as_ref()?;
+            desk.catalogue.grand_doctrines.iter().find(|held| held.item.key == *key)?.item.icon.as_deref()
+        }
+        Panel::Admiral => held.commander.portrait.as_deref(),
+        Panel::Spirits => desk.catalogue.spirits.iter().find(|held| nation.holds(&held.item.key) && held.item.icon.is_some())?.item.icon.as_deref(),
+        Panel::Planes => {
+            desk.catalogue.plane(nation.planes.first()?)?.item.icon.as_deref()
+        }
+        Panel::Research => desk.catalogue.technologies.iter().rev().find(|held| held.item.icon.is_some() && nation.technologies.contains(&held.item.key))?.item.icon.as_deref(),
+        Panel::Situation => None,
     }
 }
 
@@ -71,17 +99,23 @@ pub fn panel(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     let number = u8::from(side == 1);
     parts::card(m, |m| {
         fleet(m, desk, side);
+        crate::settings_page::hairline(m, true);
+        roster(m, desk, side);
         let shown = desk.sim.view().panel;
         for (panel, label) in Panel::ALL {
             crate::settings_page::hairline(m, true);
             let current = shown == Some((number, panel));
-            let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_row_height) }, padding: build::pad(c.settings_row_pad_x, 0.0), ..build::row(m.kit.menu.gap) };
+            let style = Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_side_row_height) }, padding: build::pad(c.simulator_scrub_pad, 0.0), ..build::row(c.simulator_scrub_pad) };
             let text = summary(desk, side, panel);
+            let art = parts::art(emblem(desk, side, panel), label);
             let id = Id::new(("simulator panel", side, label));
             let response = m.nav_row(id, current, Availability::Open, style, |m| {
-                m.icon(icon(panel), m.kit.menu.icon, if current { c.overlay_ink } else { c.quiet_ink }, false);
-                m.text(label, if current { TypeRole::BodyStrong } else { TypeRole::Body }, c.overlay_ink);
-                m.boxed(Style { justify_content: JustifyContent::FLEX_END, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| parts::quiet(m, &text));
+                parts::tile(m, art, icon(panel));
+                m.boxed(build::grow(build::column(0.0)), |m| {
+                    m.label(label, TypeRole::BodyStrong, c.overlay_ink, false);
+                    parts::quiet_label(m, &text);
+                });
+                m.icon(Icon::ChevronRight, c.nav_chevron_size, c.quiet_ink, false);
             });
             chrome_controls::access::choice(&response, &format!("{} {label}", desk.names[side]), current, Availability::Open);
             if response.clicked() {
@@ -89,41 +123,73 @@ pub fn panel(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
             }
         }
     });
-    roles(m, desk, side);
+    if shown_losses(desk) {
+        m.space(c.simulator_gap);
+        super::board::losses(m, desk, side);
+    }
 }
 
-fn roles(m: &mut Menu<'_>, desk: &Desk<'_>, side: usize) {
+fn shown_losses(desk: &Desk<'_>) -> bool {
+    desk.sim.view().panel.is_none() && desk.report().is_some_and(|report| report.meeting.as_ref().is_none_or(|meeting| meeting.met > 0.0))
+}
+
+fn roster(m: &mut Menu<'_>, desk: &Desk<'_>, side: usize) {
     let c = m.kit.c;
-    let text: Vec<String> = [Role::Carrier, Role::Capital, Role::Screen, Role::Submarine]
-        .into_iter()
-        .map(|role| (role, role_count(desk, side, role)))
-        .filter(|(_, count)| *count > 0)
-        .map(|(role, count)| format!("{} {}", wording::count(count), role.plural().to_lowercase()))
-        .collect();
-    m.boxed(Style { padding: build::pad(c.settings_row_pad_x, c.simulator_gap), ..build::column(m.kit.space(SpaceRole::Xs)) }, |m| {
-        for line in &text {
-            parts::quiet(m, line);
+    let held: Vec<(u8, Role, u32)> = (0_u8..).zip([Role::Carrier, Role::Capital, Role::Screen, Role::Submarine]).map(|(series, role)| (series, role, role_count(desk, side, role))).filter(|(.., count)| *count > 0).collect();
+    let total = wording::count(ships(&desk.setup.sides[side]));
+    m.named(Id::new(("simulator roster", side)), egui::accesskit::Role::Group, &format!("{}, {total} ships", desk.names[side]), |m| m.boxed(Style { padding: build::pad(c.simulator_scrub_pad, m.kit.space(SpaceRole::Lg)), ..build::column(m.kit.space(SpaceRole::Md)) }, |m| {
+        m.boxed(Style { align_items: AlignItems::BASELINE, ..build::row(m.kit.space(SpaceRole::Sm)) }, |m| {
+            m.text(&total, TypeRole::FigureTotal, c.overlay_ink);
+            parts::quiet(m, "Ships");
+            m.filler();
+            if let Some(report) = desk.report() {
+                m.text(&wording::amount(report.sides[side].cost), TypeRole::DataStrong, c.overlay_ink);
+                parts::quiet(m, "Production");
+            }
+        });
+        if held.is_empty() {
+            return;
         }
-    });
+        let height = c.simulator_roster_bar_height;
+        let radius = m.kit.tokens.radius.get(scene_style::RadiusRole::Mark);
+        m.boxed(Style { size: taffy::Size { width: auto(), height: length(height) }, ..build::row(m.kit.hairline()) }, |m| {
+            for (series, _, count) in &held {
+                let style = Style { flex_grow: *count as f32, flex_basis: length(0.0), min_size: taffy::Size { width: length(radius), height: auto() }, size: taffy::Size { width: auto(), height: length(height) }, ..Default::default() };
+                m.add(style, crate::menu::Kind::Swatch { sample: parts::paint(*series).into(), radius });
+            }
+        });
+        let half = f32::midpoint(c.simulator_side_width - c.simulator_scrub_pad - c.simulator_scrub_pad, 0.0);
+        parts::wrapped(m, 0.0, |m| {
+            for (series, role, count) in &held {
+                m.boxed(Style { flex_shrink: 0.0, size: taffy::Size { width: length(half), height: auto() }, ..build::row(m.kit.space(SpaceRole::Xs)) }, |m| {
+                    parts::key(m, *series);
+                    parts::quiet(m, role.plural());
+                    m.text(&wording::count(*count), TypeRole::DataStrong, c.overlay_ink);
+                });
+            }
+        });
+    }));
 }
 
 fn fleet(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     let c = m.kit.c;
     let id = Id::new(("simulator fleet", side));
-    let style = Style { size: taffy::Size { width: auto(), height: length(c.simulator_head_height) }, padding: build::pad(c.settings_row_pad_x, 0.0), ..build::row(c.button_gap) };
-    m.boxed(style, |m| {
-        let mark = parts::side_mark(m, side);
-        m.add(build::fixed(c.simulator_dot_size, c.simulator_dot_size), crate::menu::Kind::Fill { role: mark, radius: c.simulator_dot_size, opacity: 1.0 });
-        for nation in desk.setup.sides[side].nations.iter().take(desk.names.len()) {
-            if let Some(flag) = desk.catalogue.countries.iter().find(|held| held.tag == nation.tag).and_then(|held| parts::art(held.flag.as_deref(), &held.tag)) {
-                m.flag(flag, c.simulator_flag_width, c.simulator_flag_height);
-            }
+    let style = Style { size: taffy::Size { width: auto(), height: length(c.simulator_toolbar_height) }, padding: build::pad(c.simulator_scrub_pad, 0.0), ..build::row(c.simulator_scrub_pad) };
+    let empty = desk.setup.sides[side].nations.is_empty();
+    let name = if empty { NO_FLEET } else { desk.names[side].as_str() }.to_owned();
+    let flags: Vec<_> = desk.setup.sides[side].nations.iter().take(desk.names.len()).filter_map(|nation| desk.catalogue.countries.iter().find(|held| held.tag == nation.tag)).filter_map(|held| parts::art(held.flag.as_deref(), &held.tag)).collect();
+    let trigger = m.nav_row(id.with("trigger"), false, Availability::Open, style, |m| {
+        for flag in flags {
+            m.flag(flag, c.simulator_head_flag_width, c.simulator_head_flag_height);
         }
-        let name = if desk.setup.sides[side].nations.is_empty() { NO_FLEET } else { desk.names[side].as_str() }.to_owned();
-        m.label(&name, c.heading_font, c.overlay_ink, false);
-        let trigger = m.icon_button(id.with("trigger"), Icon::ChevronDown, &format!("{CHANGE_FLEET}: {name}"), false, Availability::Open);
-        parts::dropped(m, id, &trigger, CHANGE_FLEET, |m| choose(m, desk, side, id));
+        m.boxed(build::grow(build::column(0.0)), |m| {
+            m.label(&name, c.heading_font, c.overlay_ink, false);
+            parts::quiet_label(m, if side == 0 { "Your Fleet" } else { "Enemy Fleet" });
+        });
+        m.icon(Icon::ChevronDown, m.kit.menu.icon, c.quiet_ink, false);
     });
+    chrome_controls::access::button(&trigger, &format!("{CHANGE_FLEET}: {name}"), Availability::Open);
+    parts::dropped(m, id, &trigger, CHANGE_FLEET, |m| choose(m, desk, side, id));
 }
 
 fn recorded_fleets(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id, ally: bool) {

@@ -615,10 +615,13 @@ impl<'a> Search<'a> {
                 other.lost <= held.lost && other.enemy_lost >= held.enemy_lost && (other.lost < held.lost || other.enemy_lost > held.enemy_lost)
             });
         }
-        let best = pool
-            .iter()
-            .filter(|held| held.proven && held.worth >= yours.worth)
-            .take(SHOWN)
+        let mut leaders: Vec<&Candidate> = pool.iter().filter(|held| held.proven && held.worth >= yours.worth).take(SHOWN).collect();
+        if self.request.goal == Goal::Trade {
+            let trade = |held: &Candidate| held.score.trade().unwrap_or(f64::INFINITY);
+            leaders.sort_by(|a, b| trade(b).total_cmp(&trade(a)));
+        }
+        let best = leaders
+            .into_iter()
             .map(|held| Found {
                 side: held.side.clone(),
                 score: held.score,

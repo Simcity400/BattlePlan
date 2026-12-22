@@ -144,32 +144,24 @@ fn orders(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce,
     let c = m.kit.c;
     let wrap = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.simulator_gap), height: length(m.kit.space(SpaceRole::Sm)) }, ..build::row(c.simulator_gap) };
     m.boxed(wrap, |m| {
-        titled(m, "Mission", |m| {
+        parts::field(m, "Mission", |m| {
             let missions = Mission::ALL.map(|mission| (mission, mission.name().to_owned()));
             if let Some(to) = parts::select(m, id.with("mission"), "Mission", &held.mission, &missions) {
                 changed(desk, place, None, |force| force.mission = to);
             }
         });
-        titled(m, "Engagement Risk", |m| {
+        parts::field(m, "Engagement Risk", |m| {
             let risks = Boldness::ALL.map(|risk| (risk, risk.name().to_owned()));
             if let Some(to) = parts::select(m, id.with("risk"), "Engagement Risk", &held.risk, &risks) {
                 changed(desk, place, None, |force| force.risk = to);
             }
         });
-        titled(m, "Carrier Planes", |m| {
+        parts::field(m, "Carrier Planes", |m| {
             let stances: Vec<(u8, String)> = wording::STANCES.iter().zip(0_u8..).map(|(name, at)| (at, (*name).to_owned())).collect();
             if let Some(to) = parts::select(m, id.with("stance"), "Carrier Planes", &held.stance, &stances) {
                 changed(desk, place, None, |force| force.stance = to);
             }
         });
-    });
-}
-
-pub fn titled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
-    let gap = m.kit.space(SpaceRole::Xs);
-    m.boxed(build::column(gap), |m| {
-        parts::quiet(m, label);
-        add(m);
     });
 }
 
@@ -212,8 +204,9 @@ fn ship(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (at, held): (usize,
             }
         });
     };
-    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_editor_row_height) }, ..build::row(c.button_gap) }, |m| {
-        if width >= c.simulator_narrow_below - c.simulator_side_width - c.simulator_side_width {
+    crate::settings_page::hairline(m, true);
+    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.simulator_editor_row_height) }, ..build::row(c.simulator_scrub_pad) }, |m| {
+        if width >= c.simulator_pair_below - c.simulator_side_width {
             parts::picture(m, hull.and_then(|hull| hull.item.icon.as_deref()), "ship", c.simulator_ship_width, c.simulator_ship_height);
         }
         let name = design.map_or("No Design", |design| design.name.as_str());

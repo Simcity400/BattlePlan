@@ -178,6 +178,10 @@ impl Menu<'_> {
         self.range_sized(id, value, steps, label, availability, true, true)
     }
 
+    pub fn range_full(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
+        self.range_sized(id, value, steps, label, availability, true, false)
+    }
+
     pub fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
         self.typed(id, value, steps, label, unit, availability, true)
     }
@@ -825,6 +829,17 @@ impl Menu<'_> {
             _ => access::button(&response, label, availability),
         }
         if open { self.reveal_label(response) } else { self.held_tip(response, availability) }
+    }
+
+    pub fn play_button(&mut self, id: Id, icon: Icon, label: &str) -> Response {
+        let c = self.kit.c;
+        let size = c.simulator_play_size;
+        let (response, ()) = self.hit(id, Look::Button(ButtonKind::Primary), Sense::click(), centred(fixed(size, size)), |m, response| {
+            let ink = scene::button_ink(&c, ButtonKind::Primary, Live::from_response(response, false).scene());
+            m.icon(icon, c.simulator_play_glyph_size, ink, false);
+        });
+        access::button(&response, label, Availability::Open);
+        kit_ui::on_hover_tooltip(response, &self.kit, label, false)
     }
 
     pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {
