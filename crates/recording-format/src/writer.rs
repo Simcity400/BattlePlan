@@ -412,6 +412,7 @@ impl ColdBloom {
 }
 
 const HOT_TOUCHED: Ordinal = 1u32 << 31;
+const HOT_KEYS_SWEPT: usize = 4_096;
 
 #[derive(Debug)]
 enum WarmIndex {
@@ -957,6 +958,7 @@ struct KeyStore {
     len: usize,
     chunks: Vec<KeyChunk>,
     hot: HotKeys,
+    hot_sweep_at: usize,
     cold_max_key: Key,
     has_cold: bool,
     cold_bloom: ColdBloom,
@@ -970,6 +972,7 @@ impl Default for KeyStore {
             len: 0,
             chunks: Vec::new(),
             hot: HotKeys::default(),
+            hot_sweep_at: HOT_KEYS_SWEPT,
             cold_max_key: 0,
             has_cold: false,
             cold_bloom: ColdBloom::default(),
@@ -1031,8 +1034,8 @@ impl KeyStore {
             let base = (cidx << KEY_CHUNK_SHIFT) as Ordinal;
             if let Some(local) = chunk.find_in_cold(key, disk, blocks, base) {
                 let ord = base + local as Ordinal;
-                if self.hot.len() >= 4_096 {
-                    self.hot.sweep_touched(&self.chunks, true);
+                if self.hot.len() >= self.hot_sweep_at {
+                    self.sweep_hot(true);
                 }
                 self.hot.insert(key, ord | HOT_TOUCHED);
                 return Some(ord);
@@ -1228,13 +1231,19 @@ impl KeyStore {
             }
             start = end;
         }
-        self.hot.sweep_touched(&self.chunks, self.has_cold);
+        self.sweep_hot(self.has_cold);
+    }
+
+    fn sweep_hot(&mut self, evict_cold: bool) {
+        self.hot.sweep_touched(&self.chunks, evict_cold);
+        self.hot_sweep_at = self.hot.len().saturating_mul(2).max(HOT_KEYS_SWEPT);
     }
 
     fn load_resumed(&mut self, keys: &[Key]) {
         self.len = keys.len();
         self.chunks.clear();
         self.hot = HotKeys::default();
+        self.hot_sweep_at = HOT_KEYS_SWEPT;
         self.cold_max_key = 0;
         self.has_cold = false;
         let cold_estimate = if keys.len() >= 64 { keys.len() } else { 0 };
