@@ -239,13 +239,13 @@ impl Cols {
             self.other.sort_unstable();
             self.other_paint = Some(other);
         }
-        let mut kept: Vec<scene_style::Srgb8> = Vec::new();
+        let mut kept: Vec<scene_style::Seen> = Vec::new();
         self.alike.clear();
         for &c in self.parts.iter().filter(|&&c| !hatched.contains(&column(c).key)) {
             let Some(paint) = self.part_paint(t, c) else { continue };
             let drawn = paint.resolve(tokens);
-            let drawn = scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b());
-            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|&k| !scene_style::series_apart(k, drawn)) {
+            let drawn = scene_style::Seen::of(scene_style::Srgb8::new(drawn.r(), drawn.g(), drawn.b()));
+            if matches!(paint, Paint::Recorded(_)) && kept.iter().any(|k| !k.apart(drawn)) {
                 self.alike.push(column(c).key.clone());
             } else {
                 kept.push(drawn);

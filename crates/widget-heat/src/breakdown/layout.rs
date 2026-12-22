@@ -219,7 +219,7 @@ pub fn resolve(c: Colour, cx: &Ctx<'_>) -> Color {
 
 pub fn colour_of(s: &Shown, cx: &Ctx<'_>) -> Color {
     match s.shade {
-        Some(Shade { base, step }) => level::shades(base, Rules::of(&cx.styles.breakdown, cx.tokens), cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
+        Some(Shade { base, step }) => level::shades(base, cx.tokens.colour(cx.styles.breakdown.other_mark).srgb, cx.tokens).get(usize::from(step)).copied().unwrap_or_else(|| resolve(Colour::Other, cx)),
         None => resolve(s.colour, cx),
     }
 }

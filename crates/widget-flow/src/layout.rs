@@ -666,14 +666,14 @@ fn alike(model: &FlowModel, cols: &Cols, plan: &Plan, senders: &Dealt<RowKey>, c
         }).collect(),
     };
     let soft = model.spec.0.tint == Tint::Sender;
-    let (mut kept, mut alike): (Vec<(RowKey, scene_style::Srgb8)>, Vec<RowKey>) = (Vec::new(), Vec::new());
+    let (mut kept, mut alike): (Vec<(RowKey, scene_style::Seen)>, Vec<RowKey>) = (Vec::new(), Vec::new());
     for (k, p) in drawn {
         if kept.iter().any(|(seen, _)| *seen == k) || alike.contains(&k) {
             continue;
         }
         let c = widget_core::paint::softened(p, soft, cx);
-        let c = scene_style::Srgb8::new(c.r(), c.g(), c.b());
-        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|&(_, seen)| !scene_style::series_apart(seen, c)) {
+        let c = scene_style::Seen::of(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
+        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|(_, seen)| !seen.apart(c)) {
             alike.push(k);
         } else {
             kept.push((k, c));

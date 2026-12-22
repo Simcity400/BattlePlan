@@ -684,16 +684,16 @@ pub fn series_of(model: &TimelineModel, tokens: &scene_style::Tokens) -> Dealt<u
 }
 
 pub fn alike_of(model: &TimelineModel, series: &Dealt<u8>, cx: &Ctx<'_>) -> Vec<Paint> {
-    let srgb = |c: Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
+    let seen = |c: Color| scene_style::Seen::of(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
     let legend = model.spec.0.legend.iter().filter_map(|e| e.paint);
     let runs = model.runs.rows().filter_map(|r| r.cells.get(R::Paint.at()).and_then(widget_core::model::Cell::paint));
-    let (mut kept, mut alike): (Vec<(Paint, scene_style::Srgb8)>, Vec<Paint>) = (Vec::new(), Vec::new());
+    let (mut kept, mut alike): (Vec<(Paint, scene_style::Seen)>, Vec<Paint>) = (Vec::new(), Vec::new());
     for p in legend.chain(runs).filter_map(|p| drawn(series, Some(p))) {
         if kept.iter().any(|(k, _)| *k == p) || alike.contains(&p) {
             continue;
         }
-        let colour = srgb(ink_of(Some(p), cx));
-        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|&(_, c)| !scene_style::series_apart(c, colour)) {
+        let colour = seen(ink_of(Some(p), cx));
+        if matches!(p, Paint::Recorded(_)) && kept.iter().any(|(_, c)| !c.apart(colour)) {
             alike.push(p);
         } else {
             kept.push((p, colour));

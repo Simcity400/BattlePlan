@@ -166,8 +166,8 @@ impl Tokens {
             *held = sentinel(*held);
         }
         for &slot in series {
-            if let Some(held) = out.series.slot_mut(slot) {
-                *held = sentinel(*held);
+            if let Some(held) = out.series.slot(slot) {
+                out.series.set_slot(slot, sentinel(held));
             }
         }
         out
