@@ -418,8 +418,13 @@ struct Sea {
 
 impl Scenery<'_> {
     fn sea(&self, kind: &UnitType) -> Sea {
-        let mut sea = Sea::default();
-        let Some(category) = self.terrain else { return sea };
+        let Some(category) = self.terrain else { return Sea::default() };
+        let all = category.common_adjuster;
+        let mut sea = Sea {
+            factors: gathered(&category.modifiers),
+            adjusted: Adjusted { attack: all.attack, defence: all.defence, ..Adjusted::default() },
+            movement: all.movement,
+        };
         for ((name, block), adjuster) in category.classes.iter().zip(&category.class_adjusters) {
             let name = String::from_utf8_lossy(name).to_ascii_lowercase();
             if name == kind.key || kind.categories.contains(&name) {
