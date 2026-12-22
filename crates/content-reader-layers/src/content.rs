@@ -751,6 +751,76 @@ impl FolderMap {
     }
 }
 
+#[derive(Clone, Debug)]
+struct ListedNames {
+    slots: Box<[u64]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ListedName(u64);
+
+impl ListedName {
+    fn of(lower: &[u8]) -> Option<Self> {
+        let below_root = COVERAGE_ROOTS
+            .iter()
+            .chain(std::iter::once(&DESCRIPTOR_ROOT))
+            .any(|root| lower.len() > root.len() + 1 && below(lower, root.as_bytes()));
+        (below_root && lower.split(|byte| *byte == b'/').all(Self::ordinary)).then(|| Self::hashed(lower))
+    }
+
+    fn ordinary(part: &[u8]) -> bool {
+        let stem = part.split(|byte| *byte == b'.').next().unwrap_or_default().trim_ascii_end();
+        let device = match stem {
+            b"con" | b"prn" | b"aux" | b"nul" | b"conin$" | b"conout$" => true,
+            [name @ .., _] => matches!(name, b"com" | b"lpt"),
+            [] => false,
+        };
+        !device
+            && !matches!(part.last(), None | Some(b'.' | b' '))
+            && part.iter().all(|byte| matches!(byte, b' '..=b'}') && !b"\"*/:<>?\\|".contains(byte))
+    }
+
+    fn hashed(lower: &[u8]) -> Self {
+        const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut hash = lower.len() as u64;
+        for word in lower.chunks(8) {
+            let mut bytes = [0; 8];
+            bytes[..word.len()].copy_from_slice(word);
+            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(bytes)).wrapping_mul(FACTOR);
+        }
+        Self((hash ^ hash >> 32).wrapping_mul(FACTOR).max(1))
+    }
+}
+
+impl ListedNames {
+    fn of(paths: &PathList) -> Self {
+        let bits = (paths.ends.len() * 2 + 1).next_power_of_two();
+        let mut names = Self { slots: vec![0; bits].into_boxed_slice() };
+        let mut lower = Vec::new();
+        for path in paths.iter() {
+            lower.clear();
+            lower.extend(path.iter().map(u8::to_ascii_lowercase));
+            let ListedName(hash) = ListedName::hashed(&lower);
+            let at = names.slot(hash);
+            names.slots[at] = hash;
+        }
+        names
+    }
+
+    fn slot(&self, hash: u64) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut at = (hash >> 20) as usize & mask;
+        while self.slots[at] != 0 && self.slots[at] != hash {
+            at = (at + 1) & mask;
+        }
+        at
+    }
+
+    fn lack(&self, ListedName(hash): ListedName) -> bool {
+        self.slots[self.slot(hash)] != hash
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct EffectiveList {
     bytes: Box<[u8]>,
@@ -856,6 +926,7 @@ struct Member {
 #[derive(Clone, Debug, Default)]
 struct LookupIndex {
     folders: FolderMap,
+    listed: Option<ListedNames>,
     folder_aliases: Arc<std::sync::Mutex<BTreeMap<LayerPath, LayerPath>>>,
     #[cfg(windows)]
     short_names: BTreeMap<(String, String), String>,
@@ -1143,10 +1214,15 @@ struct OpenedArchive {
     password: Option<Vec<u8>>,
 }
 
+struct OpenedFile {
+    file: File,
+    real: PathBuf,
+}
+
 struct RecordedHit {
     layer: usize,
     path: LayerPath,
-    folder: Option<File>,
+    folder: Option<OpenedFile>,
     archive: Option<OpenedArchive>,
     fact: Option<u32>,
 }
@@ -1154,7 +1230,7 @@ struct RecordedHit {
 struct ResolvedFile {
     layer: usize,
     path: LayerPath,
-    folder: std::sync::Mutex<Option<File>>,
+    folder: std::sync::Mutex<Option<OpenedFile>>,
     archive: std::sync::Mutex<Option<OpenedArchive>>,
     fact: Option<u32>,
 }
@@ -2443,6 +2519,11 @@ impl ResolvedLayer {
             let verifies = self.verifies();
             let lookup = std::sync::Arc::make_mut(&mut self.lookup);
             lookup.folders = FolderMap::from_sorted_pairs(pairs);
+            lookup.listed = self
+                .inventory_paths
+                .as_ref()
+                .filter(|_| !verifies && self.facts.as_ref().is_none_or(|facts| facts.pack.is_install_backed()))
+                .map(|paths| ListedNames::of(paths));
             #[cfg(windows)]
             if verifies {
                 lookup.short_names = collect_folder_short_names(root, &self.files)?;
@@ -2584,7 +2665,11 @@ impl ResolvedLayer {
         None
     }
 
-    fn folder_lookup(&self, relative: &[u8]) -> io::Result<Option<(LayerPath, File)>> {
+    fn lacks(&self, name: Option<ListedName>) -> bool {
+        name.zip(self.lookup.listed.as_ref()).is_some_and(|(name, listed)| listed.lack(name))
+    }
+
+    fn folder_lookup(&self, relative: &[u8]) -> io::Result<Option<(LayerPath, OpenedFile)>> {
         let LayerSource::Folder(root) = &self.source else {
             return Err(invalid(format!("layer {} is not a folder", self.id)));
         };
@@ -2646,7 +2731,7 @@ impl ResolvedLayer {
         if self.fact_path(&real) {
             return Err(fact_alias(relative, &real));
         }
-        Ok(Some((real, file)))
+        Ok(Some((real, OpenedFile { file, real: path })))
     }
 
     fn verify(&self, relative: &[u8], digest: &[u8; 32]) -> io::Result<()> {
@@ -4939,30 +5024,21 @@ impl ResolvedLayers {
         }
         match &layer.source {
             LayerSource::Folder(root) => {
-                let handle = file
+                let opened = file
                     .folder
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .take();
-                let handle = match handle {
-                    Some(handle) => {
-                        self.witness_file(layer, &file.path, &handle)?;
-                        handle
-                    }
-                    None => {
-                        let Some((real, handle)) = layer.folder_lookup(&file.path)? else {
-                            return Err(changed(&file.path).into());
-                        };
-                        self.witness_file(layer, &real, &handle)?;
-                        handle
-                    }
+                let opened = match opened {
+                    Some(opened) => opened,
+                    None => layer.folder_lookup(&file.path)?.ok_or_else(|| changed(&file.path))?.1,
                 };
-                let bytes = generation::source(
-                    &self.generation,
-                    &root.join(folder_text(&file.path)?),
-                    Some(handle),
-                    Some(node),
-                )?;
+                let named = root.join(folder_text(&file.path)?);
+                let in_layer = named == opened.real;
+                if !in_layer {
+                    self.generation.witnesses.record_file(&named, &opened.file)?;
+                }
+                let bytes = generation::source(&self.generation, opened, in_layer, node)?;
                 let result = observed.hashed(bytes.clone(), bytes.len() as u64, bytes.digest());
                 if self.covered_path(&file.path) {
                     result.verified(layer.verify(&file.path, &bytes.digest()))
@@ -5017,17 +5093,6 @@ impl ResolvedLayers {
                     .ok_or_else(|| changed(&file.path).into())
             }
         }
-    }
-
-    fn witness_file(&self, layer: &ResolvedLayer, path: &[u8], file: &File) -> io::Result<()> {
-        if let LayerSource::Folder(root) = &layer.source {
-            let relative = std::str::from_utf8(path)
-                .map_err(|_| invalid("folder content path is not UTF-8"))?;
-            self.generation
-                .witnesses
-                .record_file(&root.join(relative), file)?;
-        }
-        Ok(())
     }
 
     fn layer_context(&self, index: usize) -> [u8; 32] {
@@ -5429,6 +5494,7 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
+        let name = ListedName::of(lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
                 continue;
@@ -5479,6 +5545,7 @@ impl ResolvedLayers {
                 }
             }
             let hit = match &layer.source {
+                LayerSource::Folder(_) if layer.lacks(name) => None,
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     layer
@@ -5567,12 +5634,14 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        let name = ListedName::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             observed.at(index);
             match &layer.source {
+                LayerSource::Folder(_) if layer.lacks(name) => {}
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     if let Some((path, file)) = layer.folder_lookup(relative)? {
@@ -5618,11 +5687,13 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
+        let name = ListedName::of(&lower);
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
             }
             match &layer.source {
+                LayerSource::Folder(_) if layer.lacks(name) => {}
                 LayerSource::Folder(_) => {
                     self.watch_directory(layer, relative)?;
                     if let Some((path, _)) = layer.folder_lookup(relative)? {

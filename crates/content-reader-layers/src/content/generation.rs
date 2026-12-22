@@ -154,7 +154,7 @@ impl Generation {
     ) -> io::Result<Arc<T>> {
         use sha2::{Digest as _, Sha256};
         let graph = current().unwrap_or_else(|| Arc::new(super::graph::Graph::fresh()));
-        let source = metadata_in(&graph, path, None, None)?;
+        let source = metadata_in(&graph, path)?;
         let bytes = source.value::<super::Bytes>()?;
         let mut hash = Sha256::new();
         hash.update(bytes.digest());
@@ -291,27 +291,35 @@ pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
 
 pub(super) fn metadata(path: &Path) -> io::Result<super::Bytes> {
     let graph = current().unwrap_or_else(|| Arc::new(super::graph::Graph::fresh()));
-    source(&graph, path, None, None)
-}
-
-pub(super) fn source(
-    graph: &super::graph::Graph,
-    path: &Path,
-    file: Option<File>,
-    parent: Option<&Arc<super::graph::Node>>,
-) -> io::Result<super::Bytes> {
-    metadata_in(graph, path, file, parent)
+    metadata_in(&graph, path)
         .and_then(|product| product.value::<super::Bytes>())
         .map(|bytes| bytes.as_ref().clone())
 }
 
-fn metadata_in(
+pub(super) fn source(
     graph: &super::graph::Graph,
-    path: &Path,
-    file: Option<File>,
-    parent: Option<&Arc<super::graph::Node>>,
-) -> io::Result<Arc<super::graph::Product>> {
-    use sha2::{Digest as _, Sha256};
+    opened: super::OpenedFile,
+    watched: bool,
+    parent: &Arc<super::graph::Node>,
+) -> io::Result<super::Bytes> {
+    let super::OpenedFile { mut file, real } = opened;
+    if !watched && let Some(parent) = real.parent() {
+        graph.watch_root(parent, true);
+    }
+    source_bytes(graph, b"physical-content-source/v1", &real, Some(parent), || {
+        let before = graph.witnesses.record_file_stamp(&real, &file)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(before.length).unwrap_or_default());
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        if Stamp::file(&file)? != before {
+            return Err(changed(&real));
+        }
+        Ok(bytes)
+    })
+    .and_then(|product| product.value::<super::Bytes>())
+    .map(|bytes| bytes.as_ref().clone())
+}
+
+fn metadata_in(graph: &super::graph::Graph, path: &Path) -> io::Result<Arc<super::graph::Product>> {
     let path = match path.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -322,54 +330,46 @@ fn metadata_in(
         }
         Err(error) => return Err(error),
     };
-    let context = Sha256::digest(if file.is_some() {
-        b"physical-content-source/v1".as_slice()
-    } else {
-        b"standalone-content-source/v1".as_slice()
-    })
-    .into();
     if let Some(parent) = path.parent() {
         graph.watch_root(parent, true);
     }
+    source_bytes(graph, b"standalone-content-source/v1", &path, None, || {
+        graph.witnesses.directory(&path)?;
+        let mut file = File::open(&path)?;
+        graph.witnesses.file(&path, &file)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        graph.witnesses.file(&path, &file)?;
+        Ok(bytes)
+    })
+}
+
+fn source_bytes(
+    graph: &super::graph::Graph,
+    kind: &[u8],
+    path: &Path,
+    parent: Option<&Arc<super::graph::Node>>,
+    read: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> io::Result<Arc<super::graph::Product>> {
+    use sha2::{Digest as _, Sha256};
+    let name = path.to_string_lossy();
     let key = super::graph::Key {
-        context,
+        context: Sha256::digest(kind).into(),
         parser: "source bytes",
         schema: 1,
-        parameters: path.to_string_lossy().as_bytes().to_vec(),
+        parameters: name.as_bytes().to_vec(),
     };
     let (product, _) = graph.product(key, parent, |_| {
         let (result, diagnostics) = super::diagnostics::capture(|| {
-            let (mut file, before) = match file {
-                Some(file) => {
-                    let before = graph.witnesses.record_file_stamp(&path, &file)?;
-                    (file, Some(before))
-                }
-                None => {
-                    graph.witnesses.directory(&path)?;
-                    let file = File::open(&path)?;
-                    graph.witnesses.file(&path, &file)?;
-                    (file, None)
-                }
-            };
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut file, &mut bytes)?;
-            match before {
-                Some(before) => {
-                    if Stamp::file(&file)? != before {
-                        return Err(changed(&path));
-                    }
-                }
-                None => graph.witnesses.file(&path, &file)?,
-            }
-            let bytes = super::Bytes::from(bytes);
-            super::io_counts::external_digest(&path, bytes.digest(), bytes.len() as u64);
+            let bytes = super::Bytes::from(read()?);
+            super::io_counts::external_digest(path, bytes.digest(), bytes.len() as u64);
             io::Result::Ok(bytes)
         });
         let reads = result
             .as_ref()
             .map(|bytes| {
                 vec![super::ContentRead {
-                    path: path.to_string_lossy().as_bytes().to_vec(),
+                    path: name.as_bytes().to_vec(),
                     purpose: String::new(),
                     layer: None,
                     outcome: super::ReadOutcome::Bytes {
@@ -713,30 +713,19 @@ impl Witnesses {
         {
             return Ok(());
         }
-        let current = Stamp::path(path)?;
-        let expected = {
-            let inventory = inventory
-                .0
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            inventory
-                .get(path)
-                .cloned()
-                .or_else(|| {
-                    let identity = &current.as_ref()?.identity[..2];
-                    if identity[1] == 0 {
-                        return None;
-                    }
-                    inventory
-                        .values()
-                        .find(|stamp| {
-                            stamp
-                                .as_ref()
-                                .is_some_and(|stamp| &stamp.identity[..2] == identity)
-                        })
-                        .cloned()
-                })
-                .unwrap_or(current)
+        let known = inventory.0.lock().unwrap_or_else(|error| error.into_inner()).get(path).cloned();
+        let expected = match known {
+            Some(stamp) => stamp,
+            None => {
+                let current = Stamp::path(path)?;
+                let same_folder = |stamp: &&Option<Stamp>| {
+                    current.as_ref().zip(stamp.as_ref()).is_some_and(|(current, stamp)| {
+                        current.identity[1] != 0 && current.identity[..2] == stamp.identity[..2]
+                    })
+                };
+                let inventory = inventory.0.lock().unwrap_or_else(|error| error.into_inner());
+                inventory.values().find(same_folder).cloned().unwrap_or(current)
+            }
         };
         self.0
             .lock()
