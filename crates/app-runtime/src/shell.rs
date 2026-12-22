@@ -7706,6 +7706,15 @@ impl Shell {
     fn games_pass(&mut self) {
         use crate::details::game::Step;
         self.games.close_gone(self.app.details(), &mut self.renderer);
+        if let Some(service) = self.games.take_let_go().filter(|service| service.over_budget()) {
+            self.pool.run(
+                move || {
+                    service.trim();
+                    Done::Held
+                },
+                |_| Done::Held,
+            );
+        }
         let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
         if !any_game_window && !self.games.keeps_any() {
             return;

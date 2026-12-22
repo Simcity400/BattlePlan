@@ -11,7 +11,7 @@ use std::{
     fmt,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, TryLockError,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -291,39 +291,26 @@ impl<V> WindowCache<V> {
         self.entries.get_mut(key).map(|(value, _)| value)
     }
 
-    pub fn insert(&mut self, key: WindowCacheKey, value: V, bytes: u64, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
-        let mut evicted = Vec::new();
+    pub fn insert(&mut self, key: WindowCacheKey, value: V, bytes: u64) -> Option<V> {
         self.held += bytes;
-        if let Some((previous, weight)) = self.entries.insert(key.clone(), (value, bytes)) {
-            self.held -= weight;
-            evicted.push(previous);
-            self.touch(&key);
-        } else {
-            self.order.push_back(key.clone());
+        self.touch(&key);
+        let (previous, weight) = self.entries.insert(key, (value, bytes))?;
+        self.held -= weight;
+        Some(previous)
+    }
+
+    pub fn reweigh(&mut self, key: &WindowCacheKey, bytes: u64) {
+        if let Some((_, weight)) = self.entries.get_mut(key) {
+            self.held = self.held - *weight + bytes;
+            *weight = bytes;
         }
-        evicted.extend(self.shed(&key, on_screen));
-        evicted
     }
 
-    pub fn reweigh(&mut self, key: &WindowCacheKey, bytes: u64, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
-        let Some((_, weight)) = self.entries.get_mut(key) else {
-            return Vec::new();
-        };
-        self.held = self.held - *weight + bytes;
-        *weight = bytes;
-        self.shed(key, on_screen)
-    }
-
-    fn shed(&mut self, keep: &WindowCacheKey, on_screen: impl Fn(&V) -> bool) -> Vec<V> {
+    pub fn shed(&mut self, in_use: impl Fn(&V) -> bool) -> Vec<V> {
         let mut evicted = Vec::new();
         while self.held > self.budget {
-            let closed = |held: &WindowCacheKey| held != keep && self.entries.get(held).is_none_or(|(value, _)| !on_screen(value));
-            let Some(at) = self.order.iter().position(closed) else { break };
-            let Some(oldest) = self.order.remove(at) else { break };
-            if let Some((removed, weight)) = self.entries.remove(&oldest) {
-                self.held -= weight;
-                evicted.push(removed);
-            }
+            let Some(oldest) = self.order.iter().find(|key| self.entries.get(*key).is_some_and(|(value, _)| !in_use(value))).cloned() else { break };
+            evicted.extend(self.remove(&oldest));
         }
         evicted
     }
@@ -352,24 +339,6 @@ impl<V> WindowCache<V> {
         self.budget
     }
 
-    pub fn drop_unused_interfaces<I>(
-        &self,
-        interfaces: &mut HashMap<InterfaceCacheKey, I>,
-        loading: &InterfaceCacheKey,
-    ) -> Vec<I> {
-        let used: HashSet<InterfaceCacheKey> =
-            self.entries.keys().map(WindowCacheKey::interface_key).collect();
-        let unused: Vec<InterfaceCacheKey> = interfaces
-            .keys()
-            .filter(|key| *key != loading && !used.contains(*key))
-            .cloned()
-            .collect();
-        unused
-            .into_iter()
-            .filter_map(|key| interfaces.remove(&key))
-            .collect()
-    }
-
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -386,11 +355,8 @@ impl<V> WindowCache<V> {
     }
 }
 
-fn on_screen(window: &Arc<Mutex<CachedWindow>>) -> bool {
-    match window.try_lock() {
-        Ok(window) => Arc::strong_count(&window.shown) > 1,
-        Err(busy) => matches!(busy, TryLockError::WouldBlock),
-    }
+fn in_use(window: &Arc<Mutex<CachedWindow>>) -> bool {
+    Arc::strong_count(window) > 1 || window.lock().is_ok_and(|window| Arc::strong_count(&window.shown) > 1)
 }
 
 pub struct GpuContext {
@@ -2041,6 +2007,14 @@ impl CacheState {
     fn generations(&self, source_id: &str) -> (u64, u64) {
         (self.source_generations.get(source_id).copied().unwrap_or(0), self.global_generation)
     }
+
+    fn shed(&mut self) -> (Vec<Arc<Mutex<CachedWindow>>>, Vec<Arc<SharedInterface>>) {
+        let windows = self.windows.shed(in_use);
+        self.art.retain(|key, _| self.windows.entries.contains_key(key));
+        let used: HashSet<InterfaceCacheKey> = self.windows.entries.keys().map(WindowCacheKey::interface_key).collect();
+        let interfaces = self.interfaces.extract_if(|key, shared| Arc::strong_count(shared) == 1 && !used.contains(key)).map(|(_, shared)| shared).collect();
+        (windows, interfaces)
+    }
 }
 
 impl Default for CacheState {
@@ -2236,14 +2210,28 @@ impl Service {
         self.worked.notify_all();
     }
 
+    pub fn over_budget(&self) -> bool {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.windows.bytes() > cache.windows.budget()
+    }
+
+    pub fn trim(&self) {
+        let Some(_working) = self.enter() else { return };
+        let evicted = self.cache.lock().unwrap_or_else(|e| e.into_inner()).shed();
+        drop(evicted);
+    }
+
     pub fn holds(&self, source_id: &str) -> bool {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).windows.entries.keys().any(|key| key.source_id == source_id)
     }
 
     pub fn forget(&self, source_id: &str) {
         let dropped = {
+            let work = self.work.lock().unwrap_or_else(|e| e.into_inner());
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            *cache.source_generations.entry(source_id.to_owned()).or_default() += 1;
+            if work.running > 0 {
+                *cache.source_generations.entry(source_id.to_owned()).or_default() += 1;
+            }
             let keys: Vec<WindowCacheKey> = cache.windows.entries.keys().filter(|key| key.source_id == source_id).cloned().collect();
             let windows: Vec<_> = keys.iter().filter_map(|key| cache.windows.remove(key)).collect();
             cache.art.retain(|key, _| key.source_id != source_id);
@@ -2436,14 +2424,9 @@ impl Service {
         let evicted = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.generations(&req.key.source_id) == req.expected_gen {
-                let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes, on_screen);
+                let previous = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes);
                 cache.art.insert(req.key.clone(), art);
-                let state = &mut *cache;
-                state.art.retain(|key, _| state.windows.entries.contains_key(key));
-                let interfaces = state
-                    .windows
-                    .drop_unused_interfaces(&mut state.interfaces, &req.key.interface_key());
-                (windows, interfaces)
+                (previous, cache.shed())
             } else {
                 return Err(GameWindowError::Cancelled);
             }
@@ -2464,15 +2447,11 @@ impl Service {
                 .entries
                 .get(key)
                 .is_some_and(|(existing, _)| Arc::ptr_eq(existing, held));
-            if same {
-                let evicted = cache.windows.reweigh(key, bytes, on_screen);
+            same.then(|| {
+                cache.windows.reweigh(key, bytes);
                 cache.art.insert(key.clone(), art);
-                let state = &mut *cache;
-                state.art.retain(|key, _| state.windows.entries.contains_key(key));
-                evicted
-            } else {
-                Vec::new()
-            }
+                cache.shed()
+            })
         };
         drop(evicted);
     }
