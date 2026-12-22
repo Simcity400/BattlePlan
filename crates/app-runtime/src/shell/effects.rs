@@ -148,9 +148,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                     let settings = shell.map_settings();
                     let host = shell.map_host();
                     let created = shell.map.create((token, generation), (camera, &kept), &showing, source, &shell.gpu.map, shell.gpu.format, (&folders, &settings, host));
-                    for teardown in shell.map.take_teardowns() {
-                        shell.gpu_recycle.run_teardown(teardown);
-                    }
+                    shell.end_maps();
                     if created.is_ok() {
                         shell.map.options(&shell.app.map_options());
                     }

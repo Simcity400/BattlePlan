@@ -132,6 +132,14 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, rev
     Ok(embed::Map::open(gpu, format, setup, move |delay| wake(delay)))
 }
 
+impl Drop for MapView {
+    fn drop(&mut self) {
+        for teardown in self.teardowns.drain(..) {
+            teardown();
+        }
+    }
+}
+
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
         Self { held: None, parked: None, teardowns: Vec::new(), given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, revived: 0, destroyed: 0 }
@@ -288,6 +296,10 @@ impl MapView {
         self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
     }
 
+    pub fn undrawn_parts(&self) -> Vec<String> {
+        self.held.as_ref().map_or_else(Vec::new, |held| held.map.undrawn_parts())
+    }
+
     pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
         let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
         Some(Place { x: placed.x, z: placed.z, height: placed.height })
@@ -332,13 +344,6 @@ impl MapView {
         }
     }
 
-    pub fn destroy(&mut self, token: Token) {
-        if self.held.as_ref().is_some_and(|held| held.token == token) {
-            self.drop_held();
-            self.given = None;
-        }
-    }
-
     pub fn destroy_async(&mut self, token: Token) -> Option<Teardown> {
         if let Some(parked) = self.parked.take_if(|parked| parked.held.token == token) {
             self.destroyed += 1;
@@ -358,19 +363,17 @@ impl MapView {
     fn drop_held(&mut self) {
         self.refused = None;
         self.layers_refused = None;
-        if self.held.take().is_some() {
+        if let Some(held) = self.held.take() {
             self.destroyed += 1;
+            self.teardowns.push(held.map.into_teardown());
         }
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
         self.end_parked();
-        self.refused = None;
-        self.layers_refused = None;
-        let held = self.held.take()?;
-        self.destroyed += 1;
-        self.teardowns.push(held.map.into_teardown());
-        Some(held.token)
+        let token = self.held.as_ref().map(|held| held.token);
+        self.drop_held();
+        token
     }
 
     pub fn showing(&self) -> Option<Showing> {

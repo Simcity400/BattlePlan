@@ -2855,6 +2855,10 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn undrawn_parts(&self) -> Vec<String> {
+        self.scene_part_refusals.clone()
+    }
+
     pub(crate) fn visual_mod_notes(&self) -> Option<Vec<String>> {
         Some(self.document.as_ref()?.content.visual_mod_notes())
     }
@@ -7548,30 +7552,22 @@ impl Viewer {
                 document.content.rail_assets.warm(repaint());
                 document.rail_geometry.warm(repaint());
             }
-            if sync_scenery && !scene.has_trees() && camera.height <= defines.tree_fade[1]
-                && let Ok(trees) = document.trees.try_load()
-            {
-                apply(scene, SceneInput::SetTrees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field })?;
+            if sync_scenery && !scene.has_trees() && camera.height <= defines.tree_fade[1] {
+                match document.trees.try_load() {
+                    Ok(trees) => apply(scene, SceneInput::SetTrees { assets: &trees.assets, geometry: trees.geometry.clone(), field: &trees.field })?,
+                    Err(why) => residency::note_undrawn(&mut self.scene_part_refusals, Part::Trees.name(), why),
+                }
             }
             if !scene.has_sprawl()
                 && (self.camera_mode != CameraMode::Map
                     || camera.height - viewer_gpu::camera::WATER_HEIGHT
                         < defines.sprawl_cutoff * 1.5)
             {
-                let loaded = if sync_scenery {
-                    document.sprawl.try_load().ok()
-                } else {
-                    match document.sprawl.try_get() {
-                        Some(Ok(sprawl)) => Some(sprawl),
-                        Some(Err(_)) => None,
-                        None => {
-                            document.sprawl.warm(repaint());
-                            None
-                        }
-                    }
-                };
-                if let Some(sprawl) = loaded {
-                    apply(scene, SceneInput::SetSprawl(sprawl))?;
+                let loaded = if sync_scenery { Some(document.sprawl.get()) } else { document.sprawl.try_get() };
+                match loaded {
+                    Some(Ok(sprawl)) => apply(scene, SceneInput::SetSprawl(sprawl))?,
+                    Some(Err(why)) => residency::note_undrawn(&mut self.scene_part_refusals, "city sprawl", why),
+                    None => document.sprawl.warm(repaint()),
                 }
             }
             let flying = self.flying.take();

@@ -78,6 +78,13 @@ pub(super) enum TreesWork {
     Finished,
 }
 
+pub(super) fn note_undrawn(refusals: &mut Vec<String>, part: &str, why: impl std::fmt::Display) {
+    let line = format!("Map {part} not drawn: {why}");
+    if !refusals.contains(&line) {
+        refusals.push(line);
+    }
+}
+
 impl TreesWork {
     pub(super) fn shutdown(self) {
         if let Self::Building(load) = self {
@@ -304,7 +311,7 @@ impl Viewer {
                 self.full_rendered = None;
                 crate::perf_log::mark("scene_part", serde_json::json!({ "part": "trees" }));
             }
-            Err(error) => self.scene_part_refusals.push(format!("Map trees not drawn: {error}")),
+            Err(error) => note_undrawn(&mut self.scene_part_refusals, super::Part::Trees.name(), error),
         }
     }
 
@@ -365,6 +372,7 @@ impl Viewer {
             }
             Action::Install(scene) => {
                 self.scene = Some(scene);
+                self.scene_part_refusals.clear();
                 self.trees_work = TreesWork::Idle;
                 self.static_sprites_warmed = false;
                 self.scene_error = None;
@@ -560,7 +568,7 @@ impl Viewer {
             }
             Ok((part, Err(error))) => {
                 scene.refuse(part);
-                self.scene_part_refusals.push(format!("Map {} not drawn: {error}", part.name()));
+                note_undrawn(&mut self.scene_part_refusals, part.name(), error);
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -568,7 +576,7 @@ impl Viewer {
                 let unmade: Vec<_> = scene.pending_parts().collect();
                 for part in unmade {
                     scene.refuse(part);
-                    self.scene_part_refusals.push(format!("Map {} not drawn: the work on it ended early", part.name()));
+                    note_undrawn(&mut self.scene_part_refusals, part.name(), "the work on it ended early");
                 }
             }
         }

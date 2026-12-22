@@ -662,6 +662,10 @@ impl Map {
         self.0.as_ref()?.viewer.visual_mod_notes()
     }
 
+    pub fn undrawn_parts(&self) -> Vec<String> {
+        self.0.as_ref().map_or_else(Vec::new, |held| held.viewer.undrawn_parts())
+    }
+
     pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
         self.0.as_ref()?.viewer.follow_provinces()
     }

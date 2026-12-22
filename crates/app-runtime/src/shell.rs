@@ -1999,6 +1999,12 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    fn end_maps(&mut self) {
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
+    }
+
     pub fn maps_ending(&self) -> usize {
         self.gpu_recycle.maps_ending()
     }
@@ -2019,9 +2025,7 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
+        self.end_maps();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -3287,6 +3291,7 @@ impl Shell {
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
         }
@@ -3453,6 +3458,7 @@ impl Shell {
         if frame.close && focused && lend.is_none() && !popped {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             queue.push_back(AppEvent::Map(place, MapEvent::Stopped { token, why }));
         }

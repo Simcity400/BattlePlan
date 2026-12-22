@@ -214,8 +214,8 @@ fn named(failed: &[video_plan::readiness::Failed]) -> String {
 }
 
 impl Surface {
-    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
-        self.map.visual_mod_notes()
+    pub(super) fn notes(&self) -> Vec<String> {
+        self.map.visual_mod_notes().into_iter().chain(self.map.undrawn_parts()).collect()
     }
 
     fn new(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
@@ -313,8 +313,8 @@ impl Surface {
 }
 
 impl Map {
-    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
-        self.surface.visual_mod_notes()
+    pub(super) fn notes(&self) -> Vec<String> {
+        self.surface.notes()
     }
 
     pub(super) fn into_surface(self) -> Surface {
