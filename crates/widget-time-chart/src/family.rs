@@ -369,9 +369,23 @@ fn first_reading(model: &TimeChartModel, line: Option<&RowKey>) -> Option<i32> {
     model.visible_keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(seen).min()
 }
 
-fn announce(model: &TimeChartModel, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
-    let key = line.cloned().or_else(|| model.visible_keys().next().cloned())?;
-    Some(Intent::Announce(said_at(model, &key, hour)?.spoken()))
+fn announce(model: &TimeChartModel, layout: &ChartLayout, line: Option<&RowKey>, hour: i32) -> Option<Intent> {
+    let Some(years) = layout.months.as_ref().filter(|m| m.drills()) else {
+        let key = line.or_else(|| model.visible_keys().next())?;
+        return Some(Intent::Announce(said_at(model, key, hour)?.spoken()));
+    };
+    let slot = years.slot_of(hour)?;
+    let col = &years.cols[slot.cols.0];
+    let (name, value) = match line {
+        Some(key) => (crate::facts::name_of(model.name(key)).spoken, col.parts.iter().find(|p| &p.key == key).map(|p| p.value.clone())),
+        None => (TOTAL.to_owned(), col.total()),
+    };
+    let spoken = match value {
+        Some(value) => formatted(&value, model).spoken,
+        None if col.outside => NONE_HELD.to_owned(),
+        None => months::UNREAD_KEY.to_owned(),
+    };
+    Some(Intent::Announce(format!("{name}, {}: {spoken}", years.slot_title(slot))))
 }
 
 pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input: &Input<ChartTarget>, cx: &Ctx<'_>) -> (ChartState, Vec<Intent>) {
@@ -479,7 +493,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let moved = s.cursor != state.cursor || s.line != state.line;
             if moved
                 && let Some(h) = s.cursor
-                && let Some(a) = announce(model, s.line.as_ref(), h)
+                && let Some(a) = announce(model, l, s.line.as_ref(), h)
             {
                 intents.push(a);
             }
@@ -642,7 +656,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         }
         rows.extend(fact_rows(model, "", at, false));
     }
-    if model.visible_keys().nth(1).is_some() {
+    if model.visible_keys().nth(1).is_some() || (annual && rows.is_empty() && last.drawn()) {
         let value = last.total().filter(|_| annual || last.whole()).unwrap_or_else(|| unread(MONTH_TOTAL_UNREAD));
         rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref()).strong());
     }
