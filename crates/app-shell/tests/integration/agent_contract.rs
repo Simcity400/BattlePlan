@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::agent_cli::{Dir, cli, crash, declared, dir, ok, state_only};
 use crate::common;
 
-const SOURCES: [&str; 6] = [
+const SOURCES: [&str; 7] = [
+    include_str!("agent_changes.rs"),
     include_str!("agent_contract.rs"),
     include_str!("agent_cli.rs"),
     include_str!("acceptance.rs"),
@@ -19,7 +20,7 @@ const SOURCES: [&str; 6] = [
     include_str!("datasets_sweep.rs"),
 ];
 
-const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 24] = [
+const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 25] = [
     ("agent.folder", "an agent folder the disk refuses"),
     ("data.notRecorded", "a table the collector never wrote"),
     ("data.notUpToDate", "a recording another program holds while its analytics are stale"),
@@ -32,6 +33,7 @@ const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 24] = [
     ("internal", "a bug in BattlePlan"),
     ("map.modeUnavailable", "a map mode its recording can't show"),
     ("recorder.notRecording", "the tray app"),
+    ("recorder.notWaiting", "the tray app"),
     ("recorder.pipe", "an account whose user can't be read"),
     ("recorder.refused", "the tray app and the game"),
     ("session.busy", "a session kept busy for half a minute"),
@@ -42,7 +44,7 @@ const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 24] = [
     ("window.folder", "an account without a data folder"),
     ("window.launch", "a missing battleplan.exe"),
     ("window.pipe", "an account whose user can't be read"),
-    ("window.popoutUnsupported", "the user's window"),
+    ("window.popoutUnsupported", "the user's window, on a graphics driver that resets"),
     ("window.resizeRefused", "the user's window"),
 ];
 
@@ -51,7 +53,7 @@ fn busy(root: &Dir, session: &str) {
     assert!(working, "session {session} never took the command up");
 }
 
-fn refused(root: &Dir, args: &[&str], code: &str) -> Value {
+pub(crate) fn refused(root: &Dir, args: &[&str], code: &str) -> Value {
     let (output, reply) = cli(root, args);
     assert_eq!(reply["error"]["code"], code, "{args:?}: {reply}");
     let class = app_agent::Class::of(reply["error"]["class"].as_str().unwrap()).unwrap();
@@ -429,7 +431,7 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     refuse(&["app", "click", "map:100,100"], "map.notOpen");
     let (_, empty) = cli(&root, &["app", "click", "at:600,560", "--session", "default"]);
     assert_eq!(empty["warnings"][0]["code"], "ui.nothingThere", "a map that isn't open takes no click: {empty}");
-    refuse(&["app", "map", "--frame", "front:1"], "map.frameUnsupported");
+    refuse(&["app", "map", "--frame", "fleet:1"], "map.frameUnsupported");
 }
 
 #[test]
@@ -529,12 +531,21 @@ fn recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing() {
         "waiting": [{ "campaign": "old", "state": "recovered", "first": null, "last": null, "spoolBytes": 5, "session": "s0", "folder": "f" }],
         "settings": { "recordEveryCampaign": null, "autoSave": null, "saveFolder": null, "unread": ["The recorder's settings could not be read: damaged"] },
     });
+    let replied = move |command: &str| {
+        let mut said = said.clone();
+        match command {
+            "record stop" => said["discarded"] = json!(false),
+            "record settings" => said["campaigns"] = json!([{ "campaign": "old", "record": false }]),
+            _ => {}
+        }
+        said
+    };
     let stand_in = std::thread::spawn(move || {
-        for _ in 0..3 {
+        for _ in 0..5 {
             let mut stream = tray.accept().unwrap();
             let request = read_frame(&mut stream).unwrap().unwrap();
             let command = request["command"].as_str().unwrap().to_owned();
-            write_frame(&mut stream, &json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "ok": true, "command": command, "result": said })).unwrap();
+            write_frame(&mut stream, &json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "ok": true, "command": command, "result": replied(&command) })).unwrap();
         }
         drop(tray.accept().unwrap());
     });
@@ -545,9 +556,14 @@ fn recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing() {
     assert_eq!(busy["error"]["code"], "recorder.trayRecording", "{busy}");
     let started = ok(&root, &["record", "start", "--timeout", "5"]);
     assert_eq!(started["recording"]["state"], "recording", "one command, no question: {started}");
+    let saved = ok(&root, &["record", "stop", "--waiting", "old"]);
+    assert_eq!(saved["waiting"][0]["session"], "s0");
+    let settings = ok(&root, &["record", "settings", "--set", "autoSave=on", "--campaign", "old=off"]);
+    assert_eq!(settings["campaigns"][0]["record"], false);
     refused(&root, &["record", "status"], "recorder.unreachable");
     stand_in.join().unwrap();
     refused(&root, &["record", "stop", "--discard"], "recorder.notRunning");
+    refused(&root, &["record", "settings"], "recorder.notRunning");
 }
 
 struct Client {
@@ -643,6 +659,14 @@ fn every_mcp_tool_describes_every_argument_and_advises_in_its_own_words() {
         let said = tool["description"].as_str().unwrap();
         assert!(!said.contains("--") && !said.contains("battleplan-cli"), "{}: {said:?}", tool["name"]);
     }
+    let mut usual = Client::new(&root, &[]);
+    let listed = usual.ask(1, "tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert!(names.len() <= 32 && !names.iter().any(|name| name.starts_with("session_") || *name == "app_resize"), "sessions look after themselves, so the usual list leaves them out: {names:?}");
+    assert!(listed["result"].to_string().len() <= 34 * 1024, "the tool list keeps to its budget");
+    let held_back = usual.ask(2, "tools/call", json!({ "name": "session_start" }));
+    assert!(held_back["error"]["message"].as_str().unwrap().contains("--groups"), "a tool held back says how to add it: {held_back}");
+    usual.close();
     let recording = root.recording();
     let mut at = 1;
     let mut call = |name: &str, arguments: Value| {

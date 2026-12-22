@@ -258,10 +258,23 @@ impl Operator<'_> {
         };
         self.carry_out(events)?;
         let mut out = if asked.is_empty() { Map::new() } else { self.observed(request, Map::new())?.as_object().cloned().unwrap_or_default() };
-        let now = self.state_of().settings().value();
-        if let Some(kept) = listed(now).iter().zip(listed(&meant)).find(|(now, meant)| now.value != meant.value && asked.iter().any(|(name, _)| *name == now.name)) {
-            return Err(Failure::usage("app.refused", format!("BattlePlan kept {} at {}.", kept.0.name, kept.0.value)));
+        let meant: HashMap<String, String> = listed(&meant).into_iter().map(|setting| (setting.name, setting.value)).collect();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = listed(self.state_of().settings().value());
+            let kept = asked.iter().find_map(|(name, text)| {
+                let setting = now.iter().find(|setting| setting.name == *name)?;
+                let wanted = if FOLDERS.contains(&name.as_str()) { text } else { meant.get(name)? };
+                (setting.value != *wanted).then(|| format!("BattlePlan kept {name} at {}.", setting.value))
+            });
+            let Some(why) = kept else { break };
+            if Instant::now() >= deadline {
+                return Err(Failure::usage("app.refused", why));
+            }
+            self.breathe();
+            self.turn(0.0, Vec::new(), Vec::new())?;
         }
+        let now = self.state_of().settings().value();
         let needle = request.str("match").map(str::to_lowercase);
         let shown = listed(now).into_iter().filter(|setting| {
             let named = asked.iter().any(|(name, _)| *name == setting.name);
@@ -397,12 +410,12 @@ impl Operator<'_> {
     pub(super) fn edit_recording(&mut self, request: &Request) -> Result<Value, Failure> {
         let path = data::recording_path(request.path("recording").unwrap_or_default())?;
         let recording = app_details::native::campaign(&path).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of_file(&path)))?;
-        let mut jobs = Vec::new();
+        let (mut jobs, mut now) = (Vec::new(), path.clone());
         if let Some(tag) = request.str("flag") {
             jobs.push(Job::Flag { recording: recording.clone(), tag: (tag != "none").then(|| tag.to_uppercase()) });
         }
         if let Some(name) = request.str("name") {
-            jobs.push(Job::Rename { recording, path: path.clone(), name: name.to_owned() });
+            jobs.push(Job::Rename { recording, path, name: name.to_owned() });
         }
         for job in jobs {
             self.carry_out(vec![AppEvent::Edits(EditsEvent::Do(job))])?;
@@ -423,9 +436,8 @@ impl Operator<'_> {
                 self.turn(0.0, vec![AppEvent::Edits(EditsEvent::Dismiss)], Vec::new())?;
             }
             self.warnings.extend(ended?.map(|why| Warning::new("recording.changedPartly", why)));
+            now = self.state_of().edits().renamed().cloned().unwrap_or(now);
         }
-        let renamed = request.str("name").map(|name| path.with_file_name(format!("{name}.{}", replay_files::recording_files::EXTENSION)));
-        let now = renamed.filter(|renamed| renamed.is_file()).unwrap_or(path);
         Ok(json!({ "path": now, "name": now.file_stem().map(|stem| stem.to_string_lossy()), "flag": request.str("flag").map(str::to_uppercase) }))
     }
 }

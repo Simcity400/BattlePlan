@@ -7865,6 +7865,11 @@
         },
         {
           "class": "failed",
+          "code": "ui.fileRefused",
+          "meaning": "the app couldn't use the file given; the message says why"
+        },
+        {
+          "class": "failed",
           "code": "gpu.unavailable",
           "meaning": "the headless session found no graphics adapter it could use"
         },

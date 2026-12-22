@@ -1092,7 +1092,7 @@ pub struct Shell {
     pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
     time: f64,
     deadline: f64,
-    redraw: bool,
+    pub(crate) redraw: bool,
     resting: f64,
     window: Option<Window>,
     pub(crate) because: Vec<&'static str>,

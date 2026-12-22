@@ -1,0 +1,214 @@
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::agent_cli::{Dir, cli, dir, ok, state_only};
+use crate::agent_contract::refused;
+use crate::common;
+
+struct Session<'a>(&'a Dir);
+
+impl Session<'_> {
+    fn run(&self, args: &[&str]) -> Value {
+        ok(self.0, &[args, &["--session", "default"]].concat())
+    }
+
+    fn refuse(&self, args: &[&str], code: &str) -> Value {
+        refused(self.0, &[args, &["--session", "default"]].concat(), code)
+    }
+}
+
+fn setting(reply: &Value, name: &str) -> String {
+    reply["settings"].as_array().unwrap().iter().find(|setting| setting["name"] == name).unwrap_or_else(|| panic!("no {name} in {reply}"))["value"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
+    let root = state_only("settings");
+    let app = Session(&root);
+    let all = app.run(&["app", "settings"]);
+    let listed = all["settings"].as_array().unwrap();
+    assert!(listed.len() > 100 && listed.iter().all(|setting| !setting["choices"].as_array().unwrap().is_empty()), "{}", listed.len());
+    let folder = root.path.join("recordings");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+    let changes = [
+        ("appearance.scheme", "Light"), ("appearance.smooth_numbers", "off"), ("appearance.colour_saturation", "150"), ("typography.size", "18"), ("map.frame_limit", "60"),
+        ("map.interface_scale", "125"), ("widgets.footers", "off"), ("widgets.top", "20"), ("map.fog", "off"), ("map.samples", "4"), ("map.texture", "Low"), ("map.volume.music", "30"), ("map.shadows", "off"),
+        ("export_backend", "MediaFoundation"), ("show_hidden", "on"), ("folders.recordings", folder),
+    ];
+    for (name, value) in changes {
+        assert_ne!(setting(&all, name), value, "{name} starts at something else, so the change is seen");
+    }
+    let sets: Vec<String> = changes.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let args: Vec<&str> = ["app", "settings"].into_iter().chain(sets.iter().flat_map(|set| ["--set", set.as_str()])).collect();
+    let changed = app.run(&args);
+    let after = app.run(&["app", "settings"]);
+    for (name, value) in changes {
+        assert_eq!((setting(&changed, name).as_str(), setting(&after, name).as_str()), (value, value), "{name}");
+    }
+    let back = app.run(&["app", "settings", "--set", "map.shadows=game", "--set", "map.samples=game", "--set", "map.frame_limit=default", "--set", "folders.recordings=none"]);
+    assert_eq!((setting(&back, "map.shadows"), setting(&back, "map.samples"), setting(&back, "map.frame_limit")), ("game".into(), "game".into(), "default".into()));
+    let themes = app.run(&["app", "settings", "--match", "appearance.theme"]);
+    assert_eq!(themes["settings"].as_array().unwrap().len(), 1);
+    let (shown, other) = (setting(&themes, "appearance.theme"), themes["settings"][0]["choices"].as_array().unwrap().iter().rev().find(|id| **id != themes["settings"][0]["value"]).unwrap().as_str().unwrap().to_owned());
+    assert_ne!(shown, other);
+    assert_eq!(setting(&app.run(&["app", "settings", "--set", &format!("appearance.theme={other}")]), "appearance.theme"), other);
+    let keys = app.run(&["app", "settings", "--match", "keys."]);
+    let names: Vec<&str> = keys["settings"].as_array().unwrap().iter().map(|setting| setting["name"].as_str().unwrap()).collect();
+    assert_eq!(setting(&app.run(&["app", "settings", "--set", &format!("{}=Ctrl+Shift+F11", names[0])]), names[0]), "Ctrl+Shift+F11");
+    app.refuse(&["app", "settings", "--set", &format!("{}=Ctrl+Shift+F11", names[1])], "app.refused");
+    let near = app.refuse(&["app", "settings", "--set", "appearance.sceme=Dark"], "setting.unknown");
+    assert_eq!(near["details"]["nearest"][0], "appearance.scheme");
+    for wrong in ["appearance.scheme=Blue", "typography.size=99", "map.volume.music=101", "map.samples=3", "map.texture=Huge", "folders.game=C:/nowhere", "appearance.theme=nosuch", "export_backend=Gif", "widgets.top=7"] {
+        app.refuse(&["app", "settings", "--set", "show_hidden=off", "--set", wrong], "setting.value");
+    }
+    assert_eq!(setting(&app.run(&["app", "settings", "--match", "show_hidden"]), "show_hidden"), "on", "one wrong value changes nothing");
+}
+
+#[test]
+fn a_page_is_made_filled_arranged_copied_ordered_and_deleted() {
+    let root = state_only("pages");
+    let app = Session(&root);
+    let overview = app.run(&["app", "page", "overview", "--views"]);
+    assert!(overview["widgets"].as_array().unwrap().len() > 1 && overview["position"] == 1, "{overview}");
+    let views: Vec<&str> = overview["views"].as_array().unwrap().iter().map(|view| view["view"].as_str().unwrap()).collect();
+    let made = app.run(&["app", "page", "--new", "Mine"]);
+    assert_eq!((&made["page"]["title"], &made["widgets"]), (&json!("Mine"), &json!([])));
+    let filled = app.run(&["app", "page", "Mine", "--add", views[0], "--add", views[1]]);
+    let numbers: Vec<String> = filled["widgets"].as_array().unwrap().iter().map(|widget| widget["n"].to_string()).collect();
+    assert_eq!(filled["widgets"].as_array().unwrap().iter().map(|widget| widget["view"].as_str().unwrap()).collect::<Vec<_>>(), views[..2]);
+    let placed = app.run(&["app", "page", "Mine", "--place", &format!("{}=0,0,1/2,8", numbers[0]), "--place", &format!("{}=1/2,0,1/2,8", numbers[1])]);
+    let places: Vec<&str> = placed["widgets"].as_array().unwrap().iter().map(|widget| widget["place"].as_str().unwrap()).collect();
+    assert_eq!(places, ["0,0,1/2,8", "1/2,0,1/2,8"], "{placed}");
+    let copy = app.run(&["app", "page", "Mine", "--duplicate", "Copy"]);
+    assert_eq!((&copy["page"]["title"], copy["widgets"].as_array().unwrap().len()), (&json!("Copy"), 2), "{copy}");
+    let first = app.run(&["app", "page", "Copy", "--position", "1"]);
+    assert_eq!(first["position"], 1);
+    let renamed = app.run(&["app", "page", "Copy", "--rename", "Second"]);
+    assert_eq!(renamed["page"]["title"], "Second");
+    let fewer = app.run(&["app", "page", "Second", "--remove", &numbers[0]]);
+    assert_eq!(fewer["widgets"].as_array().unwrap().len(), 1);
+    app.run(&["app", "page", "Second", "--delete"]);
+    app.refuse(&["app", "page", "Second"], "page.unknown");
+    app.refuse(&["app", "page", "Mine", "--add", "nosuch/view"], "view.unknown");
+    app.refuse(&["app", "page", "Mine", "--remove", "999"], "widget.unknown");
+    app.refuse(&["app", "page", "Mine", "--place", &format!("{}=2,0,1,1", numbers[0])], "args.invalid");
+    app.refuse(&["app", "page", "Mine", "--delete", "--rename", "Both"], "args.invalid");
+    let count = overview["widgets"].as_array().unwrap().len();
+    let removed = overview["widgets"][0]["n"].to_string();
+    assert_eq!(app.run(&["app", "page", "overview", "--remove", &removed])["widgets"].as_array().unwrap().len(), count - 1);
+    assert_eq!(app.run(&["app", "page", "overview", "--reset"])["widgets"].as_array().unwrap().len(), count, "a built-in page comes back as it was");
+    app.run(&["app", "open", root.recording().to_str().unwrap()]);
+    app.run(&["app", "show", "page:overview"]);
+    app.run(&["app", "click", "Edit Layout"]);
+    app.refuse(&["app", "page", "overview", "--remove", &removed], "page.editing");
+}
+
+#[test]
+fn a_widget_compares_another_campaign_and_goes_back_to_the_one_shown() {
+    let root = state_only("compare");
+    let app = Session(&root);
+    let (first, second) = (root.recording(), root.path.join("second.battleplan"));
+    common::cached_fixture_recording(&second, b"agent-compared", 48);
+    app.run(&["app", "open", first.to_str().unwrap(), "--hour", "20"]);
+    app.run(&["app", "show", "page:overview"]);
+    assert_eq!(app.run(&["app", "widget", "1"])["campaign"], Value::Null);
+    let beside = app.run(&["app", "widget", "1", "--campaign", second.to_str().unwrap()]);
+    assert_eq!(beside["campaign"].as_str().map(Path::new), Some(second.as_path()), "{beside}");
+    assert_eq!(app.run(&["app", "state", "--fields", "recording"])["recording"]["path"].as_str().map(Path::new), Some(first.as_path()), "the page still shows the first");
+    assert_eq!(app.run(&["app", "widget", "1", "--campaign", "shown"])["campaign"], Value::Null);
+    app.refuse(&["app", "widget", "1", "--campaign", root.path.join("none.battleplan").to_str().unwrap()], "recording.notFound");
+}
+
+#[test]
+fn a_recording_is_renamed_and_its_flag_is_set() {
+    let root = state_only("rename");
+    let app = Session(&root);
+    let file = root.recording();
+    let named = app.run(&["recording", "edit", file.to_str().unwrap(), "--name", "Spain Again", "--flag", "zza"]);
+    let now = root.path.join("Spain Again.battleplan");
+    assert_eq!((named["path"].as_str().map(Path::new), &named["flag"]), (Some(now.as_path()), &json!("ZZA")));
+    assert!(now.is_file() && !file.exists());
+    let taken = root.path.join("Taken.battleplan");
+    std::fs::copy(&now, &taken).unwrap();
+    let beside = app.run(&["recording", "edit", now.to_str().unwrap(), "--name", "Taken"]);
+    let numbered = root.path.join("Taken (2).battleplan");
+    assert_eq!(beside["path"].as_str().map(Path::new), Some(numbered.as_path()), "a name that is taken is numbered, and the reply says which file it is now");
+    assert!(numbered.is_file() && taken.is_file() && !now.exists());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::File::options().read(true).share_mode(1).open(&numbered).unwrap();
+        app.refuse(&["recording", "edit", numbered.to_str().unwrap(), "--name", "Held"], "recording.notChanged");
+        drop(held);
+        assert!(numbered.is_file());
+    }
+    app.refuse(&["recording", "edit", numbered.to_str().unwrap()], "args.missing");
+}
+
+#[test]
+fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
+    let root = dir("files");
+    let app = Session(&root);
+    app.run(&["app", "show", "settings:appearance"]);
+    app.run(&["app", "click", "Import A Theme…"]);
+    let needed = app.refuse(&["app", "click", "Choose A File…"], "ui.needsFile");
+    assert!(needed["hint"].as_str().unwrap().contains("--file"), "{needed}");
+    let bad = root.path.join("bad.json");
+    std::fs::write(&bad, "{}").unwrap();
+    app.run(&["app", "click", "Import A Theme…"]);
+    app.refuse(&["app", "click", "Choose A File…", "--file", bad.to_str().unwrap()], "ui.fileRefused");
+    let recording = root.recording();
+    let (_, unused) = cli(&root, &["app", "click", "Appearance", "--file", recording.to_str().unwrap(), "--session", "default"]);
+    assert_eq!(unused["warnings"][0]["code"], "ui.fileUnused", "{unused}");
+}
+
+#[test]
+fn the_map_is_framed_read_and_moved_by_hand() {
+    let session = common::map::Session::new("map-changes");
+    let recording = session.folder.join("map.battleplan");
+    let game = common::map::world(&recording);
+    session.open(&game, &recording);
+    session.loaded(0, &[]);
+    let camera = || {
+        let camera = session.ok(&["app", "state", "--fields", "map"])["map"]["camera"].clone();
+        ["x", "z", "height"].map(|side| camera[side].as_f64().unwrap_or_default())
+    };
+    let away = || session.ok(&["app", "map", "--move", "60,60,30"]);
+    for frame in ["province:1", "territory:ZZA", "front:ZZA", "unit:1", "province:1"] {
+        away();
+        let before = camera();
+        assert_eq!(session.ok(&["app", "map", "--frame", frame])["framed"], frame);
+        assert_ne!(camera(), before, "{frame} moves the camera, even to what it framed before");
+    }
+    for (frame, code) in [("province:9999", "map.frameMissing"), ("territory:QQQ", "map.frameMissing"), ("unit:999999", "map.frameMissing"), ("fleet:1", "map.frameUnsupported")] {
+        let before = camera();
+        assert_eq!(session.cli(&["app", "map", "--frame", frame]).1["error"]["code"], code, "{frame}");
+        assert_eq!(camera(), before, "{frame} is refused, so the camera stays");
+    }
+    session.ok(&["app", "map", "--move", "16,16,60"]);
+    let card = session.ok(&["app", "hover", "map:16,16"]);
+    assert!(card["tooltip"]["title"].as_str().is_some_and(|title| !title.is_empty()), "the map's own card is read: {card}");
+    session.ok(&["app", "map", "--move", "32,32,60"]);
+    session.ok(&["app", "click", "map:32,32", "--hold", "ctrl"]);
+    let [before, ..] = camera();
+    session.ok(&["app", "settings", "--set", "keys.map.pan-right=L"]);
+    session.ok(&["app", "key", "L", "--seconds", "0.5"]);
+    let [after, ..] = camera();
+    assert!(after > before + 0.5, "holding a key keeps the map moving: {before} to {after}");
+    session.ok(&["app", "map", "--move", "32,32,60"]);
+    session.ok(&["app", "drag", "map:32,32", "--by", "150,0", "--button", "middle"]);
+    assert!((camera()[0] - 32.0).abs() > 0.5, "the middle button drags the map: {:?}", camera());
+    let picture = session.folder.join("beside.png");
+    let render = |more: &[&str]| {
+        let args = [&["render", recording.to_str().unwrap(), "--target", "map", "--hour", "0", "--size", "640x360", "--out", picture.to_str().unwrap(), "--session", "map-changes"], more].concat();
+        session.cli(&args).1
+    };
+    for wrong in [&["--layout", "corner"][..], &["--slot", "overview/1"], &["--layout", "two-beside", "--slot", "overview/1"]] {
+        assert_eq!(render(wrong)["error"]["code"], "options.invalid", "{wrong:?}");
+    }
+    let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
+    assert_eq!(made["ok"], true, "{made}");
+    assert!(picture.is_file());
+}

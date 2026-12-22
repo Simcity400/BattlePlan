@@ -397,6 +397,26 @@ fn drag(from: egui::Pos2, to: egui::Pos2, button: egui::PointerButton, held: egu
     turn(0.0, vec![egui::Event::PointerMoved(to), press(to, button, held, false)])
 }
 
+enum Ground {
+    Province(u32),
+    Followed { follow: app_state::export::FollowTarget, unit: Option<app_state::export::UnitRef>, tag: Option<String> },
+}
+
+impl Ground {
+    fn of(text: &str) -> Result<Self, Failure> {
+        let unsupported = || Failure::usage("map.frameUnsupported", format!("{text} can't be framed: give province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID."));
+        if let Some(id) = text.strip_prefix("province:") {
+            return id.parse().map(Ground::Province).map_err(|_| unsupported());
+        }
+        let (what, tag) = match text.split_once(':') {
+            Some((what @ ("territory" | "front"), tag)) => (what, Some(tag.to_uppercase())),
+            _ => (text, None),
+        };
+        let (follow, unit) = crate::args::follow(what).map_err(|_| unsupported())?;
+        Ok(Ground::Followed { follow, unit, tag })
+    }
+}
+
 struct Settled {
     settled: bool,
     pictured: bool,
@@ -445,6 +465,7 @@ impl Operator<'_> {
         while last < deadline {
             self.breathe();
             let now = Instant::now();
+            self.frames.shell().redraw = true;
             self.turn((now - last).as_secs_f64(), Vec::new(), Vec::new())?;
             last = now;
         }
@@ -749,7 +770,7 @@ impl Operator<'_> {
     }
 
     fn file_given(&mut self) -> Result<(), Failure> {
-        let Some(file) = self.frames.shell().agent_file.take() else { return Ok(()) };
+        let Some(file) = self.frames.shell().agent_file.replace(crate::shell::AgentFile::default()) else { return Ok(()) };
         if let Some(refused) = file.refused {
             return Err(refused);
         }
@@ -773,7 +794,13 @@ impl Operator<'_> {
             self.breathe();
             self.turn(0.0, Vec::new(), Vec::new())?;
         }
-        self.turn(0.0, Vec::new(), Vec::new())
+        self.turn(0.0, Vec::new(), Vec::new())?;
+        if let app_state::files::Files::Failed { why, .. } = self.frames.view().app.files().state() {
+            let refused = Failure::failed("ui.fileRefused", why.clone());
+            self.turn(0.0, vec![AppEvent::Files(app_state::files::FilesEvent::Dismiss)], Vec::new())?;
+            return Err(refused);
+        }
+        Ok(())
     }
 
     fn steady(&mut self, request: &Request) -> Result<(), Failure> {
@@ -1067,27 +1094,21 @@ impl Operator<'_> {
         }
     }
 
-    fn frame_ground(&mut self, text: &str) -> Result<String, Failure> {
-        let unsupported = || Failure::usage("map.frameUnsupported", format!("{text} can't be framed: give province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID."));
+    fn frame_ground(&mut self, ground: Ground, text: &str) -> Result<(), Failure> {
         let missing = |why: String| Failure::usage("map.frameMissing", why);
         let provinces = match self.frames.view().map.follow_provinces() {
             Some(Ok(provinces)) => provinces,
             Some(Err(why)) => return Err(missing(why)),
             None => return Err(Failure::usage("map.notOpen", self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned())).hint("`app wait --pictured` waits for it.")),
         };
-        if let Some(id) = text.strip_prefix("province:") {
-            let id = id.parse::<u32>().map_err(|_| unsupported())?;
+        if let Ground::Province(id) = ground {
             if !provinces.bounds.contains_key(&id) {
                 return Err(missing(format!("The map has no province {id}.")));
             }
             self.frames.shell().map.focus(id);
-            return Ok(text.to_owned());
+            return Ok(());
         }
-        let (what, tag) = match text.split_once(':') {
-            Some((what @ ("territory" | "front"), tag)) => (what, Some(tag.to_uppercase())),
-            _ => (text, None),
-        };
-        let (follow, unit) = crate::args::follow(what).map_err(|_| unsupported())?;
+        let Ground::Followed { follow, unit, tag } = ground else { return Err(Failure::internal(format!("{text} has no ground"))) };
         let shell = self.frames.view();
         let (observer, slot) = shell.app.map_observer();
         let (country, country_slot) = match (tag, unit) {
@@ -1119,10 +1140,10 @@ impl Operator<'_> {
         let size = shell.central.size() * shell.pixels_per_point;
         let place = shell.map.fit_ground(bounds, [size.x as u32, size.y as u32], crate::export::FOLLOW_MARGIN).ok_or_else(|| Failure::usage("map.notOpen", "The map closed before it could be moved."))?;
         self.frames.shell().map.place(place);
-        if what == "front" && !front {
+        if follow == app_state::export::FollowTarget::Front && !front {
             self.warnings.push(Warning::new("map.noFront", "That country has no front at this hour, so its territory is framed instead."));
         }
-        Ok(text.to_owned())
+        Ok(())
     }
 
     fn tooltip(&self) -> Value {
@@ -1348,6 +1369,7 @@ impl Operator<'_> {
                 let moving = request.str("move").is_some() || request.str("frame").is_some();
                 let mode = request.str("mode");
                 let place = request.str("move").map(|text| triple(text, "--move")).transpose()?;
+                let frame = request.str("frame").map(|text| Ground::of(text).map(|ground| (ground, text))).transpose()?;
                 if (moving || mode.is_some()) && self.frames.view().app.location() != Location::Map {
                     return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
                 }
@@ -1363,9 +1385,9 @@ impl Operator<'_> {
                     moved = Some(json!({ "x": x, "z": z, "height": height }));
                     self.frames.shell().map.place(app_state::map::Place { x, z, height });
                 }
-                if let Some(text) = request.str("frame") {
-                    let framed = self.frame_ground(text)?;
-                    out.insert("framed".into(), json!(framed));
+                if let Some((ground, text)) = frame {
+                    self.frame_ground(ground, text)?;
+                    out.insert("framed".into(), json!(text));
                 }
                 if moving {
                     self.turn(0.0, Vec::new(), Vec::new())?;

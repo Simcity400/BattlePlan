@@ -1224,7 +1224,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![TARGET, Arg::flag("button", BUTTON, "which button (default primary)"), Arg::switch("double", "double-click"), HOLD, Arg::flag("file", Kind::Path, "for a button that opens a file window: the file or folder to give it"), ROLE, WITHIN]),
             actions: &[],
             result: || settled(vec![("target", reference("Target"))]),
-            errors: errors!(UI_ERRORS, PATH_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click"), NEEDS_FILE]),
+            errors: errors!(UI_ERRORS, PATH_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click"), NEEDS_FILE, ("ui.fileRefused", Class::Failed, "the app couldn't use the file given; the message says why")]),
             notes: "",
             example: "app click \"Play\"",
         },

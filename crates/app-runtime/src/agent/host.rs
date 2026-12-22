@@ -398,6 +398,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
     let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
+    shell.agent_file = Some(crate::shell::AgentFile::default());
     let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
     if let Some(scheme) = &options.scheme {
         let chosen = match scheme.as_str() {
