@@ -209,13 +209,13 @@ fn eager_deferred_load<T: Send + Sync + 'static>(
 ) -> viewer_runtime::deferred::Deferred<T> {
     if eager {
         let stop = content_reader_layers::stop::current();
-        viewer_runtime::deferred::Deferred::spawn(stage, move || {
+        viewer_runtime::deferred::Deferred::spawn(stage, content_reader_layers::content::carry_generation(move || {
             let _entered = stop.as_ref().map(content_reader_layers::stop::Stop::enter);
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
                 load()
             })
-        })
+        }))
     } else {
         deferred_load(tables, stage, load)
     }
@@ -3742,7 +3742,7 @@ impl Document {
             {
                 let _s = viewer_runtime::load_record::stage("rest.admit");
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content.layers.admit_generation()?;
+                content.layers.end_load()?;
             }
             let loading = content.layers.loading();
             if let Some(path) = std::env::var_os("BATTLEPLAN_CONTENT_COUNTS_FILE") {

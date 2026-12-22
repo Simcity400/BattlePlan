@@ -296,13 +296,8 @@ fn save_cached_spriteset(layers: &ResolvedLayers, sprites: &gfx::SpriteSet) {
     };
     let path = content_reader_layers::disk_cache::entry_path(&cache_dir, "gui", "spriteset");
     let sprites = sprites.clone();
-    let _ = std::thread::Builder::new()
-        .name("spriteset cache encode".into())
-        .spawn(move || {
-            let mut payload = Vec::new();
-            if sprites.keep(&mut payload, encode_sprite_type).is_ok() {
-                let frame = content_reader_layers::disk_cache::encode_frame(1, key, &payload);
-                content_reader_layers::disk_cache::write_async(path, frame);
-            }
-        });
+    content_reader_layers::disk_cache::save_lazy(path, 1, key, layers.standing(), move || {
+        let mut payload = Vec::new();
+        sprites.keep(&mut payload, encode_sprite_type).ok().map(|()| payload)
+    });
 }

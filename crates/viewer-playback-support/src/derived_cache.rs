@@ -8,7 +8,7 @@ use std::{
 use content_reader_image::{IndexedImage, native::Decode};
 use content_reader_layers::{
     ResolvedLayers,
-    disk_cache::{self, Digest, KeyHasher},
+    disk_cache::{self, Digest, KeyHasher, Standing},
 };
 use content_reader_map::{
     map::{CountryColors, MapData, ProvinceDefinition},
@@ -36,6 +36,7 @@ const VERSION_LOC_ASSETS: u32 = 3;
 #[derive(Clone, Debug)]
 pub struct MapCache {
     cache_dir: PathBuf,
+    standing: Standing,
     recorded_key: Digest,
     full_key: Digest,
 }
@@ -68,6 +69,7 @@ impl MapCache {
 
         Self {
             cache_dir: cache_dir.to_path_buf(),
+            standing: layers.standing(),
             recorded_key,
             full_key,
         }
@@ -98,6 +100,7 @@ impl MapCache {
     ) -> io::Result<(MapData, StrategicRegions)> {
         disk_cache::load_or_build_bytes(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "map_regions",
             VERSION_MAP_REGIONS,
@@ -129,6 +132,7 @@ impl MapCache {
         let key = self.border_key(border_width);
         disk_cache::load_or_build_bytes(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "borders",
             VERSION_BORDERS,
@@ -145,6 +149,7 @@ impl MapCache {
     ) -> io::Result<ProvinceGeometry> {
         disk_cache::load_or_build_serde(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "geometry",
             VERSION_GEOMETRY,
@@ -159,6 +164,7 @@ impl MapCache {
     ) -> io::Result<MovementMap> {
         disk_cache::load_or_build_serde(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "movement",
             VERSION_MOVEMENT,
@@ -173,6 +179,7 @@ impl MapCache {
     ) -> io::Result<(ProvinceGraph, HashMap<u32, ProvinceBounds>)> {
         disk_cache::load_or_build_serde(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "names",
             VERSION_NAMES,
@@ -187,6 +194,7 @@ impl MapCache {
     ) -> io::Result<viewer_gpu::asset_bitmaps::AssetBitmaps> {
         disk_cache::load_or_build_bytes(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "asset_bitmaps",
             VERSION_ASSET_BITMAPS,
@@ -203,6 +211,7 @@ impl MapCache {
     ) -> io::Result<viewer_gpu::textures::IntelCells> {
         let comp = disk_cache::load_or_build_serde(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "intel_cells",
             VERSION_INTEL_CELLS,
@@ -225,8 +234,7 @@ impl MapCache {
             }
             let built = build()?;
             if let Some(encoded) = built.encode_binary() {
-                let frame = disk_cache::encode_frame(VERSION_SNOW_CELLS, self.recorded_key, &encoded);
-                disk_cache::write_async(path, frame);
+                disk_cache::save_lazy(path, VERSION_SNOW_CELLS, self.recorded_key, self.standing.clone(), move || Some(encoded));
             }
             return Ok(built);
         }
@@ -239,6 +247,7 @@ impl MapCache {
     ) -> io::Result<viewer_native_gui::native_gui::Assets> {
         let (sprites, fonts, textures) = disk_cache::load_or_build_serde(
             self.dir(),
+            &self.standing,
             NAMESPACE,
             "loc_assets",
             VERSION_LOC_ASSETS,
