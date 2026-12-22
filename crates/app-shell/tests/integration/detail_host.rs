@@ -328,6 +328,10 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     };
     let answer = |job: &Job, why: &str| Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Err(GameWindowError::Refused(why.into())) };
 
+    let (view, small) = (Area::new(0.0, 40.0, 1920.0, 1000.0), Area::new(480.0, 180.0, 960.0, 720.0));
+    let settled = game::snug([1280, 720], small, Some(view)).expect("a larger picture makes the window larger");
+    assert_eq!(game::fit([1280, 720], settled, 1.5), 1.5, "and is not asked for again at another scale");
+
     show(&mut games, &campaign, false);
     let early = ask(&mut games).expect("an opened window asks even before the folders are chosen");
     assert!(games.scope().is_none(), "and nothing is kept without them");

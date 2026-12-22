@@ -567,6 +567,8 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &unlinked_subject, battle::SINKING_TITLE, 200)));
     let unlinked_id = bench.details.top().unwrap().id;
     let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
+    bench.sync();
+    assert!(bench.battles.access(&bench.details, 1.0).iter().all(|window| window.id != unlinked_id), "nothing is shown before it is known whether there is a battle");
     bench.battles.sinking_resolved(
         unlinked_id,
         Ok(SinkingResolution {
@@ -586,6 +588,12 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     );
     assert!(win.nodes.iter().any(|n| n.name == "Ship" && n.value.as_deref() == Some("BNS Valkor")), "sinking keeps its own facts");
     assert!(win.nodes.iter().any(|n| n.name == "Victim" && n.value.as_deref() == Some("Southern Union")));
+    assert!(!win.nodes.iter().any(|n| n.name == battle::PLAY || n.name == battle::MAP_TAB || n.name == battle::BATTLE_WINDOW), "and nothing of a battle it does not have");
+    let arranged = bench.battles.get(unlinked_id).unwrap().arranged.unwrap();
+    let window = bench.details.window(unlinked_id).unwrap().rect;
+    assert!(arranged.game.width() == 0.0 && arranged.transport.height() == 0.0 && arranged.pane.is_some_and(|pane| pane.height() > 0.0), "{arranged:?}");
+    assert!((window.w - arranged.size.0).abs() < 1.0 && (window.h - arranged.size.1).abs() < 1.0 && window.h < 400.0, "the window is as large as its facts: {window:?}");
+    assert!((window.x + window.w / 2.0 - 640.0).abs() < 1.0, "in the middle: {window:?}");
 }
 
 fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves() {

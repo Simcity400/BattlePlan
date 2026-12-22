@@ -241,6 +241,8 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
 
     assert!(!bench.leaders.loaded(id, ticket_a, Read::Ready(sample_dossier("101", "Varo Quill", false, 25))), "a late reply for the previous commander is rejected after a commander switch");
     assert!(bench.leaders.dossier(id).is_none());
+    bench.sync(Some(&rec), &pages);
+    assert!(bench.leaders.access(&bench.details, 1.0).is_empty(), "nothing is shown before the first dossier is read");
 
     assert!(bench.leaders.loaded(id, ticket_b, Read::Ready(sample_dossier("202", "Ossa Brine", true, 25))));
     bench.sync(Some(&rec), &pages);

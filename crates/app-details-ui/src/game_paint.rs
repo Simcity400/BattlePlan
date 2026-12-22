@@ -63,21 +63,23 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             let navigate = copies > 0 && !draft;
             let side = chrome.icon_button_size.min(chrome.designer_button_size * shown.scale);
             let top = oy + half(chrome.designer_header_height * shown.scale - side);
-            let start = ox + pad;
-            let x = if navigate { start + side } else { start + pad };
-            let space = (w * chrome.designer_label_ratio - (x - ox) - side).max(0.0);
+            let beside = if navigate { side } else { pad };
+            let space = (w * chrome.designer_label_ratio - pad - beside - side).max(0.0);
             let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(space));
+            let action = if draft { "Reset" } else { "Duplicate" };
+            let action_width = text.shape(action, &tokens.type_scale.get(chrome.button_font), None).width + twice(pad);
+            let close = shown.composition.regions.iter().find(|region| region.close).filter(|_| shown.composition.own_design_row);
+            let start = close.map_or(ox + pad, |close| place(close.rect).x0 - pad - action_width - twice(beside) - shaped.width);
+            let x = start + beside;
             let rect = Rect::from_size(x, top, shaped.width, side);
             let colour = if draft || edited || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
             let key = key(Hit::Body).child("design origin");
             f.text(key, Point::new(x, widget_core::ctx::baseline(top, side, &shaped)), &shaped, ink(colour));
             nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Label, actionable: false, name: label, value: None, bounds: rect });
             if held.needs_design_button() {
-                let label = if draft { "Reset" } else { "Duplicate" };
-                let left = rect.x1 + if navigate { side } else { pad };
-                let rect = Rect::from_size(left, top, text.shape(label, &tokens.type_scale.get(chrome.button_font), None).width + twice(pad), side);
-                let action = controls::Button { key: self::key(Hit::DesignButton), rect, label, name: label, face: controls::Face::Action, enabled: true, focused: held.ring(Hit::DesignButton) };
-                nodes.push(controls::button(&mut f, &kit, &action).0);
+                let rect = Rect::from_size(rect.x1 + beside, top, action_width, side);
+                let button = controls::Button { key: self::key(Hit::DesignButton), rect, label: action, name: action, face: controls::Face::Action, enabled: true, focused: held.ring(Hit::DesignButton) };
+                nodes.push(controls::button(&mut f, &kit, &button).0);
                 hits.push((rect, Hit::DesignButton));
             }
             if navigate {

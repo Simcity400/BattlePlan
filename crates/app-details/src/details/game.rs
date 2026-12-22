@@ -986,16 +986,16 @@ pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
     [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
 }
 
-pub(crate) fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
+pub fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
     let [w, h] = logical.map(|side| side.max(1) as f32);
     let shrink = viewport.map_or(1.0, |view| (view.w / w).min(view.h / h)).min(1.0);
     let (w, h) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0));
     ((rect.w - w).abs() >= 1.0 || (rect.h - h).abs() >= 1.0).then(|| Area { x: (rect.x + (rect.w - w) / 2.0).round(), y: (rect.y + (rect.h - h) / 2.0).round(), w, h })
 }
 
-pub fn fit(logical: [u32; 2], body: Rect, ppp: f32) -> f32 {
-    let [w, h] = logical.map(|side| (side as f32 * ppp).max(1.0));
-    ppp * (body.width() / w).min(body.height() / h).min(1.0)
+pub fn fit(logical: [u32; 2], rect: Area, ppp: f32) -> f32 {
+    let [w, h] = logical.map(|side| side.max(1) as f32);
+    ppp * (rect.w / w).min(rect.h / h).min(1.0)
 }
 
 pub struct Laid {
@@ -1192,10 +1192,12 @@ impl Games {
             {
                 held.frames = Some(made());
             }
-            if let Some(rect) = held.shown.as_ref().and_then(|shown| snug(shown.composition.logical_size, window.rect, details.viewport())) {
+            let logical = held.shown.as_ref().map(|shown| shown.composition.logical_size);
+            let settled = logical.and_then(|logical| snug(logical, window.rect, details.viewport()));
+            if let Some(rect) = settled {
                 steps.push(Step::Resize { id: window.id, rect });
             }
-            let scale = held.shown.as_ref().zip(held.body()).map_or(ppp, |(shown, body)| fit(shown.composition.logical_size, body, ppp));
+            let scale = logical.map_or(ppp, |logical| fit(logical, settled.unwrap_or(window.rect), ppp));
             let Some((epoch, hour, scale, refused)) = held.wanted(scale) else { continue };
             let cancel = Arc::new(AtomicBool::new(false));
             held.asked = Some(Asking { epoch, hour, scale, cancel: Arc::clone(&cancel), naming: refused.is_some() });

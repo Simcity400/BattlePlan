@@ -98,15 +98,18 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     nodes.push(button(&mut b, Hit::Close, close, Icon::Close, CLOSE, false));
     hits.push((close, Hit::Close));
     right = close.x0 - f.control_gap;
-    let panel = Rect::new(right - control, cy, right, cy + control);
-    let panel_name = if held.collapsed { SHOW_PANEL } else { HIDE_PANEL };
-    nodes.push(button(&mut b, Hit::Panel, panel, Icon::Sidebar, panel_name, !held.collapsed));
-    states.push(access::Control::pressed(key(Hit::Panel), !held.collapsed));
-    hits.push((panel, Hit::Panel));
-    right = panel.x0 - f.control_gap;
+    let alone = held.showing_unlinked_sinking();
+    if !alone {
+        let panel = Rect::new(right - control, cy, right, cy + control);
+        let panel_name = if held.collapsed { SHOW_PANEL } else { HIDE_PANEL };
+        nodes.push(button(&mut b, Hit::Panel, panel, Icon::Sidebar, panel_name, !held.collapsed));
+        states.push(access::Control::pressed(key(Hit::Panel), !held.collapsed));
+        hits.push((panel, Hit::Panel));
+        right = panel.x0 - f.control_gap;
+    }
     let map_held = look.map_note;
     let side = if map_held.is_some() { Side::Details } else { held.side };
-    if !held.collapsed {
+    if !held.collapsed && !alone {
         let labels = [(Side::Details, DETAILS_TAB), (Side::Map, MAP_TAB)];
         let seg_h = control - twice(c.tab_track_pad);
         let widths: Vec<f32> = labels.iter().map(|(_, label)| shape(label, c.tab_font, None).width + twice(c.tab_pad_x)).collect();
@@ -193,13 +196,15 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
             b.art(Key::of(("battle backdrop", at as u32)), rect, *art, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
         }
     }
-    hits.push((game, Hit::Game));
-    let note = held.battle_note().filter(|_| !look.picture);
+    let note = held.battle_note().filter(|_| !look.picture && !alone);
     if let Some(note) = &note {
         let shaped = shape(note, TypeRole::Body, Some(game.width() - twice(f.header_pad_left)));
         b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - shaped.width), widget_core::ctx::baseline(game.y0, game.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
-    nodes.push(access::Node { key: key(Hit::Game), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: game });
+    if !alone {
+        hits.push((game, Hit::Game));
+        nodes.push(access::Node { key: key(Hit::Game), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: game });
+    }
 
     let mut content_height = 0.0;
     let mut max_scroll = 0.0;
@@ -235,6 +240,9 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     }
 
     let transport = arranged.transport;
+    if alone {
+        return (b.finish(), Laid { hits, nodes, pane, controls: states, folds, track: transport, content_height, max_scroll, wants });
+    }
     b.rect(Key::of("battle transport rule"), Rect::new(0.0, transport.y0, w, transport.y0 + rule), &RectStyle::fill(ink(ColourRole::Hairline)));
     let play_w = c.battle_play_width;
     let play = Rect::new(f.header_pad_left, transport.y0 + half(transport.height() - play_w), f.header_pad_left + play_w, transport.y0 + half(transport.height() + play_w));

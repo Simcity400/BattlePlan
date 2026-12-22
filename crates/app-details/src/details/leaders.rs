@@ -750,16 +750,6 @@ impl Leaders {
         for window in open {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let mut rect = pixels(window.rect, ppp);
-            let widget = match held.widget {
-                Some(widget) => widget,
-                None => {
-                    let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
-                    held.widget = Some(widget);
-                    held.rect = rect;
-                    widget
-                }
-            };
-
             if held.laid_columns != Some(self.columns) {
                 let (w, h) = if self.columns == DossierColumns::Two { TWO_SIZE } else { SIZE };
                 if held.laid_columns.is_some() || (w, h) != (window.rect.w, window.rect.h) {
@@ -768,6 +758,16 @@ impl Leaders {
                 held.laid_columns = Some(self.columns);
             }
             let read = showing(&self.reads, held, window.id);
+            let widget = match held.widget {
+                Some(widget) => widget,
+                None if matches!(read, None | Some(Read::Loading)) => continue,
+                None => {
+                    let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
+                    held.widget = Some(widget);
+                    held.rect = rect;
+                    widget
+                }
+            };
             let pin_result = pin_state(window, held);
             let pin_refused = pin_result.err();
             let size = (rect.width(), rect.height());

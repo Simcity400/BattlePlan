@@ -88,7 +88,7 @@ pub fn lay(
                 bounds: body,
             });
             b.set_clip(ClipId::WIDGET);
-            return DetailsLaid { content_height: 0.0, retry_rect: None, nodes };
+            return DetailsLaid { content_height: body.height(), retry_rect: None, nodes };
         }
         _ => {
             b.set_clip(ClipId::WIDGET);

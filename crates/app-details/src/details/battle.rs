@@ -1488,10 +1488,21 @@ impl Battles {
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
-            let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
+            if held.widget.is_none() && held.sinking_window && matches!(held.sinking, naval_battle::SinkingState::Loading) {
+                continue;
+            }
             let share = held.pane_share(&style.motion, self.reduced, clock);
             held.fold_springs(&style.motion, self.reduced, clock);
-            let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
+            let room = (viewport.width(), viewport.height());
+            let arranged = if held.showing_unlinked_sinking() {
+                battle_layout::arrange(held.kind, (0.0, held.content_height.ceil()), room, 1.0, &battle_layout::Metrics { transport: 0.0, ..metrics })
+            } else {
+                let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
+                battle_layout::arrange(held.kind, game, room, share, &metrics)
+            };
+            if held.widget.is_none() || held.opened.is_some() && held.scene.opacity() <= 0.0 {
+                held.arranged = None;
+            }
             held.sized_for = held.native;
             held.resizing = false;
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
@@ -1508,7 +1519,7 @@ impl Battles {
                 None => {
                     let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
-                    held.opened = (!self.reduced).then_some(now);
+                    held.opened = Some(now);
                     widget
                 }
             };
@@ -1517,8 +1528,10 @@ impl Battles {
                 held.rect = rect;
             }
             let opening = held.opened.is_some();
-            if let Some(at) = held.opened {
-                let t = if self.reduced { 1.0 } else { style.motion.overlay_in.progress(now.saturating_duration_since(at).as_secs_f32()) };
+            if let Some(opened) = held.opened {
+                let at = if held.resizing && held.scene.opacity() <= 0.0 { now } else { opened };
+                held.opened = Some(at);
+                let t = if at == now { 0.0 } else if self.reduced { 1.0 } else { style.motion.overlay_in.progress(now.saturating_duration_since(at).as_secs_f32()) };
                 let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
                 if t >= 1.0 {
                     held.opened = None;
