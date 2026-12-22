@@ -191,7 +191,7 @@ impl ProvinceRaster {
     }
 
     pub fn crossing(&self, source: u32, target: u32) -> Option<[i32; 2]> {
-        let crossings = self.crossings.get_or_init(|| self.runs.borders().crossings());
+        let crossings = self.crossings.get_or_init(|| self.runs.crossings());
         crossings.binary_search_by_key(&(source, target), |(pair, _)| *pair).ok().map(|at| crossings[at].1)
     }
 }
@@ -430,28 +430,39 @@ impl ProvinceRuns {
         met.lists
     }
 
-    pub fn borders(&self) -> Borders {
-        let mut pairs: HashMap<u64, u32> = HashMap::new();
-        let mut keys: Vec<(u32, u32)> = Vec::new();
-        let mut recent = vec![(u64::MAX, 0_u32); 1 << 12];
-        let mut pixels: Vec<(u32, u32, u32)> = Vec::new();
-        let mut touch = |id: u32, around: [u32; 4], x: usize, y: usize| {
-            for (slot, &target) in around.iter().enumerate() {
-                if target <= id || around[..slot].contains(&target) {
-                    continue;
+    fn crossings(&self) -> Vec<((u32, u32), [i32; 2])> {
+        if native_side(self.width, self.height) {
+            let mut stretches = Stretches::default();
+            return self.borders().crossings(|border| stretches.middle(border));
+        }
+        self.narrowed_borders().crossings(narrowed_middle)
+    }
+
+    fn at(&self, x: i32, y: i32) -> u32 {
+        if y < 0 || y as usize >= self.height {
+            return 0;
+        }
+        let span = self.span(y as usize);
+        self.ids[span.start + self.starts[span].partition_point(|&start| start <= x as u32) - 1]
+    }
+
+    fn narrowed_borders(&self) -> Borders {
+        let width = self.width as i32;
+        let mut touches = Touches::new();
+        for y in 0..self.height {
+            for NativeRun { id, start, length, y } in self.native_row(y) {
+                for x in start..start + length {
+                    let beside = |x: i32| self.at(x.rem_euclid(width), y);
+                    touches.touch(id, [self.at(x.rem_euclid(width), y - 1), beside(x - 1), beside(x + 1), self.at(x.rem_euclid(width), y + 1)], x as usize, y as usize);
                 }
-                let key = u64::from(id) << 32 | u64::from(target);
-                let slot = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize;
-                if recent[slot].0 != key {
-                    let pair = *pairs.entry(key).or_insert_with(|| {
-                        keys.push((id, target));
-                        keys.len() as u32 - 1
-                    });
-                    recent[slot] = (key, pair);
-                }
-                pixels.push((recent[slot].1, x as u32, y as u32));
             }
-        };
+        }
+        touches.sorted()
+    }
+
+    fn borders(&self) -> Borders {
+        let mut touches = Touches::new();
+        let mut touch = |id, around, x, y| touches.touch(id, around, x, y);
         for y in 0..self.height {
             self.stretches(y, |at| {
                 let last = at.end - 1;
@@ -468,7 +479,42 @@ impl ProvinceRuns {
                 touch(at.id, [at.south, at.id, at.east, at.north], last, y);
             });
         }
-        Borders::sorted(&keys, &pixels)
+        touches.sorted()
+    }
+}
+
+struct Touches {
+    pairs: HashMap<u64, u32>,
+    keys: Vec<(u32, u32)>,
+    recent: Vec<(u64, u32)>,
+    pixels: Vec<(u32, u32, u32)>,
+}
+
+impl Touches {
+    fn new() -> Self {
+        Self { pairs: HashMap::new(), keys: Vec::new(), recent: vec![(u64::MAX, 0); 1 << 12], pixels: Vec::new() }
+    }
+
+    fn touch(&mut self, id: u32, around: [u32; 4], x: usize, y: usize) {
+        for (slot, &target) in around.iter().enumerate() {
+            if target <= id || around[..slot].contains(&target) {
+                continue;
+            }
+            let key = u64::from(id) << 32 | u64::from(target);
+            let recent = &mut self.recent[(key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize];
+            if recent.0 != key {
+                let pair = *self.pairs.entry(key).or_insert_with(|| {
+                    self.keys.push((id, target));
+                    self.keys.len() as u32 - 1
+                });
+                *recent = (key, pair);
+            }
+            self.pixels.push((recent.1, x as u32, y as u32));
+        }
+    }
+
+    fn sorted(&self) -> Borders {
+        Borders::sorted(&self.keys, &self.pixels)
     }
 }
 
@@ -509,7 +555,7 @@ impl Neighbours {
     }
 }
 
-pub struct Borders {
+struct Borders {
     pairs: Vec<(u32, u32)>,
     ends: Vec<u32>,
     pixels: Vec<[i32; 2]>,
@@ -540,8 +586,7 @@ impl Borders {
         Self { pairs: order.iter().map(|&pair| keys[pair as usize]).collect(), ends, pixels: sorted }
     }
 
-    fn crossings(&self) -> Vec<((u32, u32), [i32; 2])> {
-        let mut stretches = Stretches::default();
+    fn crossings(&self, mut middle: impl FnMut(&[[i32; 2]]) -> [i32; 2]) -> Vec<((u32, u32), [i32; 2])> {
         let mut start = 0;
         self.pairs
             .iter()
@@ -549,7 +594,7 @@ impl Borders {
             .map(|(&pair, &end)| {
                 let border = &self.pixels[start..end as usize];
                 start = end as usize;
-                (pair, stretches.middle(border))
+                (pair, middle(border))
             })
             .collect()
     }
@@ -577,12 +622,16 @@ impl Stretches {
     }
 
     pub fn middle(&mut self, border: &[[i32; 2]]) -> [i32; 2] {
+        self.first_largest(border, 0..border.len() as u32)
+    }
+
+    fn first_largest(&mut self, border: &[[i32; 2]], met: impl Iterator<Item = u32>) -> [i32; 2] {
         self.parents.clear();
         self.parents.extend(0..border.len() as u32);
         let mut below = 0;
         for at in 0..border.len() {
             let [x, y] = border[at];
-            if at > 0 && border[at - 1] == [x - 1, y] {
+            if at > 0 && border[at - 1][1] == y && border[at - 1][0] >= x - 1 {
                 self.join(at - 1, at);
             }
             while border[below][1] < y - 1 || border[below][1] == y - 1 && border[below][0] < x - 1 {
@@ -600,16 +649,17 @@ impl Stretches {
             let root = self.root(at);
             self.sizes[root as usize] += 1;
         }
-        let mut best = 0;
-        for (at, &size) in self.sizes.iter().enumerate() {
-            if size > self.sizes[best] {
-                best = at;
+        let (mut best, mut largest) = (0, 0);
+        for at in met {
+            let root = self.root(at);
+            if self.sizes[root as usize] > largest {
+                (best, largest) = (root, self.sizes[root as usize]);
             }
         }
-        let divisor = i64::from(self.sizes[best]) * 100_000;
+        let divisor = i64::from(largest) * 100_000;
         let mut sums = [0_i64; 2];
         for (at, point) in border.iter().enumerate() {
-            if self.root(at as u32) == best as u32 {
+            if self.root(at as u32) == best {
                 for axis in 0..2 {
                     sums[axis] += i64::from(point[axis]) * 10_000_000_000 / divisor;
                 }
@@ -619,8 +669,23 @@ impl Stretches {
     }
 }
 
+fn narrowed_middle(border: &[[i32; 2]]) -> [i32; 2] {
+    let mut order: Vec<u32> = (0..border.len() as u32).collect();
+    order.sort_by_key(|&met| (border[met as usize][1], border[met as usize][0]));
+    let sorted: Vec<[i32; 2]> = order.iter().map(|&met| border[met as usize]).collect();
+    let mut places = vec![0; border.len()];
+    for (place, &met) in (0..).zip(&order) {
+        places[met as usize] = place;
+    }
+    Stretches::default().first_largest(&sorted, places.into_iter())
+}
+
+fn native_side(width: usize, height: usize) -> bool {
+    width <= usize::from(u16::MAX) && height <= usize::from(u16::MAX)
+}
+
 pub(crate) fn require_native_side(width: usize, height: usize) -> io::Result<()> {
-    if width > usize::from(u16::MAX) || height > usize::from(u16::MAX) {
+    if !native_side(width, height) {
         return Err(invalid(format!("a {width}x{height} province bitmap exceeds the native u16 run fields")));
     }
     Ok(())
