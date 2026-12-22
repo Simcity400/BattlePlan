@@ -11670,7 +11670,6 @@ dependencies = [
  "replay-journal",
  "replay-recording",
  "replay-settings",
- "rmp-serde",
  "serde_json",
  "shader-pipeline",
  "viewer-aircraft",

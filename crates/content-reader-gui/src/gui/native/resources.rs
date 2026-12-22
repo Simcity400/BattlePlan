@@ -167,11 +167,7 @@ impl Registry {
         })
     }
 
-    pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
-        Self::load_object_layers_shared(layers).map(|registry| registry.as_ref().clone())
-    }
-
-    pub fn load_object_layers_shared(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+    pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
         layers.product("object registry kept", KEPT_REGISTRY_VERSION, &[], |layers| {
             Self::load_kept_with(
                 layers,

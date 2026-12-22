@@ -1980,13 +1980,3 @@ impl Refused {
         refused
     }
 }
-
-pub fn object_registry(files: &[(String, impl Borrow<Sprites>)]) -> BTreeMap<Vec<u8>, &ObjectFacts> {
-    let mut registry = BTreeMap::new();
-    for (_, file) in files {
-        for object in &file.borrow().objects {
-            registry.insert(object.name.clone(), object);
-        }
-    }
-    registry
-}

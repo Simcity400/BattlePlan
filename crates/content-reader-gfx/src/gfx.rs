@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use content_reader_layers::kept::{Input, Table, put_bytes, put_texts};
+use content_reader_layers::kept::{Input, put_bytes};
 
 use crate::{
     ResolvedLayers,
@@ -30,13 +30,10 @@ pub struct SpriteSet {
     pub refused: Vec<String>,
 }
 
-pub type Decode = fn(&str, &[u8]) -> Result<SpriteType, String>;
-
 #[derive(Clone)]
 enum Declared {
     Read(Arc<[SpriteType]>),
     Compact(Compact),
-    Kept(Kept),
     Registry(OfRegistry),
     Lazy(Lazy),
 }
@@ -1185,64 +1182,6 @@ impl Compact {
     }
 }
 
-#[derive(Clone)]
-struct Kept {
-    table: Table,
-    decode: Decode,
-    decoded: Arc<[OnceLock<Box<Result<SpriteType, String>>>]>,
-}
-
-struct Packed {
-    table: Table,
-    refused_names: BTreeMap<String, String>,
-    refused: Vec<String>,
-}
-
-impl Packed {
-    fn read(bytes: &Arc<Vec<u8>>, at: usize) -> std::io::Result<(Self, usize)> {
-        let mut input = Input::new(bytes, at);
-        let names = input.u64()?;
-        let mut refused_names = BTreeMap::new();
-        for _ in 0..names {
-            let name = input.text()?;
-            refused_names.insert(name, input.text()?);
-        }
-        let refused = input.texts()?;
-        let (table, end) = Table::read(bytes, input.at())?;
-        Ok((
-            Self {
-                table,
-                refused_names,
-                refused,
-            },
-            end,
-        ))
-    }
-}
-
-fn read_record(table: &Table, index: usize, decode: Decode) -> Result<SpriteType, String> {
-    let name = table
-        .key(index)
-        .and_then(|name| std::str::from_utf8(name).ok())
-        .ok_or_else(Kept::damaged)?;
-    let body = table.value(index).ok_or_else(Kept::damaged)?;
-    decode(name, body)
-}
-
-impl Kept {
-    fn damaged() -> String {
-        "the kept sprites are damaged".to_owned()
-    }
-
-    fn decoded(&self, index: usize) -> Result<&SpriteType, String> {
-        let cell = self.decoded.get(index).ok_or_else(Self::damaged)?;
-        cell.get_or_init(|| Box::new(read_record(&self.table, index, self.decode)))
-            .as_ref()
-            .as_ref()
-            .map_err(|why| format!("its kept declaration cannot be read: {why}"))
-    }
-}
-
 impl Default for Declared {
     fn default() -> Self {
         Self::Read(Arc::default())
@@ -1271,7 +1210,6 @@ impl Declared {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).is_some(),
             Self::Compact(compact) => compact.find(name).is_some(),
-            Self::Kept(kept) => kept.table.find(name.as_bytes()).is_some(),
             Self::Registry(registry) => registry.find(name).is_some(),
             Self::Lazy(lazy) => matches!(lazy.0.get(name), Some(Ok(_))),
         }
@@ -1281,7 +1219,6 @@ impl Declared {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).map(Ok),
             Self::Compact(compact) => compact.find(name).map(|idx| Ok(compact.get_index(idx))),
-            Self::Kept(kept) => Some(kept.decoded(kept.table.find(name.as_bytes())?)),
             Self::Registry(registry) => registry.get(registry.find(name)?).map(Ok),
             Self::Lazy(lazy) => lazy.0.get(name),
         }
@@ -1302,11 +1239,6 @@ impl Declared {
                     let sprite = compact.get_index(index);
                     (&sprite.name, sprite)
                 }),
-            ),
-            Self::Kept(kept) => Box::new(
-                (0..kept.table.len())
-                    .filter_map(move |index| kept.decoded(index).ok())
-                    .map(|sprite| (&sprite.name, sprite)),
             ),
             Self::Registry(registry) => Box::new(
                 (0..registry.sprites.count())
@@ -1357,47 +1289,6 @@ impl SpriteSet {
             refused,
         }
     }
-
-    pub fn keep(
-        &self,
-        out: &mut Vec<u8>,
-        encode: impl Fn(&SpriteType) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
-        out.extend((self.refused_names.len() as u64).to_le_bytes());
-        for (name, reason) in &self.refused_names {
-            put_bytes(out, name.as_bytes());
-            put_bytes(out, reason.as_bytes());
-        }
-        put_texts(out, &self.refused);
-        let declared = self
-            .iter()
-            .map(|(name, sprite)| Ok((name.as_bytes(), encode(sprite)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-        Table::write(out, declared.into_iter());
-        Ok(())
-    }
-
-    pub fn from_kept(
-        bytes: &Arc<Vec<u8>>,
-        at: usize,
-        decode: Decode,
-    ) -> std::io::Result<(Self, usize)> {
-        let (Packed { table, refused_names, refused }, end) = Packed::read(bytes, at)?;
-        let decoded = (0..table.len()).map(|_| OnceLock::new()).collect();
-        Ok((
-            Self {
-                sprites: Declared::Kept(Kept {
-                    table,
-                    decode,
-                    decoded,
-                }),
-                refused_names,
-                refused,
-            },
-            end,
-        ))
-    }
-
 
     pub fn lookup(&self, name: &str) -> Result<&SpriteType, String> {
         if let Some(why) = self.refusal(name) {
