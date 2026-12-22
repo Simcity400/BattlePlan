@@ -322,15 +322,9 @@ impl Content {
         };
         if let Ok(opened) = self.opened() {
             let layers = &opened.content.layers;
-            for (at, layer) in layers.layers.iter().enumerate() {
-                if let Some(why) = layers.unproven_layer(at) {
-                    field(layer.id.as_bytes());
-                    field(why.as_bytes());
-                }
-            }
-            for layer in &opened.content.changed {
-                field(layer.id.as_bytes());
-                field(&layer.installed);
+            let missing = (0..layers.layers.len()).any(|at| layers.unproven_layer(at).is_some());
+            if missing || !opened.content.changed.is_empty() {
+                field(&layers.context_digest());
             }
         }
         for why in self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter() {
