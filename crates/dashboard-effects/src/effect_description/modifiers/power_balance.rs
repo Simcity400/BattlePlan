@@ -26,7 +26,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     fn balance_database(&self) -> Result<&content_reader_politics::power_balance::Database, String> {
         self.context
             .content
-            .power_balances
+            .power_balances()
             .ok_or_else(|| self.content_gap("power balances"))
     }
 

@@ -162,10 +162,10 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(std::fs::read(&recording).unwrap(), bytes, "stopping leaves the recording as it was");
 
     let mut groups = recorder_forms::cache::all_group_names().into_iter();
-    let mut derive = |opened: Option<&Recorded>| {
+    let mut derive = |opened: Option<std::sync::Arc<Recorded>>| {
         let control = OpenControl { wanted_groups: Some(groups.by_ref().take(1).collect()), cache_root: Some(root.0.join("open-cache")), ..OpenControl::default() };
         match recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, opened).unwrap() {
-            Refreshed::Updated { viewed, .. } => viewed.recorded,
+            Refreshed::Updated { viewed, .. } => std::sync::Arc::new(viewed.recorded),
             Refreshed::Kept(views) => panic!("the open campaign's analytics were not derived: {views:?}"),
         }
     };
@@ -188,12 +188,313 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(watch(), watched);
     let reopened = open.reader().reopen_with(std::sync::Arc::new(std::fs::File::open(&recording).unwrap()), Threads::Global).unwrap();
     assert_eq!(reopened.overlay_files().len(), 1, "a campaign that was open keeps the analytics it had");
-    assert_eq!(derive(Some(&open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");
+    assert_eq!(derive(Some(open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");
 
     let actual = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
     assert!(recovery::valued(&expected) >= LEAST_VALUED);
     let differ = recovery::differences(&expected, &actual, &root.0.join("answers"));
     assert!(differ.is_empty(), "the tightened recording does not answer as it did before. {differ}");
+}
+
+fn derived(recording: &Path, cache: &Path, wanted: &str, closed_after_the_first: bool) -> (std::io::Result<recorder_forms::recorded::Refreshed>, Vec<Vec<String>>) {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::OpenControl;
+    use replay::campaign::recorded::Threads;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(AtomicBool::new(false));
+    let (sink, close) = (Arc::clone(&published), Arc::clone(&closed));
+    let control = OpenControl {
+        cancel: Some(closed),
+        cache_root: Some(cache.to_owned()),
+        demand: Arc::new(Demand::of([wanted.to_owned()].into())),
+        on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| {
+            sink.lock().unwrap().push(groups);
+            close.fetch_or(closed_after_the_first, Ordering::AcqRel);
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(recording, Threads::Global, &control, || {}, None);
+    let published = published.lock().unwrap().clone();
+    (refreshed, published)
+}
+
+#[test]
+fn closing_a_campaign_while_it_is_derived_keeps_what_was_shown_and_a_cut_file_is_never_believed() {
+    use recorder_forms::recorded::Refreshed;
+    use std::collections::BTreeSet;
+
+    app_shell::install();
+    let root = Folder::new("closed-while-derived");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let every = recorder_forms::cache::all_group_names();
+    let kept = || recorder_forms::local_cache::cached_groups_on_disk_in(&cache, &replay::campaign::file::open_reading(&recording).unwrap(), &[]);
+
+    let (stopped, shown) = derived(&recording, &cache, "wars.scoreboard", true);
+    assert_eq!(stopped.err().map(|why| why.kind()), Some(std::io::ErrorKind::Interrupted));
+    let shown: BTreeSet<String> = shown.into_iter().flatten().collect();
+    assert!(!shown.is_empty() && shown.len() < every.len(), "the campaign was closed part way: {shown:?}");
+    assert_eq!(kept(), shown, "everything that was shown is kept for the next open");
+
+    let folder = std::fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).unwrap();
+    let file = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|kind| kind == "form")).unwrap();
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let without = kept();
+    assert!(without.len() < shown.len());
+    std::fs::write(file.with_extension("form.1.1.tmp"), &whole).unwrap();
+    assert_eq!(kept(), without, "a file that never got its name is not believed, even when it is whole");
+    let half = whole.len() / 2;
+    let unwritten = [&whole[..half], &vec![0; whole.len() - half]].concat();
+    for cut in [&whole[..half], &whole[..whole.len() - 1], &unwritten] {
+        std::fs::write(&file, cut).unwrap();
+        assert_eq!(kept(), without, "a file cut to {} of {} bytes is not believed", cut.len(), whole.len());
+    }
+
+    std::fs::write(&file, &unwritten).unwrap();
+    let (finished, made) = derived(&recording, &cache, "wars.scoreboard", false);
+    assert!(matches!(finished, Ok(Refreshed::Updated { .. })));
+    assert_eq!(made.into_iter().flatten().collect::<BTreeSet<_>>(), every.difference(&without).cloned().collect(), "the next open makes only what is missing");
+    assert_eq!(kept(), every);
+}
+
+#[test]
+fn a_page_that_changes_takes_its_form_out_of_a_running_dataset_even_with_one_processor() {
+    use recorder_forms::cache::{all_group_names, groups_for_dataset};
+    use recorder_forms::rebuild::{Demand, RebuildProgress};
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    app_shell::install();
+    let root = Folder::new("taken-out");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let forms = all_group_names().iter().map(|name| groups_for_dataset(name.split('?').next().unwrap())).max_by_key(Vec::len).unwrap();
+    assert!(forms.len() > 2);
+    let wanted = forms[forms.len() / 2].clone();
+    let shown = Arc::new((Mutex::new(Vec::<Vec<String>>::new()), Condvar::new()));
+    let demand = Arc::new(Demand::of(BTreeSet::new()));
+    let (page, one, seen, asked) = (Arc::clone(&demand), wanted.clone(), Arc::clone(&shown), AtomicBool::new(false));
+    let told = Arc::clone(&shown);
+    let control = OpenControl {
+        wanted_groups: Some(forms.iter().cloned().collect()),
+        cache_root: Some(root.0.join("cache")),
+        lanes: std::num::NonZeroUsize::new(1),
+        demand,
+        progress: Some(Arc::new(move |update: RebuildProgress| {
+            if update.hours_done == 0 || asked.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            page.set(BTreeSet::from([one.clone()]));
+            let (shown, changed) = &*seen;
+            let _ = changed.wait_timeout_while(shown.lock().unwrap(), std::time::Duration::from_secs(60), |shown| shown.is_empty()).unwrap();
+        })),
+        on_shard_ready: Some(Arc::new(move |_, groups: Vec<String>| {
+            told.0.lock().unwrap().push(groups);
+            told.1.notify_all();
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None);
+    assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+    let shown = shown.0.lock().unwrap().clone();
+    assert_eq!(shown, [vec![wanted], forms], "the dataset is still at work when the page's form is shown");
+}
+
+#[test]
+fn a_dataset_shown_before_its_file_has_a_name_reads_the_same_when_more_arrive_and_when_opened_again() {
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    type Read = Option<(Vec<String>, String)>;
+
+    app_shell::install();
+    let _readers = common::recording_readers();
+    let root = Folder::new("shown-early");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let instances: Arc<BTreeMap<String, dataset::Instance>> = Arc::new(recorder_forms::decl::written().flat_map(|(_, dataset)| recorder_forms::instances(dataset.descriptor())).map(|instance| (recorder_forms::form_name(&instance), instance)).collect());
+    let open = || app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&cache), || Ok(())).unwrap();
+    let (opened, reader) = open();
+    let branch = opened.branches[0].id;
+    let read = move |reader: &app_details::io::Reader, name: &str| -> Read {
+        let instance = instances.get(name)?.clone();
+        let live = reader.native().live(branch).ok()?;
+        let answer = live.answer(&[Ask { instance, at: live.at(HOURS - 1) }], &Generation::new(0)).remove(0).ok()?;
+        let rows = answer.state.table.rows().iter().map(|row| format!("{} {:?}", row.key.as_str(), row.cells)).collect();
+        Some((rows, format!("{:?} {:?}", answer.state.missing, answer.standing)))
+    };
+    let primary = reader.native().reader().primary_file().unwrap();
+    let shown: Arc<Mutex<(app_details::io::Reader, BTreeMap<String, Read>)>> = Arc::new(Mutex::new((reader, BTreeMap::new())));
+    let (show, read_early) = (Arc::clone(&shown), read.clone());
+    let control = OpenControl {
+        cache_root: Some(cache.clone()),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+            assert_eq!(path.extension().and_then(|kind| kind.to_str()), Some("tmp"), "it is shown before it has its name");
+            let (reader, early) = &mut *show.lock().unwrap();
+            let shard = app_details::io::open_shard(&primary, &path, groups.clone()).unwrap();
+            *reader = app_details::io::attach_shards(reader, &[shard]).unwrap();
+            early.extend(groups.into_iter().map(|name| (name.clone(), read_early(reader, &name))));
+        })),
+        ..OpenControl::default()
+    };
+    assert!(matches!(recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+    let (extended, early) = &*shown.lock().unwrap();
+    let (_, reopened) = open();
+    assert_eq!(early.keys().cloned().collect::<std::collections::BTreeSet<_>>(), recorder_forms::cache::all_group_names());
+    for (name, first) in early {
+        assert_eq!(&read(extended, name), first, "{name}, with the others beside it");
+        assert_eq!(&read(&reopened, name), first, "{name}, opened again");
+    }
+    let valued = early.values().flatten().filter(|(rows, _)| !rows.is_empty()).count();
+    assert!(valued >= LEAST_VALUED, "only {valued} forms hold rows");
+}
+
+#[test]
+fn a_recording_that_carries_analytics_still_answers_across_a_reload_when_more_are_attached() {
+    use dashboard_engine::live::{Ask, Generation};
+    use recorder_forms::recorded::{OpenControl, Refreshed, rebuild_forms_file, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let _readers = common::recording_readers();
+    let root = Folder::new("carries-analytics");
+    let (plain, carrying) = (root.recordings().join("plain.battleplan"), root.recordings().join("carrying.battleplan"));
+    dashboard_base::test_fixtures::fixture_loads_with(&plain, b"carries-analytics", &[(0..13, 0), (10..15, 1)], &|_, _| {});
+    rebuild_forms_file(&plain, &carrying, &Default::default()).unwrap();
+    let cache = root.0.join("cache");
+    let open = |path: &Path| app_details::io::open_watched_immediate_in(path, &Default::default(), Some(&cache), || Ok(())).unwrap();
+    let (opened, reader) = open(&carrying);
+    let branch = opened.branches.iter().find(|branch| branch.main).unwrap().id;
+    let primary = open(&plain).1.native().reader().primary_file().unwrap();
+    let shards = Arc::new(Mutex::new(Vec::new()));
+    let made = Arc::clone(&shards);
+    let control = OpenControl {
+        wanted_groups: Some(recorder_forms::cache::groups_for_dataset("world.factories").into_iter().collect()),
+        cache_root: Some(cache.clone()),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| made.lock().unwrap().push(app_details::io::open_shard(&primary, &path, groups).unwrap()))),
+        ..OpenControl::default()
+    };
+    assert!(matches!(refresh(&plain, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+    let instance = recorder_forms::instances(catalogue::dataset("world.factories").unwrap().descriptor()).into_iter().next().unwrap();
+    let read = |reader: &app_details::io::Reader| {
+        let live = reader.native().live(branch).unwrap();
+        let answer = live.answer(&[Ask { instance: instance.clone(), at: live.at(14) }], &Generation::new(0)).remove(0);
+        answer.map(|answer| answer.state.table.rows().iter().map(|row| format!("{} {:?}", row.key.as_str(), row.cells)).collect::<Vec<_>>())
+    };
+    let before = read(&reader).expect("the recording's own analytics answer");
+    assert!(!before.is_empty());
+    let attached = app_details::io::attach_shards(&reader, &shards.lock().unwrap()).unwrap();
+    assert_eq!(read(&attached).expect("the branch is still known"), before);
+}
+
+#[test]
+fn a_dataset_whose_file_cannot_be_kept_is_still_shown_and_costs_no_other() {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::{OpenControl, Refreshed, Views};
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder::new("not-kept");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let cache = root.0.join("cache");
+    let every = recorder_forms::cache::all_group_names();
+    let shown = Arc::new(Mutex::new(BTreeSet::new()));
+    let told = Arc::clone(&shown);
+    let control = OpenControl {
+        cache_root: Some(cache.clone()),
+        demand: Arc::new(Demand::of(BTreeSet::from(["wars.scoreboard".to_owned()]))),
+        on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+            if groups == ["wars.scoreboard"] {
+                let name = path.file_name().unwrap().to_str().unwrap().split(".form").next().unwrap();
+                std::fs::create_dir_all(path.with_file_name(format!("{name}.form")).join("in the way")).unwrap();
+            }
+            told.lock().unwrap().extend(groups);
+        })),
+        ..OpenControl::default()
+    };
+    let refreshed = recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, None);
+    assert!(matches!(refreshed, Ok(Refreshed::Kept(Views::NotUpdated(_)))), "that it could not be kept is said");
+    assert_eq!(*shown.lock().unwrap(), every, "everything is shown");
+    let kept = recorder_forms::local_cache::cached_groups_on_disk_in(&cache, &replay::campaign::file::open_reading(&recording).unwrap(), &[]);
+    assert_eq!(every.difference(&kept).collect::<Vec<_>>(), ["wars.scoreboard"]);
+    let left: Vec<PathBuf> = common::files_in(&cache).into_iter().filter(|path| path.extension().is_some_and(|kind| kind == "tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_what_reads_it() {
+    use recorder_forms::recorded::{Refreshed, Views};
+    use recording_format::{Extent, Field, TableId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    app_shell::install();
+    let root = Folder::new("damaged-table");
+    let campaign = recorder::Campaign::new(&root.0);
+    let recording = root.recordings().join("campaign.battleplan");
+    campaign.uninterrupted(&recording, 0..HOURS);
+    let every = recorder_forms::cache::all_group_names();
+    let wanted = every.iter().find(|name| recorder_forms::cache::groups_for_dataset(name.split('?').next().unwrap()).len() > 2).expect("a dataset with several forms");
+    let (refreshed, published) = derived(&recording, &root.0.join("whole"), wanted, false);
+    assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+    assert_eq!(published.iter().flatten().cloned().collect::<BTreeSet<_>>(), every);
+    assert!(published.contains(&vec![wanted.clone()]), "the form the page wants does not wait for its dataset's others: {published:?}");
+
+    let (extent, at_risk) = {
+        let file = replay::campaign::file::open_reading(&recording).unwrap();
+        let run = file.run_dir(file.runs()[0].run).unwrap();
+        let mut held: BTreeMap<u64, (Extent, BTreeSet<TableId>, bool)> = BTreeMap::new();
+        for (index, table) in run.tables.iter().enumerate() {
+            let mut keep = |extent: Extent, alive: bool| {
+                let (_, tables, always_read) = held.entry(extent.offset).or_insert_with(|| (extent, BTreeSet::new(), false));
+                tables.insert(table.spec.table);
+                *always_read |= alive;
+            };
+            table.log_blocks.iter().for_each(|block| keep(block.extent, false));
+            table.key_blocks.iter().for_each(|block| keep(block.extent, false));
+            for column in 0..table.columns.len() {
+                let epoch = file.epoch_entry(&run, index, column, 0).unwrap();
+                epoch.iter().flat_map(|epoch| &epoch.parts).for_each(|part| keep(part.extent, table.spec.column(Field::Alive) == Some(column)));
+            }
+        }
+        let readers = |tables: &BTreeSet<TableId>| -> BTreeSet<String> {
+            let reads = |name: &&String| catalogue::dataset(name.split('?').next().unwrap()).is_none_or(|dataset| dataset.inputs().iter().any(|input| tables.contains(&input.table.into())));
+            every.iter().filter(reads).cloned().collect()
+        };
+        let known = every.iter().filter(|name| catalogue::dataset(name.split('?').next().unwrap()).is_none()).count();
+        held.into_values().filter(|(_, _, always_read)| *always_read).map(|(extent, tables, _)| (extent, readers(&tables))).filter(|(_, readers)| readers.len() > known).min_by_key(|(_, readers)| readers.len()).unwrap()
+    };
+    assert!(at_risk.len() < every.len() / 2, "the damaged part is read by few datasets: {at_risk:?}");
+    let mut bytes = std::fs::read(&recording).unwrap();
+    let at = extent.offset as usize;
+    for byte in &mut bytes[at..at + extent.stored as usize] {
+        *byte ^= 0xff;
+    }
+    std::fs::write(&recording, bytes).unwrap();
+    let (refreshed, published) = derived(&recording, &root.0.join("damaged"), wanted, false);
+    assert!(matches!(refreshed, Ok(Refreshed::Kept(Views::NotUpdated(_)))), "a damaged table is said");
+    let made: BTreeSet<String> = published.into_iter().flatten().collect();
+    let lost: BTreeSet<String> = every.difference(&made).cloned().collect();
+    assert!(!lost.is_empty() && lost.is_subset(&at_risk), "only what reads the damaged table is lost: {lost:?} of {at_risk:?}");
 }
 
 #[test]
@@ -394,4 +695,176 @@ fn dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seek
             }
         }
     }
+}
+
+struct Started(std::process::Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn a_process_named_as_the_game(root: &Folder) -> Started {
+    let game = root.0.join("game").join("hoi4.exe");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows names its folder")).join("System32");
+    std::fs::copy(system.join("PING.EXE"), &game).unwrap();
+    Started(std::process::Command::new(&game).args(["-n", "600", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap())
+}
+
+fn a_recorder_whose_collector_cannot_load(root: &Folder, collector: usize) -> (Started, std::io::BufReader<std::io::PipeReader>) {
+    let beside = root.0.join("recorder");
+    std::fs::create_dir_all(&beside).unwrap();
+    let built = std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|folder| !folder.is_empty()).map_or_else(|| Path::new(&common::battleplan()).parent().unwrap().to_path_buf(), PathBuf::from);
+    std::fs::copy(built.join("battleplan-recorder.exe"), beside.join("battleplan-recorder.exe")).unwrap();
+    std::fs::write(beside.join("collector.dll"), vec![7; collector]).unwrap();
+    let (said, says) = std::io::pipe().unwrap();
+    let mut command = recorder::command(&root.0);
+    command
+        .args(["dev", "record", "--once", "--out"])
+        .arg(root.recordings())
+        .arg("--user-dir")
+        .arg(root.0.join("game").join("user"))
+        .env("BATTLEPLAN_RECORDER_DIR", &beside)
+        .env("BATTLEPLAN_CACHE", root.0.join("cache"))
+        .stdout(says.try_clone().unwrap())
+        .stderr(says);
+    (Started(command.spawn().unwrap()), std::io::BufReader::new(said))
+}
+
+fn said_until(said: &mut impl std::io::BufRead, wanted: &str) -> String {
+    let mut all = String::new();
+    loop {
+        let from = all.len();
+        assert_ne!(said.read_line(&mut all).unwrap(), 0, "the recorder ended before it said {wanted:?}:\n{all}");
+        if all[from..].contains(wanted) {
+            return all.split_off(from);
+        }
+    }
+}
+
+#[test]
+fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_and_leaves_nothing_behind() {
+    const COLLECTOR: usize = 8 << 20;
+    app_shell::install();
+    let root = Folder::new("keeps-trying");
+    let output = root.recordings();
+    let campaign = recorder::Campaign::new(&root.0);
+    let mut game = a_process_named_as_the_game(&root);
+    let process = recorder_platform::windows::Process::open(game.0.id(), false).unwrap();
+    let this_game = Some((process.pid, process.start_time));
+    let paused = campaign.spool_in(&output, "session-0", 0..0, false, this_game);
+    std::fs::write(paused.join("bin").join("collector.dll"), vec![7; COLLECTOR]).unwrap();
+    recorder_replay::replay_io::begin_admissions(&paused, &output, false).unwrap_or_else(|why| panic!("{why}"));
+    let earlier = campaign.spool_in(&output, "session-1", 0..HOURS, true, this_game);
+    std::fs::write(earlier.join("bin").join("collector.dll"), b"no longer in the game").unwrap();
+    recorder_replay::replay_io::begin_admissions(&earlier, &output, false).unwrap_or_else(|why| panic!("{why}"));
+
+    let (mut recorder, mut said) = a_recorder_whose_collector_cannot_load(&root, COLLECTOR);
+    said_until(&mut said, "Verifying game");
+    assert!(earlier.join("completed.json").is_file(), "the earlier try is ended before the next one goes on");
+    assert!(paused.join("completed.json").is_file() && !paused.join("bin").exists(), "a try that failed while the game was paused holds no hour, so it bars nothing and leaves nothing");
+    let saved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the earlier try's hours are in a recording");
+    let span = {
+        let _serial = common::recording_readers();
+        Recorded::open_newest(&saved).expect("the earlier try's recording opens").hour_span()
+    };
+    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept, though it failed before anyone decided on its campaign");
+
+    for (tried, wait) in ["in 5 s", "in 10 s", "in 20 s"].into_iter().enumerate() {
+        let line = said_until(&mut said, "Trying again");
+        assert!(line.contains(wait) && line.contains("collector module is absent"), "try {tried} failed after the collector was copied, and says when the next one comes: {line}");
+        let tries: Vec<PathBuf> = std::fs::read_dir(output.join("sessions")).unwrap().map(|entry| entry.unwrap().path()).filter(|folder| *folder != earlier && *folder != paused).collect();
+        assert_eq!(tries.len(), tried + 1, "each try had a session of its own: {tries:?}");
+        let left: u64 = tries.iter().flat_map(|folder| common::files_in(folder)).map(|file| file.metadata().unwrap().len()).sum();
+        assert!(left < COLLECTOR as u64 / 100, "{} failed tries left {left} bytes behind", tried + 1);
+    }
+
+    game.0.kill().unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
+    assert!(!recorder.0.wait().unwrap().success(), "a recorder that recorded nothing of its one game says so: {rest}");
+    assert!(!rest.contains("Trying again"), "nothing is tried once the game has ended: {rest}");
+}
+
+#[test]
+fn a_second_copy_of_a_module_is_never_taken_for_the_one_in_use() {
+    use windows_sys::Win32::{
+        Foundation::FreeLibrary,
+        System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW, LoadLibraryW},
+    };
+    const NAME: &str = "bp-mapped-twice.dll";
+    let root = Folder::new("loaded-twice");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows names its folder")).join("System32");
+    let copy = |folder: &str| {
+        let folder = root.0.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(system.join("version.dll"), folder.join(NAME)).unwrap();
+        folder.join(NAME).to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<_>>()
+    };
+    let (used, resource, another) = (copy("used"), copy("resource"), copy("another"));
+    let this = recorder_platform::windows::Process::open(std::process::id(), false).unwrap();
+    let mapped = || this.images().unwrap().modules.iter().filter(|image| image.path.file_name().is_some_and(|name| name == NAME)).count();
+    assert!(this.module_in_use(NAME, 0).is_err(), "nothing of that name is loaded yet");
+    let resource = unsafe { LoadLibraryExW(resource.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
+    assert!(!resource.is_null() && mapped() == 1);
+    assert!(this.module_in_use(NAME, 0).is_err(), "a copy that is only mapped is not in use");
+    let used = unsafe { LoadLibraryW(used.as_ptr()) };
+    let here = used as usize;
+    assert!(here != 0 && mapped() == 2);
+    assert_eq!(this.module_in_use(NAME, 0), Ok(here), "the only one that is loaded is the one in use");
+    let another = unsafe { LoadLibraryW(another.as_ptr()) };
+    assert!(!another.is_null() && another != used && mapped() == 3);
+    assert_eq!(this.module_in_use(NAME, here), Ok(here), "of two that are loaded, the one where it is known to be");
+    assert!(this.module_in_use(NAME, 0).is_err(), "with two that are loaded and neither where it is known to be, none is taken");
+    for module in [another, used, resource] {
+        unsafe { FreeLibrary(module) };
+    }
+}
+
+#[test]
+fn the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause() {
+    use recorder_platform::windows::Process;
+    use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::LoadLibraryW};
+    const STAND_IN: &str = "BATTLEPLAN_LOADS_AND_FREES_MODULES";
+    if std::env::var_os(STAND_IN).is_some() {
+        let names = ["winhttp.dll", "dbghelp.dll", "msi.dll", "wininet.dll"].map(|name| name.encode_utf16().chain([0]).collect::<Vec<_>>());
+        println!("loading");
+        loop {
+            let loaded = names.each_ref().map(|name| unsafe { LoadLibraryW(name.as_ptr()) });
+            for module in loaded {
+                unsafe { FreeLibrary(module) };
+            }
+        }
+    }
+    let executable = std::env::current_exe().unwrap();
+    let mut stand_in = Started(
+        std::process::Command::new(&executable)
+            .args(["--exact", "recording_lifecycle::the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause", "--nocapture"])
+            .env(STAND_IN, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut said = std::io::BufReader::new(stand_in.0.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("loading") {
+        line.clear();
+        assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "the stand-in ended before it loaded anything");
+    }
+    let process = Process::open(stand_in.0.id(), false).unwrap();
+    let base = process.image_base().unwrap();
+    let folder = Folder::new("modules");
+    let absent = folder.0.join("collector.dll");
+    std::fs::write(&absent, b"never loaded").unwrap();
+    let mut counts = std::collections::BTreeSet::new();
+    for asked in 0..500 {
+        assert_eq!(process.has_module(&executable), Ok(true), "after {asked} answers");
+        assert_eq!(process.has_module(&absent), Ok(false), "after {asked} answers");
+        let images = process.images().unwrap().modules;
+        assert!(images.iter().any(|image| image.base == base && image.path.file_name() == executable.file_name()), "after {asked} answers");
+        counts.insert(images.len());
+    }
+    assert!(counts.len() > 1, "the stand-in's modules never changed while they were read, which proves nothing");
 }

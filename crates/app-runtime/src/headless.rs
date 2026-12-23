@@ -170,6 +170,7 @@ pub struct Driver {
     pub pixels_per_point: f32,
     pub failing: u32,
     pub drawing: bool,
+    pub clock_held: bool,
     drawn: bool,
     staging: Option<(wgpu::Buffer, u64)>,
 }
@@ -177,7 +178,7 @@ pub struct Driver {
 impl Driver {
     pub fn new(shell: &Shell, size: [u32; 2], pixels_per_point: f32, woken: Woken, instance: wgpu::Instance) -> Self {
         let drawing = !std::env::var_os("BATTLEPLAN_HEADLESS_NO_DRAW").is_some_and(|v| !v.is_empty());
-        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing, drawn: false, staging: None }
+        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing, clock_held: false, drawn: false, staging: None }
     }
 
     pub fn resize(&mut self, shell: &Shell, size: [u32; 2]) {
@@ -203,7 +204,7 @@ impl Driver {
         let mut dt = dt;
         loop {
             let end = crate::input::turn_end(events);
-            let input = FrameInput { dt, redraw: self.woken.take(), pixels_per_point: self.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let input = FrameInput { dt, clock_held: self.clock_held, redraw: self.woken.take(), pixels_per_point: self.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
             let turned = if self.failing > 0 {
                 self.failing -= 1;
                 shell.turn(input, &self.window, |_| None).0
@@ -381,12 +382,12 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     return Err(format!("{at} is {now} after {seconds} seconds of rest, not {is}."));
                 }
             }
-            Some(Step::UntilMapParts { seen, seconds }) => {
+            Some(Step::UntilMap { held, seen, seconds }) => {
                 let began = std::time::Instant::now();
                 let mut last = began;
-                while !seen.seen() {
+                while !held.has(seen) {
                     if (last - began).as_secs_f64() > seconds {
-                        return Err(format!("The map’s held parts were not {seen:?} within {seconds} seconds."));
+                        return Err(format!("The map’s held {held:?} were not {seen:?} within {seconds} seconds."));
                     }
                     std::thread::sleep(WAIT_FRAME);
                     let now = std::time::Instant::now();

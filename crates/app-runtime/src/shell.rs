@@ -144,6 +144,24 @@ struct GpuRecycle {
     ending: Arc<()>,
 }
 
+fn in_background(name: &str, work: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+    let work = Arc::new(Mutex::new(Some(work)));
+    let take = |work: &Mutex<Option<_>>| work.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let theirs = Arc::clone(&work);
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        viewer_runtime::worker_priority::background_priority();
+        if let Some(work) = take(&theirs) {
+            work();
+        }
+    });
+    if spawned.is_err()
+        && let Some(work) = take(&work)
+    {
+        work();
+    }
+    spawned.ok()
+}
+
 impl GpuRecycle {
     fn maps_ending(&self) -> usize {
         Arc::strong_count(&self.ending) - 1
@@ -158,34 +176,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("battleplan gpu recycle".into())
-            .spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
-                teardown();
-                drop(ending);
-                content_reader_layers::release_playback_caches();
-                content_reader_layers::disk_cache::flush_async();
-                shader_pipeline::artwork::release_caches();
-                recording::release_scratch();
-                engine_heap::purge_all();
-                let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
-                let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
-                let _ = tx.send(result);
-                wake();
-                engine_heap::purge_all();
-            })
-        {
-            self.pending = Some(rx);
-            self.recycling = Some(handle);
-        }
-    }
-
-    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
-        self.retiring.retain(|handle| !handle.is_finished());
-        let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
-            viewer_runtime::worker_priority::background_priority();
+        self.recycling = in_background("battleplan gpu recycle", move || {
             teardown();
             drop(ending);
             content_reader_layers::release_playback_caches();
@@ -193,9 +184,27 @@ impl GpuRecycle {
             shader_pipeline::artwork::release_caches();
             recording::release_scratch();
             engine_heap::purge_all();
-        }) {
-            self.retiring.push(handle);
-        }
+            let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
+            let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
+            let _ = tx.send(result);
+            wake();
+            engine_heap::purge_all();
+        });
+        self.pending = Some(rx);
+    }
+
+    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
+        self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
+        self.retiring.extend(in_background("battleplan map teardown", move || {
+            teardown();
+            drop(ending);
+            content_reader_layers::release_playback_caches();
+            content_reader_layers::disk_cache::flush_async();
+            shader_pipeline::artwork::release_caches();
+            recording::release_scratch();
+            engine_heap::purge_all();
+        }));
     }
 
     fn poll(&mut self) -> Option<RecycledGpu> {
@@ -468,18 +477,18 @@ fn prewarm_analytics(
                     let wanted_w = wanted.clone();
                     scope.spawn(move || {
                         if pass == 0 {
-                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver_ahead(&win_asks, &wanted_w))
                         } else {
-                            live_w.deliver(&win_asks, &wanted_w)
+                            live_w.deliver_ahead(&win_asks, &wanted_w)
                         }
                     })
                 });
                 let tbl_out = if tbl_asks.is_empty() {
                     Vec::new()
                 } else if pass == 0 {
-                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver_ahead(&tbl_asks, &wanted))
                 } else {
-                    live.deliver(&tbl_asks, &wanted)
+                    live.deliver_ahead(&tbl_asks, &wanted)
                 };
                 let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
                 for delivery in tbl_out.into_iter().chain(win_out) {
@@ -503,7 +512,7 @@ pub(crate) struct AgentFile {
     pub unwritable: Option<app_agent::Failure>,
     pub asked: bool,
     pub refused: Option<app_agent::Failure>,
-    pub taken: bool,
+    pub answers_due: u32,
     pub job: bool,
     pub folder: Option<crate::settings_page::Folder>,
 }
@@ -569,7 +578,7 @@ pub enum Done {
     BattleRows { id: app_state::details::DetailId, result: Result<Arc<crate::details::battle_rows::BattleRows>, String> },
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
-    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, arrivals: u64, result: Result<app_state::details::Read<native_land::detail::leaders::CommanderDossier>, String> },
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
@@ -733,9 +742,10 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 enum RefreshSignal {
     Waiting,
     Progress(recorder_forms::rebuild::RebuildProgress),
-    ShardReady { reader: Arc<Reader>, groups: Vec<String> },
     Done(Box<std::io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>>>),
 }
+
+type Attached = Arc<Mutex<Option<(Arc<Reader>, std::collections::BTreeSet<String>)>>>;
 
 enum RefreshWork {
     Queued(Box<dyn FnOnce() + Send>),
@@ -750,6 +760,9 @@ struct AnalyticsRefresh {
     upgrade: app_base::ui_types::SaveUpgrade,
     waiting: bool,
     work: RefreshWork,
+    demand: Arc<recorder_forms::rebuild::Demand>,
+    wanted_at: u64,
+    attached: Attached,
 }
 
 fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
@@ -818,6 +831,7 @@ pub fn rewritten(readers: &BTreeMap<Role, Arc<Reader>>, campaigns: &app_state::s
 
 pub struct FrameInput {
     pub dt: f64,
+    pub clock_held: bool,
     pub redraw: bool,
     pub pixels_per_point: f32,
     pub events: Vec<egui::Event>,
@@ -1206,6 +1220,8 @@ pub struct Shell {
     pub(crate) visual_mods: crate::map_mods::Mods,
     mods_asked: u64,
     map_framed: f64,
+    map_frames_due: u8,
+    pub(crate) clock_held: bool,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
@@ -1258,6 +1274,7 @@ pub struct Shell {
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
+    texts: crate::details::game_text::Texts,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -1309,6 +1326,8 @@ fn zoom(app: &App) -> f32 {
     app_state::settings::interface_zoom(app.interface_scale())
 }
 
+
+const MAP_FRAMES_TO_LIST: u8 = 3;
 
 pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
@@ -1740,7 +1759,8 @@ impl Shell {
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        viewer::embed::hold_late_parts(false);
+        viewer::embed::TRAINS.hold(false);
+        viewer::embed::LAYERS.hold(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -2004,6 +2024,12 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    fn end_maps(&mut self) {
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
+    }
+
     pub fn maps_ending(&self) -> usize {
         self.gpu_recycle.maps_ending()
     }
@@ -2024,9 +2050,7 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
+        self.end_maps();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -3009,6 +3033,7 @@ impl Shell {
         use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
+        file.answers_due += 1;
         if writes && file.path.is_some() && (file.refused.is_some() || file.unwritable.is_some()) {
             file.refused = file.refused.take().or_else(|| file.unwritable.take());
             return Picker::Given(None);
@@ -3297,6 +3322,7 @@ impl Shell {
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
         }
@@ -3401,6 +3427,7 @@ impl Shell {
             && self.map.is_open()
         {
             self.due_for("map frame limit", wait);
+            self.map_frames_due = self.map_frames_due.max(1);
             return;
         }
         self.map_framed = self.time;
@@ -3450,6 +3477,12 @@ impl Shell {
         self.map.set_tile(matches!(at, MapAt::Tile { .. }));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
         let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner: 0.0, text: 1.0 }, self.time);
+        if self.map.drew() {
+            self.map_frames_due = self.map_frames_due.saturating_sub(1);
+        }
+        if self.map.settling().is_some() {
+            self.map_frames_due = self.map_frames_due.max(MAP_FRAMES_TO_LIST - 1);
+        }
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -3470,6 +3503,7 @@ impl Shell {
         if frame.close && focused && lend.is_none() && !popped {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             queue.push_back(AppEvent::Map(place, MapEvent::Stopped { token, why }));
         }
@@ -4392,18 +4426,18 @@ impl Shell {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
                 Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::App(event) => self.act(*event),
-                Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
+                Act::MapAccess(request) => self.map_input(egui::Event::AccessKitActionRequest(request)),
                 Act::Window(ask) => self.popout_window_asks.push(ask),
                 _ => {}
             }
         }
         for event in map_events {
-            self.map.input(event);
+            self.map_input(event);
         }
         let bar = (self.popout_central.top() * chrome_ppp).round().max(0.0) as u32;
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
         let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
-        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        self.map_pass(self.drawn_sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
         if open && !over_chrome && out.platform.cursor_icon == egui::CursorIcon::Default {
             out.platform.cursor_icon = self.map_cursor;
         }
@@ -4453,7 +4487,7 @@ impl Shell {
         matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
-    fn battles_pass(&mut self, dt: f64) {
+    fn battles_pass(&mut self, dt: f64, clock_held: bool) {
         if !self.details_shown() {
             return;
         }
@@ -4474,7 +4508,7 @@ impl Shell {
         for want in self.battles.follow_backdrops() {
             self.draw_backdrop(want);
         }
-        if self.battles.advance(dt) {
+        if self.battles.advance(dt, clock_held) {
             self.due_for("battle playing", 1.0 / 60.0);
             self.redraw = true;
         }
@@ -4499,6 +4533,7 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
+                        held.failed = matches!(self.app.map().state(), app_state::map::MapView::Failed { .. });
                         held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
                         continue;
                     }
@@ -4883,7 +4918,7 @@ impl Shell {
 
     fn battle_map_input(&mut self, event: &egui::Event) {
         let event = in_map_points(event.clone(), self.map_points());
-        self.map.input(event);
+        self.map_input(event);
     }
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
@@ -5061,7 +5096,7 @@ impl Shell {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
-    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+    fn windows_unfinished(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if self.full_screen != Some(FullScreen::Main) {
             out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
@@ -5073,6 +5108,32 @@ impl Shell {
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
         }
+        out
+    }
+
+    fn drawn_sample(&self) -> Option<playback_clock::Sample> {
+        self.app.sample().map(|sample| playback_clock::Sample { playing: sample.playing && !self.clock_held, ..sample })
+    }
+
+    pub(crate) fn lent_hour(&self) -> Option<i32> {
+        let lent = self.details_shown() && self.app.map_place() != Some(MapSurface::PopOut);
+        lent.then(|| self.battles.lend(self.app.details())).flatten().map(|lend| lend.sample.hour())
+    }
+
+    pub(crate) fn windows_awaited(&self, clock_runs_on: bool) -> Vec<String> {
+        let playing = self.app.sample().is_some_and(|sample| sample.playing) || self.battles.playing();
+        if !self.details_shown() {
+            Vec::new()
+        } else if clock_runs_on && playing {
+            let opening = self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
+            opening.then(|| "a window is still opening".to_owned()).into_iter().collect()
+        } else {
+            self.windows_unfinished()
+        }
+    }
+
+    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+        let mut out = self.windows_unfinished();
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
         if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
             match self.map.report() {
@@ -5094,11 +5155,13 @@ impl Shell {
     }
 
     fn reader_windows_pass(&mut self) {
+        self.texts.keep(self.readers.values());
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
-        for job in self.reader_windows.follow(self.app.details()) {
+        for mut job in self.reader_windows.follow(self.app.details()) {
+            job.owner = crate::details::projects::kind(&job.endpoint).map(|_| self.texts.of(&reader));
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -5118,17 +5181,17 @@ impl Shell {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
-        let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        let (id, ticket, arrivals, subject, hour, branch_id) = (want.id, want.ticket, want.arrivals, want.subject, want.hour, branch.id);
         let Some(live) = self.leaders.reading(id, branch_id, || reader.native().window_live(branch_id)) else { return };
         self.pool.run(
             move || {
                 let result = match live {
-                    Ok(live) => crate::details::leaders::read_dossier(&live, &subject, hour),
-                    Err(why) => app_state::details::Read::Failed(why),
+                    Ok(live) => crate::details::leaders::read_up_to_date(&live, &subject, hour),
+                    Err(why) => Ok(app_state::details::Read::Failed(why)),
                 };
-                Done::LeaderDossier { id, ticket, result }
+                Done::LeaderDossier { id, ticket, arrivals, result }
             },
-            move |why| Done::LeaderDossier { id, ticket, result: app_state::details::Read::Failed(why) },
+            move |why| Done::LeaderDossier { id, ticket, arrivals, result: Ok(app_state::details::Read::Failed(why)) },
         );
     }
 
@@ -5622,7 +5685,7 @@ impl Shell {
                 let gone = matches!(event, egui::Event::PointerGone);
                 self.routing.chrome.push(event.clone());
                 let event = in_map_points(event, self.map_points());
-                self.map.input(event);
+                self.map_input(event);
                 if gone {
                     self.routing.pointer = None;
                     self.cancel_pointer();
@@ -5816,7 +5879,7 @@ impl Shell {
         {
             let kept = match to {
                 Surface::Widget(placement) => self.widget_tab(placement, modifiers.shift),
-                Surface::Map(_) => self.map.key(egui::Key::Tab, *modifiers),
+                Surface::Map(_) => self.map_key(egui::Key::Tab, *modifiers),
                 _ => false,
             };
             if !kept {
@@ -5855,13 +5918,13 @@ impl Shell {
                 if self.map_tile(placement)
                     && self.map.holds_focus()
                     && let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
             Surface::Map(_)
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
@@ -5874,17 +5937,12 @@ impl Shell {
                     self.widget_input(Surface::Dashboard, &event);
                     return;
                 }
-                let here = match self.app.map_place() {
-                    Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
-                    Some(MapSurface::Widget(_)) => n == 2 && self.app.location() == Location::Analytics,
-                    _ => false,
-                };
-                if here {
+                if self.map_takes(n) {
                     if n == 0 && escape(&event) {
                         self.escape_to_map(FullScreen::Main);
                     }
                     let event = in_map_points(event, self.map_points());
-                    self.map.input(event);
+                    self.map_input(event);
                 }
             }
             Surface::Dashboard | Surface::Widget(_) => {
@@ -5896,6 +5954,55 @@ impl Shell {
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
+    }
+
+    pub(crate) fn map_changed(&mut self) {
+        self.map_frames_due = MAP_FRAMES_TO_LIST;
+    }
+
+    pub(crate) fn draw_map_next(&mut self) {
+        self.map_framed = f64::NEG_INFINITY;
+    }
+
+    fn map_input(&mut self, event: egui::Event) {
+        self.map_changed();
+        self.map.input(event);
+    }
+
+    fn map_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.map_changed();
+        self.map.key(key, modifiers)
+    }
+
+    fn map_drawable(&self) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => self.app.location() == Location::Map,
+            Some(MapSurface::Widget(id)) => self.app.location() == Location::Analytics && self.tile_area(id).is_some(),
+            Some(MapSurface::PopOut) => true,
+            Some(MapSurface::Battle) => self.lent.is_some(),
+            None => false,
+        }
+    }
+
+    fn map_takes(&self, surface: u32) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => surface == 0 && self.app.location() == Location::Map,
+            Some(MapSurface::Widget(_)) => surface == 2 && self.app.location() == Location::Analytics,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn typing(&self) -> bool {
+        match self.app.input().focus() {
+            Surface::Text(_) => true,
+            Surface::Map(surface) => self.map_takes(surface) && self.map.typing(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn map_settling(&self) -> Option<&'static str> {
+        let shown = self.map.is_open() && self.map_drawable();
+        shown.then(|| self.map.settling().or((self.map_frames_due > 0).then_some("The map has not drawn the last change yet."))).flatten()
     }
 
     fn map_keeps_f6(&self, to: Surface) -> bool {
@@ -6799,6 +6906,10 @@ impl Shell {
             .collect()
     }
 
+    fn more_results_come(&self) -> bool {
+        self.paused_analytics || self.app.campaigns().shown_role().is_some_and(|role| self.analytics_refreshes.contains_key(&role))
+    }
+
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
         let (progress, reason) = if entry.waiting {
@@ -6808,6 +6919,18 @@ impl Shell {
             (progress, app_details::native::ANALYTICS_UPDATING.to_owned())
         };
         Some((progress, reason))
+    }
+
+    fn sync_analytics_order(&mut self) {
+        let now = self.app.changes();
+        let moved: Vec<Role> = self.analytics_refreshes.iter().filter(|(role, entry)| entry.wanted_at != now && !self.content_changed.contains(role)).map(|(&role, _)| role).collect();
+        for role in moved {
+            let wanted = self.priority_groups_for(role);
+            if let Some(entry) = self.analytics_refreshes.get_mut(&role) {
+                entry.demand.set(wanted);
+                entry.wanted_at = now;
+            }
+        }
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
@@ -6827,12 +6950,20 @@ impl Shell {
 
     fn priority_groups_for(&self, role: Role) -> std::collections::BTreeSet<String> {
         let mut groups = std::collections::BTreeSet::new();
+        let known = recorder_forms::cache::all_group_names();
         if self.app.campaigns().shown_role() == Some(role)
             && (self.app.page() == Location::Map || self.app.map_place().is_some())
         {
             groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
         }
-        for placement in self.app.pages().placements() {
+        if self.app.campaigns().shown_role() == Some(role)
+            && self.details_shown()
+            && self.app.details().windows().iter().any(|window| window.endpoint == crate::details::leaders::DETAIL)
+        {
+            groups.extend(crate::details::leaders::groups());
+        }
+        let widgets = if self.app.page() == Location::Analytics { self.app.pages().placements() } else { &[] };
+        for placement in widgets {
             if self.app.role_for(placement.reads) != role {
                 continue;
             }
@@ -6840,10 +6971,18 @@ impl Shell {
                 groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
                 continue;
             }
-            if let Some(view) = crate::catalogue::find(&placement.view) {
-                for read in view.reads {
-                    groups.extend(recorder_forms::cache::groups_for_dataset(read.dataset.name));
+            let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+            let shown = crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok());
+            match shown {
+                Some(instances) => {
+                    if instances.iter().any(|instance| instance.name() == dataset::factions::STRENGTH) {
+                        groups.extend(recorder_forms::cache::groups_for_dataset(dataset::factions::FACTION_NAMES.name));
+                    }
+                    for instance in &instances {
+                        groups.extend(recorder_forms::cache::group_for_instance(instance).filter(|group| known.contains(group)));
+                    }
                 }
+                None => groups.extend(view.reads.iter().flat_map(|read| recorder_forms::cache::groups_for_dataset(read.dataset.name))),
             }
         }
         groups
@@ -6872,6 +7011,7 @@ impl Shell {
 
     fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
         let Some(outgoing) = outgoing else { return };
+        self.texts.rebind(outgoing, new_reader);
         let old_weak = Arc::downgrade(outgoing);
         let new_weak = Arc::downgrade(new_reader);
         if let Some((scope, _)) = self.countries.get_mut(&role)
@@ -6920,8 +7060,18 @@ impl Shell {
         let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
         self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
         self.readers_rev = self.readers_rev.wrapping_add(1);
-        let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        let shown_before = |old: &Arc<Reader>| ready_groups.iter().any(|group| matches!(recorder_forms::cache::stored(old.native().reader(), group), recording::Stored::Current(_)));
+        let retried = if outgoing.as_ref().is_some_and(shown_before) {
+            self.dashboard.renew(role);
+            true
+        } else {
+            self.dashboard.refresh_not_up_to_date_for(role, ready_groups)
+        };
         self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
+        if crate::details::leaders::groups().any(|group| ready_groups.contains(&group)) {
+            self.leaders.results_arrived();
+            self.redraw = true;
+        }
         if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
         }
@@ -6932,10 +7082,14 @@ impl Shell {
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
-        let priority_groups = self.priority_groups_for(role);
         let content_changed = self.content_changed.contains(&role);
-        let reader = Arc::clone(reader);
-        let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
+        let demand = Arc::new(if content_changed { recorder_forms::rebuild::Demand::default() } else { recorder_forms::rebuild::Demand::of(self.priority_groups_for(role)) });
+        let wanted_at = self.app.changes();
+        let primary = reader.native().reader().primary_file();
+        let live_reader = Arc::new(Mutex::new(Arc::clone(reader)));
+        let refreshed_reader = Arc::clone(&live_reader);
+        let attached = Attached::default();
+        let attached_shards = Arc::clone(&attached);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -6945,31 +7099,33 @@ impl Shell {
             (wake_progress)();
         });
         let wake_shard = Arc::clone(&self.wake);
-        let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
         let (going_shard, going_rows) = (going.clone(), going.clone());
-        let shard_reader = Arc::clone(&live_reader);
+        let opened_shards: Mutex<Vec<app_details::native::Shard>> = Mutex::default();
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            let sent = {
-                let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
-                    if !by_rows.is_empty() {
-                        next.native().keep_rows(&by_rows, &going_shard);
-                    }
-                    let next = Arc::new(next);
-                    *guard = Arc::clone(&next);
-                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
-                    true
-                } else {
-                    false
+            let Some(shard) = primary.as_ref().and_then(|primary| io::open_shard(primary, &shard_path, groups)) else { return };
+            let by_rows: Vec<String> = shard.groups().iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
+            if !by_rows.is_empty() {
+                let base = Arc::clone(&live_reader.lock().unwrap_or_else(PoisonError::into_inner));
+                let alone = io::attach_shards(&base, std::slice::from_ref(&shard));
+                drop(base);
+                if let Some(alone) = alone {
+                    alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
                 }
-            };
-            if sent {
+            }
+            opened_shards.lock().unwrap_or_else(PoisonError::into_inner).push(shard);
+            let mut live = live_reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let shards = std::mem::take(&mut *opened_shards.lock().unwrap_or_else(PoisonError::into_inner));
+            if let Some(next) = io::attach_shards(&live, &shards).map(Arc::new) {
+                *live = Arc::clone(&next);
+                let mut attached = attached_shards.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut groups = attached.take().map(|(_, groups)| groups).unwrap_or_default();
+                groups.extend(shards.iter().flat_map(|shard| shard.groups()).cloned());
+                *attached = Some((next, groups));
                 (wake_shard)();
             }
         });
@@ -6987,28 +7143,23 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
-            priority_groups,
+            demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = job_priority::confined(|| {
-                job_priority::background_thread();
-                job_priority::lowest_thread();
-                let refreshed = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
-                if content_changed && let Ok(Ok((_, reader))) = &refreshed {
-                    let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
-                    reader.native().keep_rows(&by_rows, &going_rows);
-                }
-                refreshed
-            });
+            let result = io::refresh_analytics(&path, &refreshed_reader, &joins, &control, content_changed, on_waiting);
+            if content_changed && let Ok(Ok((_, reader))) = &result && let Some(folder) = reader.native().results_folder() {
+                let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
+                reader.native().keep_rows(folder, &by_rows, &going_rows);
+            }
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), demand, wanted_at, attached });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
@@ -7124,6 +7275,9 @@ impl Shell {
             result => result,
         };
         let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        if !interrupted {
+            self.leaders.results_arrived();
+        }
         let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
@@ -7530,14 +7684,13 @@ impl Shell {
                 self.redraw = true;
             }
         }
+        self.sync_analytics_order();
         let mut finished_refreshes = Vec::new();
         let mut updated_roles = Vec::new();
         let mut ready_shards: Vec<(Role, String, Arc<Reader>, std::collections::BTreeSet<String>)> = Vec::new();
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
-            let mut latest_reader: Option<Arc<Reader>> = None;
-            let mut ready_groups = std::collections::BTreeSet::new();
             let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
             let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
@@ -7552,18 +7705,14 @@ impl Shell {
                         entry.waiting = false;
                         changed = true;
                     }
-                    RefreshSignal::ShardReady { reader, groups } => {
-                        latest_reader = Some(reader);
-                        ready_groups.extend(groups);
-                    }
                     RefreshSignal::Done(result) => {
                         done = Some(*result);
                         break;
                     }
                 }
             }
-            if let Some(reader) = latest_reader
-                && done.is_none()
+            if let Some((reader, ready_groups)) = entry.attached.lock().unwrap_or_else(PoisonError::into_inner).take()
+                && !matches!(done, Some(Ok(Ok(_))))
             {
                 ready_shards.push((role, entry.from_revision.clone(), reader, ready_groups));
             }

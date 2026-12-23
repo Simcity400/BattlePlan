@@ -218,6 +218,27 @@ pub fn show_hidden(shown: bool) {
 
 pub(crate) type HeaderKey = ([u8; 32], PathBuf);
 
+pub struct Shard {
+    overlay: Arc<recording::RecordingSource>,
+    folder: PathBuf,
+    groups: Vec<String>,
+}
+
+impl Shard {
+    pub fn open(primary: &recording::RecordingSource, path: &Path, groups: Vec<String>) -> Option<Self> {
+        let overlay = recorder_forms::local_cache::open_valid_overlay_for_groups(primary.recording_file(), path, &groups)?;
+        Some(Self { overlay, folder: path.parent()?.to_owned(), groups })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+}
+
 impl Native {
     pub(crate) fn shows_other_hidden_content(&self) -> bool {
         self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
@@ -233,20 +254,20 @@ impl Native {
     }
 
 
-    pub(crate) fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
+    pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
         let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open_immediate(path, Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
         Self::from_viewed(path, campaign, joins, viewed, cache_root)
     }
 
     pub fn refresh_analytics(
-        &self,
+        opened: Arc<Recorded>,
         path: &Path,
         campaign: RecordingId,
         joins: &Joins,
         control: &OpenControl,
         on_waiting: impl Fn(),
     ) -> Result<Result<(Opened, bool), Views>, std::io::Error> {
-        match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
+        match recorder_forms::recorded::refresh(path, Threads::bounded(), control, on_waiting, Some(opened))? {
             Refreshed::Updated { viewed, replaced_in_place } => match Self::from_viewed(path, campaign, joins, *viewed, control.cache_root.as_deref()) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
                 Err(why) => Ok(Err(Views::NotUpdated(why))),
@@ -255,22 +276,18 @@ impl Native {
         }
     }
 
-    pub fn attach_overlay_path(
-        &self,
-        shard_path: &Path,
-        groups: &[String],
-    ) -> Option<Self> {
-        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
-        let shard_in = shard_path.parent()?.to_owned();
-        let forms = Some(match self.forms.clone() {
-            Some(held) => recorder_forms::local_cache::shorter_lived(updated.reader().file()?, held, shard_in),
-            None => shard_in,
-        });
+    pub fn attach_shards(&self, shards: &[Shard]) -> Option<Self> {
+        let overlays = shards.iter().map(|shard| Arc::clone(&shard.overlay)).collect();
+        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlays(self.recorded(), overlays)?;
+        let file = updated.reader().file()?;
+        let folders = self.forms.iter().chain(shards.iter().map(|shard| &shard.folder)).cloned();
+        let forms = folders.reduce(|held, shard_in| recorder_forms::local_cache::shorter_lived(file, held, shard_in));
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            if let Ok((old_live, facts)) = held {
-                let line = old_live.reader().line().clone();
+            if let Ok((old_live, facts)) = held
+                && let Ok(line) = updated.reader().line(branch, &self.choices)
+            {
                 let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()).keeping_rows_in(forms.clone()));
                 next_lives.insert(
                     branch,
@@ -279,7 +296,7 @@ impl Native {
             }
         }
         let memberships = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let map_changed = groups.iter().any(|group| group == "map.engaged");
+        let map_changed = shards.iter().flat_map(|shard| &shard.groups).any(|group| group == "map.engaged");
         let map = if map_changed {
             None
         } else {
@@ -341,6 +358,10 @@ impl Native {
 
     pub fn recorded(&self) -> &Recorded {
         &self.recorded
+    }
+
+    pub(crate) fn shared_recorded(&self) -> Arc<Recorded> {
+        Arc::clone(&self.recorded)
     }
 
     pub fn views(&self) -> &Views {
@@ -509,8 +530,11 @@ impl Native {
         made
     }
 
-    pub fn keep_rows(&self, forms: &[String], going: &recording::Generation) {
-        let Some(dir) = &self.forms else { return };
+    pub fn results_folder(&self) -> Option<&Path> {
+        self.forms.as_deref()
+    }
+
+    pub fn keep_rows(&self, dir: &Path, forms: &[String], going: &recording::Generation) {
         let reader = self.reader();
         let mut lines: Vec<Line> = self.lives.lock().unwrap_or_else(PoisonError::into_inner).values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader().line().clone()).collect();
         if let Some(line) = self.main.and_then(|main| reader.line(main, &self.choices).ok())

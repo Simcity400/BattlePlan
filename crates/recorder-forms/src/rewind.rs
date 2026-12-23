@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use recording::{At, Choices, Generation, Limits, Reader, Threads, links};
+use recording::{At, Choices, Generation, Reader, Refusal, links};
 use recording_format::{Hour, RecordingFile, RunDir};
 use replay_data::rows::{
     AirNavalPatrolHistoryRow, ClockRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentLossCoverageRow, NavalLossTotalRow,
     PoliticsCaptureCoverageRow, ProducedValueRow, ProductionCoverageRow, Recorded, TableId, tables,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
+
+use crate::back::{NOT_ASSEMBLED, refused};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reading {
@@ -86,29 +88,45 @@ impl Readings {
         Reading::for_dataset(name).is_some_and(|reading| self.0.contains(&reading))
     }
 
-    pub(super) fn verified(&self, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour) -> Option<Self> {
-        if !self.any() || parent.through <= hour || parent.start.first >= hour || child.start.first != hour || child.start.loaded.is_some_and(|h| h != hour) {
-            return None;
-        }
-        if !links::follows(&links::run_counters(src, parent, hour)?, &links::run_counters(src, child, hour)?) {
-            return None;
-        }
+    pub(super) fn joined(&mut self, other: &Self) {
+        self.0.extend(&other.0);
+    }
 
-        let reader = Reader::open_with(src.read_at(), Limits::default(), Threads::Inline).ok()?;
-        if reader.file()?.revision() != src.revision() {
-            return None;
+    pub(super) fn holds_all(&self, other: &Self) -> bool {
+        other.0.is_subset(&self.0)
+    }
+
+    pub(super) fn both(&self, other: &Self) -> Self {
+        Self(self.0.intersection(&other.0).copied().collect())
+    }
+
+    pub(super) fn verified(&self, reader: &Reader, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour) -> Result<Self, String> {
+        if !self.any() || parent.through <= hour || parent.start.first >= hour || child.start.first != hour || child.start.loaded.is_some_and(|h| h != hour) {
+            return Ok(Self::default());
+        }
+        let counters = |dir: &RunDir| links::read_counters(src, dir, hour).map_err(|why| why.to_string());
+        let (Some(saved), Some(seen)) = (counters(parent)?, counters(child)?) else { return Ok(Self::default()) };
+        if !links::follows(&saved, &seen) {
+            return Ok(Self::default());
+        }
+        if reader.file().is_none_or(|file| file.revision() != src.revision()) {
+            return Err("the reader holds another revision of the recording".to_owned());
         }
         let mut tables: Vec<_> = self.0.iter().flat_map(|reading| reading.tables().iter().copied()).collect();
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        let tables: Vec<_> = tables.into_iter().map(recording::TableId::from).collect();
-        let frame = |dir: &RunDir, hour| {
+        let asked: Vec<_> = tables.iter().copied().map(recording::TableId::from).collect();
+        let frame = |dir: &RunDir, hour| -> Result<DecodedFrame, String> {
             let alone = Choices { parents: BTreeMap::from([(dir.run, None)]) };
-            let line = reader.line(u64::from(dir.run.0), &alone).ok()?;
+            let line = reader.line(u64::from(dir.run.0), &alone).map_err(|why| why.to_string())?;
             let at = At { revision: reader.revision(), line: line.id, hour };
             let mut batch = reader.batch(&Generation::new(0));
-            let slot = batch.rows(&at, &tables);
-            Some(batch.run(None).take(slot).ok()?.into_frame())
+            let slot = batch.rows(&at, &asked);
+            let rows = batch.run(None).take(slot).map_err(|why| format!("{why:?}"))?;
+            match tables.iter().find_map(|&table| Some((table, rows.failure(table)?))) {
+                Some((table, why)) => Err(format!("{table:?} could not be read at hour {hour}: {why}")),
+                None => Ok(rows.into_frame()),
+            }
         };
         let before = frame(parent, hour - 1)?;
         let earlier = frame(parent, hour)?;
@@ -134,8 +152,18 @@ impl Readings {
                 && same(&earlier, &loaded, TableId::NavalCombatDetails)
                 && loaded.complete::<tables::LeaderBattleTotals>().is_ok_and(|rows| rows.is_empty()),
         }).collect();
-        Some(Self(verified))
+        Ok(Self(verified))
     }
+}
+
+pub(super) fn load_hour_follows(reader: &Reader, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour, dataset: &str) -> Result<bool, Refusal> {
+    let unread = |why: String| refused(NOT_ASSEMBLED, format!("whether {dataset} runs on across the load at hour {hour} could not be read: {why}"));
+    if links::read_rereads(src, parent, child, hour).map_err(|why| unread(why.to_string()))? {
+        return Ok(true);
+    }
+    let mut requested = Readings::default();
+    requested.request(dataset);
+    Ok(requested.verified(reader, src, parent, child, hour).map_err(unread)?.covers(dataset))
 }
 
 fn same(a: &DecodedFrame, b: &DecodedFrame, table: TableId) -> bool {

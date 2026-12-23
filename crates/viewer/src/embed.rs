@@ -10,7 +10,8 @@ use std::{
 };
 
 pub use viewer_playback::{on_reader, reader_frames};
-pub use viewer_world::late_work::{hold as hold_late_parts, seen as late_parts_seen};
+pub use viewer_layer_core::playhead_host::at_hour::slow_reads;
+pub use viewer_world::late_work::{Gate, LAYERS, TRAINS};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
@@ -519,6 +520,14 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn drew(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.drew())
+    }
+
+    pub fn settling(&self) -> Option<&'static str> {
+        self.0.as_ref().and_then(|held| held.viewer.settling())
+    }
+
     pub fn typing(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.typing())
     }
@@ -660,6 +669,10 @@ impl Map {
 
     pub fn visual_mod_notes(&self) -> Option<Vec<String>> {
         self.0.as_ref()?.viewer.visual_mod_notes()
+    }
+
+    pub fn undrawn_parts(&self) -> Vec<String> {
+        self.0.as_ref().map_or_else(Vec::new, |held| held.viewer.undrawn_parts())
     }
 
     pub fn follow_provinces(&self) -> Option<Result<video_export::follow::Provinces, String>> {
@@ -966,6 +979,7 @@ impl Map {
             ParticipantState::Ready(sample) => sample,
         };
         let hour = sample.source_hour;
+        self.held().viewer.film_starts = sample.motion.reset_continuity;
         let picture = || Readiness::Waiting(vec![Waiting { placement, on: Wait::Picture { hour } }]);
         if let Some(failure) = self.failure() {
             self.held().painting = None;

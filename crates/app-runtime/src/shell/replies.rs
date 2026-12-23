@@ -19,7 +19,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
     if matches!(done, Done::Chosen { .. } | Done::PickedRecording { .. } | Done::Picked { .. } | Done::InvalidGame | Done::EncoderPicked(_) | Done::ExportPicked { .. })
         && let Some(file) = &mut shell.agent_file
     {
-        file.taken = true;
+        file.answers_due = file.answers_due.saturating_sub(1);
     }
     match done {
         Done::Opened { role, token, result: Ok(opened) } => {
@@ -414,8 +414,13 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.redraw = true;
             }
         }
-        Done::LeaderDossier { id, ticket, result } => {
-            if shell.leaders.loaded(id, ticket, result) {
+        Done::LeaderDossier { id, ticket, arrivals, result } => {
+            let more_come = shell.more_results_come();
+            let changed = match result {
+                Ok(read) => shell.leaders.loaded(id, ticket, read),
+                Err(why) => shell.leaders.waits_for_results(id, ticket, arrivals, more_come) || shell.leaders.loaded(id, ticket, app_state::details::Read::Failed(why)),
+            };
+            if changed {
                 shell.redraw = true;
             }
         }

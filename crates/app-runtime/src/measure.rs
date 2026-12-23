@@ -123,7 +123,11 @@ pub(crate) fn widget_standing(
 
 pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
     if on_map(shell) {
-        return Census { widgets: vec![(MAP, map_standing(shell, wanted))] };
+        let standing = match shell.lent_hour() {
+            Some(lent) => map_standing(shell, |shown| shown == lent),
+            None => map_standing(shell, wanted),
+        };
+        return Census { widgets: vec![(MAP, standing)] };
     }
     let dashboard = &shell.dashboard;
     let sample = shell.app.sample();

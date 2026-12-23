@@ -1,23 +1,11 @@
 use replay::campaign::recorded::Recorded;
-use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
+use replay_settings::recorder_settings::{NextLoad, RecorderSettings, folder_in};
 use replay_files::recording_files;
 use replay_data::scope::CaptureMode;
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::SystemTime,
 };
-
-fn plain_folder(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
-}
-
-pub(crate) fn campaign_folder(root: &Path, folder: Option<&str>) -> PathBuf {
-    match folder {
-        Some(name) if plain_folder(name) => root.join(name),
-        _ => root.to_path_buf(),
-    }
-}
 
 pub fn recording(folder: &Path, campaign: &str) -> Option<PathBuf> {
     recording_files::recording_of(folder, campaign.as_bytes())
@@ -61,16 +49,6 @@ fn holds_recording(root: &Path, folder: &Path, campaign: &str) -> bool {
         || !waiting_sessions(root, folder, campaign).is_empty()
 }
 
-pub(crate) fn current_folder(settings: &RecorderSettings, root: &Path, campaign: &str) -> PathBuf {
-    campaign_folder(
-        root,
-        settings
-            .campaigns
-            .get(campaign)
-            .and_then(|choice| choice.folder.as_deref()),
-    )
-}
-
 fn new_folder_name(root: &Path, campaign: &str) -> String {
     let mut number = 2_u64;
     loop {
@@ -102,7 +80,7 @@ pub(crate) fn session_target_at(
 ) -> Result<(PathBuf, bool), String> {
     let settings = RecorderSettings::load_from(settings_path)
         .map_err(|error| format!("BattlePlan Recorder settings couldn’t be read: {error}"))?;
-    let current = current_folder(&settings, root, campaign);
+    let current = settings.campaign_folder(root, campaign);
     if settings.campaigns.get(campaign).map(|choice| choice.next) != Some(NextLoad::NewFile)
         && !map_mode(&current, campaign)
     {
@@ -110,7 +88,7 @@ pub(crate) fn session_target_at(
     }
     RecorderSettings::update_at(settings_path, |settings| {
         let choice = settings.campaigns.entry(campaign.to_owned()).or_default();
-        let current = campaign_folder(root, choice.folder.as_deref());
+        let current = folder_in(root, choice.folder.as_deref());
         let new_file = choice.next == NextLoad::NewFile;
         let other = map_mode(&current, campaign);
         if !new_file && !other {

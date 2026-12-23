@@ -95,7 +95,7 @@ pub fn instance(name: &str, params: &[(String, String)]) -> Result<Instance, Fai
 
 fn kind(shape: Shape) -> &'static str {
     match shape {
-        Shape::Table => "table",
+        Shape::Table | Shape::Countries(_) => "table",
         Shape::Series => "series",
         Shape::History => "history",
         Shape::Log => "log",
@@ -119,7 +119,7 @@ const SERIES_KEY: ColumnSpec = ColumnSpec::new(views::series::KEY, CellKind::Val
 fn reading_specs(descriptor: &Descriptor) -> Vec<&'static ColumnSpec> {
     match descriptor.shape {
         Shape::Series => [&dataset::PAINT, &dataset::ART].into_iter().chain(descriptor.columns.iter()).chain([&SERIES_SLOT, &SERIES_PART, &SERIES_KEY]).collect(),
-        Shape::Table | Shape::History | Shape::Log => descriptor.columns.iter().filter(|column| column.key != dataset::NAME.key).collect(),
+        Shape::Table | Shape::Countries(_) | Shape::History | Shape::Log => descriptor.columns.iter().filter(|column| column.key != dataset::NAME.key).collect(),
     }
 }
 
@@ -484,7 +484,7 @@ pub fn read_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &
     let mut reasons = Reasons::default();
     let mut out = header(instance, ask, head);
     let cut = match instance.descriptor.shape {
-        Shape::Table | Shape::Series => tables_paged(store, instance, ask, page_ask, &mut reasons, &mut out, progress)?,
+        Shape::Table | Shape::Countries(_) | Shape::Series => tables_paged(store, instance, ask, page_ask, &mut reasons, &mut out, progress)?,
         Shape::Log => log_paged(store, instance, ask, page_ask, &mut reasons, &mut out)?,
         Shape::History => history_paged(store, instance, ask, page_ask, &mut reasons, &mut out)?,
     };
@@ -941,7 +941,7 @@ pub fn stream_json(
     let envelope = envelope_command.is_some();
 
     let cut = match instance.descriptor.shape {
-        Shape::Table | Shape::Series => {
+        Shape::Table | Shape::Countries(_) | Shape::Series => {
             let descriptor = instance.descriptor;
             let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
 
@@ -1120,7 +1120,7 @@ pub fn stream_csv(
     let date_text = |hour: i32| date(hour).unwrap_or_else(|| "not a date".to_owned());
 
     let cut = match instance.descriptor.shape {
-        Shape::Table | Shape::Series => {
+        Shape::Table | Shape::Countries(_) | Shape::Series => {
             let descriptor = instance.descriptor;
             let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
 

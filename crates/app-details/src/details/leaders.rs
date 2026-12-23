@@ -230,6 +230,7 @@ pub struct Wanted {
     pub ticket: Ticket,
     pub subject: String,
     pub hour: i32,
+    pub arrivals: u64,
 }
 
 enum TableRead {
@@ -256,17 +257,35 @@ fn refused(refusal: Refusal) -> Result<Arc<str>, TableRead> {
     }
 }
 
-fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
+const STORED: [&dataset::Descriptor; 4] = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES, &LEADER_COMMANDS];
+
+pub fn groups() -> impl Iterator<Item = String> {
+    STORED.iter().filter_map(|descriptor| recorder_forms::cache::group_for_instance(&descriptor.instance(descriptor.defaults())))
+}
+
+fn not_up_to_date<T>(answer: &Result<T, Refusal>) -> Option<String> {
+    match answer {
+        Err(Refusal::Refused { name: recorder_forms::back::NOT_CURRENT, detail }) => Some(detail.to_string()),
+        _ => None,
+    }
+}
+
+fn on_reader(live: &Live, hour: i32) -> Result<([TableRead; 3], HistoryRead), String> {
     let generation = Generation::new(0);
-    let asks: Vec<Ask> = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour) }).collect();
-    let mut answers = live.answer(&asks, &generation).into_iter().map(|answer| match answer {
+    let asks: Vec<Ask> = STORED[..3].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour) }).collect();
+    let answers = live.answer(&asks, &generation);
+    let window = WindowAsk { instance: LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()), at: live.at(hour), scope: HISTORY };
+    let history = live.windows(&[window], &generation).pop();
+    if let Some(why) = answers.iter().find_map(not_up_to_date).or_else(|| history.as_ref().and_then(not_up_to_date)) {
+        return Err(why);
+    }
+    let mut answers = answers.into_iter().map(|answer| match answer {
         Ok(answer) => TableRead::Ready(answer.state),
         Err(refusal) => refused(refusal).map_or_else(|read| read, |why| TableRead::Ready(Arc::new(dataset::State { missing: Some(why.into()), ..dataset::State::default() }))),
     });
     let mut next = || answers.next().unwrap_or_else(|| TableRead::Failed(NOT_ANSWERED.to_owned()));
     let tables = [next(), next(), next()];
-    let window = WindowAsk { instance: LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()), at: live.at(hour), scope: HISTORY };
-    let history = match live.windows(&[window], &generation).pop() {
+    let history = match history {
         Some(Ok(answer)) => HistoryRead::Ready(answer.slice),
         Some(Err(refusal)) => match refused(refusal) {
             Ok(why) => HistoryRead::Failed(why.to_string()),
@@ -276,15 +295,19 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
         },
         None => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
     };
-    (tables, history)
+    Ok((tables, history))
 }
 
 pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDossier> {
-    let ([career_read, choices_read, names_read], commands_read) = on_reader(live, hour);
+    read_up_to_date(live, subject, hour).unwrap_or_else(Read::Failed)
+}
+
+pub fn read_up_to_date(live: &Live, subject: &str, hour: i32) -> Result<Read<CommanderDossier>, String> {
+    let ([career_read, choices_read, names_read], commands_read) = on_reader(live, hour)?;
     let career_state = match career_read {
         TableRead::Ready(state) => state,
-        TableRead::Outside => return Read::Missing(OUTSIDE_BRANCH.to_owned()),
-        TableRead::Failed(why) => return Read::Failed(why),
+        TableRead::Outside => return Ok(Read::Missing(OUTSIDE_BRANCH.to_owned())),
+        TableRead::Failed(why) => return Ok(Read::Failed(why)),
     };
 
     let choices_ref = match &choices_read {
@@ -303,10 +326,10 @@ pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDoss
         TableRead::Failed(why) => Some(Err(why.as_str())),
     };
 
-    match build_dossier(subject, hour, Ok(career_state.as_ref()), choices_ref, commands_ref, names_ref) {
+    Ok(match build_dossier(subject, hour, Ok(career_state.as_ref()), choices_ref, commands_ref, names_ref) {
         Ok(dossier) => Read::Ready(Arc::new(dossier)),
         Err(why) => Read::Missing(why),
-    }
+    })
 }
 
 pub struct Laid {
@@ -368,6 +391,8 @@ pub struct Held {
     asked: Option<ReadKey>,
     shown: Option<ReadKey>,
     retry: bool,
+    ticket: Option<Ticket>,
+    waits: bool,
     widget: Option<WidgetId>,
     scene: Scene,
     rect: Rect,
@@ -394,6 +419,8 @@ impl Held {
             asked: None,
             shown: None,
             retry: false,
+            ticket: None,
+            waits: false,
             widget: None,
             scene: Scene::new(),
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -401,6 +428,16 @@ impl Held {
             drawn: None,
             reading: None,
             renewed: 0,
+        }
+    }
+
+    fn renew(&mut self, reads: &mut Reads<CommanderDossier>) {
+        self.reading = None;
+        self.renewed += 1;
+        if std::mem::take(&mut self.waits)
+            && let Some(asked) = self.asked.take()
+        {
+            reads.forget(&asked);
         }
     }
 
@@ -446,6 +483,7 @@ pub struct Leaders {
     viewport: Option<Rect>,
     columns: DossierColumns,
     resizes: Vec<(DetailId, Area)>,
+    arrivals: u64,
 }
 
 impl Leaders {
@@ -506,6 +544,7 @@ impl Leaders {
         held.asked = None;
         held.shown = None;
         held.retry = false;
+        held.waits = false;
         held.drawn = None;
         true
     }
@@ -521,8 +560,30 @@ impl Leaders {
     pub fn retry(&mut self, id: DetailId) {
         if let Some(held) = self.held.get_mut(&id) {
             held.retry = true;
+            held.reading = None;
             held.drawn = None;
         }
+    }
+
+    pub fn results_arrived(&mut self) {
+        self.arrivals += 1;
+        for held in self.held.values_mut() {
+            held.reading = None;
+            if held.waits {
+                held.renew(&mut self.reads);
+            }
+        }
+    }
+
+    pub fn waits_for_results(&mut self, id: DetailId, ticket: Ticket, arrivals: u64, more_come: bool) -> bool {
+        let Some(held) = self.held.get_mut(&id).filter(|held| held.ticket == Some(ticket)) else { return true };
+        if arrivals != self.arrivals {
+            held.waits = true;
+            held.renew(&mut self.reads);
+            return true;
+        }
+        held.waits = more_come;
+        more_come
     }
 
     pub fn set_pin_notice(&mut self, id: DetailId, notice: Option<String>) {
@@ -600,9 +661,9 @@ impl Leaders {
     }
 
     pub fn renew(&mut self) {
+        self.arrivals += 1;
         for held in self.held.values_mut() {
-            held.reading = None;
-            held.renewed += 1;
+            held.renew(&mut self.reads);
         }
     }
 
@@ -637,7 +698,8 @@ impl Leaders {
                 held.asked = Some(key.clone());
                 held.retry = false;
                 if let Some(ticket) = self.reads.want(key) {
-                    wanted.push(Wanted { id: window.id, ticket, subject: held.subject.clone(), hour: held.hour });
+                    held.ticket = Some(ticket);
+                    wanted.push(Wanted { id: window.id, ticket, subject: held.subject.clone(), hour: held.hour, arrivals: self.arrivals });
                 }
             }
         }
@@ -652,6 +714,10 @@ impl Leaders {
             held.drawn = None;
         }
         accepted
+    }
+
+    pub fn opening(&self) -> bool {
+        self.held.iter().any(|(id, held)| matches!(showing(&self.reads, held, *id), None | Some(Read::Loading)))
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {

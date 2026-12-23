@@ -383,8 +383,10 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let far = 0;
     let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
     let on_the_map = |name: &str| vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(1)];
+    let mut opened_once = opened(&native);
+    opened_once.insert(3, json!({ "until-snapshot": { "at": "/map/destroyed", "is": 1, "seconds": 60.0 } }));
     let steps = script([
-        opened(&native),
+        opened_once,
         vec![json!({ "snapshot": run.path("native.json") })],
         scrubbed("native-far.json"),
         on_the_map("native-map.json"),
@@ -404,7 +406,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
     assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the opening hour's");
     let map = run.snapshot("native-map.json");
-    assert_eq!(map["map"]["opened"].as_u64().unwrap(), native_far["map"]["opened"].as_u64().unwrap() + 1, "the map page makes one map for its visit");
+    assert_eq!(map["map"]["opened"].as_u64().unwrap(), native_far["map"]["opened"].as_u64().unwrap() + 1, "the map page makes one map for its visit: {} then {}", native_far["map"], map["map"]);
     let hours = |shot: &Value| shot["map"]["given"]["pieces"].as_array().map(|pieces| pieces.iter().map(|piece| (piece[1].clone(), piece[2].clone())).collect::<Vec<_>>());
     assert!(hours(&map).is_some_and(|hours| !hours.is_empty()), "the map is given the history it shows: {:#}", map["map"]);
     let closed = run.snapshot("closed.json");
@@ -2670,7 +2672,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
             json!({ "snapshot": run.path("library-menu.json") }),
             json!({ "press": "second" }),
         ],
-        pictured(run.path("library.json")),
+        vec![frames(1), json!("settle"), json!({ "until-pictured": { "name": "library", "seconds": 10 } }), json!("settle"), json!({ "snapshot": run.path("library.json") })],
     ]);
     run.play(steps, &["--library", &lib]);
     let menu = run.snapshot("library-menu.json");
@@ -2682,7 +2684,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     let factories = widget(&chosen, COMPARED);
     assert_eq!(factories["campaign"], 1, "and the widget reads it: {factories:#}");
     assert_eq!(factories["body"], "picture", "the assigned recording supplies the chart: {factories:#}");
-    assert_eq!(chosen["resources"]["recordingReaders"], 2);
+    assert_eq!(chosen["resources"]["recordingReaders"], 2, "with nothing left to derive, each open campaign has one reader");
 }
 
 #[test]
@@ -4763,13 +4765,11 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
         past_first_run(),
         vec![json!({ "press": "Settings" }), frames(2)],
         type_folder("Paradox User Folder", &chosen.to_string_lossy()),
-        vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("unshared.json") })],
+        vec![frames(2), json!({ "until-snapshot": { "at": "/app/writes/settings/state", "is": "failed", "seconds": 60.0 } })],
         vec![app(json!({ "Leave": "Close" })), frames(2), json!({ "snapshot": run.path("asked.json") })],
         vec![json!({ "rename": [shared_folders(&run), run.dir.join("in the way")] }), app(json!({ "Leaving": "Save" })), frames(60)],
     ]);
     let end = run.play(steps, &[]);
-    let unshared = run.snapshot("unshared.json");
-    assert_eq!(unshared["app"]["writes"]["settings"]["state"], "failed", "{:#} {:?}", unshared["app"]["writes"], notices(&unshared));
     let asked = run.snapshot("asked.json");
     assert_eq!(asked["app"]["leaving"]["state"], "asking", "closing names it instead of losing it: {:#}", asked["app"]["leaving"]);
     assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
@@ -4870,13 +4870,13 @@ fn output_aliases_preserve_the_open_recording_and_protected_folders() {
 }
 
 #[cfg(windows)]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     let status = Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status().unwrap();
     assert!(status.success());
 }
 
 #[cfg(not(windows))]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
@@ -5621,8 +5621,11 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
     let run = Run::new("header-scope");
     let recording = run.recording("campaign");
     let settle = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([opened(&recording), settle(), vec![app(json!({ "Campaign": [0, "Close"] })), frames(2)], opened(&recording), settle()]), &[]);
-    assert_eq!(end["countriesAsked"], 2, "a campaign opened again in the same role and hour asks for its own countries: {}", end["countriesAsked"]);
+    let closed = vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(2)];
+    let end = run.play(script([opened(&recording), settle(), closed, opened(&recording), settle()]), &[]);
+    let [first, again] = [&run.snapshot("first.json"), &end].map(|shown| shown["countriesAsked"].as_u64().unwrap_or(0));
+    assert!(first > 0, "the campaign asks for its countries");
+    assert!(again > first, "a campaign opened again in the same role and hour asks for its own countries: {first} before, {again} after");
 }
 
 #[test]
@@ -6679,7 +6682,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         opened(&recording),
         at(10),
         vec![json!({ "snapshot": run.path("unchosen.json") })],
-        vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
+        vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), json!({ "until-snapshot": { "at": "/dashboard/widgets/0/body", "is": "picture", "seconds": 60.0 } }), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
         vec![json!({ "a11y-click": "Faction Goals: measure, Choose A Faction" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],

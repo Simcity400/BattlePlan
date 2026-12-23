@@ -56,16 +56,7 @@ impl Renderer<'_, '_, '_> {
             return Ok(String::new());
         }
         let context = self.context;
-        let names = match context.content.key_names {
-            Some(names) => names,
-            None => context
-                .text
-                .content()
-                .effects()?
-                .key_names
-                .as_ref()
-                .ok_or_else(|| self.content_gap("effect key names"))?,
-        };
+        let names = context.content.key_names().ok_or_else(|| self.content_gap("effect key names"))?;
         let units = names
             .sub_units
             .as_ref()

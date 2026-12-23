@@ -1333,6 +1333,10 @@ impl Games {
         self.held.values().any(|held| held.asked.is_some())
     }
 
+    pub fn opening(&self) -> bool {
+        self.held.values().any(|held| held.shown.is_none() && held.refused.is_none() && held.failed.is_none())
+    }
+
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.held.values().filter_map(|held| match &held.shown {
             _ if held.asked.is_some() => Some("a game window is being composed"),
