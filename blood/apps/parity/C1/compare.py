@@ -8,9 +8,10 @@ import argparse
 import itertools
 from pathlib import Path
 import subprocess
+import sys
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2"]
+CRATES = ["content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2", "zstd"]
 
 
 def oracle(build, work):
@@ -41,6 +42,7 @@ def differences(ours, theirs, shown=5):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rust", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
