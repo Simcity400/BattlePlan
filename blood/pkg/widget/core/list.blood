@@ -3,7 +3,6 @@
 namespace widget.core
 
 /// The rows of a list. `spans`: where each begins and how high it is. `headings`: their numbers, rising; they are passed over.
-@derive(Copy)
 pub struct ListRows { pub keys: [draw.marks.Key], pub spans: [(f32, f32)], pub headings: Option<[u64]> = .None, pub track: Track }
 priv fn ListRows.place(rows: ListRows, key: Option<draw.marks.Key>) -> Option<u64> { if key is .Some(own) { rows.keys.find_index { held => held == own } } else { .None } }
 priv fn ListRows.is_data(rows: ListRows, at: u64) -> bool { if rows.headings is .Some(all) { for heading in all { if heading == at { return false } } }; true }

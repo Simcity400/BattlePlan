@@ -150,7 +150,6 @@ priv fn stages(width: f32, drilled: bool, live_compact: bool, f: draw.style.Fram
 }
 
 /// What the header is laid out from.
-@derive(Copy)
 priv struct Header { frame: view Frame, cx: Cx, chip: draw.controls.ChipSize, width: f32, shows_summary: bool }
 
 pub fn FrameLayout.of(frame: Frame, width: f32, height: f32, shows_summary: bool, cx: Cx) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
@@ -175,9 +174,11 @@ pub fn FrameLayout.of(frame: Frame, width: f32, height: f32, shows_summary: bool
     let narrowest = stages(width, frame.back is .Some(_), false, f)
     h.laid(folds[folds.len() - 1], all, title, title != whole, narrowest[narrowest.len() - 1], height)
 }
-/// The layout of a widget whose body keeps to a column. `spanning`: the header still goes from edge to edge.
-pub fn FrameLayout.in_column(frame: Frame, width: f32, height: f32, shows_summary: bool, column: Option<f32>, spanning: bool, cx: Cx) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
-    let own = if column is .Some(room) { room.min(width) } else { width }
+/// A column in the middle that a widget's body keeps to. `spanning`: its header still goes from edge to edge.
+@derive(Copy, Eq)
+pub struct Column { pub width: f32, pub spanning: bool = false }
+pub fn FrameLayout.in_column(frame: Frame, width: f32, height: f32, shows_summary: bool, column: Option<Column>, cx: Cx) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
+    let (own, spanning) = if column is .Some(room) { (room.width, room.spanning) } else { (width, false) }
     if !(own < width) { return FrameLayout.of(frame, width, height, shows_summary, cx) }
     let inner = FrameLayout.of(frame, own, height, shows_summary, cx)
     let shift = ((width - own) * 0.5).round()

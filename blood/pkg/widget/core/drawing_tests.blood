@@ -94,7 +94,7 @@ test "a header gives up controls before its title" {
             let narrow = FrameLayout.of(frame, 110.0, 300.0, true, kit.cx())
             assert narrow.folded.contains(.Measure) && narrow.folded.contains(.Country) && narrow.controls.len() == 1
             assert left_out(frame, narrow) == .Some([.Words("Everybody"), .Words("Tonnes In Stock")])
-            let middle = FrameLayout.in_column(frame, 900.0, 300.0, true, .Some(500.0), false, kit.cx())
+            let middle = FrameLayout.in_column(frame, 900.0, 300.0, true, .Some(Column { width: 500.0 }), kit.cx())
             assert middle.width == 900.0 && middle.body.width() < 500.0
         }
     }

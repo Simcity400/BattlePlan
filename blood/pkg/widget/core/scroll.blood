@@ -182,14 +182,14 @@ pub fn tighten_rows(mut rows: Vec<(f32, f32)>, trim: f32) -> f32 {
     let shift: f32 = 0.0
     // The line of rows that is being walked, and whether one of them has a height.
     let (line, held): (Option<f32>, bool) = (.None, false)
-    for i in 0..rows.len() {
-        let (top, height) = rows[i]
+    for row in mut rows {
+        let (top, height) = row
         if line is .Some(band) && !(top > band) { held = held || height > 0.0 } else {
             if held { shift += trim }
             line = .Some(top)
             held = height > 0.0
         }
-        rows[i] = (top - shift, if height > 0.0 { (height - trim).max(0.0) } else { height })
+        row = (top - shift, if height > 0.0 { (height - trim).max(0.0) } else { height })
     }
     if held { shift + trim } else { shift }
 }

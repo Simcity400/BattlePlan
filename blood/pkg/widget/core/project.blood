@@ -24,7 +24,7 @@ pub struct TimeWindow { pub px: (f32, f32), pub data: draw.marks.Tween<(f32, f32
 @derive(Copy, Eq)
 pub struct EdgeFade { pub at: draw.marks.Point, pub band: draw.marks.Rect, pub px: f32, pub top: bool, pub sides: bool }
 /// How a slot follows its axes. `y`: the key of a `Domain` and the pixels of its lower and upper end. A `point` keeps its size.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Projection {
     pub key: draw.marks.Key
     pub x: Option<TimeWindow> = .None

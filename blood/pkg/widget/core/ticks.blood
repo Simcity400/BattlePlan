@@ -20,9 +20,10 @@ pub fn tick_labels(ticks: [draw.marks.Decimal], format: value.format.Format) -> 
     }
     kept
 }
+/// One number. What its format cannot say is written as an amount.
 pub fn tick_label(tick: draw.marks.Decimal, format: value.format.Format) -> str {
     let x = figure_of(tick) ?? value.number.Fixed.integer(0)
-    value.format.format_shown(x, format) catch { _ => value.format.format_shown(x, .Amount) catch { _ => "" } }
+    value.format.format_shown(x, format) catch { _ => value.format.format_shown(x, .Amount) catch { error => "$error" } }
 }
 priv fn figure_of(tick: draw.marks.Decimal) -> Option<value.number.Fixed> { (try value.number.Fixed.from_wide(tick.units, tick.scale)).ok() }
 /// The labels in their short form, if none of them loses a digit and at least one gets shorter.

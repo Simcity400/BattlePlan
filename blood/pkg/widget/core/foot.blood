@@ -81,12 +81,11 @@ pub fn draw_foot(mut out: draw.marks.Out, given: FootGiven, body: draw.marks.Rec
     let step: f32 = if given.path is .Some(drill) && !drill.path.is_empty() { cx.width(drill.path[drill.path.len() - 1], f.foot_font) + f.foot_slot_gap } else { 0.0 }
     let folds = foot_folds(beside, own_total, given.all)
     let at = folds.len() - 1
-    let is_fitting = false
-    for i in 0..folds.len() {
+    let is_fitting = for i in 0..folds.len() {
         let words = if folds[i].scope is .Some(phrases) { cx.width(phrases_text(phrases), f.foot_font) + f.foot_slot_gap } else { step }
         let sum: f32 = if folds[i].total is .Some(total) { total_width(total, folds[i].short, cx) } else { 0.0 }
-        if words + sum <= last.width() { at = i; is_fitting = true; break }
-    }
+        if words + sum <= last.width() { at = i; break true }
+    } else { false }
     let chosen = folds[at]
     let end = last.x1
     if chosen.total is .Some(total) {

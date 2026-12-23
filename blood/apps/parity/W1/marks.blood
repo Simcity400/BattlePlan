@@ -24,7 +24,7 @@ priv layer Pictures: draw.icons.Atlas, Asked {
         let n = sprite.number
         if n == 7 { return .None }
         let size = SIZES[(n % 4).to_u64()]
-        .Some(draw.icons.ArtLook { size, luminance: LIGHT[(n % 5).to_u64()], opaque: n % 3 == 0, content: [n, n / 2, size[0] - n, size[1] - 1] })
+        .Some(draw.icons.ArtLook { size, luminance: LIGHT[(n % 5).to_u64()], opaque: n % 3 == 0, content: [n, n / 2, size[0].wrapping_sub(n), size[1] - 1] })
     }
     fn revision() -> u64 { 0 }
     fn invalidation_revision() -> u64 { 0 }
@@ -57,8 +57,12 @@ priv fn an_icon(mut d: Draws) -> draw.icons.Icon { draw.icons.Icon.ALL[d.below(1
 /// The records as they lie in memory, which is how the card reads them.
 @repr(C, union) @derive(Copy)
 priv struct MarkMemory { mark: draw.marks.Mark, words: [u32; 16] }
-@repr(C, union) @derive(Copy)
-priv struct SlotMemory { slot: draw.marks.Slot, words: [u32; 20] }
+priv fn slot_words(s: draw.marks.Slot) -> Vec<u32> {
+    let seen = [s.translate[0], s.translate[1], s.scale[0], s.scale[1], s.opacity, s.wave[0], s.wave[1], s.phase, s.nudge[0], s.nudge[1], s.nudge[2], s.nudge[3], s.shade, s.tint[0], s.tint[1], s.tint[2]]
+    let words: Vec<u32> = [own.to_bits() for own in seen]
+    for own in [s.parent, s.pad[0], s.pad[1], s.pad[2]] { words.push(own) }
+    words
+}
 priv fn add_words(mut sum: u64, words: [u32]) { for word in words { sum = (sum ^ word.to_u64()).wrapping_mul(0x0000_0100_0000_01b3) } }
 priv fn four(r: draw.marks.Rect) -> str { "${p(r.x0)} ${p(r.y0)} ${p(r.x1)} ${p(r.y1)}" }
 priv fn role_text(role: draw.acts.Role) -> str {
@@ -77,10 +81,10 @@ priv fn put_sheet(mut out: str, mut sheet: draw.marks.Sheet, pulses: [widget.cor
         out.push(" p ${pulse.key.bits} ${p(pulse.low)} ${p(pulse.high)} ${p(pulse.period)} ${p(pulse.phase)} ${pulse.only_playing}\n")
     }
     for item in sheet.draw_list() {
-        let (mark, slot) = (MarkMemory { mark: item.0 }, SlotMemory { slot: item.1 })
+        let mark = MarkMemory { mark: item.0 }
         let sum: u64 = 0xcbf2_9ce4_8422_2325
         add_words(mut sum, mark.words)
-        add_words(mut sum, slot.words)
+        add_words(mut sum, slot_words(item.1))
         out.push(" m ${item.0.kind} ${item.0.flags} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${std.text.fmt_hex_u64(sum, 0)}\n")
     }
     for node in sheet.spoken() {
@@ -485,7 +489,7 @@ priv fn header_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.t
         let sheet = draw.marks.Sheet.new()
         let pulses: Vec<widget.core.Pulse> = []
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
-            let layout = widget.core.FrameLayout.in_column(frame, width, height, shows, column, spanning, cx)
+            let layout = widget.core.FrameLayout.in_column(frame, width, height, shows, if column is .Some(room) { .Some(widget.core.Column { width: room, spanning }) } else { .None }, cx)
             if has_disc && layout.back is .Some(own) { layout.disc = .Some(own.moved(3.0, 40.0)) }
             widget.core.draw_header(mut sheet.out, frame, layout, used, cx)
             if widget.core.live_pulse(frame, layout, cx) is .Some(own) { pulses.push(own) }
