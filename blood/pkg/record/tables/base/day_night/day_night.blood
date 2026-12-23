@@ -1,0 +1,132 @@
+/// Day and night over the map, in the game's fixed-point numbers: 100,000 is 1.
+namespace record.tables.base.day_night
+
+priv const SCALE: i64 = 100_000
+/// What the game stores when it can't divide.
+priv const REFUSED: i64 = 0xffff_ffff
+/// The hour from which the game counts the hours of a day.
+pub const EPOCH: i32 = 43_800_000
+
+@derive(Copy, Eq)
+pub struct Defines { pub gmt_offset: i32, pub south_pole_offset: i64, pub north_pole_offset: i64, pub day_night_feather: i64 }
+
+/// `night_factor` goes from 0, day, to 100,000, night.
+@derive(Copy, Eq)
+pub struct Clock { pub local_hour: i32, pub night_factor: i64 }
+
+pub fn Clock.icon_frame(clock: Clock) -> i32 {
+    let half: i64 = if clock.night_factor < 0 { -50_000 } else { 50_000 }
+    (clock.night_factor.wrapping_add(half) / SCALE).to_i32().wrapping_add(1)
+}
+
+priv fn divisible(numerator: i64) -> bool { numerator.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+
+/// `denominator` is a map's width or height, which is never -1.
+priv fn fraction(numerator: i64, denominator: i64) -> i64 {
+    if denominator == 0 || !divisible(numerator) { REFUSED } else { numerator.wrapping_mul(SCALE) / denominator }
+}
+
+/// Where a province stands to the sun in each hour of the day.
+@derive(Eq, Copy)
+pub struct ProvinceClock { priv vectors: [[i64; 3]; 24], priv phase: i64 }
+
+pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> ProvinceClock {
+    let column = centroid[0].wrapping_sub(defines.gmt_offset).to_i64()
+    let phase = fraction(column.wrapping_mul(SCALE), map[0].to_i64().wrapping_mul(SCALE)).wrapping_add(SCALE)
+    let height = fraction(centroid[1].to_i64().wrapping_mul(SCALE), map[1].to_i64().wrapping_mul(SCALE))
+    let latitude = (defines.north_pole_offset.wrapping_sub(defines.south_pole_offset).wrapping_mul(height) / SCALE).wrapping_add(defines.south_pole_offset)
+    let vertical = (0i64).wrapping_sub(cosine(latitude.wrapping_mul(314_159) / SCALE))
+    let horizontal = SCALE.wrapping_sub(if vertical < 0 { (0i64).wrapping_sub(vertical) } else { vertical })
+    let vectors: [[i64; 3]; 24] = [[0, 0, 0]; 24]
+    for hour in 0u64..24 {
+        let angle = (phase.wrapping_add(hour_delta(hour.to_i64())) % SCALE).wrapping_mul(628_318) / SCALE
+        vectors[hour] = normalized([horizontal.wrapping_mul(sine(angle)) / SCALE, vertical, cosine(angle).wrapping_mul(horizontal) / SCALE])
+    }
+    ProvinceClock { vectors, phase }
+}
+
+pub fn ProvinceClock.update(clock: ProvinceClock, hour: HourOperands) -> Clock {
+    let vector = clock.vectors[hour.index]
+    let dot: i64 = 0
+    for i in 0u64..3 { dot = dot.wrapping_add(hour.direction[i].wrapping_mul(vector[i]) / SCALE) }
+    let local = (clock.phase.wrapping_add(hour_delta(hour.index.to_i64())) % SCALE).wrapping_mul(2_400_000)
+    Clock { local_hour: (local / 10_000_000_000).to_i32().wrapping_add(1), night_factor: night_of(dot, hour.feather) }
+}
+
+priv fn night_of(dot: i64, feather: [i64; 2]) -> i64 { std.num.clamp(dot.wrapping_sub(feather[0]).wrapping_mul(feather[1]) / SCALE, 0, SCALE) }
+
+/// The night of each hour of a day that has one season throughout.
+pub fn ProvinceClock.forecast(clock: ProvinceClock, direction: [i64; 3], feather: [i64; 2]) -> [i64; 24] {
+    let nights: [i64; 24] = [0; 24]
+    for hour in 0u64..24 {
+        let vector = clock.vectors[hour]
+        let dot = (direction[0].wrapping_mul(vector[0]) / SCALE).wrapping_add(direction[2].wrapping_mul(vector[2]) / SCALE).wrapping_add(direction[1].wrapping_mul(vector[1]) / SCALE)
+        nights[hour] = night_of(dot, feather)
+    }
+    nights
+}
+
+/// How wide dusk is: what is taken from the light, and what the rest is multiplied with.
+pub fn forecast_feather(feather: i64) -> [i64; 2] {
+    let upper = feather.wrapping_mul(50_000) / SCALE
+    let subtract = (0i64).wrapping_sub(upper)
+    let width = upper.wrapping_sub(subtract)
+    [subtract, if width == 0 { REFUSED } else { 10_000_000_000 / width }]
+}
+
+priv fn hour_delta(hour: i64) -> i64 { if divisible(hour.wrapping_mul(SCALE)) { hour.wrapping_mul(10_000_000_000) / 2_400_000 } else { REFUSED } }
+
+/// What every province needs to know of an hour.
+@derive(Copy, Eq)
+pub struct HourOperands { priv index: u64, priv direction: [i64; 3], priv feather: [i64; 2] }
+
+pub fn HourOperands.new(hour: i32, defines: Defines) -> HourOperands fails { game.Refused } {
+    let index = hour.wrapping_sub(EPOCH) % 24
+    if index < 0 { fail game.Refused { why: "day/night hour index negative: date before the native epoch" } }
+    HourOperands { index: index.to_u64(), direction: seasonal_direction(hour), feather: forecast_feather(defines.day_night_feather) }
+}
+
+pub fn seasonal_rotation(hour: i32) -> i64 {
+    let day = game.number.rem_euclid_i32(game.number.div_euclid_i32(hour, 24), 365).to_i64()
+    if day >= 172 && day <= 355 { return -500_000 + 10 * ((day - 172) * SCALE / 183) }
+    let elapsed = if day < 172 { day + 10 } else { day - 355 }
+    10 * (50_000 - elapsed * SCALE / 182)
+}
+
+pub fn seasonal_direction(hour: i32) -> [i64; 3] {
+    let radians = (seasonal_rotation(hour) * SCALE / 18_000_000) * 314_159 / SCALE
+    [0, std.num.clamp(sine(radians), -SCALE, SCALE), std.num.clamp(sine(radians + 157_080), -SCALE, SCALE)]
+}
+
+/// The game's own polynomial, with its errors.
+pub fn sine(radians: i64) -> i64 {
+    let phase = game.number.rem_euclid(radians, 628_319)
+    let x = if phase > 314_159 { phase - 314_159 } else { phase }
+    if x > 157_080 { x = 314_160 - x }
+    let cube = (x * x / SCALE) * x / SCALE
+    let fifth = (cube * x / SCALE) * x / SCALE
+    let sine = x - cube / 6 + fifth / 120
+    if phase > 314_159 { -sine } else { sine }
+}
+
+pub fn cosine(radians: i64) -> i64 { sine(radians.wrapping_add(157_080)) }
+
+pub fn normalized(vector: [i64; 3]) -> [i64; 3] {
+    if vector == [0, 0, 0] { return vector }
+    let square: i64 = 0
+    for value in vector { square = square.wrapping_add(value.wrapping_mul(value)) }
+    let root = square
+    if square > 1 {
+        let next = square / 2
+        loop {
+            root = next
+            next = (square / root + root) / 2
+            if next >= root { break }
+        }
+    }
+    let divisor = root.to_i32().to_i64()
+    if divisor == 0 { return [REFUSED, REFUSED, REFUSED] }
+    let out: [i64; 3] = [0, 0, 0]
+    for i in 0u64..3 { out[i] = if divisible(vector[i]) { vector[i].wrapping_mul(SCALE) / divisor } else { REFUSED } }
+    out
+}

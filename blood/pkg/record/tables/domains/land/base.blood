@@ -1,7 +1,7 @@
-/// The divisions and supply of a recording.
+/// Divisions, land combats and army orders.
 namespace record.tables.domains.land
 
-@derive(Eq, record.rows.Row)
+@derive(Eq, Copy, record.rows.Row)
 @record.rows.Row(key_bits: 64)
 pub struct DivisionRow {
     @record.rows.Row(key_shift: 0) pub id: u64
@@ -19,24 +19,7 @@ pub struct DivisionRow {
 
 @derive(Eq, record.rows.Row)
 @record.rows.Row(key_bits: 64)
-pub struct SupplyNodeRow {
-    @record.rows.Row(key_shift: 32) pub country: u32
-    @record.rows.Row(key_shift: 0) pub index: u32
-    pub province: u32
-    pub kind: u32
-    pub flag: u8
-    pub available: i64
-    pub consumed: i64
-    pub parent: i32
-    pub route_from: u16
-    pub route_to: u16
-    pub break_after: u8
-    pub path: Vec<u32>
-}
-
-@derive(Eq, record.rows.Row)
-@record.rows.Row(key_bits: 64)
-pub struct CombatRow {
+pub struct LandCombatRow {
     @record.rows.Row(key_shift: 0) pub id: u64
     pub province: u32
     pub duration: i32
@@ -45,4 +28,17 @@ pub struct CombatRow {
     pub defenders: Vec<u64>
     pub attacker_classes: Vec<u32>
     pub defender_classes: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyOrderRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub country: u32
+    pub order_type: i32
+    pub active: u8
+    pub paradrop_target: u32
+    pub path: Vec<u32>
+    pub target_states: Vec<u32>
 }

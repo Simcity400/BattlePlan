@@ -1,0 +1,73 @@
+/// Goals of war and their justification.
+namespace record.tables.domains.wars
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryWargoalRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub handle: u64
+    pub actor: u32
+    pub recipient: u32
+    pub goal_type: u32
+    pub expires: i32
+    pub name_token: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct WargoalJustificationRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub actor: u32
+    pub recipient: u32
+    pub goal_type: u32
+    pub total_cost_raw: i64
+    pub daily_cost_raw: i64
+    pub progress_raw: i64
+    pub start: i32
+    pub end: i32
+    pub pay_upfront: u8
+    pub threat_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.wars.check_wargoal_target)
+pub struct WargoalTargetRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 64) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub goal: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub value: u64
+}
+
+priv fn check_wargoal_target(row: WargoalTargetRow) fails { record.Invalid } {
+    if row.kind > 4 || (row.kind != 3 && row.value > 0xffff_ffff) || (row.kind == 3 && row.goal != 0) { fail record.Invalid { why: "invalid war-goal target kind or value" } }
+}
+
+/// Two hours that stand for no date.
+pub const WargoalJustificationRow.INVALID_HOUR: i32 = 43_791_240
+pub const WargoalJustificationRow.END_OF_TIME: i32 = 919_791_264
+
+pub fn WargoalJustificationRow.dated_end(row: WargoalJustificationRow) -> Option<i32> {
+    if row.end == WargoalJustificationRow.INVALID_HOUR || row.end == WargoalJustificationRow.END_OF_TIME { .None } else { .Some(row.end) }
+}
+
+/// When a justification will be done, seen from `hour`. None when it costs nothing a day.
+pub fn WargoalJustificationRow.completion_hour(row: WargoalJustificationRow, hour: i32) -> Option<i32> {
+    if row.dated_end() is .Some(end) { return .Some(end) }
+    if row.daily_cost_raw <= 0 { return .None }
+    let remaining = row.total_cost_raw.wrapping_sub(row.progress_raw)
+    let quotient: i64 = if remaining.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
+        remaining.wrapping_mul(100_000).wrapping_div(row.daily_cost_raw)
+    } else {
+        0xffff_ffff
+    }
+    let days = (quotient.wrapping_add(if quotient < 0 { -50_000 } else { 50_000 }) / 100_000).to_i32()
+    .Some(hour.wrapping_add(days.wrapping_mul(24)))
+}
+
+/// The expiry as the game's save writes it: a day of the first two years is left out.
+pub fn CountryWargoalRow.serialized_expiry(row: CountryWargoalRow) -> Option<i32> {
+    if row.expires.wrapping_sub(43_800_000) > 17_519 { .Some(row.expires) } else { .None }
+}

@@ -1,0 +1,637 @@
+/// Air missions, their ledgers and combats, air regions, aces and theatres.
+namespace record.tables.domains.air
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirTransferInputRow {
+    @record.rows.Row(key_shift: 0) pub wing: u64
+    pub base: u64
+    pub ordinal: Option<u32>
+    pub progress_raw: Option<i64>
+    pub distance_raw: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirGroundCrewRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub enabled: Option<u32>
+    @record.rows.Row(nested: true) pub supply: record.rows.Recorded<Option<AirSupplySummary>>
+    pub supply_severity: record.rows.Recorded<Option<i32>>
+    pub supply_needed: record.rows.Recorded<Option<i64>>
+    pub supply_supplied: record.rows.Recorded<Option<i64>>
+    pub supply_deficit_extra: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirSupplySummary {
+    pub severity: i32
+    pub needed: i64
+    pub supplied: i64
+    pub deficit: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirRegionalMissionRow {
+    @record.rows.Row(key_shift: 0) pub wing: u64
+    pub ordinal: u32
+    pub active_order: Option<u64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 66)
+pub struct AirCountryRelationRow {
+    @record.rows.Row(key_shift: 34) pub country: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub other: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirReferenceWitnessRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub base_kind: Option<i32>
+    pub state: Option<u32>
+    pub province: Option<u32>
+    pub host: Option<u64>
+    pub host_owner: Option<u32>
+    pub host_without_task_force: bool
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirNormalizationEntry {
+    pub present: bool
+    pub raw: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirMissionNormalization {
+    pub night_stat: Option<i64>
+    pub modifiers: [Option<AirNormalizationEntry>; 2]
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirMissionInputRow {
+    @record.rows.Row(key_shift: 0) pub wing: u64
+    pub coverage_raw: i64
+    pub reassignment_penalty_raw: i64
+    pub last_target_province: i32
+    pub reached_count: i32
+    pub reached_provinces: Vec<u32>
+    pub definition_map_flags: u64
+    pub cas_ratio_raw: record.rows.Recorded<Option<i64>>
+    pub interception_alert_gate: record.rows.Recorded<Option<u32>>
+    pub current_type: record.rows.Recorded<Option<u32>>
+    pub effective_aircraft: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub normalization: record.rows.Recorded<Option<AirMissionNormalization>>
+    pub detection_stat_13: record.rows.Recorded<Option<i64>>
+    pub detection_stat_14: record.rows.Recorded<Option<i64>>
+    pub patrol_disruption_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_attack_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_defence_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_speed_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_wing_attack_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_wing_defence_raw: record.rows.Recorded<Option<i64>>
+    pub patrol_night_applied_raw: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct AirSortieBaseCountryRow {
+    @record.rows.Row(key_shift: 32) pub base: u64
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub capacity_raw: i64
+    pub supply_raw: i64
+    pub fuel_demand_raw: Option<i64>
+    pub fuel_allocated_raw: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 67)
+pub struct AirSortieModifierRow {
+    @record.rows.Row(key_shift: 64) pub r#scope: u8
+    @record.rows.Row(key_shift: 32) pub subject: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirSortieSpecialBaseRow {
+    @record.rows.Row(key_shift: 0) pub base: u64
+    pub rocket_slots: Option<i32>
+    pub carrier_stance: Option<i32>
+    pub leader_modifier_raw: i64
+    pub task_force_combats: Option<i32>
+    pub task_force_region: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct AirSortieModifierMetadataRow {
+    pub flags: u32
+    pub feature_selector: u32
+    pub callback_kind: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirNavalPatrolCombatRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub province: u32
+    @record.rows.Row(name: "region") pub area: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.air.check_air_naval_patrol_history)
+pub struct AirNavalPatrolHistoryRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 40) pub area: u32
+    @record.rows.Row(key_shift: 32) pub level: u8
+    @record.rows.Row(key_shift: 0) pub index: u32
+    pub enemy_ships_sunk_raw: i64
+    pub our_fighters_lost_raw: i64
+    @record.rows.Row(nested: true) pub scenario_channels: record.rows.Recorded<Option<[i64; 7]>>
+    @record.rows.Row(nested: true) pub menu: record.rows.Recorded<Option<[i64; 80]>>
+    @record.rows.Row(nested: true) pub window: Option<AirHistoryWindow>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirHistoryWindow {
+    pub complete: bool
+    pub capacity: u32
+    pub current: u32
+    pub wrapped: bool
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AceDeath {
+    pub killer_ace: u64
+    pub killer_country: u32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirHistoryEntry {
+    pub side: u8
+    pub date: i32
+    pub wing_id: u32
+    pub classification: u8
+    pub region_owner: u32
+    pub planes: i32
+    pub mission_mask: u32
+    pub selection: u8
+    pub copied: u8
+    pub attributed_country: u32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AirDamageEntry {
+    pub side: u8
+    pub date: i32
+    pub wing_id: u32
+    pub classification: u8
+    pub channel: u8
+    pub cause: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct WingEquipmentRow {
+    @record.rows.Row(key_shift: 32) pub wing: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirBaseRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub state: Option<u32>
+    pub province: Option<u32>
+    pub host: u64
+    pub capacity: i32
+    pub kind: i32
+    @record.rows.Row(nested: true) pub carrier: record.rows.Recorded<Option<AirBaseCarrierInputs>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct WingCumulativeRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub accidents: i32
+    pub experience: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirRegionHistoryRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    @record.rows.Row(nested: true) pub entries: Vec<AirHistoryEntry>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirRegionDamageRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    @record.rows.Row(nested: true) pub entries: Vec<AirDamageEntry>
+}
+
+@derive(Eq)
+pub struct AirCombatDamage {
+    pub cause: u32
+    pub amount: i64
+}
+
+impl record.rows.Value for AirCombatDamage {
+    fn zero() -> AirCombatDamage { AirCombatDamage { cause: record.rows.Value.zero(), amount: record.rows.Value.zero() } }
+    fn least() -> u64 { 2 }
+    fn put(x: AirCombatDamage, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.cause, mut out)?
+        record.rows.Value.put(x.amount, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> AirCombatDamage fails { record.Invalid } {
+        let cause: u32 = record.rows.Value.take(bytes, mut at)?
+        let amount: i64 = record.rows.Value.take(bytes, mut at)?
+        AirCombatDamage { cause, amount }
+    }
+}
+
+@derive(Eq)
+pub struct AirCombatRecord {
+    pub wing_id: u32
+    pub date: i32
+    pub planes: i32
+    pub mission_mask: u32
+    pub selection: u8
+    pub classification: u8
+    pub copied: u8
+    pub attributed_country: u32
+    pub first_damage: Vec<AirCombatDamage>
+    pub second_damage: Vec<AirCombatDamage>
+    pub equipment: record.rows.Recorded<Option<Vec<AirCombatEquipment>>>
+}
+
+@derive(Eq)
+pub struct AirCombatEquipment {
+    pub variant: u64
+    pub amount_raw: i64
+}
+
+impl record.rows.Value for AirCombatEquipment {
+    fn zero() -> AirCombatEquipment { AirCombatEquipment { variant: record.rows.Value.zero(), amount_raw: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: AirCombatEquipment, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.variant, mut out)?
+        record.rows.Value.put(x.amount_raw, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> AirCombatEquipment fails { record.Invalid } {
+        let variant: u64 = record.rows.Value.take(bytes, mut at)?
+        let amount_raw: i64 = record.rows.Value.take(bytes, mut at)?
+        AirCombatEquipment { variant, amount_raw }
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirRegionCombatRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub owner: u32
+    @record.rows.Row(nested: true) pub own: Vec<AirCombatRecord>
+    @record.rows.Row(nested: true) pub foreign: Vec<AirCombatRecord>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct AirAcePortraitInputs {
+    pub cached: Option<Vec<u8>>
+    pub culture: Option<Vec<u8>>
+    pub fallback: Option<Vec<u8>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct AirAcePresentation {
+    pub gender: u8
+    pub pool_index: i32
+    pub definition: Option<Vec<u8>>
+    pub portrait: Option<AirAcePortraitInputs>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirAceRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub country: u32
+    pub ordinal: u32
+    pub aircraft_type_mask: u32
+    pub assigned_wing: u64
+    pub alive: u8
+    pub handled: u8
+    pub kill_type: u32
+    @record.rows.Row(nested: true) pub death: Option<AceDeath>
+    pub name: Vec<u8>
+    pub surname: Vec<u8>
+    pub callsign: Vec<u8>
+    @record.rows.Row(nested: true) pub presentation: record.rows.Recorded<Option<AirAcePresentation>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirStatisticsRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub year_slot: u32
+    pub year_window_wrapped: u8
+    @record.rows.Row(name: "channels[0]") pub channels_0: i64
+    @record.rows.Row(name: "channels[1]") pub channels_1: i64
+    @record.rows.Row(name: "channels[2]") pub channels_2: i64
+    @record.rows.Row(name: "channels[3]") pub channels_3: i64
+    @record.rows.Row(name: "channels[4]") pub channels_4: i64
+    @record.rows.Row(name: "channels[5]") pub channels_5: i64
+    @record.rows.Row(name: "channels[6]") pub channels_6: i64
+    @record.rows.Row(name: "channels[7]") pub channels_7: i64
+    @record.rows.Row(name: "channels[8]") pub channels_8: i64
+    @record.rows.Row(name: "channels[9]") pub channels_9: i64
+    @record.rows.Row(name: "channels[10]") pub channels_10: i64
+    @record.rows.Row(name: "channels[11]") pub channels_11: i64
+    @record.rows.Row(name: "channels[12]") pub channels_12: i64
+    @record.rows.Row(name: "channels[13]") pub channels_13: i64
+    @record.rows.Row(name: "channels[14]") pub channels_14: i64
+    @record.rows.Row(name: "channels[15]") pub channels_15: i64
+    @record.rows.Row(name: "channels[16]") pub channels_16: i64
+    @record.rows.Row(name: "channels[17]") pub channels_17: i64
+    @record.rows.Row(name: "channels[18]") pub channels_18: i64
+    @record.rows.Row(name: "channels[19]") pub channels_19: i64
+    @record.rows.Row(name: "channels[20]") pub channels_20: i64
+    @record.rows.Row(name: "channels[21]") pub channels_21: i64
+    @record.rows.Row(name: "channels[22]") pub channels_22: i64
+    @record.rows.Row(name: "channels[23]") pub channels_23: i64
+}
+
+/// The columns `channels` as one value.
+pub fn AirStatisticsRow.channels(row: AirStatisticsRow) -> [i64; 24] {
+    [row.channels_0, row.channels_1, row.channels_2, row.channels_3, row.channels_4, row.channels_5, row.channels_6, row.channels_7, row.channels_8, row.channels_9, row.channels_10, row.channels_11, row.channels_12, row.channels_13, row.channels_14, row.channels_15, row.channels_16, row.channels_17, row.channels_18, row.channels_19, row.channels_20, row.channels_21, row.channels_22, row.channels_23]
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirTheatreRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub owner: u32
+    pub ordinal: u32
+    pub name: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirTheatreGroupRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub theatre: u64
+    pub ordinal: u32
+    pub name: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct AirTheatreMemberRow {
+    @record.rows.Row(key_shift: 64) pub group: u64
+    @record.rows.Row(key_shift: 0) pub wing: u64
+    pub ordinal: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct AirBaseRegistrationRow {
+    @record.rows.Row(key_shift: 32) pub base: u64
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub capacity_raw: i64
+    pub wings: Vec<u64>
+    @record.rows.Row(nested: true) pub carrier: record.rows.Recorded<Option<AirBaseRegistrationCarrierInputs>>
+    @record.rows.Row(nested: true) pub transport_planes: record.rows.Recorded<record.rows.Nothing>
+    pub fuel_demand_raw: record.rows.Recorded<Option<i64>>
+    pub fuel_allocated_raw: record.rows.Recorded<Option<i64>>
+}
+
+/// A row without supply numbers.
+pub fn AirGroundCrewRow.without_supply(country: u32, area: u32, enabled: Option<u32>) -> AirGroundCrewRow {
+    AirGroundCrewRow {
+        country, area, enabled, supply: .Value(.None), supply_severity: .Value(.None), supply_needed: .Value(.None), supply_supplied: .Value(.None), supply_deficit_extra: .Value(.None)
+    }
+}
+
+pub fn AirGroundCrewRow.set_supply(mut row: AirGroundCrewRow, summary: Option<AirSupplySummary>) {
+    row.supply = .Value(.None)
+    row.supply_severity = .Value(if summary is .Some(own) { .Some(own.severity) } else { .None })
+    row.supply_needed = .Value(if summary is .Some(own) { .Some(own.needed) } else { .None })
+    row.supply_supplied = .Value(if summary is .Some(own) { .Some(own.supplied) } else { .None })
+    row.supply_deficit_extra = .Value(if summary is .Some(own) { .Some(own.deficit_extra()) } else { .None })
+}
+
+/// The supply of the crews. Recordings from before it had columns of its own hold it in `supply`.
+pub fn AirGroundCrewRow.supply_summary(row: AirGroundCrewRow) -> record.rows.Recorded<Option<AirSupplySummary>> {
+    match (row.supply_severity, row.supply_needed, row.supply_supplied, row.supply_deficit_extra) {
+        (.Value(.Some(severity)), .Value(.Some(needed)), .Value(.Some(supplied)), .Value(.Some(extra))) => .Value(.Some(AirSupplySummary.from_parts(severity, needed, supplied, extra)))
+        (.Value(.None), .Value(.None), .Value(.None), .Value(.None)) => .Value(.None)
+        (.NotRecorded, .NotRecorded, .NotRecorded, .NotRecorded) => row.supply
+        _ => .NotRecorded
+    }
+}
+
+/// What the deficit has beyond the difference of what was needed and supplied.
+pub fn AirSupplySummary.deficit_extra(summary: AirSupplySummary) -> i64 { summary.deficit.wrapping_sub(summary.needed.wrapping_sub(summary.supplied)) }
+
+pub fn AirSupplySummary.from_parts(severity: i32, needed: i64, supplied: i64, deficit_extra: i64) -> AirSupplySummary {
+    AirSupplySummary { severity, needed, supplied, deficit: needed.wrapping_sub(supplied).wrapping_add(deficit_extra) }
+}
+
+/// What another country is to a country's air force.
+pub const AirCountryRelationRow.DONOR: u8 = 0
+pub const AirCountryRelationRow.ALLY: u8 = 1
+pub const AirCountryRelationRow.ENEMY: u8 = 2
+
+/// Equipment classes, as bits of the game's class flags, by what an air mission wants with them.
+pub const AIR_MISSION_ZERO_PLANE_FLAGS: u64 = 0x1c_0001_0000
+pub const AIR_MISSION_BASE_EQUIPMENT_FLAGS: u64 = 0x6_0001_0000
+pub const AIR_MISSION_FOREIGN_TARGET_FLAG: u64 = 0x4_0000
+pub const AIR_MENU_FIGHTER_FLAGS: u64 = 0x1_0000_0c00
+pub const AIR_MENU_BOMBER_FLAGS: u64 = 0x1c_0021_b000
+pub const AIR_MENU_TRANSPORT_FLAGS: u64 = 0x4000
+pub const AIR_MISSION_MAP_FLAGS: u64 = 0x1f_0025_fc00
+
+/// Air missions, as bits of a mission mask.
+pub const AIR_MENU_FIGHTER_MISSIONS: u32 = 7
+pub const AIR_MENU_STRATEGIC_MISSIONS: u32 = 8
+pub const AIR_MISSION_NAVAL_PATROL: u32 = 0x80
+pub const AIR_MENU_NAVAL_MISSIONS: u32 = 0x8190
+pub const AIR_MENU_LOGISTICS_MISSIONS: u32 = 0x200
+pub const AIR_MENU_SUPPLY_MISSIONS: u32 = 0x400
+pub const AIR_MISSION_TRAINING: u32 = 0x800
+pub const AIR_MISSION_LAY_MINES: u32 = 0x1000
+pub const AIR_MENU_MINE_MISSIONS: u32 = 0x3000
+pub const AIR_MENU_RECON_MISSIONS: u32 = 0x4000
+pub const AIR_MISSION_REACHED_MEMBERSHIP: u32 = 0x1019a
+pub const AIR_MISSION_REACHED_DRAWS: u32 = 0x4005
+pub const AIR_MISSION_REACHED_IDS: u32 = 0x1419f
+
+/// DLC features, as bits of a feature mask, that a group of missions needs.
+pub const AIR_MENU_SUPPLY_FEATURE: u32 = 8
+pub const AIR_MENU_MINES_FEATURE: u32 = 0x10
+pub const AIR_MENU_RECON_FEATURE: u32 = 0x20
+pub const AIR_MENU_LOGISTICS_FEATURE: u32 = 0x80
+
+/// What a row of `AirSortieModifiers` tells.
+pub const AirSortieModifierRow.WEATHER: u8 = 0
+pub const AirSortieModifierRow.COUNTRY: u8 = 1
+pub const AirSortieModifierRow.COUNTRY_REGION: u8 = 2
+pub const AirSortieModifierRow.EFFICIENCY_OVERRIDE: u8 = 3
+pub const AirSortieModifierRow.DETECTION_OVERRIDE: u8 = 4
+pub const AirSortieModifierRow.DETECTION_OVERRIDE_STATUS: u8 = 5
+pub const AirSortieModifierRow.MENU_MODIFIERS_STATUS: u8 = 6
+
+/// Region and index of the row that says a country's air history was read at all.
+pub const AIR_HISTORY_AVAILABILITY_REGION: u32 = 0xffff_ffff
+pub const AIR_HISTORY_AVAILABILITY_INDEX: u32 = 0xffff_ffff
+
+/// The row that tells the shape of a region's history: which entries the others belong to.
+pub fn AirNavalPatrolHistoryRow.window_marker(country: u32, area: u32, level: u8, window: AirHistoryWindow, complete: bool) -> AirNavalPatrolHistoryRow {
+    let own = window
+    own.complete = complete
+    AirNavalPatrolHistoryRow {
+        country, area, level, index: 0xffff_ffff, enemy_ships_sunk_raw: 0, our_fighters_lost_raw: 0, scenario_channels: .Value(.None), menu: .Value(.None), window: .Some(own)
+    }
+}
+
+pub fn AirNavalPatrolHistoryRow.availability_witness(country: u32) -> AirNavalPatrolHistoryRow {
+    AirNavalPatrolHistoryRow {
+        country, area: AIR_HISTORY_AVAILABILITY_REGION, level: 0, index: AIR_HISTORY_AVAILABILITY_INDEX, enemy_ships_sunk_raw: 0, our_fighters_lost_raw: 0
+        scenario_channels: .Value(.Some([0; 7])), menu: .Value(.None), window: .None
+    }
+}
+
+pub fn AirNavalPatrolHistoryRow.is_availability_witness(row: AirNavalPatrolHistoryRow) -> bool { row.area == AIR_HISTORY_AVAILABILITY_REGION && row.index == AIR_HISTORY_AVAILABILITY_INDEX }
+pub fn AirNavalPatrolHistoryRow.is_window(row: AirNavalPatrolHistoryRow) -> bool { row.area != AIR_HISTORY_AVAILABILITY_REGION && row.index == 0xffff_ffff }
+pub fn AirNavalPatrolHistoryRow.is_menu(row: AirNavalPatrolHistoryRow) -> bool { row.level != 0 || row.is_window() }
+
+/// Nine of the 89 channels have columns of their own, `menu` holds the others in order.
+priv fn own_channel(channel: u64) -> Option<u64> {
+    for i in 0u64..9 { if record.tables.base.AIR_HISTORY_SCENARIO_CHANNELS[i] == channel { return .Some(i) } }
+    .None
+}
+
+pub fn AirNavalPatrolHistoryRow.channels(row: AirNavalPatrolHistoryRow) -> Vec<i64> fails { game.Refused } {
+    let .Value(.Some(others)) = row.menu else { fail game.Refused { why: "air menu history channels unavailable" } }
+    let .Value(.Some(scenario)) = row.scenario_channels else { fail game.Refused { why: "air menu scenario channels unavailable" } }
+    let values: Vec<i64> = Vec.with_capacity(89)
+    let next: u64 = 0
+    for channel in 0u64..89 {
+        if own_channel(channel) is .Some(own) {
+            values.push(if own == 0 { row.enemy_ships_sunk_raw } else if own == 1 { row.our_fighters_lost_raw } else { scenario[own - 2] })
+        } else {
+            values.push(others[next])
+            next += 1
+        }
+    }
+    values
+}
+
+/// `values` holds all 89 channels.
+pub fn AirNavalPatrolHistoryRow.set_channels(mut row: AirNavalPatrolHistoryRow, values: [i64]) {
+    assert values.len() == 89
+    let others: [i64; 80] = [0; 80]
+    let scenario: [i64; 7] = [0; 7]
+    let next: u64 = 0
+    for channel in 0u64..89 {
+        if own_channel(channel) is .Some(own) {
+            if own == 0 { row.enemy_ships_sunk_raw = values[channel] } else if own == 1 { row.our_fighters_lost_raw = values[channel] } else { scenario[own - 2] = values[channel] }
+        } else {
+            others[next] = values[channel]
+            next += 1
+        }
+    }
+    row.scenario_channels = .Value(.Some(scenario))
+    row.menu = .Value(.Some(others))
+}
+
+/// Whether the row says more than that nothing happened. Channels that could not be read count as well.
+pub fn AirNavalPatrolHistoryRow.has_values(row: AirNavalPatrolHistoryRow) -> bool {
+    if row.enemy_ships_sunk_raw != 0 || row.our_fighters_lost_raw != 0 { return true }
+    if row.menu is .Value(.Some(others)) { for value in others { if value != 0 { return true } } }
+    match row.scenario_channels {
+        .Value(.Some(scenario)) => {
+            for value in scenario { if value != 0 { return true } }
+            false
+        }
+        .Value(.None) => true
+        .NotRecorded => false
+    }
+}
+
+priv fn check_air_naval_patrol_history(row: AirNavalPatrolHistoryRow) fails { record.Invalid } {
+    if row.level > 2 { fail record.Invalid { why: "air history level is invalid" } }
+    if row.window is .Some(window) && (window.capacity == 0 || window.capacity > 0x7fff_ffff || window.current >= window.capacity) {
+        fail record.Invalid { why: "air history ring has an invalid shape" }
+    }
+}
+
+priv const AIR_COMBAT_EMPTY: str = "noncanonical empty part of an air combat"
+
+impl record.rows.Value for AirCombatRecord {
+    fn zero() -> AirCombatRecord {
+        AirCombatRecord { wing_id: 0, date: 0, planes: 0, mission_mask: 0, selection: 0, classification: 0, copied: 0, attributed_country: 0, first_damage: [], second_damage: [], equipment: .Value(.None) }
+    }
+    fn least() -> u64 { 4 }
+    fn put(x: AirCombatRecord, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let .Value(read) = x.equipment else { fail record.Invalid { why: "nested field not recorded" } }
+        let equipment: Vec<AirCombatEquipment> = read ?? []
+        let chosen = x.selection != 0 || x.classification != 0
+        let flags = record.rows.flag_of(x.mission_mask, 0) | record.rows.flag(chosen, 1) | record.rows.flag_of(x.copied, 2)
+            | record.rows.flag_of(x.attributed_country, 3) | record.rows.flag(!x.first_damage.is_empty(), 4) | record.rows.flag(!x.second_damage.is_empty(), 5)
+            | record.rows.flag(read.is_some(), 6) | record.rows.flag(!equipment.is_empty(), 7)
+        out.push_byte(flags.to_u8())
+        record.codec.push_varint_u64(mut out, x.wing_id.to_u64())
+        record.codec.push_zigzag(mut out, x.date.to_i64())
+        record.codec.push_zigzag(mut out, x.planes.to_i64())
+        record.rows.put_held(x.mission_mask, mut out)?
+        if chosen {
+            out.push_byte(x.selection)
+            out.push_byte(x.classification)
+        }
+        record.rows.put_held(x.copied, mut out)?
+        record.rows.put_held(x.attributed_country, mut out)?
+        record.rows.put_held(x.first_damage, mut out)?
+        record.rows.put_held(x.second_damage, mut out)?
+        record.rows.put_held(equipment, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> AirCombatRecord fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags & 0xc0 == 0x80 { fail record.Invalid { why: "invalid air combat equipment flags" } }
+        let wing_id = record.codec.take_varint_u32(bytes, mut at)?
+        let date = record.codec.take_zigzag_i32(bytes, mut at)?
+        let planes = record.codec.take_zigzag_i32(bytes, mut at)?
+        let mission_mask: u32 = record.rows.take_held(flags, 0, bytes, mut at, AIR_COMBAT_EMPTY)?
+        let selection: u8 = 0
+        let classification: u8 = 0
+        if flags & 2 != 0 {
+            selection = record.codec.take_byte(bytes, mut at)?
+            classification = record.codec.take_byte(bytes, mut at)?
+            if selection == 0 && classification == 0 { fail record.Invalid { why: "noncanonical zero air combat selection" } }
+        }
+        let copied: u8 = record.rows.take_held(flags, 2, bytes, mut at, AIR_COMBAT_EMPTY)?
+        let attributed_country: u32 = record.rows.take_held(flags, 3, bytes, mut at, AIR_COMBAT_EMPTY)?
+        let first_damage: Vec<AirCombatDamage> = record.rows.take_held(flags, 4, bytes, mut at, AIR_COMBAT_EMPTY)?
+        let second_damage: Vec<AirCombatDamage> = record.rows.take_held(flags, 5, bytes, mut at, AIR_COMBAT_EMPTY)?
+        let equipment: Vec<AirCombatEquipment> = record.rows.take_held(flags, 7, bytes, mut at, AIR_COMBAT_EMPTY)?
+        AirCombatRecord {
+            wing_id, date, planes, mission_mask, selection, classification, copied, attributed_country, first_damage, second_damage
+            equipment: .Value(if flags & 0x40 != 0 { .Some(equipment) } else { .None })
+        }
+    }
+}

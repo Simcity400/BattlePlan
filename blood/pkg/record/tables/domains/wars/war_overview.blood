@@ -1,0 +1,123 @@
+/// Wars as their overview shows them: who takes part, goals, names and lent equipment.
+namespace record.tables.domains.wars
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct WarOwnedRelationRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub first_country: u32
+    pub second_country: u32
+    pub retired: u8
+    pub first_goal_count: u32
+    pub second_goal_count: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct WarRelationGoalRow {
+    @record.rows.Row(key_shift: 96) pub owner: u32
+    @record.rows.Row(key_shift: 64) pub relation_ordinal: u32
+    @record.rows.Row(key_shift: 32) pub side: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub handle: u64
+    pub resolved: u8
+    pub type_token: u32
+    pub actor: u32
+    pub recipient: u32
+    pub state_count: u32
+    pub first_state: u32
+    pub country_count: u32
+    pub first_country: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct WarOverviewCountryRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub major: u8
+    pub divisions: i32
+    pub factories: i32
+    pub view_subject: u8
+    pub score_available: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct WarNameRuleRow {
+    @record.rows.Row(key_shift: 0) pub index: u32
+    pub prefix: Vec<u8>
+    pub viewpoint: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.wars.check_war_participation)
+pub struct WarParticipationRow {
+    @record.rows.Row(key_shift: 64) pub war_first: u32
+    @record.rows.Row(key_shift: 32) pub war_second: u32
+    @record.rows.Row(key_shift: 0) pub direction: u32
+    pub first_country: u32
+    pub second_country: u32
+    pub equipment_damage: i64
+    pub province_capture: i64
+    pub air_damage: i64
+    pub strategic_bombing: i64
+    pub sunk_ships: i64
+    pub sunk_convoys: i64
+    pub casualties: i64
+    pub unknown_casualties: i64
+    pub lend_lease_sent: i64
+    pub lend_lease_received: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.domains.wars.check_war_captured_province)
+pub struct WarCapturedProvinceRow {
+    @record.rows.Row(key_shift: 96) pub war_first: u32
+    @record.rows.Row(key_shift: 64) pub war_second: u32
+    @record.rows.Row(key_shift: 32) pub direction: u32
+    @record.rows.Row(key_shift: 0) pub province: i32
+    pub credited: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.wars.check_war_lend_lease_history)
+pub struct WarLendLeaseHistoryRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub target: u32
+    pub industry_sent: i64
+    pub fuel_sent: i64
+    pub industry_received: i64
+    pub fuel_received: i64
+}
+
+priv fn check_war_participation(row: WarParticipationRow) fails { record.Invalid } {
+    if row.direction > 1 { fail record.Invalid { why: "war participation direction outside 0/1" } }
+}
+
+priv fn check_war_captured_province(row: WarCapturedProvinceRow) fails { record.Invalid } {
+    if row.direction > 1 || row.credited != 1 { fail record.Invalid { why: "invalid war captured-province membership" } }
+}
+
+priv fn check_war_lend_lease_history(row: WarLendLeaseHistoryRow) fails { record.Invalid } {
+    if row.industry_sent == 0 && row.fuel_sent == 0 && row.industry_received == 0 && row.fuel_received == 0 {
+        fail record.Invalid { why: "war delivery rows retain only nonzero histories" }
+    }
+}
+
+pub fn WarParticipationRow.scores(row: WarParticipationRow) -> game.values.war_participation.Scores {
+    game.values.war_participation.Scores {
+        first: row.first_country
+        second: row.second_country
+        equipment_damage: row.equipment_damage
+        province_capture: row.province_capture
+        air_damage: row.air_damage
+        strategic_bombing: row.strategic_bombing
+        sunk_ships: row.sunk_ships
+        sunk_convoys: row.sunk_convoys
+        casualties: row.casualties
+        unknown_casualties: row.unknown_casualties
+        lend_lease_sent: row.lend_lease_sent
+        lend_lease_received: row.lend_lease_received
+    }
+}

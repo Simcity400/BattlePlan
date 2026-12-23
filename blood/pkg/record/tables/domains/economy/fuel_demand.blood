@@ -1,0 +1,492 @@
+/// Who asked for fuel in an hour, part by part.
+namespace record.tables.domains.economy
+
+@derive(Eq)
+pub struct FuelDemandUnit {
+    pub reference: u64
+    pub parent: u64
+    pub ordinal: u32
+    pub owners: Option<[u32; 3]>
+    pub rate_raw: Option<i64>
+    pub reason: Vec<u8>
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+    pub group: Option<u64>
+    pub group_reason: Vec<u8>
+}
+
+priv const FUEL_DEMAND_UNIT_EMPTY: str = "noncanonical empty part of a fuel demand unit"
+
+impl record.rows.Value for FuelDemandUnit {
+    fn zero() -> FuelDemandUnit { FuelDemandUnit { reference: record.rows.Value.zero(), parent: record.rows.Value.zero(), ordinal: record.rows.Value.zero(), owners: record.rows.Value.zero(), rate_raw: record.rows.Value.zero(), reason: record.rows.Value.zero(), name: record.rows.Value.zero(), name_reason: record.rows.Value.zero(), group: record.rows.Value.zero(), group_reason: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: FuelDemandUnit, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.parent, 0) | record.rows.flag_of(x.ordinal, 1) | record.rows.flag(x.owners.is_some(), 2)
+            | record.rows.flag(x.rate_raw.is_some(), 3) | record.rows.flag_of(x.reason, 4) | record.rows.flag(x.name.is_some(), 5)
+            | record.rows.flag_of(x.name_reason, 6) | record.rows.flag(x.group.is_some(), 7) | record.rows.flag_of(x.group_reason, 8)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.Value.put(x.reference, mut out)?
+        record.rows.put_held(x.parent, mut out)?
+        record.rows.put_held(x.ordinal, mut out)?
+        record.rows.put_maybe(x.owners, mut out)?
+        record.rows.put_maybe(x.rate_raw, mut out)?
+        record.rows.put_held(x.reason, mut out)?
+        record.rows.put_maybe(x.name, mut out)?
+        record.rows.put_held(x.name_reason, mut out)?
+        record.rows.put_maybe(x.group, mut out)?
+        record.rows.put_held(x.group_reason, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandUnit fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 9 != 0 { fail record.Invalid { why: "invalid fuel demand unit flags" } }
+        let reference: u64 = record.rows.Value.take(bytes, mut at)?
+        let parent: u64 = record.rows.take_held(flags, 0, bytes, mut at, FUEL_DEMAND_UNIT_EMPTY)?
+        let ordinal: u32 = record.rows.take_held(flags, 1, bytes, mut at, FUEL_DEMAND_UNIT_EMPTY)?
+        let owners: Option<[u32; 3]> = record.rows.take_maybe(flags, 2, bytes, mut at)?
+        let rate_raw: Option<i64> = record.rows.take_maybe(flags, 3, bytes, mut at)?
+        let reason: Vec<u8> = record.rows.take_held(flags, 4, bytes, mut at, FUEL_DEMAND_UNIT_EMPTY)?
+        let name: Option<Vec<u8>> = record.rows.take_maybe(flags, 5, bytes, mut at)?
+        let name_reason: Vec<u8> = record.rows.take_held(flags, 6, bytes, mut at, FUEL_DEMAND_UNIT_EMPTY)?
+        let group: Option<u64> = record.rows.take_maybe(flags, 7, bytes, mut at)?
+        let group_reason: Vec<u8> = record.rows.take_held(flags, 8, bytes, mut at, FUEL_DEMAND_UNIT_EMPTY)?
+        FuelDemandUnit { reference, parent, ordinal, owners, rate_raw, reason, name, name_reason, group, group_reason }
+    }
+}
+
+@derive(Eq)
+pub struct FuelDemandGroup {
+    pub reference: u64
+    pub country: u32
+    pub parent: u64
+    pub army_group: u8
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+    pub members: Vec<u64>
+    pub children: Vec<u64>
+}
+
+priv const FUEL_DEMAND_GROUP_EMPTY: str = "noncanonical empty part of a fuel demand group"
+
+impl record.rows.Value for FuelDemandGroup {
+    fn zero() -> FuelDemandGroup { FuelDemandGroup { reference: record.rows.Value.zero(), country: record.rows.Value.zero(), parent: record.rows.Value.zero(), army_group: record.rows.Value.zero(), name: record.rows.Value.zero(), name_reason: record.rows.Value.zero(), members: record.rows.Value.zero(), children: record.rows.Value.zero() } }
+    fn least() -> u64 { 4 }
+    fn put(x: FuelDemandGroup, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.army_group, 0) | record.rows.flag_of(x.parent, 2) | record.rows.flag(x.name.is_some(), 3) | record.rows.flag_of(x.name_reason, 4)
+            | record.rows.flag(!x.members.is_empty(), 5) | record.rows.flag(!x.children.is_empty(), 6)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.reference, mut out)?
+        record.rows.Value.put(x.country, mut out)?
+        record.rows.put_held(x.parent, mut out)?
+        record.rows.put_two(x.army_group, mut out)
+        record.rows.put_maybe(x.name, mut out)?
+        record.rows.put_held(x.name_reason, mut out)?
+        if !x.members.is_empty() { record.codec.push_handles(mut out, x.members)? }
+        if !x.children.is_empty() { record.codec.push_handles(mut out, x.children)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandGroup fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 7 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid fuel demand group flags" } }
+        let reference: u64 = record.rows.Value.take(bytes, mut at)?
+        let country: u32 = record.rows.Value.take(bytes, mut at)?
+        let parent: u64 = record.rows.take_held(flags, 2, bytes, mut at, FUEL_DEMAND_GROUP_EMPTY)?
+        let army_group = record.rows.take_two(flags, 0, bytes, mut at, FUEL_DEMAND_GROUP_EMPTY)?
+        let name: Option<Vec<u8>> = record.rows.take_maybe(flags, 3, bytes, mut at)?
+        let name_reason: Vec<u8> = record.rows.take_held(flags, 4, bytes, mut at, FUEL_DEMAND_GROUP_EMPTY)?
+        let members: Vec<u64> = if (flags >> 5) & 1 == 0 { [] } else { record.codec.take_handles(bytes, mut at)? }
+        if members.is_empty() && (flags >> 5) & 1 != 0 { fail record.Invalid { why: FUEL_DEMAND_GROUP_EMPTY } }
+        let children: Vec<u64> = if (flags >> 6) & 1 == 0 { [] } else { record.codec.take_handles(bytes, mut at)? }
+        if children.is_empty() && (flags >> 6) & 1 != 0 { fail record.Invalid { why: FUEL_DEMAND_GROUP_EMPTY } }
+        FuelDemandGroup { reference, country, parent, army_group, name, name_reason, members, children }
+    }
+}
+
+@derive(Eq)
+pub struct FuelDemandFleet {
+    pub reference: u64
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+}
+
+priv const FUEL_DEMAND_FLEET_EMPTY: str = "noncanonical empty part of a fuel demand fleet"
+
+impl record.rows.Value for FuelDemandFleet {
+    fn zero() -> FuelDemandFleet { FuelDemandFleet { reference: record.rows.Value.zero(), name: record.rows.Value.zero(), name_reason: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: FuelDemandFleet, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag(x.name.is_some(), 0) | record.rows.flag_of(x.name_reason, 1)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.reference, mut out)?
+        record.rows.put_maybe(x.name, mut out)?
+        record.rows.put_held(x.name_reason, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandFleet fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 2 != 0 { fail record.Invalid { why: "invalid fuel demand fleet flags" } }
+        let reference: u64 = record.rows.Value.take(bytes, mut at)?
+        let name: Option<Vec<u8>> = record.rows.take_maybe(flags, 0, bytes, mut at)?
+        let name_reason: Vec<u8> = record.rows.take_held(flags, 1, bytes, mut at, FUEL_DEMAND_FLEET_EMPTY)?
+        FuelDemandFleet { reference, name, name_reason }
+    }
+}
+
+@derive(Eq)
+pub struct FuelDemandWing {
+    pub reference: u64
+    pub owner: Option<u32>
+    pub country_override: Option<i32>
+    pub owner_reason: Vec<u8>
+    pub pool_ordinal: u32
+    pub wing_ordinal: u32
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+    pub inputs: Option<game.values.fuel_demand.AirInputs>
+    pub context: Option<u32>
+    pub reason: Vec<u8>
+}
+
+priv const FUEL_DEMAND_WING_EMPTY: str = "noncanonical empty part of a fuel demand wing"
+
+impl record.rows.Value for FuelDemandWing {
+    fn zero() -> FuelDemandWing { FuelDemandWing { reference: record.rows.Value.zero(), owner: record.rows.Value.zero(), country_override: record.rows.Value.zero(), owner_reason: record.rows.Value.zero(), pool_ordinal: record.rows.Value.zero(), wing_ordinal: record.rows.Value.zero(), name: record.rows.Value.zero(), name_reason: record.rows.Value.zero(), inputs: record.rows.Value.zero(), context: record.rows.Value.zero(), reason: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: FuelDemandWing, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag(x.owner.is_some(), 0) | record.rows.flag(x.country_override.is_some(), 1) | record.rows.flag_of(x.owner_reason, 2)
+            | record.rows.flag_of(x.pool_ordinal, 3) | record.rows.flag_of(x.wing_ordinal, 4) | record.rows.flag(x.name.is_some(), 5)
+            | record.rows.flag_of(x.name_reason, 6) | record.rows.flag(x.inputs.is_some(), 7) | record.rows.flag(x.context.is_some(), 8)
+            | record.rows.flag_of(x.reason, 9)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.Value.put(x.reference, mut out)?
+        record.rows.put_maybe(x.owner, mut out)?
+        record.rows.put_maybe(x.country_override, mut out)?
+        record.rows.put_held(x.owner_reason, mut out)?
+        record.rows.put_held(x.pool_ordinal, mut out)?
+        record.rows.put_held(x.wing_ordinal, mut out)?
+        record.rows.put_maybe(x.name, mut out)?
+        record.rows.put_held(x.name_reason, mut out)?
+        record.rows.put_maybe(x.inputs, mut out)?
+        record.rows.put_maybe(x.context, mut out)?
+        record.rows.put_held(x.reason, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandWing fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 10 != 0 { fail record.Invalid { why: "invalid fuel demand wing flags" } }
+        let reference: u64 = record.rows.Value.take(bytes, mut at)?
+        let owner: Option<u32> = record.rows.take_maybe(flags, 0, bytes, mut at)?
+        let country_override: Option<i32> = record.rows.take_maybe(flags, 1, bytes, mut at)?
+        let owner_reason: Vec<u8> = record.rows.take_held(flags, 2, bytes, mut at, FUEL_DEMAND_WING_EMPTY)?
+        let pool_ordinal: u32 = record.rows.take_held(flags, 3, bytes, mut at, FUEL_DEMAND_WING_EMPTY)?
+        let wing_ordinal: u32 = record.rows.take_held(flags, 4, bytes, mut at, FUEL_DEMAND_WING_EMPTY)?
+        let name: Option<Vec<u8>> = record.rows.take_maybe(flags, 5, bytes, mut at)?
+        let name_reason: Vec<u8> = record.rows.take_held(flags, 6, bytes, mut at, FUEL_DEMAND_WING_EMPTY)?
+        let inputs: Option<game.values.fuel_demand.AirInputs> = record.rows.take_maybe(flags, 7, bytes, mut at)?
+        let context: Option<u32> = record.rows.take_maybe(flags, 8, bytes, mut at)?
+        let reason: Vec<u8> = record.rows.take_held(flags, 9, bytes, mut at, FUEL_DEMAND_WING_EMPTY)?
+        FuelDemandWing { reference, owner, country_override, owner_reason, pool_ordinal, wing_ordinal, name, name_reason, inputs, context, reason }
+    }
+}
+
+@derive(Eq)
+pub struct FuelDemandSite {
+    pub list: u8
+    pub ordinal: u32
+    pub base: u64
+    pub container_owner: Option<u32>
+    pub capacity_raw: Option<i64>
+    pub demilitarized: Option<u8>
+    pub wings: Vec<FuelDemandWing>
+    pub reason: Vec<u8>
+}
+
+priv const FUEL_DEMAND_SITE_EMPTY: str = "noncanonical empty part of a fuel demand site"
+
+impl record.rows.Value for FuelDemandSite {
+    fn zero() -> FuelDemandSite { FuelDemandSite { list: record.rows.Value.zero(), ordinal: record.rows.Value.zero(), base: record.rows.Value.zero(), container_owner: record.rows.Value.zero(), capacity_raw: record.rows.Value.zero(), demilitarized: record.rows.Value.zero(), wings: record.rows.Value.zero(), reason: record.rows.Value.zero() } }
+    fn least() -> u64 { 4 }
+    fn put(x: FuelDemandSite, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.list, 0) | record.rows.flag(x.container_owner.is_some(), 2) | record.rows.flag(x.capacity_raw.is_some(), 3)
+            | record.rows.flag(x.demilitarized.is_some(), 4) | record.rows.flag_of(x.wings, 5) | record.rows.flag_of(x.reason, 6)
+        out.push_byte(flags.to_u8())
+        record.rows.put_two(x.list, mut out)
+        record.rows.Value.put(x.ordinal, mut out)?
+        record.rows.Value.put(x.base, mut out)?
+        record.rows.put_maybe(x.container_owner, mut out)?
+        record.rows.put_maybe(x.capacity_raw, mut out)?
+        record.rows.put_maybe(x.demilitarized, mut out)?
+        record.rows.put_held(x.wings, mut out)?
+        record.rows.put_held(x.reason, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandSite fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 7 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid fuel demand site flags" } }
+        let list = record.rows.take_two(flags, 0, bytes, mut at, FUEL_DEMAND_SITE_EMPTY)?
+        let ordinal: u32 = record.rows.Value.take(bytes, mut at)?
+        let base: u64 = record.rows.Value.take(bytes, mut at)?
+        let container_owner: Option<u32> = record.rows.take_maybe(flags, 2, bytes, mut at)?
+        let capacity_raw: Option<i64> = record.rows.take_maybe(flags, 3, bytes, mut at)?
+        let demilitarized: Option<u8> = record.rows.take_maybe(flags, 4, bytes, mut at)?
+        let wings: Vec<FuelDemandWing> = record.rows.take_held(flags, 5, bytes, mut at, FUEL_DEMAND_SITE_EMPTY)?
+        let reason: Vec<u8> = record.rows.take_held(flags, 6, bytes, mut at, FUEL_DEMAND_SITE_EMPTY)?
+        FuelDemandSite { list, ordinal, base, container_owner, capacity_raw, demilitarized, wings, reason }
+    }
+}
+
+@derive(Eq)
+pub struct FuelDemandContext {
+    pub area: u32
+    pub sums: [i64; 24]
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelDemandRead {
+    pub hour: FuelHour
+    pub country_instance: Option<u32>
+    pub divisions: Vec<FuelDemandUnit>
+    pub army_reason: Vec<u8>
+    pub groups: Vec<FuelDemandGroup>
+    pub group_reason: Vec<u8>
+    pub fleets: Vec<FuelDemandFleet>
+    pub task_forces: Vec<FuelDemandUnit>
+    pub navy_reason: Vec<u8>
+    pub sites: Vec<FuelDemandSite>
+    pub air_reason: Vec<u8>
+    pub contexts: Vec<FuelDemandContext>
+    pub reason: Vec<u8>
+}
+
+@derive(Eq)
+pub enum FuelDemandPart {
+    Division(FuelDemandUnit)
+    Group(FuelDemandGroup)
+    Fleet(FuelDemandFleet)
+    TaskForce(FuelDemandUnit)
+    Site(FuelDemandSite)
+    Context(FuelDemandContext)
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 115, check: record.tables.domains.economy.check_fuel_demand_part)
+pub struct FuelDemandPartRow {
+    @record.rows.Row(key_shift: 83) pub country: u32
+    @record.rows.Row(key_shift: 80) pub kind: u8
+    @record.rows.Row(key_shift: 16) pub ident: u64
+    @record.rows.Row(key_shift: 0) pub occurrence: u16
+    pub position: u32
+    @record.rows.Row(nested: true) pub part: FuelDemandPart
+}
+
+/// When fuel was read: at the hour of its row, or at one that is named.
+@derive(Copy, Eq)
+pub enum FuelHour { Host, Stamped(i32) }
+
+pub fn FuelHour.at(hour: FuelHour, read_hour: i32) -> i32 {
+    match hour {
+        .Host => read_hour
+        .Stamped(hour) => hour
+    }
+}
+
+impl record.rows.Value for FuelHour {
+    fn zero() -> FuelHour { .Host }
+    fn least() -> u64 { 1 }
+    fn put(x: FuelHour, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Host => out.push_byte(0)
+            .Stamped(hour) => {
+                out.push_byte(1)
+                out.push_u32_le(hour.to_u32())
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelHour fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Host
+            1 => .Stamped(record.codec.take_u32_le(bytes, mut at)?.to_i32())
+            _ => fail record.Invalid { why: "invalid fuel hour tag" }
+        }
+    }
+}
+
+impl record.rows.Value for FuelDemandContext {
+    fn zero() -> FuelDemandContext { FuelDemandContext { area: 0, sums: [0; 24] } }
+    fn least() -> u64 { 2 }
+    fn put(x: FuelDemandContext, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let mask: u64 = 0
+        for i in 0u64..24 { mask |= record.rows.flag(x.sums[i] != 0, i) }
+        record.codec.push_varint_u64(mut out, x.area.to_u64())
+        record.codec.push_varint_u64(mut out, mask)
+        for sum in x.sums { record.rows.put_held(sum, mut out)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandContext fails { record.Invalid } {
+        let area = record.codec.take_varint_u32(bytes, mut at)?
+        let mask = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if mask >> 24 != 0 { fail record.Invalid { why: "invalid fuel demand context mask" } }
+        let sums: [i64; 24] = [0; 24]
+        for i in 0u64..24 { sums[i] = record.rows.take_held(mask, i, bytes, mut at, "noncanonical zero fuel demand context sum")? }
+        FuelDemandContext { area, sums }
+    }
+}
+
+/// The list a part comes from, as `FuelDemandPartRow.kind` has it.
+pub fn FuelDemandPart.kind(part: FuelDemandPart) -> u8 {
+    match part {
+        .Division(_) => 0
+        .Group(_) => 1
+        .Fleet(_) => 2
+        .TaskForce(_) => 3
+        .Site(_) => 4
+        .Context(_) => 5
+    }
+}
+
+/// What the part is about, as `FuelDemandPartRow.ident` has it.
+pub fn FuelDemandPart.ident(part: FuelDemandPart) -> u64 {
+    match part {
+        .Division(unit) | .TaskForce(unit) => unit.reference
+        .Group(group) => group.reference
+        .Fleet(fleet) => fleet.reference
+        .Site(site) => (site.list.to_u64() << 32) | site.ordinal.to_u64()
+        .Context(context) => context.area.to_u64()
+    }
+}
+
+impl record.rows.Value for FuelDemandPart {
+    fn zero() -> FuelDemandPart { .Division(record.rows.Value.zero()) }
+    fn least() -> u64 { 1 }
+    fn put(x: FuelDemandPart, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        out.push_byte(x.kind())
+        match x {
+            .Division(unit) | .TaskForce(unit) => record.rows.Value.put(unit, mut out)?
+            .Group(group) => record.rows.Value.put(group, mut out)?
+            .Fleet(fleet) => record.rows.Value.put(fleet, mut out)?
+            .Site(site) => record.rows.Value.put(site, mut out)?
+            .Context(context) => record.rows.Value.put(context, mut out)?
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> FuelDemandPart fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Division(record.rows.Value.take(bytes, mut at)?)
+            1 => .Group(record.rows.Value.take(bytes, mut at)?)
+            2 => .Fleet(record.rows.Value.take(bytes, mut at)?)
+            3 => .TaskForce(record.rows.Value.take(bytes, mut at)?)
+            4 => .Site(record.rows.Value.take(bytes, mut at)?)
+            5 => .Context(record.rows.Value.take(bytes, mut at)?)
+            _ => fail record.Invalid { why: "unknown fuel demand part" }
+        }
+    }
+}
+
+priv fn check_fuel_demand_part(row: FuelDemandPartRow) fails { record.Invalid } {
+    if row.part.kind() != row.kind || row.part.ident() != row.ident { fail record.Invalid { why: "fuel demand part outside its key" } }
+}
+
+/// Counts how often each identity occurs, up to what the key of a row can tell apart.
+priv fn next_occurrence(mut seen: Map<u64, u32>, ident: u64) -> Option<u16> {
+    let count = seen.lookup(ident) ?? 0
+    seen.insert(ident, count + 1)
+    if count > 0xffff { .None } else { .Some(count.to_u16()) }
+}
+
+priv fn fits(idents: [u64]) -> bool {
+    if idents.len() > 0x1_0000_0000 { return false }
+    let seen: Map<u64, u32> = Map.new()
+    for ident in idents { if next_occurrence(mut seen, ident).is_none() { return false } }
+    true
+}
+
+/// Whether the lists of a read can be rows of their own.
+pub fn FuelDemandRead.splittable(read: FuelDemandRead) -> bool {
+    fits([unit.reference for unit in read.divisions]) && fits([group.reference for group in read.groups]) && fits([fleet.reference for fleet in read.fleets])
+        && fits([unit.reference for unit in read.task_forces]) && fits([(site.list.to_u64() << 32) | site.ordinal.to_u64() for site in read.sites])
+        && fits([context.area.to_u64() for context in read.contexts])
+}
+
+/// The read without its lists, and these as rows in key order.
+pub fn FuelDemandRead.split(move read: FuelDemandRead, country: u32) -> (FuelDemandRead, Vec<FuelDemandPartRow>) fails { record.Invalid } {
+    let lists: [Vec<FuelDemandPart>; 6] = [
+        [FuelDemandPart.Division(unit) for unit in std.mem.take(mut read.divisions)],
+        [FuelDemandPart.Group(group) for group in std.mem.take(mut read.groups)],
+        [FuelDemandPart.Fleet(fleet) for fleet in std.mem.take(mut read.fleets)],
+        [FuelDemandPart.TaskForce(unit) for unit in std.mem.take(mut read.task_forces)],
+        [FuelDemandPart.Site(site) for site in std.mem.take(mut read.sites)],
+        [FuelDemandPart.Context(context) for context in std.mem.take(mut read.contexts)],
+    ]
+    let rows: Vec<FuelDemandPartRow> = []
+    for list in lists {
+        let seen: Map<u64, u32> = Map.new()
+        for i in 0..list.len() {
+            let part = list[i].clone()
+            let ident = part.ident()
+            let .Some(occurrence) = next_occurrence(mut seen, ident) else { fail record.Invalid { why: "fuel demand part identity repeats beyond its key" } }
+            if i > 0xffff_ffff { fail record.Invalid { why: "fuel demand list too long" } }
+            rows.push(FuelDemandPartRow { country, kind: part.kind(), ident, occurrence, position: i.to_u32(), part })
+        }
+    }
+    record.tables.domains.sort_rows(mut rows)
+    (read, rows)
+}
+
+priv fn holds_lists(read: FuelDemandRead) -> bool {
+    !(read.divisions.is_empty() && read.groups.is_empty() && read.fleets.is_empty() && read.task_forces.is_empty() && read.sites.is_empty() && read.contexts.is_empty())
+}
+
+/// Puts the parts that `split` took out back into their lists.
+priv fn assemble(mut read: FuelDemandRead, parts: [FuelDemandPartRow]) fails { game.Refused } {
+    let order: Vec<(u8, u32, u64)> = []
+    for i in 0..parts.len() {
+        if parts[i].kind > 5 { fail game.Refused { why: "fuel demand part kind unknown" } }
+        order.push((parts[i].kind, parts[i].position, i))
+    }
+    order.sort()
+    let kind: u8 = 0
+    let next: u32 = 0
+    for (own, position, _) in order {
+        if own != kind {
+            kind = own
+            next = 0
+        }
+        if position != next { fail game.Refused { why: "fuel demand part positions do not make one list" } }
+        next += 1
+    }
+    for (kind, _, i) in order {
+        match (kind, parts[i].part) {
+            (0, .Division(unit)) => read.divisions.push(unit.clone())
+            (1, .Group(group)) => read.groups.push(group.clone())
+            (2, .Fleet(fleet)) => read.fleets.push(fleet.clone())
+            (3, .TaskForce(unit)) => read.task_forces.push(unit.clone())
+            (4, .Site(site)) => read.sites.push(site.clone())
+            (5, .Context(context)) => read.contexts.push(context.clone())
+            _ => fail game.Refused { why: "fuel demand part differs from its list" }
+        }
+    }
+}
+
+/// Fills the reads of `CountryFuel` from the rows of `FuelDemandParts`, both in key order. `missing` says why there are none, if
+/// they can't be read. A read whose parts don't fit together keeps nothing but its reason.
+pub fn assemble_demand_parts(mut rows: Vec<CountryFuelRow>, parts: [FuelDemandPartRow], missing: Option<str>) {
+    for row in mut rows {
+        let country = row.country
+        match std.mem.replace(mut row.demand, .NotRecorded) {
+            .NotRecorded => ()
+            .Value(held) => {
+                if holds_lists(held) {
+                    row.demand = .Value(held)
+                    continue
+                }
+                let start = parts.partition_point { part => part.country < country }
+                let end = parts.partition_point { part => part.country <= country }
+                let whole = held.clone()
+                let refused = missing.clone()
+                if refused.is_none() {
+                    assemble(mut whole, parts[start..end]) catch { game.Refused { why } => refused = .Some(why) }
+                }
+                if refused is .Some(why) {
+                    whole = record.rows.Value.zero()
+                    whole.hour = held.hour
+                    whole.country_instance = held.country_instance
+                    whole.reason = if held.reason.is_empty() { std.bytes.of_str(why) } else { held.reason.clone() }
+                }
+                row.demand = .Value(whole)
+            }
+        }
+    }
+}

@@ -1,0 +1,323 @@
+/// The events a country saw in an hour, in the order the game ran them.
+namespace record.tables.domains.events
+
+@derive(Eq)
+pub struct EventFeedCause {
+    pub route: EventFeedRoute
+    pub within: EventFeedRoute
+    pub conference: Option<u64>
+    pub state: Option<u32>
+    pub ally: Option<EventFeedCountry>
+    pub reason: Option<u32>
+    pub flags: u8
+}
+
+@derive(Eq, Copy)
+pub struct EventFeedEventIdentity {
+    pub kind: u32
+    pub id: u32
+}
+
+@derive(Eq, Copy)
+pub struct EventFeedScript {
+    pub token_start: u32
+    pub token_len: u32
+    pub scope_start: u32
+    pub scope_len: u32
+    pub native_event: Option<EventFeedEventIdentity>
+    pub instance: Option<u32>
+    pub option: Option<i32>
+    pub country_target: Option<u32>
+    pub numeric_target: Option<i32>
+    pub token_unrecorded: bool
+    pub scope_unrecorded: bool
+    pub change: Option<EventFeedScriptChange>
+    pub lifecycle: Option<i32>
+    pub days: Option<i32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct EventFeedCounts {
+    pub acquired: u64
+    pub settled: u64
+    pub failed: u64
+    pub rejected: u64
+}
+
+/// Where an entry of the feed comes from. The order is the recorded number.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown Event feed source")
+pub enum EventFeedSource {
+    Declaration, Join, CivilWarWarTransfer, Annex, WarEnded, Release, StateTransfer, PeaceConference, ScriptEvent, NewsEvent, EventOption
+    DecisionSelected, DecisionRemoved, DecisionCancelled, DecisionTimedOut, DecisionActivated, DecisionCompleted, ScriptState, DecisionReenabled
+    DecisionRemovalEffect, DecisionCancellationEffect, DecisionCompletionEffect, DecisionTimeoutEffect, DecisionDurationChanged
+}
+
+/// Entries of a script carry its operands, the others don't.
+pub fn EventFeedSource.is_scripted(source: EventFeedSource) -> bool { std.arena.Ordinal.index(source) >= 8 }
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum EventFeedCoverage { Unavailable, Partial, Complete }
+
+impl record.rows.Value for EventFeedCoverage {
+    fn zero() -> EventFeedCoverage { .Unavailable }
+    fn put(x: EventFeedCoverage, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(std.arena.Ordinal.index(x).to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> EventFeedCoverage fails { record.Invalid } {
+        let code = record.codec.take_byte(bytes, mut at)?
+        if code > 2 { fail record.Invalid { why: "unknown Event feed coverage" } }
+        std.arena.Ordinal.of(code.to_u64())
+    }
+}
+
+/// A country as the game's tables name it: the number behind its tag, its place and which of its lives.
+@derive(Copy, Eq, std.Hash)
+pub struct EventFeedCountry { pub reference: u32, pub id: u32, pub instance: u32 }
+
+pub const EventFeedCountry.NOBODY: EventFeedCountry = EventFeedCountry { reference: 0, id: 0, instance: 0 }
+
+impl record.rows.Value for EventFeedCountry {
+    fn zero() -> EventFeedCountry { EventFeedCountry.NOBODY }
+    fn least() -> u64 { 3 }
+    fn put(x: EventFeedCountry, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_varint_u64(mut out, x.reference.to_u64())
+        record.codec.push_varint_u64(mut out, x.id.to_u64())
+        record.codec.push_varint_u64(mut out, x.instance.to_u64())
+    }
+    fn take(bytes: [u8], mut at: u64) -> EventFeedCountry fails { record.Invalid } {
+        EventFeedCountry { reference: record.codec.take_varint_u32(bytes, mut at)?, id: record.codec.take_varint_u32(bytes, mut at)?, instance: record.codec.take_varint_u32(bytes, mut at)? }
+    }
+}
+
+/// The way by which something happened. The recording keeps `code`, and `name` is what tables show.
+@derive(Copy, Eq, std.Ord, std.Hash, std.arena.Ordinal)
+pub enum EventFeedRoute {
+    None, DiplomaticCommand, DeclareWarEffect, CivilWarDeclaration, GiveGuaranteeEffect, GiveMilitaryAccessEffect, EmbargoEffect, GiveMarketAccessEffect,
+    OfferJoinFaction, ConsoleDiplomacy, StartCivilWarEffect, Coup, ConsoleCivilWar, ConsoleCivilWarSecond, DeclarationJoin, AddToWarEffect,
+    SubjectJoinsOverlord, OverlordJoinsSubject, JoinAlly, CallAlly, CivilWarTransferEnd, AnnexEnd, SubjectOverlordEnd, SubjectWarsEnd,
+    StatusResetEnd, PeaceEnd, ConsolePeace, StartPeaceConferenceEffect, WhitePeaceEffect, Surrender, PeaceProposal, PeaceApplication,
+    CivilWarAnnex, ConsoleAnnex, ConsoleAnnexSecond, Integration, BorderWarAnnex, BorderWarAnnexSecond, PeaceAnnex, AnnexEffect,
+    TransferStateToAnnex, TransferStateAnnex, ReleasePuppetEffect, ReleasePuppetOnControlledEffect, ReleaseEffect, ReleaseOnControlledEffect, ReleaseAutonomyEffect, ReleaseCommand,
+    StateOwnerFix, StateAnnex, SetStateOwnerEffect, StatePeaceWinner, StateDaily, StateRead, StateCivilWar, StateCivilWarSecond,
+    ConsoleStateOwner, StatePeaceLiberated, TransferStateToEffect, StateRelease, StatePeaceBeneficiary, StateBorderWar, StateBorderWarSecond, TransferStateEffect,
+    StateCivilWarTransfer, SetStateOwnerToEffect, StateImpassable, StateHistory, Decision, TargetedDecision, DecisionTimeout, ScriptedDiplomacy,
+    OnAction
+}
+
+/// The code of each route, in the order of the enum.
+priv const ROUTE_CODES: [u8; 73] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 22, 23, 24, 25,
+    30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 50, 51, 52, 53, 54, 55, 56, 57,
+    58, 59, 60, 61, 62, 63, 64, 65, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+    82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+]
+priv const ROUTE_NAMES: [str; 73] = [
+    "None", "DiplomaticCommand", "DeclareWarEffect", "CivilWarDeclaration", "GiveGuaranteeEffect", "GiveMilitaryAccessEffect", "EmbargoEffect", "GiveMarketAccessEffect",
+    "OfferJoinFaction", "ConsoleDiplomacy", "StartCivilWarEffect", "Coup", "ConsoleCivilWar", "ConsoleCivilWarSecond", "DeclarationJoin", "AddToWarEffect",
+    "SubjectJoinsOverlord", "OverlordJoinsSubject", "JoinAlly", "CallAlly", "CivilWarTransferEnd", "AnnexEnd", "SubjectOverlordEnd", "SubjectWarsEnd",
+    "StatusResetEnd", "PeaceEnd", "ConsolePeace", "StartPeaceConferenceEffect", "WhitePeaceEffect", "Surrender", "PeaceProposal", "PeaceApplication",
+    "CivilWarAnnex", "ConsoleAnnex", "ConsoleAnnexSecond", "Integration", "BorderWarAnnex", "BorderWarAnnexSecond", "PeaceAnnex", "AnnexEffect",
+    "TransferStateToAnnex", "TransferStateAnnex", "ReleasePuppetEffect", "ReleasePuppetOnControlledEffect", "ReleaseEffect", "ReleaseOnControlledEffect", "ReleaseAutonomyEffect", "ReleaseCommand",
+    "StateOwnerFix", "StateAnnex", "SetStateOwnerEffect", "StatePeaceWinner", "StateDaily", "StateRead", "StateCivilWar", "StateCivilWarSecond",
+    "ConsoleStateOwner", "StatePeaceLiberated", "TransferStateToEffect", "StateRelease", "StatePeaceBeneficiary", "StateBorderWar", "StateBorderWarSecond", "TransferStateEffect",
+    "StateCivilWarTransfer", "SetStateOwnerToEffect", "StateImpassable", "StateHistory", "Decision", "TargetedDecision", "DecisionTimeout", "ScriptedDiplomacy",
+    "OnAction",
+]
+
+pub fn EventFeedRoute.code(route: EventFeedRoute) -> u8 { ROUTE_CODES[std.arena.Ordinal.index(route)] }
+pub fn EventFeedRoute.name(route: EventFeedRoute) -> str { ROUTE_NAMES[std.arena.Ordinal.index(route)].clone() }
+
+pub fn EventFeedRoute.of(code: u8) -> EventFeedRoute fails { record.Invalid } {
+    for i in 0u64..73 { if ROUTE_CODES[i] == code { return std.arena.Ordinal.of(i) } }
+    fail record.Invalid { why: "unknown Event feed route" }
+}
+
+/// `None` is no route that can be asked for.
+pub fn EventFeedRoute.named(name: str) -> Option<EventFeedRoute> {
+    for i in 1u64..73 { if ROUTE_NAMES[i] == name { return .Some(std.arena.Ordinal.of(i)) } }
+    .None
+}
+
+/// One entry of the feed. `age` is how many hours before its row was read it happened: `EventFeedHistoryRow.hour_of`.
+@derive(Copy, Eq)
+pub struct EventFeedEvent {
+    pub sequence: u64
+    pub age: u32
+    pub source: EventFeedSource
+    pub actor: EventFeedCountry
+    pub target: EventFeedCountry
+    pub cause: record.rows.Recorded<EventFeedCause>
+    pub script: Option<EventFeedScript>
+}
+
+/// The entries of a row. They are stored column by column, as what changed from one entry to the next.
+@derive(Eq)
+pub struct EventFeedBatch { pub list: Vec<EventFeedEvent> }
+
+/// "12 (type 3)"
+pub fn EventFeedEventIdentity.text(identity: EventFeedEventIdentity) -> str { "${identity.id} (type ${identity.kind})" }
+
+/// What a script did to the game's lists of coming, fired and delayed events, or to a decision.
+@derive(Copy, Eq)
+pub enum EventFeedScriptChange {
+    Decision(DecisionChange)
+    PendingBaseline
+    PendingStored { due_hour: i32 }
+    PendingReady
+    PendingRemoved
+    FiredBaseline
+    FiredMember
+    FiredRemoved
+    FiredReady
+    DelayedBaseline
+    DelayedStored { remaining: i32 }
+    DelayedReady
+    DelayedEmpty
+    DelayedAdvance { count: u32, finished: bool }
+    DelayedRemoved { iteration: bool, visited: bool }
+    DelayedRefused
+}
+
+/// The bits of `EventFeedHistoryRow.script_refusals`: what could not be observed about decisions.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ScriptFamily { DecisionMembership, DecisionTimers, DecisionLifecycle, DecisionRoster, DecisionRandomCount }
+
+pub const DECISION_FAMILY_REFUSALS: u8 = 0x1f
+
+pub fn ScriptFamily.bit(family: ScriptFamily) -> u8 { 1u8 << std.arena.Ordinal.index(family) }
+
+pub fn ScriptFamily.text(family: ScriptFamily) -> str {
+    match family {
+        .DecisionMembership => "decision and mission membership (selection retention, targeted cleanup, loading and refresh)"
+        .DecisionTimers => "decision and mission durations, cooldowns, removal and re-enable timers (conditional countdowns and timer transfers)"
+        .DecisionLifecycle => "decision and mission lifecycle (targeted reactivation and selection result stores)"
+        .DecisionRoster => "visible and available decision roster (native trigger inputs, target rebuild and ignore commands)"
+        .DecisionRandomCount => "decision description random-count state (selection, loading and reset)"
+    }
+}
+
+/// The families that `refusals` names, in sentences for people.
+pub fn refused_script_families(refusals: u8) -> Vec<str> {
+    let texts: Vec<str> = []
+    for i in 0u64..5 {
+        let family: ScriptFamily = std.arena.Ordinal.of(i)
+        if refusals & family.bit() != 0 { texts.push(family.text()) }
+    }
+    texts
+}
+
+/// What happened in the game's feed between the last read and `read_hour`. The table has one row.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 0, check: record.tables.domains.events.check_event_feed_history)
+pub struct EventFeedHistoryRow {
+    pub generation: u64
+    pub read_hour: i32
+    @record.rows.Row(nested: true) pub coverage: EventFeedCoverage
+    @record.rows.Row(nested: true) pub counts: Option<EventFeedCounts>
+    pub outstanding: u64
+    @record.rows.Row(nested: true) pub failure: Option<Vec<u8>>
+    @record.rows.Row(nested: true) pub events: EventFeedBatch
+    pub script_tokens: Vec<u8>
+    @record.rows.Row(nested: true) pub script_scopes: Vec<record.tables.base.EventFeedScope>
+    pub script_refusals: u8
+    @record.rows.Row(nested: true) pub windows: record.rows.Recorded<record.tables.base.EventWindows>
+}
+
+/// The hour of an entry. A checked row has none before the game's first hour.
+pub fn EventFeedHistoryRow.hour_of(row: EventFeedHistoryRow, event: EventFeedEvent) -> i32 { (row.read_hour.to_i64() - event.age.to_i64()).to_i32() }
+
+/// What of a script family was observed.
+pub fn EventFeedHistoryRow.script_family_coverage(row: EventFeedHistoryRow, family: ScriptFamily) -> EventFeedCoverage {
+    if row.script_refusals & family.bit() != 0 { .Unavailable } else { row.coverage }
+}
+
+/// The token of a script in the row's common text. A checked row has it.
+pub fn EventFeedHistoryRow.token(row: EventFeedHistoryRow, script: EventFeedScript) -> [u8] from { row } { row.script_tokens[script.token_start.to_u64()..script.token_start.to_u64() + script.token_len.to_u64()] }
+
+/// Keeps each different token once. The row has to be valid.
+pub fn EventFeedHistoryRow.intern_tokens(mut row: EventFeedHistoryRow) fails { record.Invalid } {
+    check_event_feed_history(row)?
+    let interned: Vec<u8> = []
+    let starts: Map<Vec<u8>, u32> = Map.new()
+    for i in 0..row.events.list.len() {
+        let .Some(script) = row.events.list[i].script else { continue }
+        let token = row.token(script).to_vec()
+        let start = if starts.lookup(token) is .Some(known) { known } else {
+            let next = record.codec.count_u32(interned.len())?
+            interned.append(token)
+            starts.insert(token, next)
+            next
+        }
+        let moved = script
+        moved.token_start = start
+        row.events.list[i].script = .Some(moved)
+    }
+    row.script_tokens = interned
+}
+
+/// Counts, entries, their operands and the windows of a row have to agree with each other.
+pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid } {
+    if row.script_refusals > DECISION_FAMILY_REFUSALS { fail record.Invalid { why: "unknown Event feed script family refusal" } }
+    if row.coverage == .Complete && (row.outstanding != 0 || row.failure.is_some() || row.counts.is_none()) { fail record.Invalid { why: "incomplete Event feed accounting marked complete" } }
+    if row.coverage == .Unavailable && row.failure.is_none() { fail record.Invalid { why: "unavailable Event feed coverage has no refusal" } }
+    if row.counts is .Some(counts) && !adds_up(counts, row) { fail record.Invalid { why: "inconsistent Event feed accounting" } }
+    for i in 0..row.events.list.len() {
+        let event = row.events.list[i]
+        if (i != 0 && event.sequence <= row.events.list[i - 1].sequence) || row.read_hour.to_i64() - event.age.to_i64() < std.i32.MIN.to_i64() {
+            fail record.Invalid { why: "Event feed history identity or order differs" }
+        }
+        if event.source.is_scripted() != event.script.is_some() { fail record.Invalid { why: "Event feed script operands differ from source" } }
+        if event.script is .Some(script) { check_script(row, event.source, script)? }
+    }
+}
+
+priv fn adds_up(counts: EventFeedCounts, row: EventFeedHistoryRow) -> bool {
+    if counts.settled > counts.acquired || counts.failed > counts.settled || counts.acquired - counts.settled != row.outstanding { return false }
+    let settled: u64 = 0
+    for event in row.events.list { if event.source != .Annex { settled += 1 } }
+    row.events.list.len() <= counts.acquired - counts.failed && settled <= counts.settled - counts.failed
+}
+
+priv fn check_script(row: EventFeedHistoryRow, source: EventFeedSource, script: EventFeedScript) fails { record.Invalid } {
+    if source == .ScriptState {
+        if script.change.is_none() { fail record.Invalid { why: "Event feed registry change differs from source" } }
+    } else if script.change is .Some(change) {
+        let allowed = change is .Decision(_)
+            && source is .DecisionActivated | .DecisionCompleted | .DecisionTimedOut | .DecisionRemoved | .DecisionCancelled | .DecisionReenabled | .DecisionDurationChanged
+        if !allowed { fail record.Invalid { why: "Event feed registry change differs from source" } }
+    }
+    if script.change is .Some(change) { check_change(change, script)? }
+    if (script.token_unrecorded && script.token_len != 0) || (script.scope_unrecorded && script.scope_len != 0) {
+        fail record.Invalid { why: "Event feed unavailable script operand carries a value" }
+    }
+    let scope_end = script.scope_start.to_u64() + script.scope_len.to_u64()
+    if script.token_start.to_u64() + script.token_len.to_u64() > row.script_tokens.len() || scope_end > row.script_scopes.len() {
+        fail record.Invalid { why: "Event feed script arena span differs" }
+    }
+    for i in script.scope_start.to_u64()..scope_end {
+        let scope = row.script_scopes[i].clone()
+        for binding in scope.bindings { if binding >= script.scope_len { fail record.Invalid { why: "Event feed scope binding is outside its occurrence" } } }
+        if (scope.country_id.is_some() && (scope.country.to_i32() <= 0 || !scope.country_attempted)) || (scope.country_names.is_some() && scope.country_id.is_none()) {
+            fail record.Invalid { why: "Event feed scope identity has no country" }
+        }
+    }
+    if (source == .EventOption) != script.option.is_some() { fail record.Invalid { why: "Event feed option operand differs from source" } }
+}
+
+/// Which operands a change needs: the event it is about, its instance and its scopes.
+priv fn check_change(change: EventFeedScriptChange, script: EventFeedScript) fails { record.Invalid } {
+    if change is .Decision(decision) {
+        decision.check(script)?
+        if script.native_event.is_some() || script.scope_len != 0 || script.scope_unrecorded { fail record.Invalid { why: "Event feed registry operands differ from change" } }
+        return
+    }
+    if change is .DelayedRemoved { iteration, visited } && visited && !iteration { fail record.Invalid { why: "delayed-event cancellation cannot be a native visit" } }
+    let stored = change is .PendingStored { .. } | .DelayedStored { .. }
+    let removed = change is .PendingRemoved | .DelayedRemoved { .. }
+    let identity = stored || change is .FiredMember | .FiredRemoved
+    let reason = change is .DelayedRefused
+    let named = script.token_len != 0 || script.token_unrecorded
+    if identity != script.native_event.is_some() || (stored || removed) != script.instance.is_some() || stored != (script.scope_len != 0 || script.scope_unrecorded)
+        || (reason && (script.token_len == 0 || script.token_unrecorded)) || (!identity && !reason && named) || script.country_target.is_some() || script.numeric_target.is_some() {
+        fail record.Invalid { why: "Event feed registry operands differ from change" }
+    }
+}

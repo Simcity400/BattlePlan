@@ -1,0 +1,303 @@
+/// The script state of a game, followed from one row of `EventFeedHistory` to the next: events that are coming, events that have
+/// fired, each country's delayed events and its decisions. A gap in the rows refuses what it may have changed until that is
+/// read whole again.
+namespace record.tables.domains.events.state
+
+/// An event of the game's scripts.
+@derive(Eq)
+pub struct ScriptIdentity { pub native_event: record.tables.domains.events.EventFeedEventIdentity, pub token: Vec<u8> }
+
+/// An event that will fire at `due_hour`.
+@derive(Eq)
+pub struct PendingEvent {
+    pub instance: u32
+    pub definition: ScriptIdentity
+    pub originator: record.tables.domains.events.EventFeedCountry
+    pub due_hour: i32
+    pub scopes: Vec<record.tables.base.EventFeedScope>
+}
+
+/// An event that a country will see after `remaining` more visits of the game.
+@derive(Eq)
+pub struct DelayedEvent {
+    pub instance: u32
+    pub definition: ScriptIdentity
+    pub originator: record.tables.domains.events.EventFeedCountry
+    pub remaining: i32
+    pub scopes: Vec<record.tables.base.EventFeedScope>
+}
+
+/// A list that is read whole now and then and followed in between. `faulty` while it is read says that a part was missed.
+@derive(Eq)
+priv struct Registry<T> { list: Vec<T>, ready: bool, faulty: bool, building: bool }
+
+priv fn Registry.new<T>() -> Registry<T> { Registry { list: [], ready: false, faulty: false, building: false } }
+
+priv fn Registry.begin<T>(mut registry: Registry<T>) {
+    registry.list.clear()
+    registry.ready = false
+    registry.faulty = false
+    registry.building = true
+}
+
+priv fn Registry.finish<T>(mut registry: Registry<T>, refusal: str) fails { record.Invalid } {
+    if !registry.building { fail record.Invalid { why: refusal.clone() } }
+    registry.building = false
+    registry.ready = !registry.faulty
+}
+
+priv fn Registry.refuse<T>(mut registry: Registry<T>) {
+    registry.faulty = true
+    registry.ready = false
+}
+
+/// The delayed events of one country. The game visits them one by one, so an hour can end in the middle: `cursor`.
+@derive(Eq)
+priv struct DelayedOwner {
+    country: record.tables.domains.events.EventFeedCountry
+    timers: Registry<DelayedEvent>
+    cursor: Option<u64>
+    baseline_hour: Option<i32>
+}
+
+@derive(Eq)
+pub struct ScriptEventState {
+    /// Both in the order of the countries, each of which stands in it once.
+    priv decisions: Vec<DecisionState>
+    priv delayed: Vec<DelayedOwner>
+    priv generation: Option<u64>
+    /// The hour of the last row.
+    pub hour: Option<i32>
+    priv sequence: Option<u64>
+    priv pending: Registry<PendingEvent>
+    priv fired: Registry<ScriptIdentity>
+}
+
+pub fn ScriptEventState.new() -> ScriptEventState {
+    ScriptEventState { decisions: [], delayed: [], generation: .None, hour: .None, sequence: .None, pending: Registry.new(), fired: Registry.new() }
+}
+
+pub fn ScriptEventState.pending(state: ScriptEventState) -> [PendingEvent] from { state } fails { game.Refused } {
+    if !state.pending.ready { fail game.Refused { why: "pending event registry has no complete baseline and writer coverage" } }
+    state.pending.list
+}
+
+pub fn ScriptEventState.fired(state: ScriptEventState) -> [ScriptIdentity] from { state } fails { game.Refused } {
+    if !state.fired.ready { fail game.Refused { why: "fired_event_names has no complete baseline and writer coverage" } }
+    state.fired.list
+}
+
+/// The countries whose decisions were seen.
+pub fn ScriptEventState.decision_owners(state: ScriptEventState) -> [DecisionState] from { state } { state.decisions }
+
+pub fn ScriptEventState.decisions(state: ScriptEventState, country: record.tables.domains.events.EventFeedCountry) -> view DecisionState from { state } fails { game.Refused } {
+    let at = state.decisions.partition_point { own => own.country.id < country.id }
+    if at == state.decisions.len() || state.decisions[at].country.id != country.id || !state.decisions[at].complete() {
+        fail game.Refused { why: "decision owner baseline/writer certificate unavailable" }
+    }
+    state.decisions[at]
+}
+
+/// The countries whose delayed events were seen.
+pub fn ScriptEventState.delayed_owners(state: ScriptEventState) -> Vec<record.tables.domains.events.EventFeedCountry> { [own.country for own in state.delayed] }
+
+pub fn ScriptEventState.delayed(state: ScriptEventState, country: record.tables.domains.events.EventFeedCountry) -> [DelayedEvent] from { state } fails { game.Refused } {
+    let at = state.delayed.partition_point { own => own.country.id < country.id }
+    if at == state.delayed.len() || state.delayed[at].country.id != country.id { fail game.Refused { why: "country delayed-event baseline was not observed" } }
+    if !state.delayed[at].timers.ready || state.delayed[at].cursor.is_some() {
+        fail game.Refused { why: "country delayed-event timers lack a complete baseline, visit prefix or writer coverage" }
+    }
+    state.delayed[at].timers.list
+}
+
+/// Goes on by one row. After a refusal the state holds what came before the entry that was refused.
+pub fn ScriptEventState.observe(mut state: ScriptEventState, row: record.tables.domains.events.EventFeedHistoryRow) fails { record.Invalid } {
+    record.tables.domains.events.check_event_feed_history(row)?
+    if state.generation != .Some(row.generation) {
+        state = ScriptEventState.new()
+        state.generation = .Some(row.generation)
+    }
+    if state.hour is .Some(hour) && (hour == std.i32.MAX || hour + 1 != row.read_hour) { state.gap() }
+    if row.coverage != .Complete || row.failure.is_some() { for owner in mut state.delayed { owner.gap() } }
+    let events = row.events.list.len()
+    if events != 0 && state.sequence is .Some(last) && row.events.list[0].sequence <= last { fail record.Invalid { why: "script state occurrence order differs" } }
+    let pending_read = false
+    let fired_read = false
+    for i in 0..events {
+        let event = row.events.list[i]
+        let .Some(script) = event.script else { continue }
+        let .Some(change) = script.change else { continue }
+        state.follow(row, event, script, change) catch {
+            record.Invalid { why } => {
+                state.sequence = .Some(event.sequence)
+                fail record.Invalid { why }
+            }
+        }
+        if change is .PendingReady { pending_read = true }
+        if change is .FiredReady { fired_read = true }
+    }
+    if events != 0 { state.sequence = .Some(row.events.list[events - 1].sequence) }
+    if row.coverage == .Unavailable || row.failure.is_some() { state.gap() }
+    if row.script_refusals != 0 { for owner in mut state.decisions { owner.gap() } }
+    if row.coverage == .Partial {
+        for owner in mut state.decisions { owner.partial(row.read_hour) }
+        for owner in mut state.delayed { if owner.baseline_hour != .Some(row.read_hour) { owner.gap() } }
+        state.pending.ready = state.pending.ready && pending_read
+        state.fired.ready = state.fired.ready && fired_read
+    }
+    state.hour = .Some(row.read_hour)
+}
+
+/// Rows are missing: nothing can be trusted until it is read whole again.
+priv fn ScriptEventState.gap(mut state: ScriptEventState) {
+    for owner in mut state.decisions { owner.gap() }
+    for owner in mut state.delayed { owner.gap() }
+    state.pending.ready = false
+    state.fired.ready = false
+}
+
+priv fn DelayedOwner.new(country: record.tables.domains.events.EventFeedCountry) -> DelayedOwner { DelayedOwner { country, timers: Registry.new(), cursor: .None, baseline_hour: .None } }
+priv fn DelayedOwner.gap(mut owner: DelayedOwner) { owner = DelayedOwner.new(owner.country) }
+
+priv fn identity_of(row: record.tables.domains.events.EventFeedHistoryRow, script: record.tables.domains.events.EventFeedScript) -> ScriptIdentity fails { record.Invalid } {
+    let .Some(native_event) = script.native_event else { fail record.Invalid { why: "script registry event identity absent" } }
+    ScriptIdentity { native_event, token: row.token(script).to_vec() }
+}
+
+priv fn scopes_of(row: record.tables.domains.events.EventFeedHistoryRow, script: record.tables.domains.events.EventFeedScript) -> Vec<record.tables.base.EventFeedScope> {
+    row.script_scopes[script.scope_start.to_u64()..script.scope_start.to_u64() + script.scope_len.to_u64()].to_vec()
+}
+
+priv fn instance_of(script: record.tables.domains.events.EventFeedScript, refusal: str) -> u32 fails { record.Invalid } {
+    let .Some(instance) = script.instance else { fail record.Invalid { why: refusal.clone() } }
+    instance
+}
+
+priv fn ScriptEventState.follow(
+    mut state: ScriptEventState,
+    row: record.tables.domains.events.EventFeedHistoryRow,
+    event: record.tables.domains.events.EventFeedEvent,
+    script: record.tables.domains.events.EventFeedScript,
+    change: record.tables.domains.events.EventFeedScriptChange,
+) fails { record.Invalid } {
+    let unread = script.token_unrecorded || script.scope_unrecorded || script.scope_len == 0
+    match change {
+        .Decision(decision) => {
+            let at = state.decisions.partition_point { own => own.country.id < event.actor.id }
+            if at == state.decisions.len() || state.decisions[at].country.id != event.actor.id { insert_at(mut state.decisions, at, DecisionState.new(event.actor)) }
+            state.decisions[at].apply(row.read_hour, event, script, decision, row.token(script))?
+        }
+        .PendingBaseline => state.pending.begin()
+        .PendingStored { due_hour } => {
+            if unread {
+                state.pending.refuse()
+                return
+            }
+            let instance = instance_of(script, "pending event has no instance")?
+            state.pending.list.push(PendingEvent { instance, definition: identity_of(row, script)?, originator: event.actor, due_hour, scopes: scopes_of(row, script) })
+        }
+        .PendingReady => state.pending.finish("pending registry completion has no baseline")?
+        .PendingRemoved => {
+            let instance = instance_of(script, "pending removal has no instance")?
+            if state.pending.list.find_index({ own => own.instance == instance }) is .Some(at) {
+                let _ = try state.pending.list.swap_remove(at)
+            } else if state.pending.ready {
+                state.pending.refuse()
+            }
+        }
+        .FiredBaseline => state.fired.begin()
+        .FiredMember => if script.token_unrecorded { state.fired.refuse() } else { state.fired.list.push(identity_of(row, script)?) }
+        .FiredRemoved => {
+            if script.token_unrecorded {
+                state.fired.refuse()
+                return
+            }
+            let gone = identity_of(row, script)?
+            if state.fired.list.find_index({ own => own == gone }) is .Some(at) {
+                let _ = state.fired.list.try_remove(at)
+            } else if state.fired.ready {
+                state.fired.refuse()
+            }
+        }
+        .FiredReady => state.fired.finish("fired registry completion has no baseline")?
+        .DelayedBaseline | .DelayedReady | .DelayedEmpty | .DelayedStored { .. } | .DelayedAdvance { .. } | .DelayedRemoved { .. } | .DelayedRefused => {
+            let at = state.delayed.partition_point { own => own.country.id < event.target.id }
+            if at == state.delayed.len() || state.delayed[at].country.id != event.target.id { insert_at(mut state.delayed, at, DelayedOwner.new(event.target)) }
+            state.delayed[at].country = event.target
+            state.delayed[at].apply(row, event, script, change)?
+        }
+    }
+}
+
+priv fn DelayedOwner.apply(
+    mut owner: DelayedOwner,
+    row: record.tables.domains.events.EventFeedHistoryRow,
+    event: record.tables.domains.events.EventFeedEvent,
+    script: record.tables.domains.events.EventFeedScript,
+    change: record.tables.domains.events.EventFeedScriptChange,
+) fails { record.Invalid } {
+    let followed = owner.timers.ready || owner.timers.building
+    match change {
+        .DelayedEmpty => {
+            owner.gap()
+            owner.timers.ready = true
+            owner.baseline_hour = .Some(row.read_hour)
+        }
+        .DelayedBaseline => {
+            owner.timers.begin()
+            owner.cursor = .None
+            owner.baseline_hour = .None
+        }
+        .DelayedReady => {
+            owner.timers.finish("delayed-event completion has no country baseline")?
+            owner.baseline_hour = .Some(row.read_hour)
+        }
+        .DelayedStored { remaining } => {
+            let instance = instance_of(script, "delayed-event compact identity absent")?
+            if !followed { return }
+            if script.token_unrecorded || script.scope_unrecorded || script.scope_len == 0 {
+                owner.timers.refuse()
+                return
+            }
+            for timer in owner.timers.list { if timer.instance == instance { fail record.Invalid { why: "duplicate delayed-event compact identity" } } }
+            owner.timers.list.push(DelayedEvent { instance, definition: identity_of(row, script)?, originator: event.actor, remaining, scopes: scopes_of(row, script) })
+        }
+        .DelayedAdvance { count, finished } => {
+            if !owner.timers.ready { return }
+            let first = owner.cursor ?? 0
+            let length = owner.timers.list.len()
+            if count == 0 && finished && first >= length {
+                owner.cursor = .None
+                return
+            }
+            let end = first + count.to_u64()
+            if end > length {
+                owner.timers.refuse()
+                return
+            }
+            for i in first..end { owner.timers.list[i].remaining = owner.timers.list[i].remaining.wrapping_sub(1) }
+            owner.cursor = if finished { .None } else { .Some(end) }
+            if finished && end < length { owner.timers.refuse() }
+        }
+        .DelayedRemoved { iteration, visited } => {
+            let instance = instance_of(script, "delayed-event retirement identity absent")?
+            if !followed { return }
+            let .Some(at) = owner.timers.list.find_index({ own => own.instance == instance }) else {
+                if owner.timers.ready { owner.timers.refuse() }
+                return
+            }
+            if iteration && owner.timers.ready {
+                // The game takes out the one it has just visited, or the one it is about to visit.
+                let cursor = owner.cursor ?? 0
+                owner.cursor = .Some(cursor)
+                if cursor != (if visited { at + 1 } else { at }) {
+                    owner.timers.refuse()
+                    return
+                }
+                if visited { owner.cursor = .Some(cursor - 1) }
+            }
+            let _ = try owner.timers.list.swap_remove(at)
+        }
+        _ => owner.gap()
+    }
+}

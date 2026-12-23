@@ -1,0 +1,610 @@
+/// What the map draws: counters, portraits, names, colours and sounds.
+namespace record.tables.domains.presentation
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryAppearanceRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub red: u32
+    pub green: u32
+    pub blue: u32
+    pub alpha: u32
+    pub cosmetic_tag: Vec<u8>
+    pub name_tag: Vec<u8>
+    pub leader_ideology: Vec<u8>
+    pub overlord: i32
+    pub graphical_culture: Vec<u8>
+    pub leader_character: Option<u32>
+    @record.rows.Row(nested: true) pub old_name: Option<Vec<u8>>
+    @record.rows.Row(nested: true) pub old_adjective: Option<Vec<u8>>
+    @record.rows.Row(nested: true) pub old_definite_name: Option<Vec<u8>>
+    pub ui_red: u32
+    pub ui_green: u32
+    pub ui_blue: u32
+    pub ui_alpha: u32
+    pub graphical_culture_2d: Vec<u8>
+    @record.rows.Row(nested: true) pub subjects: record.rows.Recorded<Vec<i32>>
+    @record.rows.Row(nested: true) pub original_tag: record.rows.Recorded<Option<Vec<u8>>>
+    pub original_tag_reference: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub transport_convoys: record.rows.Recorded<record.rows.Nothing>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ArmyIconInputRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub separate_counter: u8
+    pub alternate_template: u64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ShipCounterInputs {
+    pub roster_ordinal: u32
+    pub definition_valid: u8
+    pub carrier_air_base: u64
+    pub maximum_strength: i64
+    pub anti_air_base: i64
+    pub maximum_organisation: i64
+    pub positive_equipment_flags: u64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct HullVariantInputs {
+    pub definition_index: Option<i32>
+    pub module_count: Option<i32>
+    pub upgrade_level_sum: Option<i32>
+    pub module_priority_sum: Option<i32>
+    pub version: Option<u8>
+    pub organisation_marker: Option<i32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ShipModelRow {
+    @record.rows.Row(key_shift: 0) pub ship: u64
+    pub variant: u64
+    pub hull_sprite: Vec<u8>
+    pub fallback_sprite: Vec<u8>
+    pub model_number: i32
+    pub formation_flags: u64
+    @record.rows.Row(nested: true) pub counter: Option<ShipCounterInputs>
+    pub subunit_index: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub strike: record.rows.Recorded<record.rows.Nothing>
+    @record.rows.Row(nested: true) pub hull_variant: record.rows.Recorded<Option<HullVariantInputs>>
+    pub has_criticals: record.rows.Recorded<Option<u32>>
+    pub air_capacity_kind: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub naval_power: record.rows.Recorded<Option<[i64; 5]>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProvinceUnitOrderRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub mixed: Vec<u64>
+    pub naval: Vec<u64>
+}
+
+@derive(Eq)
+pub struct CharacterPortrait {
+    pub category: u32
+    pub size: u32
+    pub is_set: u8
+    pub kind: u32
+    pub identity: Vec<u8>
+}
+
+priv const CHARACTER_PORTRAIT_EMPTY: str = "noncanonical empty part of a character portrait"
+
+impl record.rows.Value for CharacterPortrait {
+    fn zero() -> CharacterPortrait { CharacterPortrait { category: record.rows.Value.zero(), size: record.rows.Value.zero(), is_set: record.rows.Value.zero(), kind: record.rows.Value.zero(), identity: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: CharacterPortrait, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.is_set, 0) | record.rows.flag_of(x.category, 2) | record.rows.flag_of(x.size, 3) | record.rows.flag_of(x.kind, 4)
+            | record.rows.flag_of(x.identity, 5)
+        out.push_byte(flags.to_u8())
+        record.rows.put_two(x.is_set, mut out)
+        record.rows.put_held(x.category, mut out)?
+        record.rows.put_held(x.size, mut out)?
+        record.rows.put_held(x.kind, mut out)?
+        record.rows.put_held(x.identity, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> CharacterPortrait fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 6 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid character portrait flags" } }
+        let is_set = record.rows.take_two(flags, 0, bytes, mut at, CHARACTER_PORTRAIT_EMPTY)?
+        let category: u32 = record.rows.take_held(flags, 2, bytes, mut at, CHARACTER_PORTRAIT_EMPTY)?
+        let size: u32 = record.rows.take_held(flags, 3, bytes, mut at, CHARACTER_PORTRAIT_EMPTY)?
+        let kind: u32 = record.rows.take_held(flags, 4, bytes, mut at, CHARACTER_PORTRAIT_EMPTY)?
+        let identity: Vec<u8> = record.rows.take_held(flags, 5, bytes, mut at, CHARACTER_PORTRAIT_EMPTY)?
+        CharacterPortrait { category, size, is_set, kind, identity }
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CharacterPortraitRow {
+    @record.rows.Row(key_shift: 0) pub character: u32
+    @record.rows.Row(nested: true) pub portraits: Vec<CharacterPortrait>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LeaderPortraitRow {
+    @record.rows.Row(key_shift: 0) pub leader: u64
+    pub character: u64
+    pub portrait_c0: Vec<u8>
+    pub portrait_e0: Vec<u8>
+    pub portrait_100: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalSearcher {
+    pub reference: Option<u64>
+    pub resolves: Option<bool>
+    pub roster_owner: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalEngagementTarget {
+    pub reference: u64
+    pub resolves: Option<bool>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalPortMissionInputs {
+    pub sample_hour: record.tables.base.PacketHour
+    pub searching: Option<Vec<NavalSearcher>>
+    pub engagement_target: Option<NavalEngagementTarget>
+    pub avoided_ship_types: Option<Vec<Option<Vec<u8>>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TaskForceCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub is_in_regions: u8
+    pub running_away: u8
+    pub engagement_rule: i32
+    pub mission_region_count: i32
+    pub bombardment_region: u32
+    pub repair_parent: u64
+    pub detached_activity: i32
+    pub repair_last_mission: i32
+    pub received_supply_ratio: i64
+    pub attached_headquarters: i32
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub supply: record.rows.Recorded<Option<record.tables.base.UnitSupplyInputs>>
+    @record.rows.Row(nested: true) pub port_mission: record.rows.Recorded<Option<NavalPortMissionInputs>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.presentation.check_railway_gun_counter_input)
+pub struct RailwayGunCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub gun: u64
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+    pub logical_owner: u32
+    pub province: u32
+    pub naval_transfer: u8
+    pub transfer_action_status: u8
+    pub exiled: u8
+    pub retreat: u8
+    pub strategic_redeployment: u8
+    pub reference_entry_count: i32
+    pub assignee_group: u64
+    pub subunit_token: u32
+    pub current_strength: i64
+    pub maximum_strength: i64
+    pub received_supply_ratio: i64
+    @record.rows.Row(nested: true) pub railway_building_level: Option<i16>
+    pub target: u32
+    pub combat_role: u8
+    pub combat_province: u32
+    pub combat_count: u32
+    pub attacking: u8
+    pub ordinary_path: Vec<u32>
+    pub alternate_path: Vec<u32>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub eta: record.rows.Recorded<Option<RailwayGunEtaOperands>>
+    @record.rows.Row(nested: true) pub supply: record.rows.Recorded<Option<record.tables.base.UnitSupplyInputs>>
+    @record.rows.Row(nested: true) pub withdrawal: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub fresh: record.rows.Recorded<Option<FreshRailwayCounterEta>>
+    @record.rows.Row(nested: true) pub combat_references: record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>
+    @record.rows.Row(nested: true) pub transport: record.rows.Recorded<record.rows.Nothing>
+    pub theatre: record.rows.Recorded<Option<u64>>
+    pub queued_actions: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct RailwayGunEtaOperands {
+    pub numerator: i64
+    pub current_speed: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct FreshRailwayCounterEta {
+    pub sample_hour: record.tables.base.PacketHour
+    pub maximum_speed: Option<i64>
+    pub land_supply_factor: Option<i64>
+    pub orders_group: Option<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FleetCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub fleet: u64
+    pub red: u32
+    pub green: u32
+    pub blue: u32
+    pub alpha: u32
+    pub mission_region_count: i32
+    pub task_forces: Vec<u64>
+    @record.rows.Row(nested: true) pub mission_regions: record.rows.Recorded<Option<Vec<u32>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub pride_of_the_fleet: u64
+    pub owned_state_count: i32
+    pub controlled_state_count: i32
+    pub first_division: u64
+    @record.rows.Row(nested: true) pub owned_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub controlled_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub core_states: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub army_leaders: record.rows.Recorded<Option<Vec<u64>>>
+    @record.rows.Row(nested: true) pub navy_leaders: record.rows.Recorded<Option<Vec<u64>>>
+    @record.rows.Row(nested: true) pub mio_policies: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub neighbors: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub co_belligerents: record.rows.Recorded<Option<Vec<u32>>>
+    @record.rows.Row(nested: true) pub zero_war: record.rows.Recorded<Option<[u8; 2]>>
+    @record.rows.Row(nested: true) pub movement: record.rows.Recorded<record.rows.Nothing>
+    @record.rows.Row(nested: true) pub zero_subject: record.rows.Recorded<Option<record.tables.base.ZeroSubjectInputs>>
+    @record.rows.Row(nested: true) pub pride_name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub forward_visibility: record.rows.Recorded<Option<ReverseZeroVisibilityInputs>>
+    @record.rows.Row(nested: true) pub attack: record.rows.Recorded<record.rows.Witnessed<record.tables.base.CountryAttackInputs>>
+    @record.rows.Row(nested: true) pub directed_wars: record.rows.Recorded<Option<DirectedWars>>
+    @record.rows.Row(nested: true) pub attack_modifiers: record.rows.Recorded<Option<record.tables.base.CountryAttackModifiers>>
+    @record.rows.Row(nested: true) pub movement_modifiers: record.rows.Recorded<Option<record.tables.base.CountryMovementModifiers>>
+    @record.rows.Row(nested: true) pub recruitment_modifiers: record.rows.Recorded<Option<[Option<i64>; 4]>>
+    @record.rows.Row(nested: true) pub sent_expeditionaries: record.rows.Recorded<Option<Vec<u64>>>
+    @record.rows.Row(nested: true) pub air_modifiers: record.rows.Recorded<Option<[Option<i64>; 10]>>
+    @record.rows.Row(nested: true) pub mines_effect_reduction: record.rows.Recorded<Option<Option<i64>>>
+    @record.rows.Row(nested: true) pub naval_detection: record.rows.Recorded<Option<Option<i64>>>
+    pub air_superiority_efficiency: record.rows.Recorded<Option<i64>>
+    pub air_intercept_efficiency: record.rows.Recorded<Option<i64>>
+    pub air_cas_efficiency: record.rows.Recorded<Option<i64>>
+    pub air_nav_efficiency: record.rows.Recorded<Option<i64>>
+    pub air_attack_factor: record.rows.Recorded<Option<i64>>
+    pub air_defence_factor: record.rows.Recorded<Option<i64>>
+    pub air_strategic_bomber_defence_factor: record.rows.Recorded<Option<i64>>
+    pub air_combat_modifiers_known: record.rows.Recorded<bool>
+    pub combat_width_factor: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LaunchNavalBase {
+    pub base_province: u32
+    pub country: u32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ReservedLaunchSources {
+    pub sample_hour: record.tables.base.PacketHour
+    pub naval_bases: LaunchNavalBases
+    pub owned_states: Option<Vec<u32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ReverseZeroVisibilityInputs {
+    pub target: Option<u32>
+    pub war: Option<[u8; 2]>
+    pub subject: Option<record.tables.base.ZeroSubjectInputs>
+    pub military_access: Option<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ReservedReverseVisibilityInputs {
+    pub sample_hour: record.tables.base.PacketHour
+    pub cells: Vec<Option<ReverseZeroVisibilityInputs>>
+}
+
+@derive(Eq, Copy)
+pub struct ReservedCountryIntelSample {
+    pub sample_hour: i32
+    pub vector_count: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 0, check: record.tables.domains.presentation.check_reserved_country_naming)
+pub struct ReservedCountryNamingRow {
+    pub tag: Vec<u8>
+    pub name_tag: Vec<u8>
+    pub cosmetic_tag: Vec<u8>
+    pub leader_ideology: Vec<u8>
+    @record.rows.Row(nested: true) pub group: Option<Vec<u8>>
+    pub overlord: i32
+    @record.rows.Row(nested: true) pub autonomy: Option<Vec<u8>>
+    pub built: u8
+    @record.rows.Row(nested: true) pub original_tag: record.rows.Recorded<Option<Vec<u8>>>
+    pub original_tag_reference: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub original_tag_buckets: record.rows.Recorded<Option<Vec<Vec<u32>>>>
+    @record.rows.Row(nested: true) pub country_array: record.rows.Recorded<Option<Vec<u32>>>
+    pub owned_state_count: record.rows.Recorded<Option<i32>>
+    pub dynamic_tag_boundary: record.rows.Recorded<Option<i32>>
+    pub faction: record.rows.Recorded<Option<u64>>
+    @record.rows.Row(nested: true) pub movement: record.rows.Recorded<record.rows.Nothing>
+    pub land_theatre_count: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub launch_sources: record.rows.Recorded<Option<ReservedLaunchSources>>
+    @record.rows.Row(nested: true) pub reverse_visibility: record.rows.Recorded<Option<ReservedReverseVisibilityInputs>>
+    @record.rows.Row(nested: true) pub country_intel_sample: record.rows.Recorded<Option<ReservedCountryIntelSample>>
+    @record.rows.Row(nested: true) pub attack: record.rows.Recorded<record.rows.Witnessed<Option<record.tables.base.CountryAttackInputs>>>
+    @record.rows.Row(nested: true) pub raw_country_observations: record.rows.Recorded<record.rows.Nothing>
+    @record.rows.Row(nested: true) pub transport_mission_inputs: record.rows.Recorded<record.rows.Nothing>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OrdersGroupCounterInputRow {
+    @record.rows.Row(key_shift: 0) pub group: u64
+    pub withdrawing: u8
+    pub hq_distance: record.rows.Recorded<Option<i32>>
+    pub leader_enroute_days: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub border_war_presence: record.rows.Recorded<Option<u8>>
+    pub invasion_source_distance: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub attack: record.rows.Recorded<record.rows.Witnessed<record.tables.base.OrdersGroupAttackInputs>>
+    @record.rows.Row(nested: true) pub commander_attack: record.rows.Recorded<Option<Option<record.tables.base.CommanderAttackStats>>>
+    @record.rows.Row(nested: true) pub commander_movement: record.rows.Recorded<Option<Option<record.tables.base.CommanderMovementStats>>>
+    pub hq_nearest_front: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub template_context: record.rows.Recorded<Option<record.tables.base.TemplateHqContext>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LeaderPortraitPathRow {
+    @record.rows.Row(key_shift: 0) pub leader: u64
+    pub country: u32
+    pub tag_reference: u32
+    pub tag: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct LocalPlayerRow {
+    pub country: u32
+    pub observer_country: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct LandUnitOrderRow {
+    @record.rows.Row(nested: true) pub units: record.rows.Recorded<Option<Vec<u64>>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct SimulationFeatureRow {
+    pub dlc_mask: u32
+    pub human_ai: u8
+    @record.rows.Row(nested: true) pub weather_suspend: record.rows.Recorded<Option<[u8; 2]>>
+    @record.rows.Row(nested: true) pub instant_decisions: record.rows.Recorded<Option<u8>>
+    @record.rows.Row(nested: true) pub runtime_scalars: record.rows.Recorded<record.tables.base.PoliticalRuntimeScalars>
+    @record.rows.Row(nested: true) pub movement_defines: record.rows.Recorded<MovementDefines>
+    pub state_array_len: record.rows.Recorded<Option<u32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MovementDefines {
+    pub out_of_supply_speed: Option<i64>
+    pub retreat_speed: Option<i64>
+    pub withdrawal_speed: Option<i64>
+    pub out_of_fuel_speed: Option<i64>
+    pub fuel_capacity_scale: Option<i64>
+    pub supply_days: Option<i64>
+    pub supply_grace: Option<i64>
+    pub air_speed: Option<i64>
+    pub air_defense_denominator: Option<i64>
+    pub air_defense_reduction: Option<i64>
+    pub out_of_supply_attrition: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryVisibilityRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub unit_modifier: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct StateVisibilityRow {
+    @record.rows.Row(key_shift: 0) pub state: u32
+    pub country: u32
+    pub network_modifier: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionTemplateIconRow {
+    @record.rows.Row(key_shift: 0) pub template: u64
+    pub priority_unit: u32
+    pub priority_unit_name: Vec<u8>
+    pub custom_icon: i32
+    pub custom_icon_nato: u8
+    pub representative: u32
+    pub representative_local: u8
+    @record.rows.Row(nested: true) pub subunits: Vec<record.tables.base.TemplateSubunit>
+    pub country: i32
+    pub foreign_country: i32
+    pub model_category: Option<u64>
+    pub model_entity: Vec<u8>
+    pub excluded_variants: Vec<u64>
+    pub model_unreadable: u8
+    pub formation_division_count: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub display_name: record.rows.Recorded<Option<TemplateDisplayName>>
+    @record.rows.Row(nested: true) pub grids: record.rows.Recorded<record.tables.base.TemplateGrids>
+    pub manpower_exile: record.rows.Recorded<bool>
+    pub base_width: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub layout: record.rows.Recorded<Option<record.tables.base.TemplateLayout>>
+    @record.rows.Row(nested: true) pub settings: record.rows.Recorded<Option<record.tables.base.TemplateSettings>>
+    @record.rows.Row(nested: true) pub speed_keys: record.rows.Recorded<Option<Vec<u32>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProvinceNameRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub name: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct NavalBaseRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub country: u32
+    pub level: i32
+    pub healthy_level: i32
+    pub countries: Vec<u32>
+    pub countries_unreadable: bool
+    @record.rows.Row(nested: true) pub country_tags: record.rows.Recorded<Option<Vec<Vec<u8>>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct BattleSoundRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub center_x: u32
+    pub center_z: u32
+    pub radius: u32
+    pub provinces: Vec<u32>
+    pub sounding: bool
+    pub object: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FloatingHarborDeploymentRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub province: i32
+    pub status: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct FacilityMapFlagRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub flag: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RadarCoverageRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub state: Option<u32>
+    pub provinces: Vec<u32>
+    pub radius: Option<i64>
+}
+
+pub fn CountryAppearanceRow.map_color(row: CountryAppearanceRow) -> [u8; 3] { [colour(row.red), colour(row.green), colour(row.blue)] }
+priv fn colour(bits: u32) -> u8 { (std.f32.from_bits(bits) * 255.0f32).to_u8() }
+
+/// The values of `CharacterPortrait.category` and `.size` that a portrait is asked for with.
+pub const PORTRAIT_CIVILIAN: u32 = 0
+pub const PORTRAIT_LARGE: u32 = 1
+
+/// The place of the portrait of a category and size, found as the game finds it: without an exact one the first of the size.
+pub fn portrait_entry(portraits: [CharacterPortrait], category: u32, size: u32) -> Option<u64> {
+    let place: u64 = 0
+    let left = portraits.len()
+    while left > 0 {
+        let half = left / 2
+        let own = portraits[place + half].size.to_i32()
+        if own < size.to_i32() || (own == size.to_i32() && portraits[place + half].category.to_i32() < category.to_i32()) { place += left % 2 + half }
+        left = half
+    }
+    if place < portraits.len() && portraits[place].size == size && portraits[place].category == category { return .Some(place) }
+    while place > 0 && portraits[place - 1].size == size { place -= 1 }
+    if place < portraits.len() && portraits[place].size == size { .Some(place) } else { .None }
+}
+
+/// A modifier of the country's air force, by the game's key.
+pub fn CountryCounterInputRow.air_combat_modifier(row: CountryCounterInputRow, key: u32) -> Option<i64> fails { game.Refused } {
+    if key == game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR || key == game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR {
+        let .Value(.Some(values)) = row.air_modifiers else { fail game.Refused { why: "country Air modifier census is unavailable" } }
+        return values[if key == game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR { 2 } else { 3 }]
+    }
+    if row.air_combat_modifiers_known != .Value(true) { fail game.Refused { why: "country Air combat modifier census is unavailable" } }
+    let cell = match key {
+        game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY => row.air_superiority_efficiency
+        game.values.modifier_keys.AIR_INTERCEPT_EFFICIENCY => row.air_intercept_efficiency
+        game.values.modifier_keys.AIR_CAS_EFFICIENCY => row.air_cas_efficiency
+        game.values.modifier_keys.AIR_NAV_EFFICIENCY => row.air_nav_efficiency
+        game.values.modifier_keys.AIR_ATTACK_FACTOR => row.air_attack_factor
+        game.values.modifier_keys.AIR_DEFENCE_FACTOR => row.air_defence_factor
+        game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR => row.air_strategic_bomber_defence_factor
+        _ => fail game.Refused { why: "country Air combat modifier key is not recorded" }
+    }
+    let .Value(value) = cell else { fail game.Refused { why: "country Air combat modifier not recorded" } }
+    value
+}
+
+/// Where a country's landing forces could start: nobody could tell, from these bases, or the game had no list.
+@derive(Eq)
+pub enum LaunchNavalBases { Unavailable, Bases(Vec<LaunchNavalBase>), NativeNull }
+
+impl record.rows.Value for LaunchNavalBases {
+    fn zero() -> LaunchNavalBases { .Unavailable }
+    fn put(x: LaunchNavalBases, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Unavailable => out.push_byte(0)
+            .Bases(bases) => {
+                out.push_byte(1)
+                record.rows.Value.put(bases, mut out)?
+            }
+            .NativeNull => out.push_byte(2)
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> LaunchNavalBases fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Unavailable
+            1 => .Bases(record.rows.Value.take(bytes, mut at)?)
+            2 => .NativeNull
+            _ => fail record.Invalid { why: "launch naval provider discriminator invalid" }
+        }
+    }
+}
+
+priv fn check_intel_count(count: u32) fails { record.Invalid } {
+    if count > 0x7fff_ffff { fail record.Invalid { why: "reserved country intel count exceeds signed native domain" } }
+}
+
+impl record.rows.Value for ReservedCountryIntelSample {
+    fn zero() -> ReservedCountryIntelSample { ReservedCountryIntelSample { sample_hour: 0, vector_count: 0 } }
+    fn least() -> u64 { 2 }
+    fn put(x: ReservedCountryIntelSample, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        check_intel_count(x.vector_count)?
+        record.codec.push_zigzag(mut out, x.sample_hour.to_i64())
+        record.codec.push_varint_u64(mut out, x.vector_count.to_u64())
+    }
+    fn take(bytes: [u8], mut at: u64) -> ReservedCountryIntelSample fails { record.Invalid } {
+        let sample_hour = record.codec.take_zigzag_i32(bytes, mut at)?
+        let vector_count = record.codec.take_varint_u32(bytes, mut at)?
+        check_intel_count(vector_count)?
+        ReservedCountryIntelSample { sample_hour, vector_count }
+    }
+}
+
+priv fn check_railway_gun_counter_input(row: RailwayGunCounterInputRow) fails { record.Invalid } { record.tables.base.check_unit_combat_references(row.combat_references, row.combat_count)? }
+
+priv fn check_reserved_country_naming(row: ReservedCountryNamingRow) fails { record.Invalid } {
+    if row.built > 7 { fail record.Invalid { why: "reserved country naming witness has unknown bits" } }
+}
+
+/// The country the player sees the map as: their own, or the one an observer looks at.
+pub fn LocalPlayerRow.viewing_country(row: LocalPlayerRow) -> Option<u32> {
+    let country = if row.country.to_i32() > 0 { row.country } else { row.observer_country }
+    if country.to_i32() > 0 { .Some(country) } else { .None }
+}

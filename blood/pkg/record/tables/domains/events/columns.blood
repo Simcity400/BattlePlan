@@ -1,0 +1,268 @@
+/// How the entries of `EventFeedHistory` are stored: 37 words for each, and only those that differ from the entry before.
+namespace record.tables.domains.events
+
+priv const WORDS: u64 = 37
+
+priv fn word(value: Option<u32>) -> Option<u64> { if value is .Some(own) { .Some(own.to_u64()) } else { .None } }
+/// Signed operands in zigzag form, so that small ones stay small.
+priv fn signed_word(value: Option<i32>) -> Option<u64> { if value is .Some(own) { .Some((((own << 1) ^ (own >> 31)).to_u32()).to_u64()) } else { .None } }
+priv fn signed_value(word: u32) -> i32 { (word >> 1).to_i32() ^ (0i32).wrapping_sub((word & 1).to_i32()) }
+
+/// The flags of a script's operands, as the recording keeps them beside the operands.
+priv fn script_flags(script: EventFeedScript) -> u32 {
+    let flags = record.rows.flag(script.native_event.is_some(), 0) | record.rows.flag(script.instance.is_some(), 1) | record.rows.flag(script.option.is_some(), 2)
+        | record.rows.flag(script.country_target.is_some(), 3) | record.rows.flag(script.numeric_target.is_some(), 4) | record.rows.flag(script.scope_unrecorded, 5)
+        | record.rows.flag(script.token_unrecorded, 6) | record.rows.flag(script.change.is_some(), 7) | record.rows.flag(script.lifecycle.is_some(), 8)
+        | record.rows.flag(script.days.is_some(), 9)
+    flags.to_u32()
+}
+
+/// A word's change: a tag that says whether there is one now, and its difference from the word before, in zigzag form.
+priv fn put_word_change(new: Option<u64>, old: Option<u64>, mut out: std.bytes.Bytes) {
+    let .Some(value) = new else {
+        out.push_byte(0)
+        return
+    }
+    out.push_byte(1)
+    let before = old ?? 0
+    let twice = uint.U128.from_u64(if value < before { before - value } else { value - before }).shl(1)
+    record.codec.push_varint(mut out, if value < before { twice.wrapping_sub(uint.U128.ONE) } else { twice })
+}
+
+priv fn take_word_change(old: Option<u64>, bytes: [u8], mut at: u64) -> Option<u64> fails { record.Invalid } {
+    let tag = record.codec.take_byte(bytes, mut at)?
+    if tag == 0 { return .None }
+    if tag != 1 { fail record.Invalid { why: "invalid optional integer tag" } }
+    let coded = record.codec.take_varint(bytes, mut at)?
+    let less = coded.is_odd()
+    let size = coded.shr(1).wrapping_add(if less { uint.U128.ONE } else { uint.U128.ZERO })
+    if size.high_u64() != 0 { fail record.Invalid { why: "numeric difference exceeds native field range" } }
+    let before = old ?? 0
+    let amount = size.low_u64()
+    if amount > (if less { before } else { std.u64.MAX - before }) { fail record.Invalid { why: "numeric delta exceeds native field range" } }
+    .Some(if less { before - amount } else { before + amount })
+}
+
+priv fn put_country(mut words: [Option<u64>; 37], at: u64, country: EventFeedCountry) {
+    words[at] = .Some(country.reference.to_u64())
+    words[at + 1] = .Some(country.id.to_u64())
+    words[at + 2] = .Some(country.instance.to_u64())
+}
+
+priv fn words_of(event: EventFeedEvent) -> [Option<u64>; 37] {
+    let words: [Option<u64>; 37] = [.None; 37]
+    words[0] = .Some(event.age.to_u64())
+    words[1] = .Some(std.arena.Ordinal.index(event.source))
+    put_country(mut words, 2, event.actor)
+    put_country(mut words, 5, event.target)
+    if event.cause is .Value(cause) {
+        words[8] = .Some(cause.route.code().to_u64())
+        words[9] = .Some(cause.within.code().to_u64())
+        words[10] = cause.conference
+        words[11] = word(cause.state)
+        if cause.ally is .Some(ally) { put_country(mut words, 12, ally) }
+        words[15] = word(cause.reason)
+        words[16] = .Some(cause.flags.to_u64())
+    }
+    let .Some(script) = event.script else { return words }
+    words[17] = .Some(script_flags(script).to_u64())
+    words[18] = .Some(script.token_start.to_u64())
+    words[19] = .Some(script.token_len.to_u64())
+    words[20] = .Some(script.scope_start.to_u64())
+    words[21] = .Some(script.scope_len.to_u64())
+    if script.native_event is .Some(identity) {
+        words[22] = .Some(identity.kind.to_u64())
+        words[23] = .Some(identity.id.to_u64())
+    }
+    words[24] = word(script.instance)
+    words[25] = signed_word(script.option)
+    words[26] = word(script.country_target)
+    words[27] = signed_word(script.numeric_target)
+    words[28] = signed_word(script.lifecycle)
+    words[29] = signed_word(script.days)
+    let .Some(change) = script.change else { return words }
+    let (code, operand) = change.coded()
+    words[30] = .Some(code.to_u64())
+    words[31] = operand
+    if change is .Decision(decision) {
+        words[32] = .Some(std.arena.Ordinal.index(decision.operation))
+        words[33] = .Some(decision.container.to_u64())
+        words[34] = .Some(decision.flags.to_u64())
+        words[35] = .Some(decision.ordinal.to_u64())
+        words[36] = if decision.political_power is .Some(cost) { .Some(cost.to_u64()) } else { .None }
+    }
+    words
+}
+
+/// The recorded number of a change, and its operand.
+priv fn EventFeedScriptChange.coded(change: EventFeedScriptChange) -> (u8, Option<u64>) {
+    match change {
+        .PendingBaseline => (0, .None)
+        .PendingStored { due_hour } => (1, signed_word(.Some(due_hour)))
+        .PendingReady => (2, .None)
+        .PendingRemoved => (3, .None)
+        .FiredBaseline => (4, .None)
+        .FiredMember => (5, .None)
+        .FiredReady => (6, .None)
+        .DelayedBaseline => (7, .None)
+        .DelayedStored { remaining } => (8, signed_word(.Some(remaining)))
+        .DelayedReady => (9, .None)
+        .DelayedAdvance { count, finished } => (if finished { 11 } else { 10 }, .Some(count.to_u64()))
+        .DelayedRemoved { iteration, visited } => (if !iteration { 12 } else if visited { 14 } else { 13 }, .None)
+        .DelayedEmpty => (15, .None)
+        .FiredRemoved => (16, .None)
+        .Decision(_) => (17, .None)
+        .DelayedRefused => (18, .None)
+    }
+}
+
+impl record.rows.Value for EventFeedBatch {
+    fn zero() -> EventFeedBatch { EventFeedBatch { list: [] } }
+    fn least() -> u64 { 4 }
+    fn put(x: EventFeedBatch, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        out.push_u32_le(record.codec.count_u32(x.list.len())?)
+        let sequence: u64 = 0
+        let before: [Option<u64>; 37] = [.None; 37]
+        let before_mask: u64 = 0
+        for event in x.list {
+            if event.sequence < sequence { fail record.Invalid { why: "Event feed sequence decreased" } }
+            record.codec.push_varint_u64(mut out, event.sequence - sequence)
+            sequence = event.sequence
+            let words = words_of(event)
+            let mask: u64 = 0
+            for i in 0..WORDS { mask |= record.rows.flag(words[i] != before[i], i) }
+            record.codec.push_varint_u64(mut out, if mask == before_mask { 0 } else { (mask << 1) | 1 })
+            for i in 0..WORDS { if (mask >> i) & 1 != 0 { put_word_change(words[i], before[i], mut out) } }
+            before = words
+            before_mask = mask
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> EventFeedBatch fails { record.Invalid } {
+        let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+        if count > (bytes.len() - at) / 2 { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+        let list: Vec<EventFeedEvent> = Vec.with_capacity(count)
+        let sequence: u64 = 0
+        let words: [Option<u64>; 37] = [.None; 37]
+        let mask: u64 = 0
+        for i in 0..count {
+            let gap = record.codec.take_varint_u64(bytes, mut at)?
+            if i != 0 && gap == 0 { fail record.Invalid { why: "Event feed sequence repeated" } }
+            sequence = sequence.checked_add(gap) catch { std.Overflow {} => fail record.Invalid { why: "Event feed sequence overflow" } }
+            let code = record.codec.take_varint_u64(bytes, mut at)?
+            if code != 0 {
+                if code & 1 == 0 || code >> (WORDS + 1) != 0 || code >> 1 == mask { fail record.Invalid { why: "Event feed changed-word mask differs" } }
+                mask = code >> 1
+            }
+            for column in 0..WORDS {
+                if (mask >> column) & 1 == 0 { continue }
+                let value = take_word_change(words[column], bytes, mut at)?
+                if value == words[column] { fail record.Invalid { why: "Event feed unchanged word stored as a change" } }
+                words[column] = value
+            }
+            list.push(event_of(sequence, words)?)
+        }
+        EventFeedBatch { list }
+    }
+}
+
+priv fn required(words: [Option<u64>; 37], at: u64, limit: u64) -> u64 fails { record.Invalid } {
+    let .Some(value) = words[at] else { fail record.Invalid { why: "Event feed column operand absent" } }
+    if value > limit { fail record.Invalid { why: "Event feed column exceeds its type" } }
+    value
+}
+
+priv fn optional(words: [Option<u64>; 37], at: u64) -> Option<u32> fails { record.Invalid } {
+    if words[at].is_none() { .None } else { .Some(required(words, at, 0xffff_ffff)?.to_u32()) }
+}
+
+priv fn signed(words: [Option<u64>; 37], at: u64) -> Option<i32> fails { record.Invalid } { if optional(words, at)? is .Some(own) { .Some(signed_value(own)) } else { .None } }
+
+priv fn country_at(words: [Option<u64>; 37], at: u64) -> EventFeedCountry fails { record.Invalid } {
+    EventFeedCountry { reference: required(words, at, 0xffff_ffff)?.to_u32(), id: required(words, at + 1, 0xffff_ffff)?.to_u32(), instance: required(words, at + 2, 0xffff_ffff)?.to_u32() }
+}
+
+/// An entry from its words. One that has a word it does not use is refused, because writing it again would lose it.
+priv fn event_of(sequence: u64, words: [Option<u64>; 37]) -> EventFeedEvent fails { record.Invalid } {
+    let source_code = required(words, 1, 255)?
+    if source_code > 23 { fail record.Invalid { why: "unknown Event feed source" } }
+    let cause: record.rows.Recorded<EventFeedCause> = .NotRecorded
+    if words[8].is_some() {
+        cause = .Value(EventFeedCause {
+            route: EventFeedRoute.of(required(words, 8, 255)?.to_u8())?
+            within: EventFeedRoute.of(required(words, 9, 255)?.to_u8())?
+            conference: words[10]
+            state: optional(words, 11)?
+            ally: if words[12].is_some() { .Some(country_at(words, 12)?) } else { .None }
+            reason: optional(words, 15)?
+            flags: required(words, 16, 255)?.to_u8()
+        })
+    }
+    let event = EventFeedEvent {
+        sequence
+        age: required(words, 0, 0xffff_ffff)?.to_u32()
+        source: std.arena.Ordinal.of(source_code)
+        actor: country_at(words, 2)?
+        target: country_at(words, 5)?
+        cause
+        script: if words[17].is_some() { .Some(script_of(words)?) } else { .None }
+    }
+    let used = words_of(event)
+    for i in 0..WORDS { if words[i].is_some() && used[i].is_none() { fail record.Invalid { why: "Event feed unused column operand" } } }
+    event
+}
+
+priv fn script_of(words: [Option<u64>; 37]) -> EventFeedScript fails { record.Invalid } {
+    let flags = required(words, 17, 0xffff_ffff)?.to_u32()
+    let script = EventFeedScript {
+        token_start: required(words, 18, 0xffff_ffff)?.to_u32()
+        token_len: required(words, 19, 0xffff_ffff)?.to_u32()
+        scope_start: required(words, 20, 0xffff_ffff)?.to_u32()
+        scope_len: required(words, 21, 0xffff_ffff)?.to_u32()
+        native_event: if words[22].is_some() { .Some(EventFeedEventIdentity { kind: required(words, 22, 0xffff_ffff)?.to_u32(), id: required(words, 23, 0xffff_ffff)?.to_u32() }) } else { .None }
+        instance: optional(words, 24)?
+        option: signed(words, 25)?
+        country_target: optional(words, 26)?
+        numeric_target: signed(words, 27)?
+        lifecycle: signed(words, 28)?
+        days: signed(words, 29)?
+        scope_unrecorded: flags & 0x20 != 0
+        token_unrecorded: flags & 0x40 != 0
+        change: if words[30].is_some() { .Some(change_of(words)?) } else { .None }
+    }
+    if script_flags(script) != flags { fail record.Invalid { why: "Event feed script column flags differ" } }
+    script
+}
+
+priv fn change_of(words: [Option<u64>; 37]) -> EventFeedScriptChange fails { record.Invalid } {
+    let code = required(words, 30, 255)?
+    match code {
+        0 => .PendingBaseline
+        1 => .PendingStored { due_hour: signed_value(required(words, 31, 0xffff_ffff)?.to_u32()) }
+        2 => .PendingReady
+        3 => .PendingRemoved
+        4 => .FiredBaseline
+        5 => .FiredMember
+        6 => .FiredReady
+        7 => .DelayedBaseline
+        8 => .DelayedStored { remaining: signed_value(required(words, 31, 0xffff_ffff)?.to_u32()) }
+        9 => .DelayedReady
+        10 | 11 => .DelayedAdvance { count: required(words, 31, 0xffff_ffff)?.to_u32(), finished: code == 11 }
+        12 | 13 | 14 => .DelayedRemoved { iteration: code != 12, visited: code == 14 }
+        15 => .DelayedEmpty
+        16 => .FiredRemoved
+        17 => .Decision(decision_of(words)?)
+        18 => .DelayedRefused
+        _ => fail record.Invalid { why: "Event feed script registry change differs" }
+    }
+}
+
+priv fn decision_of(words: [Option<u64>; 37]) -> DecisionChange fails { record.Invalid } {
+    let operation = DecisionOperation.of(required(words, 32, 255)?.to_u8())?
+    DecisionChange {
+        operation
+        container: required(words, 33, 255)?.to_u8()
+        flags: required(words, 34, 255)?.to_u8()
+        ordinal: required(words, 35, 0xffff_ffff)?.to_u32()
+        political_power: if operation == .Rebuild && words[36] is .Some(cost) { .Some(cost.to_i64()) } else { .None }
+    }
+}

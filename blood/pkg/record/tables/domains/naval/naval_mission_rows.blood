@@ -1,0 +1,178 @@
+/// The missions of task forces, and who commands them.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalMissionTaskForceRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub raiding_factor: i64
+    pub local_coordination: Option<i64>
+    pub local_raiding: Option<i64>
+    pub weather_coordination: Option<i64>
+    pub weather_raiding: Option<i64>
+    pub leader: u64
+    @record.rows.Row(nested: true) pub headquarters: Vec<u64>
+    pub range_fleet: u64
+    pub range_begin: i32
+    pub range_end: i32
+    pub convoys: i32
+    pub range_base: i64
+    pub fuel: i64
+    pub fuel_requested: i64
+    pub underway: u8
+    pub replenishment: i32
+    pub replenishment_limit: i32
+    pub local_range: Option<i64>
+    pub local_range_factor: Option<i64>
+    pub weather_range: Option<i64>
+    pub weather_range_factor: Option<i64>
+    pub mission_owner: u32
+    pub raiding_spotting: Option<i64>
+    pub raiding_region: Option<u32>
+    @record.rows.Row(nested: true) pub raiding_targets: Option<[Option<bool>; 2]>
+    pub local_detection: Option<i64>
+    pub weather_detection: Option<i64>
+    pub local_spotting: Option<i64>
+    pub weather_spotting: Option<i64>
+    pub local_night_spotting: Option<i64>
+    pub weather_night_spotting: Option<i64>
+    pub local_visibility: Option<i64>
+    pub weather_visibility: Option<i64>
+    pub raiding_target_country: Option<u32>
+    pub raiding_target_convoys: Option<i32>
+    @record.rows.Row(nested: true) pub raiding_transport_invasion: Option<u8>
+    pub raiding_convoy_variant: Option<u64>
+    pub raiding_convoy_surface_detection: Option<i64>
+    pub raiding_convoy_sub_detection: Option<i64>
+    pub raiding_convoy_visibility: Option<i64>
+    pub raiding_convoy_maximum_speed: Option<i64>
+    pub raiding_source_speed: Option<i64>
+    pub raiding_source_terrain_class: Option<i32>
+    pub local_speed: Option<i64>
+    pub weather_speed: Option<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.naval.check_naval_mission_ledger)
+pub struct NavalMissionLedgerRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub task_forces: Vec<u64>
+    pub ring: bool
+    pub positive: i32
+    pub total: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.naval.check_naval_mission_country)
+pub struct NavalMissionCountryRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub coordination: Option<i64>
+    pub raiding: Option<i64>
+    pub escort: Option<i64>
+    pub weather_reduction: Option<i64>
+    pub range: Option<i64>
+    pub range_factor: Option<i64>
+    pub underway: Option<i64>
+    pub hubs: Vec<u32>
+    pub detection: record.rows.Recorded<Option<i64>>
+    pub spotting: record.rows.Recorded<Option<i64>>
+    pub night_spotting: record.rows.Recorded<Option<i64>>
+    pub visibility: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub escort_tree: record.rows.Recorded<Option<Vec<game.values.modifier_breakdown.Node>>>
+    pub speed: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.naval.check_naval_mission_commander)
+pub struct NavalMissionCommanderRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 8) pub reference: u64
+    @record.rows.Row(key_shift: 0) pub source: u8
+    pub coordination: Option<i64>
+    pub raiding: Option<i64>
+    pub range: Option<i64>
+    pub range_factor: Option<i64>
+    pub detection: record.rows.Recorded<Option<i64>>
+    pub spotting: record.rows.Recorded<Option<i64>>
+    pub night_spotting: record.rows.Recorded<Option<i64>>
+    pub visibility: record.rows.Recorded<Option<i64>>
+    pub speed: record.rows.Recorded<Option<i64>>
+}
+
+/// A modifier of a task force on its mission: the country's part and the weather's.
+pub fn NavalMissionTaskForceRow.value(row: NavalMissionTaskForceRow, key: u32) -> (Option<i64>, Option<i64>) {
+    match key {
+        game.values.modifier_keys.NAVAL_COORDINATION => (row.local_coordination, row.weather_coordination)
+        game.values.modifier_keys.NAVAL_DETECTION => (row.local_detection, row.weather_detection)
+        game.values.modifier_keys.NAVAL_SPEED_FACTOR => (row.local_speed, row.weather_speed)
+        game.values.modifier_keys.SPOTTING_CHANCE => (row.local_spotting, row.weather_spotting)
+        game.values.modifier_keys.NIGHT_SPOTTING_CHANCE => (row.local_night_spotting, row.weather_night_spotting)
+        game.values.modifier_keys.NAVY_VISIBILITY => (row.local_visibility, row.weather_visibility)
+        game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR => (row.local_raiding, row.weather_raiding)
+        game.values.modifier_keys.NAVAL_RANGE => (row.local_range, row.weather_range)
+        game.values.modifier_keys.NAVAL_RANGE_FACTOR => (row.local_range_factor, row.weather_range_factor)
+        _ => unknown_key()
+    }
+}
+
+/// Only keys that a program names itself come here, so another one is a mistake in the program.
+priv fn unknown_key<T>() -> T {
+    assert false
+    unknown_key()
+}
+
+priv fn recorded(value: record.rows.Recorded<Option<i64>>, missing: str) -> Option<i64> fails { game.Refused } {
+    match value {
+        .Value(value) => value
+        .NotRecorded => fail game.Refused { why: missing.clone() }
+    }
+}
+
+pub fn NavalMissionCountryRow.value(row: NavalMissionCountryRow, key: u32) -> Option<i64> fails { game.Refused } {
+    match key {
+        game.values.modifier_keys.NAVAL_COORDINATION => row.coordination
+        game.values.modifier_keys.NAVAL_DETECTION => recorded(row.detection, "naval mission detection not recorded")?
+        game.values.modifier_keys.NAVAL_SPEED_FACTOR => recorded(row.speed, "naval mission speed not recorded")?
+        game.values.modifier_keys.SPOTTING_CHANCE => recorded(row.spotting, "naval mission spotting not recorded")?
+        game.values.modifier_keys.NIGHT_SPOTTING_CHANCE => recorded(row.night_spotting, "naval mission night_spotting not recorded")?
+        game.values.modifier_keys.NAVY_VISIBILITY => recorded(row.visibility, "naval mission visibility not recorded")?
+        game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR => row.raiding
+        game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY => row.escort
+        game.values.modifier_keys.NAVY_WEATHER_PENALTY => row.weather_reduction
+        game.values.modifier_keys.NAVAL_RANGE => row.range
+        game.values.modifier_keys.NAVAL_RANGE_FACTOR => row.range_factor
+        game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR => row.underway
+        _ => unknown_key()
+    }
+}
+
+/// How many sources of a commander's modifiers there are.
+pub const NavalMissionCommanderRow.SOURCES: u8 = 5
+
+pub fn NavalMissionCommanderRow.value(row: NavalMissionCommanderRow, key: u32) -> Option<i64> fails { game.Refused } {
+    match key {
+        game.values.modifier_keys.NAVAL_COORDINATION => row.coordination
+        game.values.modifier_keys.NAVAL_DETECTION => recorded(row.detection, "naval mission detection not recorded")?
+        game.values.modifier_keys.NAVAL_SPEED_FACTOR => recorded(row.speed, "naval mission speed not recorded")?
+        game.values.modifier_keys.SPOTTING_CHANCE => recorded(row.spotting, "naval mission spotting not recorded")?
+        game.values.modifier_keys.NIGHT_SPOTTING_CHANCE => recorded(row.night_spotting, "naval mission night_spotting not recorded")?
+        game.values.modifier_keys.NAVY_VISIBILITY => recorded(row.visibility, "naval mission visibility not recorded")?
+        game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR => row.raiding
+        game.values.modifier_keys.NAVAL_RANGE => row.range
+        game.values.modifier_keys.NAVAL_RANGE_FACTOR => row.range_factor
+        _ => unknown_key()
+    }
+}
+
+priv fn check_naval_mission_ledger(row: NavalMissionLedgerRow) fails { record.Invalid } {
+    if row.task_forces.is_empty() || (!row.ring && (row.positive != 0 || row.total != 0)) { fail record.Invalid { why: "invalid naval mission ledger" } }
+}
+
+priv fn check_naval_mission_country(row: NavalMissionCountryRow) fails { record.Invalid } {
+    if row.escort_tree is .Value(tree) && tree is .Some(nodes) && !nodes.is_empty() { record.tables.base.check_tree(nodes)? }
+}
+
+priv fn check_naval_mission_commander(row: NavalMissionCommanderRow) fails { record.Invalid } {
+    if row.source >= NavalMissionCommanderRow.SOURCES { fail record.Invalid { why: "invalid naval mission commander source" } }
+}

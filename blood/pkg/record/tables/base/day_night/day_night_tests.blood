@@ -1,0 +1,65 @@
+/// Ported from the Rust app's tests of day and night.
+namespace record.tables.base.day_night
+
+priv const DEFINES: Defines = Defines { gmt_offset: 8, south_pole_offset: 0, north_pole_offset: 100_000, day_night_feather: 20_000 }
+
+priv fn clock(hour: i32, centroid: [i32; 2]) -> Clock fails { game.Refused } { ProvinceClock.new(centroid, [80, 40], DEFINES).update(HourOperands.new(hour, DEFINES)?) }
+
+test "the forecast of a day is what each hour of it shows while the season stays" {
+    let clock = ProvinceClock.new([31, 17], [80, 40], DEFINES)
+    let day = EPOCH + 172 * 24
+    let nights = clock.forecast(seasonal_direction(day), forecast_feather(DEFINES.day_night_feather))
+    for hour in 0u64..24 { assert clock.update(HourOperands.new(day + hour.to_i32(), DEFINES)?).night_factor == nights[hour] }
+    assert nights != clock.forecast(seasonal_direction(EPOCH), forecast_feather(DEFINES.day_night_feather))
+    for night in clock.forecast([0, 0, 0], forecast_feather(DEFINES.day_night_feather)) { assert night == 50_000 }
+}
+
+test "hours and the frames of the night icon are the game's" {
+    let start = EPOCH + 172 * 24
+    let expected: [(i32, i32, i64, i32); 5] = [(0, 1, 100_000, 2), (6, 7, 50_000, 2), (12, 13, 0, 1), (18, 19, 50_000, 2), (23, 23, 100_000, 2)]
+    for (utc, local_hour, night_factor, frame) in expected {
+        let shown = clock(start + utc, [8, 20])?
+        assert shown == Clock { local_hour, night_factor }
+        assert shown.icon_frame() == frame
+    }
+    assert clock(start, [7, 20])?.local_hour == 24
+    assert clock(start, [9, 20])?.local_hour == 1
+    assert normalized([3, 4, 0]) == [60_000, 80_000, 0]
+}
+
+test "the hour of the day comes from the clock and the season from the date" {
+    let province = ProvinceClock.new([30, 5], [80, 40], DEFINES)
+    let summer = HourOperands.new(EPOCH + 172 * 24 + 3, DEFINES)?
+    let winter = HourOperands.new(EPOCH + 355 * 24 + 3, DEFINES)?
+    assert summer.index == winter.index
+    assert summer.direction != winter.direction
+    assert province.update(summer).local_hour == province.update(winter).local_hour
+    assert province.update(summer).night_factor != province.update(winter).night_factor
+}
+
+test "what can't be divided is what the game stores then" {
+    assert (try HourOperands.new(EPOCH - 1, DEFINES)).is_err()
+    assert (try HourOperands.new(EPOCH, DEFINES)).is_ok()
+    assert ProvinceClock.new([8, 20], [0, 0], DEFINES).phase == REFUSED + SCALE
+    assert forecast_feather(0) == [0, REFUSED]
+}
+
+test "the seasons turn by whole days" {
+    let turns: [(i32, i64); 5] = [(172, -500_000), (355, 500_000), (173, -494_540), (356, 494_510), (0, 445_060)]
+    for (day, rotation) in turns { assert seasonal_rotation(day * 24) == rotation }
+    for day in 0i32..365 {
+        let hour = day * 24
+        assert seasonal_direction(hour) == seasonal_direction(hour + 23)
+        assert seasonal_direction(hour) == seasonal_direction(hour + 365 * 24)
+        assert seasonal_direction(hour) == seasonal_direction(hour - 365 * 24)
+        assert seasonal_rotation(hour) >= -500_000 && seasonal_rotation(hour) <= 500_000
+        assert seasonal_direction(hour)[0] == 0
+    }
+    assert seasonal_direction(264 * 24)[2] == SCALE
+}
+
+test "sine and cosine keep the game's errors" {
+    let sines: [(i64, i64); 5] = [(0, 0), (157_080, 100_453), (314_159, 1), (628_319, 0), (-157_080, -100_453)]
+    for (radians, value) in sines { assert sine(radians) == value }
+    assert cosine(0) == 100_453
+}
