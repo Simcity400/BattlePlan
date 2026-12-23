@@ -4149,6 +4149,7 @@ fn progress_stamp(directory: &Path, activity: Option<(u64, u64, u64)>) -> Progre
 const COLLECTOR_PROGRESS: &str = "progress";
 const READY_STALL: Duration = Duration::from_secs(180);
 const LOAD_POLL: Duration = Duration::from_millis(100);
+pub(crate) const ENDED_AT_THE_MENU: &str = "game exited before a campaign was loaded";
 
 fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool, String> {
     let base = process.image_base()?;
@@ -4157,7 +4158,7 @@ fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool
     let mut announced = false;
     loop {
         if process.handle.signaled()? {
-            return Err("game exited before a campaign was loaded".into());
+            return Err(ENDED_AT_THE_MENU.into());
         }
         if control.stopping() {
             return Ok(false);

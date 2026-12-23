@@ -227,6 +227,10 @@ pub enum Trouble {
     NotStarted,
 }
 
+pub fn ended_at_the_menu(error: &str) -> bool {
+    error == crate::recording::ENDED_AT_THE_MENU
+}
+
 pub fn tries_again(error: &str, started: bool) -> bool {
     !started && matches!(trouble(error, started), Trouble::NotStarted | Trouble::AnotherRecorder)
 }
