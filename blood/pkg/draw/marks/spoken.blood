@@ -9,6 +9,10 @@ pub struct Kin {
     priv hours: Vec<draw.acts.SpokenHour> = []
     /// How many of `Sheet.faults`, the last ones, are circles found here.
     priv circles: u64 = 0
+    // Kept only for their memory.
+    priv cut: Vec<u32> = []
+    priv walked: Vec<u8> = []
+    priv path: Vec<u32> = []
 }
 priv fn Sheet.find_kin(mut sheet: Sheet) {
     if sheet.kin.is_known { return }
@@ -25,9 +29,9 @@ priv fn Sheet.find_kin(mut sheet: Sheet) {
         }
     }
     for part in sheet.parts { for node in part.nodes { kin.parents.push(if node.parent is .Some(key) { kin.at.lookup(key) } else { .None }) } }
-    let cut = cut_cycles(mut kin.parents)
-    kin.circles = cut.len()
-    for i in cut { sheet.faults.push(Fault { kind: .ParentCycle, key: key_of_node(sheet, i.to_u64()), dropped: .None }) }
+    kin.cut_circles()
+    kin.circles = kin.cut.len()
+    for i in kin.cut { sheet.faults.push(Fault { kind: .ParentCycle, key: key_of_node(sheet, i.to_u64()), dropped: .None }) }
     // A node without an hour of its own has that of the nearest one above it.
     for i in 0..kin.hours.len() {
         let above = i
@@ -45,37 +49,35 @@ priv fn key_of_node(sheet: Sheet, i: u64) -> Key {
     }
     Key {}
 }
-/// Takes the parent from the last node of every circle, and answers those nodes.
-priv fn cut_cycles(mut parents: Vec<Option<u32>>) -> Vec<u32> {
-    let cycles: Vec<u32> = []
+/// Takes the parent from the last node of every circle, and lists those nodes in `cut`.
+priv fn Kin.cut_circles(mut kin: Kin) {
+    kin.cut.clear()
     // 0 for a node not looked at, 1 for one on the way, 2 for one that is done.
-    let state: Vec<u8> = Vec.filled(parents.len(), 0)
-    let path: Vec<u32> = []
-    for start in 0..parents.len() {
-        if state[start] != 0 { continue }
+    refill(mut kin.walked, kin.parents.len(), 0u8)
+    for start in 0..kin.parents.len() {
+        if kin.walked[start] != 0 { continue }
         let i = start
         loop {
-            state[i] = 1
-            path.push(i.to_u32())
-            let .Some(p) = parents[i] else { break }
-            if state[p.to_u64()] == 0 { i = p.to_u64(); continue }
-            if state[p.to_u64()] == 1 {
+            kin.walked[i] = 1
+            kin.path.push(i.to_u32())
+            let .Some(p) = kin.parents[i] else { break }
+            if kin.walked[p.to_u64()] == 0 { i = p.to_u64(); continue }
+            if kin.walked[p.to_u64()] == 1 {
                 let last: u32 = p
-                let back = path.len()
+                let back = kin.path.len()
                 while back > 0 {
                     back -= 1
-                    last = std.num.max(last, path[back])
-                    if path[back] == p { break }
+                    last = std.num.max(last, kin.path[back])
+                    if kin.path[back] == p { break }
                 }
-                parents[last.to_u64()] = .None
-                cycles.push(last)
+                kin.parents[last.to_u64()] = .None
+                kin.cut.push(last)
             }
             break
         }
-        for q in path { state[q.to_u64()] = 2 }
-        path.clear()
+        for q in kin.path { kin.walked[q.to_u64()] = 2 }
+        kin.path.clear()
     }
-    cycles
 }
 
 /// What went wrong in the last build, circles of nodes included.

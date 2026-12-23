@@ -17,7 +17,7 @@ priv fn number_line(value: u64) -> draw.text.Line {
     line
 }
 priv fn letters_of(sheet: Sheet) -> Vec<u32> { [item.0.color2 for item in sheet.draw_list()] }
-priv const QUICK: draw.style.Motion = draw.style.Motion { duration_ms: 200, easing: .None }
+priv const QUICK: draw.style.Motion = draw.style.Motion { duration_ms: 200, easing: .CubicBezier(draw.style.CubicBezier { x1: 0.3f32, y1: 0.3f32, x2: 0.7f32, y2: 0.7f32 }) }
 
 test "a part with an equal stamp is not built again, and one with another is" {
     let sheet = Sheet.new()
@@ -203,9 +203,16 @@ test "changes tell what was written, once" {
 /// Forty rows, each with a box, a rolling number, a line, a place to hit, an owner and two spoken nodes.
 priv fn put_rows(mut out: Out, lines: [draw.text.Line], hour: i32, turned: bool) needs { sys.maths.C } {
     out.clock(hour)
+    let _ = out.slot(key(900), Transform.moving(hour.to_f32(), 0.0))
     for i in 0u64..40 {
         let row = if turned { 39 - i } else { i }
-        let _ = out.slot(key(row), Transform.moving(0.0, row.to_f32() * 20.0))
+        let _ = out.ride(key(row), key(900), Transform.moving(0.0, row.to_f32() * 20.0))
+        out.pace(key(row), Fades { enter: 0.1, exit: 0.1 })
+        // Between two rows, and in no part.
+        if row % 10 == 5 {
+            let _ = out.select_slot(key(row))
+            put_box(mut out, 9000 + row, box_at(50.0, 0.0))
+        }
         out.part(key(1000 + row), stamp(hour.to_u64())) { out =>
             let _ = out.select_slot(key(row))
             let _ = out.own(.Some(Owner { key: key(2000 + row), act: .LikePlace(key(row)) }))
@@ -229,7 +236,7 @@ priv fn memory_of_turns(numbers: [u64], reorders: bool, fade: bool) -> Vec<u64> 
     let _ = sheet.play_numbers(0.0, .Some(QUICK), fade)
     for turn in 0..24 {
         let before = std.perf.heap_allocs()
-        put_rows(mut sheet.out, lines, turn, reorders && turn % 2 == 1)
+        put_rows(mut sheet.out, lines, turn.to_i32(), reorders && turn % 2 == 1)
         sheet.settle(Fades.NONE)
         for _ in 0..3 {
             let _ = sheet.play_numbers(0.04, .Some(QUICK), fade)
@@ -245,7 +252,7 @@ priv fn memory_of_turns(numbers: [u64], reorders: bool, fade: bool) -> Vec<u64> 
 test "after its first turns a sheet takes no more memory" {
     provide { sys.maths.C, sys.maths.C64 } {
         for reorders in [false, true] {
-            // Numbers that roll, and numbers that fade because they have another length.
+            // Numbers that roll, and numbers of other lengths, which fade.
             for numbers in [[100u64, 200, 450, 900], [7, 1200, 31, 45_000]] {
                 let counts = memory_of_turns(numbers, reorders, true)
                 for turn in 12u64..24 { assert counts[turn] == 0 }

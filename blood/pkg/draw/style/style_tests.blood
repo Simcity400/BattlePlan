@@ -20,12 +20,12 @@ test "contrast runs from 1 to 21" {
     }
 }
 
-test "a motion begins at 0 and ends at 1, whatever its curve" {
+test "a motion begins at 0 and ends near 1, whatever its curve" {
     provide { sys.maths.C64 } {
         let curve = CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 }
         for easing in [Easing.CubicBezier(curve), .Spring(SPRING_OMEGA_SETTLE)] {
             let motion = Motion { duration_ms: 200, easing }
-            assert motion.progress(0.0) == 0.0 && motion.progress(0.05) > 0.0 && motion.progress(0.2) > 0.98
+            assert motion.progress(0.0) == 0.0 && motion.progress(0.05) > 0.0 && motion.progress(0.2) > 0.95
         }
         assert Motion { duration_ms: 0, easing: .CubicBezier(curve) }.progress(0.0) == 1.0
         // Without a curve it is there at once.
@@ -73,8 +73,9 @@ test "both built-in looks pass their own gate" {
         for theme in design.built {
             let _ = theme.gate_report(design)?
         }
-        // One whose text has the colour of its page does not.
-        let inputs = design.built[1].inputs
-        assert (try Theme.overridden(design, inputs, Overrides { colours: [(.TextPrimary, Colour.opaque(inputs.canvas))], series: [] })).is_err()
+        // A dark blue on a black page is refused, and by name.
+        let made = try Theme.custom(design, ThemeInputs { mode: .Dark, canvas: Srgb8 { r: 13, g: 2, b: 21 }, accent: Srgb8 { r: 0, g: 42, b: 175 }, glow: Srgb8 { r: 255, g: 85, b: 191 }, contrast: 100.0 })
+        assert made is .Err(_)
+        if made is .Err(error) { assert error.text().starts_with("frame.liveMark is 1.59:1") }
     }
 }

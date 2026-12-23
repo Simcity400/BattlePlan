@@ -16,7 +16,7 @@ From a fresh checkout, in its root, with OUTSIDE a folder of your own outside it
     python blood/apps/parity/D1/same.py OUTSIDE/rust OUTSIDE/blood
     git worktree remove --force ../blood-D1-reference
 
-`same.py` prints how many lines differ, by kind, with the first of each, and leaves out what `blood/parity/D1.toml` allows. When Z7's exporter has the command `reference draw`, `python tools/blood.py compare D1` does all of this.
+`same.py` prints how many lines differ, by kind, with the first of each, and leaves out what `blood/parity/D1.toml` allows. `python tools/blood.py compare D1` does all of this once Z7's exporter has the command `reference draw`: `rust/` lies in `crates/draw-reference` of its branch, `crates/reference` depends on it, and the command calls `draw_reference::write(folder)`.
 
 `make_dump.py` writes `dump.blood`, which prints a value as Rust's `{:?}` does. Run it after a type of `draw.style` changed.
 
