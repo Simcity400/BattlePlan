@@ -23,9 +23,16 @@ SELECTED_TARGETS = {"--test", "--bin", "--example", "--bench"}
 RECORD_VALUES = {"--out", "--cache-dir", "--user-dir", "--alloc-fault"}
 BLOOD_COMMANDS = {"bench", "bootstrap", "build", "cache", "check", "daemon", "guide", "lint", "load", "map", "new", "pkg", "profile", "run",
                   "show", "test", "toolchain", "update"}
-STARTERS = {"start-process", "saps", "start", "cmd", "explorer", "steam", "nice", "timeout"}
+RUNNERS = {"env", "exec", "nice", "nohup", "setsid", "time", "timeout", "winpty"}
+RUNNER_OPTION = re.compile(r"-.*|[.!]|[\d.]+\w?|")
+SHELLS = {"bash", "cmd", "eval", "iex", "invoke-expression", "powershell", "pwsh", "sh"}
+SHELL_COMMAND = re.compile(r"-[il]{0,2}c|-co\w*|//?[ck]", re.IGNORECASE)
+OPENERS = {"explorer", "ii", "invoke-item", "saps", "start", "start-process", "steam"}
+HANDS_ON = re.compile(r"\bblood\.py ticket\b|\bdev\.py run\b")
+VARIABLE = re.compile(r"""(?:\$(?:env:)?(\w+)\s*=\s*(?=["'])|(?<![\w$:.-])(\w+)=(?=\S))("[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)""", re.IGNORECASE)
 GAME = re.compile(r"(?:^|[\\/])hoi4(?:\.exe)?$|^(?:steam://.*/)?394360$", re.IGNORECASE)
 GAME_HELD = re.compile(r"dev\.py\s+run\b.*--game\b|blood\.py\s+ticket\s+[\w,]*\bgame\b.*\s--\s", re.IGNORECASE | re.DOTALL)
+WHOLE_DRIVE = re.compile(r"(?:^|[\s;&|(`])find\s+(?:-[LHP]\s+)*(?:/|/[a-z]/?|[A-Za-z]:[\\/]?)(?=\s|$)")
 GAME_LOCK = ("game-lock", "Start the game through `python tools/blood.py ticket game -- ...`, which waits its turn and holds the game lock until the game has ended, or `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`.")
 
 
@@ -66,6 +73,32 @@ def bare_blood(words):
                 rest = rest[2:] if rest[0] in {"--db", "--store-branch", "--color"} else rest[1:]
             if rest and rest[0] in BLOOD_COMMANDS:
                 return True
+    return False
+
+
+def starts_game(command):
+    """Whether a command starts the game outside its lock: as the program that is run, also by way of a variable, `nice`
+    and the like, a shell or a ticket of another kind, or given to something that opens it. Reading its file is no start."""
+    variables = VARIABLE.findall(command)
+    command = re.sub(r"\$[\w:.]+\s*=(?!=)", " ", VARIABLE.sub(" ", command))
+    for in_powershell, in_bash, value in variables:
+        if GAME.search(value.strip("\"'")):
+            command = re.sub(rf"\$\{{?(?:env:)?{in_powershell or in_bash}\b\}}?", "hoi4.exe", command, flags=re.IGNORECASE)
+    for part in SEGMENT.findall(command):
+        if GAME_HELD.search(part):
+            continue
+        words = [word.strip("(){}") for word in tokens(part.replace("\\ ", "_"))]
+        ticket = words.index("--") if "--" in words else 0
+        if HANDS_ON.search(" ".join(words[:ticket])):
+            words = words[ticket + 1:]
+        words = next((words[at:] for at, word in enumerate(words) if word.lower() == "start-process"), words)
+        while words and (program(words[0]) in RUNNERS or RUNNER_OPTION.fullmatch(words[0])):
+            words = words[1:]
+        name = program(words[0]) if words else ""
+        flag = next((at for at, word in enumerate(words) if SHELL_COMMAND.fullmatch(word)), 0)
+        if (GAME.search(name) or name in OPENERS and any(map(GAME.search, words[1:]))
+                or name in SHELLS and starts_game(" ".join(words[flag + 1:]))):
+            return True
     return False
 
 
@@ -128,10 +161,6 @@ def check_segment(words, text):
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
         if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
-    if bare_blood(words):
-        refusals.append(("blood-entry", "Use python tools/blood.py <command>: it runs the pinned compiler inside its limits and waits its turn. `python tools/blood.py setup` makes a checkout ready."))
-    if (GAME.search(words[0]) or name in STARTERS and any(GAME.search(word) for word in words[1:])) and not GAME_HELD.search(text):
-        refusals.append(GAME_LOCK)
     if name in ("battleplan-recorder-cli", "recorder"):
         refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR`."))
     tool = words[2:3]
@@ -155,8 +184,10 @@ def check(command):
     refusals = []
     if TARGET_DIR_SET.search(command):
         refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: never set CARGO_TARGET_DIR."))
-    if re.search(r"smoke\.ps1\b", command, re.IGNORECASE) and re.search(r"-Action\s+Launch\b", command, re.IGNORECASE) and not GAME_HELD.search(command):
+    if re.search(r"smoke\.ps1\b", command, re.IGNORECASE) and re.search(r"-Action\s+Launch\b", command, re.IGNORECASE) and not GAME_HELD.search(command) or starts_game(command):
         refusals.append(GAME_LOCK)
+    if WHOLE_DRIVE.search(command):
+        refusals.append(("whole-drive", "A search over a whole drive runs for hours and slows everybody down: name the folder, or use `git ls-files` or `git grep`."))
     for part in SEGMENT.findall(command):
         refusals.extend(check_segment(tokens(part), part))
     return list(dict.fromkeys(refusals))
