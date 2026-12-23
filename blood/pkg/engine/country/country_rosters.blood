@@ -1,37 +1,144 @@
+/// The lists that a country's counters need: its states, its leaders, the troops it has sent away, its neighbours and
+/// the policies of its organisations. Each lands in one long list for all countries, and a span says where.
 namespace engine.country
 
 @derive(Copy)
 pub struct CountryRosters {}
 
-pub const CountryRosters.OWNER: engine.memory.Field<CountryRosters, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const CountryRosters.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a06b48 }
+pub const CountryRosters.OWNER: engine.memory.Field<CountryRosters, u64> = engine.memory.Field { offset: 0x8 }
+/// The commanders of armies, then those of fleets.
+pub const CountryRosters.ARMY_LEADERS: engine.memory.Field<CountryRosters, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const CountryRosters.NAVY_LEADERS: engine.memory.Field<CountryRosters, engine.memory.List> = engine.memory.Field { offset: 0x88 }
 
-pub struct CounterRosters {
-    pub capture_sent_expeditionaries: bool
-    pub states: Vec<u32>
-    pub leaders: Vec<u64>
-    pub state_len: u64
-    pub leader_len: u64
-    pub required: RosterDemand
-}
-
-@derive(Copy, Eq)
-pub struct EffectRosterDemand { pub neighbors: u64, pub policies: u64 }
-
-pub struct EffectRosters {
-    pub neighbors: Vec<u32>
-    pub policies: Vec<u32>
-    pub neighbor_len: u64
-    pub policy_len: u64
-    pub required: EffectRosterDemand
-}
-
-@derive(Copy, Eq)
-pub struct RosterDemand { pub states: u64, pub leaders: u64 }
+pub const Country.CONTROLLED_STATES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x460 }
+pub const Country.CORE_STATES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x4a8 }
+pub const Country.NEIGHBORS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x1088 }
+pub const Country.SENT_EXPEDITIONARIES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x2f8 }
 
 @derive(Copy, Eq)
 pub struct RosterSpan { pub start: u64, pub count: u64 }
 
-pub fn CountryRosters.characters_object(country: engine.memory.Country, vtable: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRosters.counter_effect_roster_demand(state: u64) -> EffectRosterDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRosters.counter_roster_demand_with_pride_observer(state: u64, observer: (Result<u64, engine.memory.Refused>) -> ()) -> RosterDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the entries, and answers where they lie.
+pub fn RosterSpan.push<T: std.Clone>(mut list: Vec<T>, entries: [T]) -> RosterSpan {
+    let start = list.len()
+    for entry in entries { list.push(entry.clone()) }
+    RosterSpan { start, count: entries.len() }
+}
+
+/// The states and the leaders of all countries.
+pub struct CounterRosters { pub capture_sent_expeditionaries: bool, pub states: Vec<u32> = [], pub leaders: Vec<u64> = [] }
+/// The neighbours and the policies of all countries.
+pub struct EffectRosters { pub neighbors: Vec<u32> = [], pub policies: Vec<u32> = [] }
+
+/// Where the lists of one country lie: the states it owns, controls and claims, and its leaders on land and at sea.
+@derive(Copy, Eq)
+priv struct RosterSpans { states: [RosterSpan; 3], leaders: [RosterSpan; 2], sent: Option<RosterSpan> }
+
+/// The game's object with the characters of a country. `vtable` is where the method table of such an object lies.
+pub fn CountryRosters.characters_object(country: engine.memory.Country, vtable: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let characters = object<CountryRosters>(object<Country>(country.pointer).expect(Country.CHARACTERS, "country characters pointer unreadable")?)
+    if characters.address == 0 { return .None }
+    let .Some(actual) = engine.memory.read<u64>(characters.address) else { return refused("country characters unreadable")? }
+    let owner = characters.expect(CountryRosters.OWNER, "country characters unreadable")?
+    if actual != vtable { return refused("country characters vtable mismatch")? }
+    if owner != country.pointer { return refused("country characters owner is another country")? }
+    .Some(characters.address)
+}
+
+priv fn roster_list<Of>(at: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = at.list(field, 8) else { return refused("country roster header unreadable or invalid")? }
+    list
+}
+priv fn leader_lists(country: engine.memory.Country) -> [engine.memory.List; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(vtable) = exe.sites.at(CountryRosters.VTABLE_RVA) else { return refused("country characters module address overflow")? }
+    let .Some(characters) = CountryRosters.characters_object(country, vtable)? else { return [engine.memory.List {}, engine.memory.List {}] }
+    let at = object<CountryRosters>(characters)
+    [roster_list(at, CountryRosters.ARMY_LEADERS)?, roster_list(at, CountryRosters.NAVY_LEADERS)?]
+}
+
+/// Pushes the lists of a country, or none of them. `states` are the lists of those it owns and controls.
+priv fn push_rosters(mut rosters: CounterRosters, country: engine.memory.Country, states: [engine.memory.List; 2]) -> RosterSpans needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states_before = rosters.states.len()
+    let leaders_before = rosters.leaders.len()
+    push_rosters_of(mut rosters, country, states) catch {
+        engine.memory.Refused { why } => {
+            rosters.states.truncate(states_before)
+            rosters.leaders.truncate(leaders_before)
+            refused(why)?
+        }
+    }
+}
+priv fn push_rosters_of(mut rosters: CounterRosters, country: engine.memory.Country, states: [engine.memory.List; 2]) -> RosterSpans needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<Country>(country.pointer)
+    let cores = roster_list(at, Country.CORE_STATES)?
+    let leaders = leader_lists(country)?
+    let sent: Option<engine.memory.List> = if rosters.capture_sent_expeditionaries { (try roster_list(at, Country.SENT_EXPEDITIONARIES)).ok() } else { .None }
+    let owned_span = push_states(states[0], mut rosters.states)?
+    let controlled_span = push_states(states[1], mut rosters.states)?
+    let core_span = push_states(cores, mut rosters.states)?
+    let army_span = push_leaders(leaders[0], mut rosters.leaders)?
+    let navy_span = push_leaders(leaders[1], mut rosters.leaders)?
+    RosterSpans { states: [owned_span, controlled_span, core_span], leaders: [army_span, navy_span], sent: push_sent(sent, mut rosters.leaders) }
+}
+
+priv const ID_BATCH: u32 = 512
+priv fn push_states(source: engine.memory.List, mut states: Vec<u32>) -> RosterSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = states.len()
+    let first: u32 = 0
+    while first < source.count {
+        let count = std.num.min(source.count - first, ID_BATCH)
+        let from = states.len()
+        for _ in 0..count { states.push(0) }
+        engine.world.State.copy_ids(source.window(first, count, 8)?, mut states[from..], "country state roster pointer unreadable", "country state roster id unreadable")?
+        first += count
+    }
+    RosterSpan { start, count: source.count.to_u64() }
+}
+priv fn push_leaders(source: engine.memory.List, mut leaders: Vec<u64>) -> RosterSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = leaders.len()
+    source.pages("country leader roster pointer unreadable") { _, page =>
+        let from = leaders.len()
+        for _ in 0..page.len() { leaders.push(0) }
+        engine.army.UnitLeader.handles(page, mut leaders[from..])?
+    }?
+    RosterSpan { start, count: source.count.to_u64() }
+}
+/// The troops sent away, by their numbers as the game has them. A list that cannot be read is missing alone.
+priv fn push_sent(source: Option<engine.memory.List>, mut leaders: Vec<u64>) -> Option<RosterSpan> needs { engine.memory.Game } {
+    let list = source?
+    let start = leaders.len()
+    let result = try list.pointers("sent expeditionary references unreadable") { _, reference => leaders.push(reference) }
+    if result.is_err() {
+        leaders.truncate(start)
+        return .None
+    }
+    .Some(RosterSpan { start, count: list.count.to_u64() })
+}
+
+priv fn push_neighbors(country: engine.memory.Country, mut neighbors: Vec<u32>) -> RosterSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(source) = object<Country>(country.pointer).list(Country.NEIGHBORS, 4) else { return refused("country neighbor roster unreadable or invalid")? }
+    let start = neighbors.len()
+    source.push_numbers(mut neighbors, "country neighbor roster entries unreadable")?
+    RosterSpan { start, count: source.count.to_u64() }
+}
+/// The reason for a country that has no production at all.
+pub const CountryRosters.POLICY_STATUS_NULL: str = "MIO policy production status is null"
+priv fn push_policies(country: engine.memory.Country, mut policies: Vec<u32>) -> RosterSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(source) = engine.equipment.ProductionStatus.policies_header(country)? else { return refused(CountryRosters.POLICY_STATUS_NULL)? }
+    let start = policies.len()
+    let result = try push_policy_tokens(source, mut policies)
+    if result.is_err() { policies.truncate(start) }
+    settled(result)?
+    RosterSpan { start, count: source.count.to_u64() }
+}
+priv fn push_policy_tokens(source: engine.memory.List, mut policies: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < source.count {
+        let count = std.num.min(source.count - first, ID_BATCH)
+        let from = policies.len()
+        for _ in 0..count { policies.push(0) }
+        engine.equipment.ProductionStatus.read_policies(source.window(first, count, 8)?, mut policies[from..])?
+        first += count
+    }
+}

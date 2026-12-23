@@ -1,13 +1,11 @@
+/// The wars of all countries as the war window shows them: who fights whom, the war goals of each side, and how strong
+/// each country is. The numbers of a country's strength are only read where the player can see them.
 namespace engine.country
 
 @derive(Copy)
 pub struct WarRelationOverview {}
 
-@derive(Copy, Eq)
-pub struct CountrySource { pub country: u32, pub slot: u32, pub diplomacy: u64 }
-
-pub struct DiscoveryCache {}
-
+/// A war in the list of one of its countries. Each war has two of them.
 @derive(Copy, Eq)
 pub struct OwnedRow {
     pub source: WarRelationOverviewSource
@@ -19,32 +17,238 @@ pub struct OwnedRow {
     pub first_goal_count: u32
     pub second_goal_count: u32
 }
-
-@derive(Copy, Eq)
-pub struct WarRelationOverviewCountryRow {
-    pub country: u32
-    pub major: u8
-    pub divisions: i32
-    pub factories: i32
-    pub view_subject: u8
-    pub score_available: u8
-}
-
-@derive(Copy, Eq)
-pub struct WarRelationOverviewDemand { pub owned: u64, pub goals: u64, pub relations: u64 }
-
 @derive(Copy, Eq)
 pub struct WarRelationOverviewSource { pub relation: u64, pub diplomacy: u64, pub owner_slot: u32, pub first_slot: u32, pub second_slot: u32 }
 
-pub fn WarRelationOverview.demand(state: u64) -> WarRelationOverviewDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WarRelationOverview.walk_cached_with_owners(state: u64, mut output: Vec<OwnedRow>, mut goals: Vec<WarRelationGoalsRelationRow>, mut scores: Vec<WarRelationOverviewCountryRow>, mut cache: DiscoveryCache, owners: (engine.memory.Country, u64) -> (), certify: () -> bool) -> [engine.memory.Outcome; 3] needs { engine.memory.Game } { sys.missing() }
-pub fn DiscoveryCache.new(countries: u64, relations: u64) -> DiscoveryCache { sys.missing() }
-pub fn DiscoveryCache.try_new(countries: u64, relations: u64) -> DiscoveryCache { sys.missing() }
-pub fn DiscoveryCache.country_sources(cache: DiscoveryCache) -> Vec<CountrySource> { sys.missing() }
-pub fn DiscoveryCache.viewpoint(cache: DiscoveryCache) -> u32 fails { engine.memory.Refused } { sys.missing() }
-pub fn DiscoveryCache.invalidate(mut cache: DiscoveryCache) { sys.missing() }
-pub fn DiscoveryCache.held_rows(cache: DiscoveryCache) -> Option<[OwnedRow]> from { cache } { sys.missing() }
-pub fn DiscoveryCache.carried(cache: DiscoveryCache) -> bool { sys.missing() }
-pub fn DiscoveryCache.grow(mut cache: DiscoveryCache, countries: u64, relations: u64) { sys.missing() }
-pub fn DiscoveryCache.try_grow(mut cache: DiscoveryCache, countries: u64, relations: u64) { sys.missing() }
-pub fn DiscoveryCache.allocated_bytes(cache: DiscoveryCache) -> u64 { sys.missing() }
+/// A country that has a war in its list. `divisions`, `factories` and `view_subject` stand only with `score_available`.
+@derive(Copy, Eq)
+pub struct WarRelationOverviewCountryRow {
+    pub country: u32
+    pub major: u8 = 0
+    pub divisions: i32 = 0
+    pub factories: i32 = 0
+    pub view_subject: u8 = 0
+    pub score_available: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub struct CountrySource { pub country: u32, pub slot: u32, pub diplomacy: u64 }
+
+/// What the last walk found. It stands for the next one while the game's lists of countries are the same and the
+/// caller's hooks say that no war has changed.
+pub struct DiscoveryCache {
+    priv game_state: u64 = 0
+    priv viewpoint: Option<Result<u32, engine.memory.Refused>> = .None
+    /// The game's lists of countries, byte for byte.
+    priv lists: Vec<u8> = []
+    priv visits: Vec<Visit> = []
+    priv rows: Vec<OwnedRow> = []
+    priv goals: Vec<WarRelationGoalsRelationRow> = []
+    priv is_held: bool = false
+    priv is_carried: bool = false
+}
+@derive(Copy)
+priv struct Visit { country: engine.memory.Country, diplomacy: u64, has_war: bool }
+
+pub fn DiscoveryCache.new() -> DiscoveryCache { DiscoveryCache {} }
+/// The countries of the last walk, by their slots.
+pub fn DiscoveryCache.country_sources(cache: DiscoveryCache) -> Vec<CountrySource> { [CountrySource { country: visit.country.id, slot: visit.country.canonical_slot, diplomacy: visit.diplomacy } for visit in cache.visits] }
+/// The country from which the player sees the wars, 0 for nobody.
+pub fn DiscoveryCache.viewpoint(cache: DiscoveryCache) -> u32 fails { engine.memory.Refused } {
+    let .Some(found) = cache.viewpoint else { return refused("war overview viewpoint unavailable")? }
+    settled(found)?
+}
+pub fn DiscoveryCache.invalidate(mut cache: DiscoveryCache) {
+    cache.viewpoint = .None
+    cache.is_held = false
+    cache.visits.clear()
+    cache.rows.clear()
+    cache.goals.clear()
+}
+/// The rows of the last walk, if they may be carried over.
+pub fn DiscoveryCache.held_rows(cache: DiscoveryCache) -> Option<[OwnedRow]> from { cache } { if cache.is_held { .Some(cache.rows.view_of()) } else { .None } }
+/// Whether the last walk carried over what it had.
+pub fn DiscoveryCache.carried(cache: DiscoveryCache) -> bool { cache.is_carried }
+
+pub const Country.IS_DYNAMIC_MAJOR: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x145a }
+
+priv const OVERVIEW_RECORD: str = "war overview record gather unreadable or address overflow"
+priv const OVERVIEW_FIELD: str = "war overview field unreadable or address overflow"
+priv const OVERVIEW_LIST: str = "war overview array invalid or unreadable"
+priv const OVERVIEW_TABLE: str = "war overview vtable mismatch"
+priv const OVERVIEW_POINTER: str = "war overview pointer unreadable"
+
+/// Pushes the wars, their goals and the countries in them, and answers how each of the three ended. `owners` gets
+/// every country with the address of its diplomacy. `certify` says whether no war has changed since the last walk; it
+/// is asked only when everything else would let that one stand.
+pub fn WarRelationOverview.walk_cached_with_owners(state: u64, mut output: Vec<OwnedRow>, mut goals: Vec<WarRelationGoalsRelationRow>, mut scores: Vec<WarRelationOverviewCountryRow>, mut cache: DiscoveryCache, owners: (engine.memory.Country, u64) -> (), certify: () -> bool) -> [engine.memory.Outcome; 3] needs { engine.memory.Game } {
+    if cache.game_state != state {
+        cache.invalidate()
+        cache.game_state = state
+    }
+    cache.viewpoint = .None
+    cache.is_carried = false
+    let scores_before = scores.len()
+    let score_failure: Option<str> = .None
+    let result = try refresh(mut cache, mut scores, mut score_failure, owners, certify)
+    if result is .Err(refusal) {
+        cache.invalidate()
+        scores.truncate(scores_before)
+        return [.Unavailable(refusal.why.clone()), .Unavailable(refusal.why.clone()), .Unavailable(refusal.why.clone())]
+    }
+    for row in cache.rows { output.push(row) }
+    for goal in cache.goals { goals.push(goal) }
+    if score_failure.is_some() { scores.truncate(scores_before) }
+    let rated: engine.memory.Outcome = if score_failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(scores.len() - scores_before) }
+    [.Rows(cache.rows.len()), .Rows(cache.goals.len()), rated]
+}
+
+priv fn refresh(mut cache: DiscoveryCache, mut scores: Vec<WarRelationOverviewCountryRow>, mut score_failure: Option<str>, owners: (engine.memory.Country, u64) -> (), certify: () -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists: Vec<u8> = []
+    let is_witnessed = Country.copy_links_and_roster(cache.game_state, mut lists)
+    let countries = CountryReader.new(cache.game_state)?
+    let viewed = try viewed_country(cache.game_state, countries)
+    cache.viewpoint = .Some(match viewed {
+        .Ok(.Some(country)) => .Ok(country.id)
+        .Ok(.None) => .Ok(0)
+        .Err(refusal) => .Err(refusal.clone())
+    })
+    cache.is_carried = is_witnessed && cache.is_held && cache.lists == lists && names_same(cache, countries)? && certify()
+    if cache.is_carried { for visit in cache.visits { owners(visit.country, visit.diplomacy) } }
+    else {
+        discover(mut cache, countries, owners)?
+        cache.lists = move lists
+        cache.is_held = is_witnessed
+    }
+    let first = scores.len()
+    for visit in cache.visits { if visit.has_war { scores.push(WarRelationOverviewCountryRow { country: visit.country.id }) } }
+    score_failure = reason_of(viewed)
+    let view_of = viewed.ok() ?? Option<engine.memory.Country>.None
+    let is_seen = seen_from(view_of, cache.rows, countries)
+    if score_failure.is_none() { score_failure = reason_of(try rate(countries, view_of, is_seen, mut scores[first..])) }
+}
+/// The country that is played or watched on this computer.
+priv fn viewed_country(state: u64, countries: CountryReader) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<engine.world.GameState>(state)
+    let raw = at.expect(engine.world.GameState.LOCAL_PLAYER_COUNTRY, OVERVIEW_FIELD)?.to_u32()
+    if raw.to_i32() <= 0 { raw = at.expect(engine.world.GameState.OBSERVED_COUNTRY, OVERVIEW_FIELD)? }
+    if raw == 0 { .None } else { .Some(countries.resolve(raw)?) }
+}
+/// Whether the game's table has the countries of the last walk and no others.
+priv fn names_same(cache: DiscoveryCache, countries: CountryReader) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known: u64 = 0
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        if known == cache.visits.len() || cache.visits[known].country != country { return false }
+        known += 1
+    }
+    known == cache.visits.len()
+}
+
+priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (engine.memory.Country, u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    cache.visits.clear()
+    cache.rows.clear()
+    cache.goals.clear()
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let diplomacy = object<engine.parts.DiplomacyStatus>(object<Country>(country.pointer).expect(Country.DIPLOMACY_STATUS, OVERVIEW_RECORD)?)
+        let header: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(diplomacy.address_of(OWNED_RELATIONS), mut header) { return refused(OVERVIEW_RECORD)? }
+        let .Some(owned) = engine.memory.List.from_header(header, 8) else { return refused(OVERVIEW_LIST)? }
+        expect_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, "war diplomacy vtable withheld", OVERVIEW_TABLE)?
+        if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, OVERVIEW_RECORD)? != country.pointer { return refused("war overview diplomacy owner mismatch")? }
+        owners(country, diplomacy.address)
+        let before = cache.rows.len()
+        let relations: Vec<u64> = []
+        push_relations(owned, mut relations, "war overview owned pointer page unreadable", OVERVIEW_RECORD)?
+        let kinds = engine.memory.gather(move relations, RELATION_KIND)
+        for i in 0..kinds.len() {
+            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(OVERVIEW_RECORD)? }
+            if kind == exe.sites.fixed(.WarRelation) { push_owned_war(mut cache, countries, country, diplomacy.address, i.to_u32(), kinds.object(i))? }
+        }
+        cache.visits.push(Visit { country, diplomacy: diplomacy.address, has_war: cache.rows.len() > before })
+    }
+}
+priv fn push_owned_war(mut cache: DiscoveryCache, countries: CountryReader, owner: engine.memory.Country, diplomacy: u64, ordinal: u32, relation: engine.memory.Object<Relation>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(relation, WarRelation.VTABLE_RVA, "war vtable withheld", OVERVIEW_TABLE)?
+    let first_country = relation.expect(Relation.FIRST_COUNTRY, OVERVIEW_RECORD)?
+    let second_country = relation.expect(Relation.SECOND_COUNTRY, OVERVIEW_RECORD)?
+    let retired = relation.expect(Relation.RETIRED, OVERVIEW_RECORD)?
+    let first = countries.resolve(first_country)?
+    let second = countries.resolve(second_country)?
+    if first.canonical_slot == second.canonical_slot || (owner.canonical_slot != first.canonical_slot && owner.canonical_slot != second.canonical_slot) { return refused("war overview owned endpoints mismatch")? }
+    let war = object<WarRelation>(relation.address)
+    let .Some(first_goals) = war.list(WarRelation.FIRST_GOALS, 8) else { return refused(OVERVIEW_LIST)? }
+    let .Some(second_goals) = war.list(WarRelation.SECOND_GOALS, 8) else { return refused(OVERVIEW_LIST)? }
+    cache.rows.push(OwnedRow {
+        source: WarRelationOverviewSource { relation: relation.address, diplomacy, owner_slot: owner.canonical_slot, first_slot: first.canonical_slot, second_slot: second.canonical_slot }
+        owner: owner.id
+        ordinal
+        first_country
+        second_country
+        retired
+        first_goal_count: first_goals.count
+        second_goal_count: second_goals.count
+    })
+    for (side, handles) in [(0u8, first_goals), (1, second_goals)] {
+        handles.pointers("war overview goal handle page unreadable") { goal, handle =>
+            cache.goals.push(WarRelationGoalsRelationRow { owner: owner.id, relation_ordinal: ordinal, side, ordinal: goal, handle }.read(countries)?)
+        }?
+    }
+}
+
+/// By slot: whether the player sees how strong a country is. That is so for the country itself, for those it was ever
+/// at war with, and for those that its enemies were ever at war with.
+priv fn seen_from(view_of: Option<engine.memory.Country>, wars: Vec<OwnedRow>, countries: CountryReader) -> Vec<bool> {
+    let is_seen = Vec.filled(countries.count().to_u64(), false)
+    let .Some(viewed) = view_of else { return is_seen }
+    let is_enemy = Vec.filled(countries.count().to_u64(), false)
+    is_seen[viewed.canonical_slot.to_u64()] = true
+    for war in wars {
+        if war.source.owner_slot != viewed.canonical_slot { continue }
+        let other = if war.source.first_slot == viewed.canonical_slot { war.source.second_slot } else { war.source.first_slot }
+        is_seen[other.to_u64()] = true
+        if war.retired == 0 { is_enemy[other.to_u64()] = true }
+    }
+    for war in wars {
+        if !is_enemy[war.source.owner_slot.to_u64()] { continue }
+        is_seen[war.source.first_slot.to_u64()] = true
+        is_seen[war.source.second_slot.to_u64()] = true
+    }
+    is_seen
+}
+priv fn rate(countries: CountryReader, view_of: Option<engine.memory.Country>, is_seen: Vec<bool>, mut scores: [WarRelationOverviewCountryRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rated: Vec<engine.memory.Country> = []
+    for row in scores { rated.push(countries.resolve(row.country)?) }
+    for i in 0..scores.len() { scores[i].major = object<Country>(rated[i].pointer).expect(Country.IS_DYNAMIC_MAJOR, OVERVIEW_RECORD)? }
+    let .Some(viewed) = view_of else { return }
+    let templates = engine.equipment.WarFactoryTemplates.new()
+    for i in 0..scores.len() {
+        let country = rated[i]
+        if !is_seen[country.canonical_slot.to_u64()] { continue }
+        let .Some(divisions) = object<Country>(country.pointer).list(Country.DIVISIONS, 8) else { return refused(OVERVIEW_LIST)? }
+        scores[i].divisions = divisions.count.to_i32()
+        scores[i].factories = engine.equipment.ProductionStatus.war_overview_factories(countries, country, mut templates)?
+        scores[i].view_subject = if is_subject_of(countries, viewed, country)? { 1 } else { 0 }
+        scores[i].score_available = 1
+    }
+}
+
+priv const OVERVIEW_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: OVERVIEW_FIELD, null: OVERVIEW_TABLE, withheld: OVERVIEW_TABLE, table: OVERVIEW_TABLE, owner_unreadable: OVERVIEW_FIELD, owner: "war overview diplomacy owner mismatch" }
+/// Whether the player's country and this one are subject and overlord, either way.
+priv fn is_subject_of(countries: CountryReader, viewed: engine.memory.Country, target: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if viewed.canonical_slot == target.canonical_slot { return false }
+    let diplomacy = diplomacy_of(viewed.pointer, OVERVIEW_DIPLOMACY)?
+    let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy.address, OVERVIEW_LIST)?, target.canonical_slot, OVERVIEW_POINTER)?)
+    expect_table(status, RelationStatus.VTABLE_RVA, OVERVIEW_TABLE, OVERVIEW_TABLE)?
+    let is_own = status.expect(RelationStatus.DIPLOMACY_STATUS, OVERVIEW_FIELD)? == diplomacy.address
+    if !is_own || countries.resolve(status.expect(RelationStatus.TARGET_COUNTRY, OVERVIEW_FIELD)?)?.canonical_slot != target.canonical_slot { return refused("war naming subject status mismatch")? }
+    let subject = object<Relation>(status.expect(RelationStatus.SUBJECT_RELATION, OVERVIEW_FIELD)?)
+    if subject.address == 0 { return false }
+    expect_table(subject, RelationSubject.VTABLE_RVA, OVERVIEW_TABLE, OVERVIEW_TABLE)?
+    if subject.expect(Relation.TYPE_ID, OVERVIEW_FIELD)? != exe.sites.fixed(.SubjectRelation) { return refused("war naming subject type mismatch")? }
+    for party in [Relation.FIRST_COUNTRY, Relation.SECOND_COUNTRY] {
+        if countries.resolve(subject.expect(party, OVERVIEW_FIELD)?)?.canonical_slot == target.canonical_slot { return true }
+    }
+    false
+}

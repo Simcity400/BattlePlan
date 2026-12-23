@@ -129,10 +129,10 @@ priv fn Roster.canonical(roster: Roster, raw: u32) -> u32 needs { engine.memory.
     slot
 }
 
-priv const Country.MANPOWER_RESIDUAL: engine.memory.Field<Country, i32> = engine.memory.Field { offset: engine.parts.Country.MANPOWER.offset + engine.parts.CountryManpower.RESIDUAL.offset }
-priv const Country.PEACE_CONFERENCE_PARTICIPANT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x1458 }
-priv const Country.HAS_CONVOY_COUNT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_VALID.offset }
-priv const Country.CONVOY_COUNT: engine.memory.Field<Country, i64> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_RAW.offset }
+pub const Country.MANPOWER_RESIDUAL: engine.memory.Field<Country, i32> = engine.memory.Field { offset: engine.parts.Country.MANPOWER.offset + engine.parts.CountryManpower.RESIDUAL.offset }
+pub const Country.PEACE_CONFERENCE_PARTICIPANT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x1458 }
+pub const Country.HAS_CONVOY_COUNT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_VALID.offset }
+pub const Country.CONVOY_COUNT: engine.memory.Field<Country, i64> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_RAW.offset }
 
 priv fn Roster.row(roster: Roster, from: engine.memory.Country) -> CountryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(tag_address) = roster.tags.element(from.id, engine.memory.Text.STRIDE) else { return refused("country id outside link tags")? }
@@ -171,8 +171,8 @@ priv fn politics_witness(country: engine.memory.Object<Country>, status: engine.
     .Some((target, .Some(number)))
 }
 
-priv const Country.SENT_VOLUNTEERS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x310 }
-priv const Country.VOLUNTEER_TALLIES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x1440 }
+pub const Country.SENT_VOLUNTEERS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x310 }
+pub const Country.VOLUNTEER_TALLIES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x1440 }
 
 /// The divisions that each country has sent as volunteers, by their numbers.
 pub fn Country.walk_sent_volunteers_buffer(game_state: u64, mut output: Vec<SentVolunteerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -227,7 +227,7 @@ priv fn volunteer_air_modifier(countries: CountryReader, sender: engine.memory.C
     engine.world.ModifierAccumulator.requested_effective_at(relation.address_of(RelationStatus.MODIFIER_ACCUMULATOR), game.values.native.country.AIR_MODIFIER_KEYS[4])?
 }
 
-priv const Country.CIVIL_WAR_TARGETS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x12f0 }
+pub const Country.CIVIL_WAR_TARGETS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x12f0 }
 
 /// The countries that each country fights a civil war against, as the game refers to them.
 pub fn Country.walk_civil_wars(game_state: u64, mut output: Vec<CivilWarRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {

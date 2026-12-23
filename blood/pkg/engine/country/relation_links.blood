@@ -1,0 +1,254 @@
+/// Who may pass through or fly from whose land, the ties of subjects that ships can use, and whom each country is at
+/// war with.
+namespace engine.country
+
+/// What one country grants another. The first row of each country names the country itself, by its slot, and says
+/// with `complete_owner` that all of its subjects follow.
+@derive(Eq)
+pub struct RelationStatusLinkRow {
+    pub country: u32
+    /// The slot of the other country.
+    pub target: u32
+    /// 1 an attache, 2 air bases, 8 military access, 16 docking rights.
+    pub links: u8
+    pub transport_subject: Option<Result<TransportSubject, engine.memory.Refused>>
+}
+
+@derive(Copy, Eq)
+pub struct TransportSubject { pub sample_hour: i32, pub complete_owner: bool, pub target_raw: Option<u32>, pub subject: Option<ZeroSubjectInputs> }
+
+/// The parties of what the game takes for a subject's relation. The second is missing when the first decides already.
+@derive(Copy, Eq)
+pub struct ZeroSubjectInputs { pub relation_type: Option<u32>, pub parties: Option<[Option<u32>; 2]> }
+pub fn ZeroSubjectInputs.none() -> ZeroSubjectInputs { ZeroSubjectInputs { relation_type: .None, parties: .None } }
+
+/// Whom a country is at war with. The countries lie from `enemies_start` on in `WarBuffers.countries`, and in the
+/// game's order from `ordered` on. `enemies_read` says that this table needs them, because a war has ended or a civil
+/// war goes on.
+@derive(Eq)
+pub struct WarRow {
+    pub country: u32
+    pub can_occupy_non_war: u8
+    pub enemies_read: bool
+    pub enemies_start: u64
+    pub enemies_len: u64
+    pub ordered: Option<(u64, u64)>
+    pub ordered_hour: Option<i32>
+    pub ordered_failure: Option<str>
+}
+pub struct WarBuffers { pub rows: Vec<WarRow> = [], pub countries: Vec<u32> = [] }
+
+@derive(Eq)
+pub struct LinkWalk {
+    pub links: engine.memory.Outcome
+    pub wars: engine.memory.Outcome
+    pub countries_len: u64
+    pub required_countries: u64
+    pub ordered_refusals: u32
+}
+
+pub const Country.CAN_OCCUPY_NON_WAR: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x6b8 }
+pub const Country.CIVIL_WAR_LINK: engine.memory.Field<Country, u32> = engine.memory.Field { offset: 0x1308 }
+priv const ENEMY_COUNTRIES: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset }
+priv const NO_ENEMY_WORD: str = "diplomacy country vector unreadable"
+
+/// Pushes the links of every country, and into `wars` whom each of them is at war with. `sample_hour` is the hour that
+/// the rows are said to be of.
+pub fn RelationStatus.links_observed_transport(game_state: u64, mut output: Vec<RelationStatusLinkRow>, mut wars: WarBuffers, sample_hour: i32) -> LinkWalk needs { engine.memory.Game } {
+    let links_before = output.len()
+    let wars_before = wars.rows.len()
+    let countries_before = wars.countries.len()
+    let walk = LinkWalk { links: .Rows(0), wars: .Rows(0), countries_len: 0, required_countries: 0, ordered_refusals: 0 }
+    let war_failure: Option<str> = .None
+    let result = try walk_links(game_state, mut output, mut wars, sample_hour, mut walk, mut war_failure)
+    if result is .Err(refusal) {
+        output.truncate(links_before)
+        wars.countries.truncate(countries_before)
+        walk.links = .Unavailable(refusal.why.clone())
+        if war_failure.is_none() { war_failure = .Some(refusal.why.clone()) }
+    } else { walk.links = .Rows(output.len() - links_before) }
+    if war_failure is .Some(why) {
+        wars.rows.truncate(wars_before)
+        walk.wars = .Unavailable(why.clone())
+    } else { walk.wars = .Rows(wars.rows.len() - wars_before) }
+    walk.countries_len = wars.countries.len() - countries_before
+    walk
+}
+
+priv const LINKED_COUNTRY: engine.memory.Shape<Country> = engine.memory.Shape.new([Country.DIPLOMACY_STATUS.part(), Country.CAN_OCCUPY_NON_WAR.part(), Country.CIVIL_WAR_LINK.part()])
+priv fn walk_links(game_state: u64, mut output: Vec<RelationStatusLinkRow>, mut wars: WarBuffers, hour: i32, mut walk: LinkWalk, mut war_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let ends = RelationEnds.new(countries)
+    push_reserved_war(countries, mut wars, hour, mut walk)
+    let known: Vec<engine.memory.Country> = []
+    for slot in 1..countries.count() { if countries.at(slot)? is .Some(country) { known.push(country) } }
+    let fields = engine.memory.gather([country.pointer for country in known], LINKED_COUNTRY)
+    for i in 0..known.len() {
+        let country = known[i]
+        let unreadable = "country diplomacy, occupation rule or civil-war link unreadable"
+        let .Some(diplomacy) = fields.get(i, Country.DIPLOMACY_STATUS) else { return refused(unreadable)? }
+        let .Some(rule) = fields.get(i, Country.CAN_OCCUPY_NON_WAR) else { return refused(unreadable)? }
+        let .Some(civil_war) = fields.get(i, Country.CIVIL_WAR_LINK) else { return refused(unreadable)? }
+        if diplomacy == 0 { return refused("country diplomacy is null")? }
+        let status = object<engine.parts.DiplomacyStatus>(diplomacy)
+        expect_table(status, engine.parts.DiplomacyStatus.VTABLE_RVA, NO_MODULE, "diplomacy vtable mismatch")?
+        if status.expect(engine.parts.DiplomacyStatus.COUNTRY, "country diplomacy unreadable")? != country.pointer { return refused("diplomacy country mismatch")? }
+        let has_ended_war = push_links(mut ends, country, status, mut output, hour)?
+        push_war(country.id, rule, status, has_ended_war || civil_war != 0, mut wars, hour, mut walk, mut war_failure)
+    }
+}
+
+/// The war row of the reserved country. It is left out when that country cannot be read.
+priv fn push_reserved_war(countries: CountryReader, mut wars: WarBuffers, hour: i32, mut walk: LinkWalk) needs { engine.memory.Game } {
+    let (diplomacy, rule) = reserved_war_source(countries) catch { engine.memory.Refused { .. } => {
+        walk.ordered_refusals += 1
+        return
+    } }
+    let start = wars.countries.len()
+    let pushed = try push_enemies(diplomacy, "ordered reserved enemy vector unreadable or invalid", mut wars.countries, mut walk.required_countries)
+    if pushed.is_err() { walk.ordered_refusals += 1 }
+    wars.rows.push(WarRow {
+        country: 0
+        can_occupy_non_war: rule
+        enemies_read: false
+        enemies_start: 0
+        enemies_len: 0
+        ordered: if pushed.is_ok() { .Some((start, wars.countries.len() - start)) } else { .None }
+        ordered_hour: .Some(hour)
+        ordered_failure: reason_of(pushed)
+    })
+}
+priv fn reserved_war_source(countries: CountryReader) -> (engine.memory.Object<engine.parts.DiplomacyStatus>, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = countries.reserved()?
+    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    (diplomacy, object<Country>(country.pointer).expect(Country.CAN_OCCUPY_NON_WAR, "selected reserved occupation rule unreadable")?)
+}
+/// Pushes the numbers of a country's enemies, or none of them.
+priv fn push_enemies(diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, why: str, mut countries: Vec<u32>, mut required: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(enemies) = diplomacy.list(ENEMY_COUNTRIES, 4) else { return refused(why)? }
+    required += enemies.count.to_u64()
+    enemies.push_numbers(mut countries, NO_ENEMY_WORD)?
+}
+priv fn push_war(country: u32, rule: u8, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, needs_enemies: bool, mut wars: WarBuffers, hour: i32, mut walk: LinkWalk, mut war_failure: Option<str>) needs { engine.memory.Game } {
+    let start = wars.countries.len()
+    let failure = reason_of(try push_enemies(diplomacy, "ordered enemy vector unreadable or invalid", mut wars.countries, mut walk.required_countries))
+    if failure.is_some() {
+        walk.ordered_refusals += 1
+        if needs_enemies {
+            if war_failure.is_none() { war_failure = failure.clone() }
+            return
+        }
+    }
+    let count = wars.countries.len() - start
+    wars.rows.push(WarRow {
+        country
+        can_occupy_non_war: rule
+        enemies_read: needs_enemies
+        enemies_start: if needs_enemies { start } else { 0 }
+        enemies_len: if needs_enemies { count } else { 0 }
+        ordered: if failure.is_none() { .Some((start, count)) } else { .None }
+        ordered_hour: .Some(hour)
+        ordered_failure: failure
+    })
+}
+
+/// The relations that make a link, and the offers of them.
+priv fn is_link(kind: u32) -> bool needs { exe.sites.Sites } {
+    exe.sites.fixed_row(kind) is .Some(.AttacheRelation | .AirBaseAccessRelation | .OfferAirBaseAccessRelation | .MilitaryAccessRelation | .OfferMilitaryAccessRelation | .DockingRightsRelation | .OfferDockingRightsRelation)
+}
+
+/// Pushes the rows of one country. Answers whether one of its wars has ended.
+priv fn push_links(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut output: Vec<RelationStatusLinkRow>, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let relations = owned_relations(diplomacy)?
+    let start = output.len()
+    output.push(RelationStatusLinkRow { country: country.id, target: country.canonical_slot, links: 0, transport_subject: .Some(.Ok(TransportSubject { sample_hour: hour, complete_owner: true, target_raw: .None, subject: .None })) })
+    let has_ended_war = false
+    let subjects_failed = false
+    for i in 0..relations.len() {
+        let kind = relations.get(i, Relation.TYPE_ID) ?? 0
+        let first = relations.get(i, Relation.FIRST_COUNTRY) ?? 0
+        let second = relations.get(i, Relation.SECOND_COUNTRY) ?? 0
+        if is_link(kind) {
+            push_link(mut ends, country, diplomacy, first, second, mut output, start, hour)?
+            continue
+        }
+        if kind == exe.sites.fixed(.WarRelation) && relations.get(i, Relation.RETIRED) != .Some(0) { has_ended_war = true }
+        if subjects_failed || kind != exe.sites.fixed(.SubjectRelation) { continue }
+        let pushed = try push_subject(mut ends, country, diplomacy, first, second, mut output, start, hour)
+        if pushed is .Err(refusal) {
+            subjects_failed = true
+            output[start].transport_subject = .Some(.Err(refusal.clone()))
+        }
+    }
+    has_ended_war
+}
+
+/// The row that a country has for the country in `target` already.
+priv fn row_for(output: Vec<RelationStatusLinkRow>, start: u64, target: u32) -> Option<u64> {
+    for i in start + 1..output.len() { if output[i].target == target { return .Some(i) } }
+    .None
+}
+/// The slot of the other country of a relation in the list of `country`.
+priv fn other_end(country: engine.memory.Country, first: u32, second: u32, why: str) -> u32 fails { engine.memory.Refused } {
+    if first == country.canonical_slot { second } else if second == country.canonical_slot { first } else { refused(why)? }
+}
+
+priv fn push_link(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, first: u32, second: u32, mut output: Vec<RelationStatusLinkRow>, start: u64, hour: i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first_slot = ends.resolve(first)?.canonical_slot
+    let second_slot = ends.resolve(second)?.canonical_slot
+    let other = other_end(country, first_slot, second_slot, "owned relation does not include its owner")?
+    if other == country.canonical_slot { return }
+    let known = row_for(output, start, other)
+    if known is .Some(row) && output[row].links != 0 { return }
+    let missing = "relation status missing from matrix"
+    let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?, other, missing)?)
+    if status.address == 0 { return refused(missing)? }
+    let unreadable = "relation status link fields unreadable"
+    expect_table(status, RelationStatus.VTABLE_RVA, NO_MODULE, "relation status vtable mismatch")?
+    if status.expect(RelationStatus.DIPLOMACY_STATUS, unreadable)? != diplomacy.address { return refused("relation status diplomacy owner mismatch")? }
+    let target = status.expect(RelationStatus.TARGET_COUNTRY, unreadable)?
+    if ends.resolve(target)?.canonical_slot != other { return refused("relation status target differs from matrix slot")? }
+    let links: u8 = 0
+    for (bit, field) in [(1u8, RelationStatus.ATTACHE), (2, RelationStatus.AIR_BASE_ACCESS), (8, RelationStatus.MILITARY_ACCESS), (16, RelationStatus.DOCKING_RIGHTS)] {
+        if status.expect(field, unreadable)? != 0 { links |= bit }
+    }
+    if known is .Some(row) {
+        output[row].links = links
+        return
+    }
+    let transport_subject = try transport_subject(mut ends, status, target, hour)
+    output.push(RelationStatusLinkRow { country: country.id, target: other, links, transport_subject: .Some(transport_subject) })
+}
+
+/// Pushes the row for a subject or an overlord, unless there is one for that country.
+priv fn push_subject(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, first: u32, second: u32, mut output: Vec<RelationStatusLinkRow>, start: u64, hour: i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first_slot: u32 = if first == 0 { 0 } else { ends.resolve(first)?.canonical_slot }
+    let second_slot: u32 = if second == 0 { 0 } else { ends.resolve(second)?.canonical_slot }
+    let other = other_end(country, first_slot, second_slot, "transport subject owned relation excludes its owner")?
+    if other == 0 || other == country.canonical_slot || row_for(output, start, other).is_some() { return }
+    let missing = "transport subject status missing from matrix"
+    let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?, other, missing)?)
+    if status.address == 0 { return refused(missing)? }
+    expect_table(status, RelationStatus.VTABLE_RVA, "transport subject status vtable address overflow", "transport subject status identity unsupported")?
+    if status.read(RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy.address) { return refused("transport subject status diplomacy owner mismatch")? }
+    let target = status.expect(RelationStatus.TARGET_COUNTRY, "transport subject status target unreadable")?
+    if ends.resolve(target)?.canonical_slot != other { return refused("transport subject status target differs from matrix slot")? }
+    let transport_subject = try transport_subject(mut ends, status, target, hour)
+    output.push(RelationStatusLinkRow { country: country.id, target: other, links: 0, transport_subject: .Some(transport_subject) })
+}
+
+/// What the game sees when it asks whether `target` is a subject or an overlord.
+priv fn transport_subject(mut ends: RelationEnds, status: engine.memory.Object<RelationStatus>, target: u32, hour: i32) -> TransportSubject needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let subject = object<Relation>(status.expect(RelationStatus.SUBJECT_RELATION, "transport subject pointer unreadable")?)
+    let inputs = if subject.address == 0 { ZeroSubjectInputs.none() } else { transport_parties(mut ends, subject, target)? }
+    TransportSubject { sample_hour: hour, complete_owner: false, target_raw: .Some(target), subject: .Some(inputs) }
+}
+priv fn transport_parties(mut ends: RelationEnds, subject: engine.memory.Object<Relation>, target: u32) -> ZeroSubjectInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kind = subject.expect(Relation.TYPE_ID, "transport subject type unreadable")?
+    if kind != exe.sites.fixed(.SubjectRelation) { return ZeroSubjectInputs { relation_type: .Some(kind), parties: .None } }
+    expect_table(subject, RelationSubject.VTABLE_RVA, "transport subject vtable address overflow", "transport subject identity unsupported")?
+    let first = subject.expect(Relation.FIRST_COUNTRY, "transport subject first endpoint unreadable")?
+    let is_first = first == target || (first != 0 && target != 0 && ends.resolve(first)?.canonical_slot == ends.resolve(target)?.canonical_slot)
+    let second: Option<u32> = if is_first { .None } else { .Some(subject.expect(Relation.SECOND_COUNTRY, "transport subject second endpoint unreadable")?) }
+    ZeroSubjectInputs { relation_type: .Some(kind), parties: .Some([.Some(first), second]) }
+}

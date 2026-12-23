@@ -1,8 +1,20 @@
+/// The fronts that an order hands on to the armies below it.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct OrderInstanceChildFronts {}
 
+@derive(Copy)
+priv struct ChildFront {}
+priv const ChildFront.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a02698 }
+priv const ChildFront.STRIDE: u64 = 0x48
+priv const ChildFront.GROUP: engine.memory.Field<ChildFront, u64> = engine.memory.Field { offset: 0x08 }
+priv const ChildFront.SEGMENT_START: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x20 }
+priv const ChildFront.SEGMENT_END: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x24 }
+priv const CHILD_FRONTS: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x380 }
+priv const CHILD_SHAPE: engine.memory.Shape<ChildFront> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }, engine.memory.Part { from: 0x20, length: 8 }])
+
+/// What is known of an order's child fronts. `sections` is the start and the length of its part of the list.
 @derive(Copy, Eq)
 pub struct OrderInstanceChildFrontsInputs {
     pub area_province_count: i32
@@ -11,20 +23,167 @@ pub struct OrderInstanceChildFrontsInputs {
     pub sections: Option<(u64, u64)>
 }
 
-pub struct OrderInstanceChildFrontsScratch {}
-
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct OrderInstanceChildFrontsSection { pub group: u64, pub segment_start: i32, pub segment_end: i32 }
 
-@derive(Copy, Eq)
-pub struct OrderInstanceChildFrontsWalk {
-    pub sections: u64
-    pub required_sections: u64
-    pub area_failures: u64
-    pub header_failures: u64
-    pub section_failures: u64
+/// How many sections there are, and how many orders had to go without because something could not be read.
+@derive(Copy, Eq, Default)
+pub struct OrderInstanceChildFrontsWalk { pub sections: u64 = 0, pub area_failures: u64 = 0, pub header_failures: u64 = 0, pub section_failures: u64 = 0 }
+
+/// A plan whose child fronts are still to be read.
+@derive(Copy)
+priv struct PendingFront { plan: u64, owner: u64, fronts: engine.memory.List }
+
+/// What `walk_areas` leaves for `walk_groups`.
+pub struct OrderInstanceChildFrontsScratch { pending: Vec<PendingFront> = [] }
+pub fn OrderInstanceChildFrontsScratch.allocated_bytes(scratch: OrderInstanceChildFrontsScratch) -> u64 { scratch.pending.cap() * std.mem.size_of<PendingFront>() }
+/// Whether `walk_groups` will read any group.
+pub fn OrderInstanceChildFrontsScratch.needs_group_source(scratch: OrderInstanceChildFrontsScratch) -> bool { scratch.pending.any { pending => pending.fronts.count != 0 } }
+
+priv fn check_front_table(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = exe.sites.at(table)
+    if object == 0 || expected.is_none() || engine.memory.read<u64>(object) != expected { return refuse("child front dependency identity mismatch")? }
 }
 
-pub fn OrderInstanceChildFronts.walk_areas(game_state: u64, roots: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], orders: [OrderInstanceRow], paths: [u32], source: engine.memory.Outcome, mut plans: [PlanRow], placement: [u32], census: [u32], mut scratch: OrderInstanceChildFrontsScratch) -> OrderInstanceChildFrontsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn OrderInstanceChildFrontsScratch.allocated_bytes(scratch: OrderInstanceChildFrontsScratch) -> u64 { sys.missing() }
-pub fn OrderInstanceChildFrontsScratch.needs_group_source(scratch: OrderInstanceChildFrontsScratch) -> bool { sys.missing() }
+/// How many provinces the area has that a province lies in.
+priv fn area_count(provinces: engine.memory.List, id: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot: Option<u64> = if id == 0 { .None } else { provinces.element(id, 8) }
+    let at = need(engine.memory.read<u64>(need(slot, "child front first path province outside census")?), "child front province slot unreadable")?
+    check_front_table(at, engine.world.Province.VTABLE_RVA)?
+    if OrderInstance.plan_field<u32>(at, engine.world.Province.ID.offset)? != id { return refuse("child front province identity mismatch")? }
+    let area = OrderInstance.plan_field<u64>(at, engine.world.Province.CONTROLLER_AREA.offset)?
+    check_front_table(area, engine.parts.ControllerArea.VTABLE_RVA)?
+    OrderInstance.plan_field<i32>(area, engine.parts.ControllerArea.PROVINCE_COUNT.offset)?
+}
+
+/// Fills in the child fronts of the plans but for their sections. `placement` is `PlanOrder.rows` and `census`
+/// `SuccessorLists.census`, or both are empty.
+pub fn OrderInstanceChildFronts.walk_areas(game_state: u64, roots: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], orders: [OrderInstanceRow], paths: [u32], source: engine.memory.Outcome, mut plans: [PlanRow], placement: [u32], census: [u32], mut scratch: OrderInstanceChildFrontsScratch) -> OrderInstanceChildFrontsWalk needs { engine.memory.Game } {
+    let report = OrderInstanceChildFrontsWalk {}
+    for i in 0..plans.len() { plans[i].child_fronts = .None }
+    scratch.pending.clear()
+    if source != .Rows(plans.len()) || orders.len() != plans.len() {
+        report.area_failures = plans.len()
+        return report
+    }
+    let provinces: Option<Result<engine.memory.List, engine.memory.Refused>> = .None
+    let slots = OrderInstance.census_orders(visits, census)
+    for ordinal in 0..slots.len() {
+        let visit = visits[slots[ordinal].to_u64()]
+        if visit.owner >= roots.len() {
+            report.area_failures += 1
+            continue
+        }
+        let key = order_key(roots[visit.owner].handle, visit.instance())
+        let guess: Option<u32> = if ordinal < placement.len() { .Some(placement[ordinal]) } else { .None }
+        let .Ok(plan) = OrderInstance.keyed_row(plans, guess, key, { row => row.key() }) else {
+            report.area_failures += 1
+            continue
+        }
+        if plans[plan].front_valid == 0 { continue }
+        let .Ok(place) = OrderInstance.keyed_row(orders, .Some(plan.to_u32()), key, { row => row.key() }) else {
+            report.area_failures += 1
+            continue
+        }
+        let order = orders[place]
+        if order.path_len == 0 { continue }
+        if order.path_start >= paths.len() {
+            report.area_failures += 1
+            continue
+        }
+        if provinces.is_none() { provinces = .Some(try engine.world.Province.invasion_provinces(game_state)) }
+        let area: Option<i32> = if provinces is .Some(.Ok(list)) { (try area_count(list, paths[order.path_start])).ok() } else { .None }
+        let .Some(area_province_count) = area else {
+            report.area_failures += 1
+            continue
+        }
+        let inputs = OrderInstanceChildFrontsInputs { area_province_count, count: .None, group_child_count: .None, sections: .None }
+        if area_province_count > 2 {
+            let at = plus(visit.pointer, CHILD_FRONTS.offset)
+            let found: Option<engine.memory.List> = if at is .Some(address) { engine.memory.List.read(address, ChildFront.STRIDE) } else { .None }
+            if found is .Some(fronts) {
+                inputs.count = .Some(fronts.count)
+                if fronts.count == 0 { inputs.sections = .Some((0, 0)) }
+                if fronts.count == 0 || order.order_type == OrderInstance.TYPE_LINE { scratch.pending.push(PendingFront { plan, owner: visit.owner, fronts }) }
+            } else { report.header_failures += 1 }
+        }
+        plans[plan].child_fronts = .Some(inputs)
+    }
+    report
+}
+
+/// How many children an army group has, `.None` for a group of another kind.
+priv fn child_count(group: u64) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if OrderInstance.plan_field<u8>(group, engine.army.OrdersGroup.IS_ARMY_GROUP.offset)? == 0 { return .None }
+    let header: [u8; 16] = [0; 16]
+    let from = engine.parts.ArmyGroup.MEMBER_DATA.offset
+    fill(need(plus(group, from), "child front group header address overflow")?, mut header, "child front group count unreadable")?
+    .Some(std.bytes.load_i32_le(header, engine.parts.ArmyGroup.MEMBER_COUNT.offset - from))
+}
+
+/// Pushes the sections that `walk_areas` left, and adds them to its answer. The groups are read from the memory that is
+/// provided here.
+pub fn OrderInstanceChildFronts.walk_groups(roots: [engine.army.OrdersGroupRoot], mut plans: [PlanRow], mut output: Vec<OrderInstanceChildFrontsSection>, mut scratch: OrderInstanceChildFrontsScratch, areas: OrderInstanceChildFrontsWalk) -> OrderInstanceChildFrontsWalk needs { engine.memory.Game } {
+    let report = areas
+    let before = output.len()
+    let counts: Map<u64, Result<Option<i32>, engine.memory.Refused>> = Map.new()
+    let handles: Option<Result<Map<u64, u64>, engine.memory.Refused>> = .None
+    let pending = std.mem.take(mut scratch.pending)
+    for front in pending {
+        if front.owner >= roots.len() || front.plan >= plans.len() { continue }
+        let .Some(known_inputs) = plans[front.plan].child_fronts else { continue }
+        let inputs = known_inputs
+        if front.fronts.count == 0 {
+            inputs.sections = .Some((output.len(), 0))
+            plans[front.plan].child_fronts = .Some(inputs)
+            continue
+        }
+        if !counts.contains(front.owner) { counts.insert(front.owner, try child_count(roots[front.owner].pointer)) }
+        let known = counts.lookup(front.owner)
+        if known is .Some(.Err(_)) { report.section_failures += 1 }
+        if known is .Some(.Ok(.Some(count))) {
+            inputs.group_child_count = .Some(count)
+            if count < 0 { report.section_failures += 1 }
+            if count > 0 {
+                if handles.is_none() { handles = .Some(try handles_of(roots)) }
+                let start = output.len()
+                let pushed = if handles is .Some(.Ok(known_groups)) { (try push_sections(front.fronts, std.num.min(front.fronts.count, count.to_u32()), known_groups, mut output)).is_ok() } else { false }
+                if pushed { inputs.sections = .Some((start, output.len() - start)) }
+                else {
+                    output.truncate(start)
+                    report.section_failures += 1
+                }
+            }
+            plans[front.plan].child_fronts = .Some(inputs)
+        }
+    }
+    report.sections = output.len() - before
+    report
+}
+
+/// The handle of each group by its address.
+priv fn handles_of(roots: [engine.army.OrdersGroupRoot]) -> Map<u64, u64> fails { engine.memory.Refused } {
+    let handles: Map<u64, u64> = Map.new()
+    for root in roots {
+        if handles.contains(root.pointer) { return refuse("child front census repeats a group pointer")? }
+        handles.insert(root.pointer, root.handle)
+    }
+    handles
+}
+
+priv fn push_sections(fronts: engine.memory.List, count: u32, handles: Map<u64, u64>, mut output: Vec<OrderInstanceChildFrontsSection>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(ChildFront.VTABLE_RVA), "child front entry vtable mismatch")?
+    let table: engine.memory.Field<ChildFront, u64> = engine.memory.Field { offset: 0 }
+    let unreadable = "child front entry unreadable"
+    let rows = engine.memory.gather_table(fronts.data, ChildFront.STRIDE, count.to_u64(), CHILD_SHAPE)
+    for i in 0..rows.len() {
+        if need(rows.get(i, table), unreadable)? != expected { return refuse("child front entry vtable mismatch")? }
+        let group = need(rows.get(i, ChildFront.GROUP), unreadable)?
+        if group == 0 { return refuse("child front group is null")? }
+        output.push(OrderInstanceChildFrontsSection {
+            group: need(handles.lookup(group), "child front group absent from authenticated census")?
+            segment_start: need(rows.get(i, ChildFront.SEGMENT_START), unreadable)?
+            segment_end: need(rows.get(i, ChildFront.SEGMENT_END), unreadable)?
+        })
+    }
+}
