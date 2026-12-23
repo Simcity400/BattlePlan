@@ -4605,7 +4605,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use views::OptionValue;
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Body, CountryChip, Ctx, Fixed, Text, TextValue, Value};
+    use widget_core::{Body, CountryChip, Ctx, Fixed, FrameControl, Text, TextValue, TimeChip, Value};
 
     const NOW: i32 = 10;
     app_shell::install();
@@ -4629,12 +4629,33 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
     };
     let title = |choice: Choice| format!("Losses of {} by {}", choice.country, choice.source);
+    let views = ["parts", "ring", "mosaic"];
     let headed = |title: String, country: &str| Presentation {
         title: Some(title),
         country: Some(CountryChip { label: country.into(), art: None, count: None, shown: None, pinned: false }),
         ..Presentation::default()
     };
-    let presented = |choice: Choice| headed(title(choice), choice.country);
+    let presented = |choice: Choice| Presentation {
+        views: Some(widget_core::ViewSwitch {
+            label: "View".into(),
+            choices: views.map(|view| catalogue::view("equipment-losses", view).unwrap().label.to_owned()).into(),
+            ids: views.into(),
+            current: u16::try_from(views.iter().position(|view| *view == choice.view).unwrap()).unwrap(),
+            icon: widget_core::icons::Icon::Layers,
+        }),
+        ..headed(title(choice), choice.country)
+    };
+    let used = |page: &Page| page.hosted(0).view().frame().changing.iter().map(|changing| (changing.control, changing.text.clone())).collect::<Vec<_>>();
+    let painted = |page: &Page, key: scene_marks::Key| page.hosted(0).view().scene().painted().iter().any(|painted| painted.key == key);
+    let marked = |page: &Page, control: FrameControl| painted(page, scene_marks::Key::of(("frame", control)).child("spinner"));
+    let pressed = |page: &Page, control: FrameControl| painted(page, scene_marks::Key::of(("frame", "lit", control)));
+    let lit = |page: &Page, told: &[(FrameControl, String)], when: &str| {
+        assert_eq!(used(page), told, "{when}: every control that was used says what it changes to");
+        for (control, text) in told {
+            assert!(pressed(page, *control) && !marked(page, *control), "{when}: {control:?} stays pressed, without a mark in its first half second, however long the app had rested before");
+            assert!(page.hosted(0).view().semantics().into_iter().any(|node| node.value.is_some_and(|value| value.spoken == *text)), "{when}: a screen reader hears {text}");
+        }
+    };
     let mark = |choice: Choice| format!("Rifles of {}", choice.country);
     let content = |choice: Choice| {
         let columns = catalogue::view("equipment-losses", choice.view).unwrap().reads[0].dataset.columns;
@@ -4673,11 +4694,11 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let said = |page: &Page| {
         let view = page.hosted(0).view();
         assert!(view.scene().mark_count() > 0, "the widget is never empty");
-        let nodes = view.semantics().into_iter().flat_map(|node| std::iter::once(node.name).chain(node.value.map(|value| value.spoken))).collect::<Vec<_>>();
+        let changing = |words: &String| view.frame().changing.iter().any(|changing| words.contains(&changing.text));
+        let nodes = view.semantics().into_iter().flat_map(|node| std::iter::once(node.name).chain(node.value.map(|value| value.spoken))).filter(|words| !changing(words)).collect::<Vec<_>>();
         (view.body().clone(), view.frame().title.clone(), nodes)
     };
     let says = |page: &Page, words: &str| said(page).2.iter().any(|name| name.contains(words));
-    let waiting = format!(", {}", widget_core::frame::READING.to_lowercase());
     let alone = |choice: Choice| {
         let mut page = Page::new(vec![placement(choice)], timeline::Span::new(0, 24).unwrap()).unwrap();
         page.set_presentation(0, presented(choice));
@@ -4702,7 +4723,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         assert_eq!(marked(&names), marked(&alone(shown).2), "{when}: {names:?}");
         let tip = tip(page).unwrap_or_default();
         assert!(page.showing(0).answered || tip.contains(shown.country), "{when}: the header's tooltip speaks of the figures under it: {tip}");
-        assert!(!others.iter().any(|other| other.country != shown.country && tip.contains(other.country)), "{when}: {tip}");
+        assert!(used(page).iter().filter(|(control, _)| *control != FrameControl::Menu && *control != FrameControl::ViewMenu).all(|(_, text)| tip.contains(text)), "{when}: and says what they change to: {tip}");
         assert!(!names.iter().any(|name| others.iter().any(|other| other.country != shown.country && name.contains(other.country))), "{when}: {names:?}");
         body
     };
@@ -4719,23 +4740,32 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     assert_eq!(said(&page), alone(first));
     assert!(said(&page).2.iter().any(|name| name.contains(&mark(first))), "the picture names whose losses it shows");
 
-    for (old, new) in [(first, second), (second, third), (third, fourth), (fourth, first)] {
+    let country = |from: &str, to: &str| (FrameControl::Country, format!("{from}, changing to {to}"));
+    let view = |from: &str, to: &str| (FrameControl::ViewMenu, format!("{from}, changing to {to}"));
+    for (old, new, told) in [
+        (first, second, vec![country("AAA", "BBB")]),
+        (second, third, vec![(FrameControl::Menu, "Land Losses: Every Destruction, changing to Game's Combat Log".to_owned())]),
+        (third, fourth, vec![view("Parts", "Ring"), country("BBB", "CCC")]),
+        (fourth, first, vec![view("Ring", "Parts"), country("CCC", "AAA"), (FrameControl::Menu, "Land Losses: Game's Combat Log, changing to Every Destruction".to_owned())]),
+    ] {
+        assert!(used(&page).is_empty(), "nothing is lit while the picture shows what is chosen");
         choose(&mut page, new);
         let mut asked = Vec::new();
         for at in 0..4 {
             asked.extend(page.requests(&clock));
             page.update(&cx, &clock, if at == 0 { 3.0 } else { 1.0 / 60.0 }, Fades { enter: 0.2, exit: 0.2 }, |_, _| {});
             let when = format!("frame {at} between {} and {}", title(old), title(new));
-            assert!(!says(&page, &waiting), "{when}: the app had rested for three seconds, but the widget has only begun to wait");
             assert_eq!(shows_only(&page, old, &[new], &when), Body::Held { since: NOW }, "{when}");
             assert!(!page.showing(0).answered, "{when}: the widget's own answer is still to come");
             assert_eq!((page.showing(0).hour, page.showing(0).placement.options.country("country")), (Some(NOW), Some(old.country)), "{when}: what is shown is one thing");
             assert!(says(&page, "Live"), "{when}: the clock has not moved on from these figures");
+            lit(&page, &told, &when);
+            assert!(page.hosted(0).held().is_empty() && page.hosted(0).drawn_view().is_none(), "{when}: the old picture does not decide what a menu shows as chosen");
         }
-        for dt in [0.6, 1.0 / 60.0] {
-            page.update(&cx, &clock, dt, Fades::NONE, |_, _| {});
-        }
-        assert!(says(&page, &waiting), "after half a second of its own the widget says that it reads");
+        page.update(&cx, &clock, 0.6, Fades::NONE, |_, _| {});
+        page.update(&cx, &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        assert!(told.iter().all(|(control, _)| marked(&page, *control)), "after half a second the mark turns on what was used");
+        assert!(!marked(&page, FrameControl::Time), "the time was not what changed");
         assert!(!asked.is_empty(), "{} asks a question of its own", title(new));
         assert!(answer(&mut page, asked, reading(new)).iter().all(|taken| *taken));
         frame(&mut page);
@@ -4805,6 +4835,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     page.set_presentation(0, headed("Losses of the BBB Republic".into(), "BBB Republic"));
     let asked = frame(&mut page);
     assert_eq!(shows_only(&page, second, &[first, later], "another time was chosen, at which the country has another name"), Body::Held { since: NOW });
+    lit(&page, &[(FrameControl::Time, format!("Live, changing to {}", TimeChip::Pinned { hour: Some(4) }.label()))], "another time was chosen");
     let showing = page.showing(0);
     assert_eq!((showing.time, showing.hour, showing.answered), (TimeBind::Follow, Some(NOW), false), "a click on these figures means their hour");
     assert_eq!(showing.presentation.title.as_deref(), Some(&*title(second)));
@@ -4860,6 +4891,9 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         page.stand(0);
         assert_eq!(shows_only(&page, first, &[second], "a group was picked whose members are still to come"), Body::Held { since: NOW });
         assert_eq!((page.showing(0).hour, page.showing(0).answered), (Some(NOW), false), "the old picture stands still and answers for itself");
+        if step < 25 {
+            lit(&page, &[country("AAA", "The Pact")], "a group was picked whose members are still to come");
+        }
     }
     page.arrange(vec![placement(first)]).unwrap();
     page.set_presentation(0, whole_group());
@@ -4867,6 +4901,80 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     answer(&mut page, asked, reading(first));
     frame(&mut page);
     assert_eq!((said(&page).1.as_str(), page.showing(0).answered), ("Losses of the Pact", true), "the group's name comes with the group's figures");
+
+    let tag = |tag: &str| OptionValue::Country(Some(tag.into()));
+    let chart = |country: &str, window: Option<&str>| Presentation { window: window.map(str::to_owned), ..headed("Chart".into(), country) };
+    let choice = |chosen: &str| OptionValue::Choice(chosen.into());
+    let measured = |measure: &str| Presentation { measure: Some(measure.into()), ..chart("Factions", None) };
+    let war = OptionValue::Row(Some("1.0".into()));
+    for ((kind, views), [from, to], [then, now], told) in [
+        (("army-size", ["lines"; 2]), [vec![("follow", tag("AAA"))], vec![("follow", tag("BBB"))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
+        (("army-size", ["lines"; 2]), [vec![("window", choice("start"))], vec![("window", choice("year"))]], [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
+        (("army-size", ["lines"; 2]), [vec![], vec![("countryNames", OptionValue::Toggle(false))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
+        (("faction-strength", ["race"; 2]), [vec![("measure", choice("territory")), ("territoryMeasure", choice("victoryPoints"))], vec![("measure", choice("factories"))]], [measured("Territory"), measured("Factories")], (FrameControl::Measure, "Territory, changing to Factories")),
+        (("war-contribution", ["measure"; 2]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA")), ("war", war)]], [chart("AAA", None), chart("AAA", None)], (FrameControl::Country, "AAA, changing")),
+        (("army-losses-by-month", ["default", "equipment"]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA"))]], [chart("AAA", None), chart("AAA", None)], (FrameControl::ViewMenu, "Manpower, changing to Equipment")),
+    ] {
+        let lines = |view: &str, given: Vec<(&str, OptionValue)>| {
+            let view = catalogue::view(kind, view).unwrap();
+            Placement { key: 0, view, options: view.options(given.into_iter().map(|(option, value)| (option.to_owned(), value))).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
+        };
+        let mut page = Page::new(vec![lines(views[0], from)], timeline::Span::new(0, 24).unwrap()).unwrap();
+        page.set_presentation(0, then);
+        let asked = frame(&mut page);
+        answer(&mut page, asked, Found::NotShown("Not drawn here".into()));
+        frame(&mut page);
+        page.arrange(vec![lines(views[1], to)]).unwrap();
+        page.set_presentation(0, now);
+        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{kind}: an option belongs to the control whose menu shows it, and one that is hidden, or that the new view does not know, to none");
+    }
+
+    let narrow = |choice: Choice| Placement { rect: scene_marks::Rect::from_size(0.0, 0.0, 130.0, 320.0), ..placement(choice) };
+    let mut page = Page::new(vec![narrow(first)], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, presented(first));
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(first));
+    frame(&mut page);
+    page.arrange(vec![narrow(second)]).unwrap();
+    page.set_presentation(0, presented(second));
+    frame(&mut page);
+    assert!(pressed(&page, FrameControl::Menu) && !pressed(&page, FrameControl::Country), "a control that is folded into the settings presses the settings");
+    page.update(&cx, &clock, 0.6, Fades::NONE, |_, _| {});
+    page.update(&cx, &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(marked(&page, FrameControl::Menu));
+
+    let designs = |country: &str| {
+        let view = catalogue::view("ship-designs", "default").unwrap();
+        Placement { key: 0, view, options: view.options([("country".into(), tag(country))]).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 900.0, 320.0) }
+    };
+    let ships = {
+        let columns = catalogue::view("ship-designs", "default").unwrap().reads[0].dataset.columns;
+        let mut table = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let mut row = vec![Cell::Empty; columns.len()];
+        let kind = dataset::categories::Category::CapitalShips.token();
+        for (column, text) in [(dataset::categories::CATEGORY_KEY.key, kind), (dataset::categories::CATEGORY.key, kind), (dataset::NAME.key, "Hood"), ("equipment", "Hood"), ("family", kind), ("state", "Current")] {
+            row[table.column(column).unwrap()] = Cell::Text(TextValue::Known(Text::new(text).unwrap()));
+        }
+        table.push(RowKey::from("AAA#1/1"), row).unwrap();
+        Content::Table(dataset::State::new(table).into())
+    };
+    let mut page = Page::new(vec![designs("AAA")], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, headed("Designs".into(), "AAA"));
+    let source = page.hosted(0).source();
+    for request in frame(&mut page) {
+        let found = if request.source == source { Found::Reading { shows: NOW, quality: timeline::Quality::Exact, content: ships.clone() } } else { Found::NotShown("Not drawn here".into()) };
+        page.deliver(Delivery { request, found });
+    }
+    frame(&mut page);
+    page.arrange(vec![designs("BBB")]).unwrap();
+    page.set_presentation(0, headed("Designs".into(), "BBB"));
+    let menu = |page: &Page| dashboard_engine::hosted::controls().table_menu(page.hosted(0).panel()).expect("the table that is shown has a menu");
+    let columns: Vec<_> = menu(&page).columns.iter().filter(|column| column.shown && !column.locked).map(|column| column.key.clone()).take(2).collect();
+    for column in &columns {
+        let held = menu(&page);
+        page.set_presentation(0, Presentation { table: Some(held.with(held.shown(column, false))), ..headed("Designs".into(), "BBB") });
+    }
+    assert!(columns.len() == 2 && menu(&page).columns.iter().all(|column| !column.shown || !columns.contains(&column.key)), "the second column switched off while the widget waits does not take back the first");
 }
 
 #[test]
