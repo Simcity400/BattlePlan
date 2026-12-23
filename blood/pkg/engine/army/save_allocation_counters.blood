@@ -1,11 +1,25 @@
+/// The counters from which the game numbers what it makes, as it writes them into a save.
 namespace engine.army
 
 @derive(Copy)
 pub struct SaveAllocationCounters {}
 
-pub const SaveAllocationCounters.ID_COUNTER_RVA: exe.Rva = exe.Rva { at: 0x34fff20 }
-pub const SaveAllocationCounters.NEXT_ID_RVA: exe.Rva = exe.Rva { at: 0x30ff228 }
+pub const SaveAllocationCounters.NEXT_ID_RVA: exe.Rva = exe.Rva { at: 0x030f_f228 }
+pub const SaveAllocationCounters.ID_COUNTER_RVA: exe.Rva = exe.Rva { at: 0x034f_ff20 }
+pub const SaveAllocationCounters.THEATER_GROUP_INDEX_RVA: exe.Rva = exe.Rva { at: 0x030f_f22c }
+pub const SaveAllocationCounters.MILITARY_DEPLOYMENT_LINE_INDEX_RVA: exe.Rva = exe.Rva { at: 0x0312_93b8 }
+pub const SaveAllocationCounters.MILITARY_DEPLOYMENT_CONVEYOR_INDEX_RVA: exe.Rva = exe.Rva { at: 0x0312_93bc }
+pub const SaveAllocationCounters.ORDER_INDEX_RVA: exe.Rva = exe.Rva { at: 0x030f_f230 }
+pub const SaveAllocationCounters.FRONT_INDEX_RVA: exe.Rva = exe.Rva { at: 0x030f_f234 }
+pub const SaveAllocationCounters.THEATRE_INDEX_RVA: exe.Rva = exe.Rva { at: 0x030f_f238 }
+pub const SaveAllocationCounters.COUNTRY_LEADER_INDEX_RVA: exe.Rva = exe.Rva { at: 0x0312_9330 }
+pub const SaveAllocationCounters.EQUIPMENT_VARIANT_INDEX_RVA: exe.Rva = exe.Rva { at: 0x0312_9388 }
+pub const SaveAllocationCounters.MULTIPLAYER_RANDOM_COUNT_RVA: exe.Rva = exe.Rva { at: 0x0350_0360 }
+/// These two lie in the game state.
+priv const SaveAllocationCounters.LAND_COMBAT_ID: u64 = 0x748
+priv const SaveAllocationCounters.NAVY_ID: u64 = 0x74c
 
+/// Each with the width in which the save spells it. One that cannot be read is missing, and the others stay.
 @derive(Eq)
 pub struct AllocationCounters {
     pub debug_current_ref_id: Option<u32>
@@ -21,4 +35,22 @@ pub struct AllocationCounters {
     pub navy_id: Option<i32>
     pub land_combat_id: Option<i32>
     pub multiplayer_random_count: Option<i32>
+}
+
+pub fn SaveAllocationCounters.read_counters(game_state: u64) -> AllocationCounters needs { engine.memory.Game } {
+    AllocationCounters {
+        debug_current_ref_id: global(SaveAllocationCounters.ID_COUNTER_RVA)
+        unit: global(SaveAllocationCounters.NEXT_ID_RVA)
+        order_index: global(SaveAllocationCounters.ORDER_INDEX_RVA)
+        front_index: global(SaveAllocationCounters.FRONT_INDEX_RVA)
+        theatre_index: global(SaveAllocationCounters.THEATRE_INDEX_RVA)
+        theater_group_index: global(SaveAllocationCounters.THEATER_GROUP_INDEX_RVA)
+        military_deployment_line_index: global(SaveAllocationCounters.MILITARY_DEPLOYMENT_LINE_INDEX_RVA)
+        military_deployment_conveyor_index: global(SaveAllocationCounters.MILITARY_DEPLOYMENT_CONVEYOR_INDEX_RVA)
+        equipment_variant_index: global(SaveAllocationCounters.EQUIPMENT_VARIANT_INDEX_RVA)
+        country_leader_index: global(SaveAllocationCounters.COUNTRY_LEADER_INDEX_RVA)
+        navy_id: engine.memory.read(game_state.wrapping_add(SaveAllocationCounters.NAVY_ID))
+        land_combat_id: engine.memory.read(game_state.wrapping_add(SaveAllocationCounters.LAND_COMBAT_ID))
+        multiplayer_random_count: global(SaveAllocationCounters.MULTIPLAYER_RANDOM_COUNT_RVA)
+    }
 }
