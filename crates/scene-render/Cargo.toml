@@ -16,7 +16,7 @@ scene-marks.workspace = true
 scene-style.workspace = true
 scene-text.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 
 [lints]
 workspace = true

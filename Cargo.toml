@@ -398,7 +398,7 @@ color_quant = "2.0"
 webp-animation = { version = "0.10", default-features = false }
 pollster = "1"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
-taffy = "0.16.1"
+taffy = "0.17.0"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
 replay = { path = "crates/replay" }
@@ -426,11 +426,11 @@ replay-combat = { path = "crates/replay-combat" }
 replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
 libloading = "0.9.1"
-egui = { version = "0.36.2", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
-egui-wgpu = { version = "0.36.2", features = ["capture"] }
+egui-wgpu = { version = "0.37.0", features = ["capture"] }
 rfd = "0.18"
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 rmp-serde = "1"
 notify = { version = "9", default-features = false }
 same-file = "1.0.6"
@@ -439,7 +439,7 @@ serde_json = "1"
 sha2 = "0.11"
 stacker = "0.1.25"
 uuid = "1"
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
