@@ -676,6 +676,7 @@ pub(crate) fn measure(
     }
     let scene = viewer.scene.as_mut().unwrap();
     scene.settle_builds(schedule.complete_models);
+    scene.settle_growth(schedule.complete_models);
     scene.settle_poses(schedule.complete_models);
     viewer.playing = !schedule.paused;
     viewer.speed = schedule.paced.unwrap_or(1440.0);

@@ -302,6 +302,7 @@ pub fn dump_png(
             &viewer_runtime::parallel::Workers::default(),
         )?;
         scene.settle_builds(true);
+        scene.settle_growth(true);
         scene.settle_poses(true);
         scene.build_names_in_upload(true);
         if !layers.omitted.gradient {

@@ -842,6 +842,7 @@ pub struct PostPass {
     kept: Option<Kept>,
     made: u64,
     last_grading: Option<Grading>,
+    last_tau: f32,
 }
 
 #[repr(C)]
@@ -1031,6 +1032,7 @@ impl PostPass {
             kept: None,
             made: 0,
             last_grading: None,
+            last_tau: 0.0,
         })
     }
 
@@ -1040,6 +1042,13 @@ impl PostPass {
 
     pub fn adaptation_tau(&self, delta: Option<f32>) -> f32 {
         delta.map_or(100.0, |dt| self.volumes.defines.adaptation_speed * dt)
+    }
+
+    pub fn adapt_again(&mut self) -> f32 {
+        if let Some(history) = self.history.as_mut().filter(|history| !history.fresh) {
+            history.parity = 1 - history.parity;
+        }
+        self.last_tau
     }
 
     pub fn grading(&mut self, camera: Camera, day_night: DayNight) -> Grading {
@@ -1309,6 +1318,7 @@ impl PostPass {
         drop(render);
         history.parity = next;
         history.fresh = false;
+        self.last_tau = tau;
         Ok(())
     }
 

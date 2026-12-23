@@ -112,6 +112,36 @@ const NAMES_IN_THE_COLOUR_OF_THEIR_FADE: common::map::Drawn<'static> = common::m
     techniques: &["mapname"],
 };
 
+#[test]
+fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade() {
+    let session = common::map::Session::new("map-film-twice");
+    let recording = session.folder.join("map.battleplan");
+    let shaders = [NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
+    let files = [
+        ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n"),
+        ("gfx/FX/mapname.shader", shaders[0].as_str()),
+        ("gfx/FX/restorescene.shader", shaders[1].as_str()),
+    ];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
+    session.open(&game, &recording);
+    session.loaded(0, &[]);
+    let film = |name: &str| {
+        let out = session.folder.join(name);
+        let (recording, out_text) = (recording.to_str().unwrap(), out.to_str().unwrap());
+        let made = session.ok(&[
+            "export", recording, "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--size", "640x360",
+            "--framing", "0:32,32,60", "--framing", "1:32,32,300", "--date-stamp", "off", "--out", out_text, "--session", "map-film-twice",
+        ]);
+        assert!(made["frames"].as_u64().is_some_and(|frames| frames > 15), "{made}");
+        std::fs::read(out).unwrap()
+    };
+    let (first, second) = (film("first.webp"), film("second.webp"));
+    let yellow = |frame: webp_animation::Frame| frame.data().chunks_exact(4).map(|pixel| pixel[0].min(pixel[1]).saturating_sub(pixel[2])).max().unwrap_or(0);
+    let names: Vec<u8> = webp_animation::Decoder::new(&first).unwrap().into_iter().map(yellow).collect();
+    assert!(names[0] < 30 && names.iter().any(|name| (60..150).contains(name)) && names.iter().any(|name| *name > 180), "the film shows names that fade in, or this test does not see them: {names:?}");
+    assert!(first == second, "the same clip gave {} and {} bytes: something in it still follows the computer's clock", first.len(), second.len());
+}
+
 fn undrawn_city_sprawl(name: &'static str, types: &str) -> Vec<String> {
     let session = Session::new(name);
     let recording = session.folder.join("map.battleplan");
@@ -150,6 +180,149 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     let scripted = film("scripted.gif", &["--framing", "0:16,16,60"]);
     assert!(fixed == scripted, "one framing is a camera that stands still, from the first frame on");
     assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
+}
+
+const TOWN_FILES: [(&str, &str); 6] = [
+    ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
+    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t}\n}\n"),
+    ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
+    ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
+    ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
+    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 150\n"),
+];
+const TOWN_MODEL: &str = "gfx/models/zz_town.mesh";
+const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_World;\n};\n\n",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "mul( ZZ_ViewProjection, mul( ZZ_World, float4( v.vPosition, 1.0f ) ) )",
+    samplers: "",
+    colour: "float4( 1.0f, 0.0f, 1.0f, 1.0f )",
+    techniques: &["PdxMeshStandard", "PdxMeshStandardShadow", "PdxMeshColor", "PdxMeshColorShadow"],
+};
+
+fn flat_roof(side: f32) -> Vec<u8> {
+    fn property(out: &mut Vec<u8>, name: &str, kind: u8, values: &[[u8; 4]]) {
+        out.extend([b'!', name.len() as u8]);
+        out.extend(name.as_bytes());
+        out.push(kind);
+        out.extend((values.len() as u32).to_le_bytes());
+        out.extend(values.as_flattened());
+    }
+    fn text(out: &mut Vec<u8>, name: &str, value: &str) {
+        property(out, name, b's', &[]);
+        let at = out.len() - 4;
+        out[at] = 1;
+        out.extend((value.len() as u32 + 1).to_le_bytes());
+        out.extend(value.as_bytes());
+        out.push(0);
+    }
+    fn node(out: &mut Vec<u8>, depth: usize, name: &str) {
+        out.extend(std::iter::repeat_n(b'[', depth));
+        out.extend(name.as_bytes());
+        out.push(0);
+    }
+    let floats = |values: &[f32]| values.iter().map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let mut out = b"@@b@".to_vec();
+    node(&mut out, 1, "object");
+    node(&mut out, 2, "roof");
+    node(&mut out, 3, "mesh");
+    property(&mut out, "p", b'f', &floats(&[-side, 1.0, -side, side, 1.0, -side, side, 1.0, side, -side, 1.0, side]));
+    property(&mut out, "n", b'f', &floats(&[0.0, 1.0, 0.0].repeat(4)));
+    property(&mut out, "ta", b'f', &floats(&[1.0, 0.0, 0.0, 1.0].repeat(4)));
+    property(&mut out, "u0", b'f', &floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
+    property(&mut out, "tri", b'i', &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(i32::to_le_bytes));
+    node(&mut out, 4, "aabb");
+    property(&mut out, "min", b'f', &floats(&[-side, 0.0, -side]));
+    property(&mut out, "max", b'f', &floats(&[side, 1.0, side]));
+    node(&mut out, 4, "material");
+    text(&mut out, "shader", "PdxMeshStandard");
+    for texture in ["diff", "n", "spec"] {
+        text(&mut out, texture, "railroad.dds");
+    }
+    out
+}
+
+struct Town {
+    shaders: [String; 2],
+    roof: Vec<u8>,
+}
+
+impl Town {
+    fn new() -> Self {
+        Self { shaders: [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()], roof: flat_roof(6.0) }
+    }
+
+    fn files(&self) -> Vec<(&str, &str)> {
+        let [town, scene] = &self.shaders;
+        [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())]].concat()
+    }
+
+    fn pixels(rgba: &[u8]) -> usize {
+        rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
+    }
+
+    fn pictured(path: &std::path::Path) -> usize {
+        Self::pixels(&app_capture::Shot::read_png(path).unwrap().rgba)
+    }
+}
+
+#[test]
+fn a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in() {
+    let session = common::map::Session::new("map-town");
+    let recording = session.folder.join("map.battleplan");
+    let town = Town::new();
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
+    let profile = session.profile(&game);
+    let made = |command: &str, name: &str, of: &[&str]| {
+        let out = session.folder.join(name);
+        let view = ["--size", "320x180", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
+        out
+    };
+    let film = |name: &str, camera: &[&str]| -> Vec<(i32, usize)> {
+        let film = made("export", name, &[&["--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
+        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| (frame.timestamp(), Town::pixels(frame.data()))).collect()
+    };
+    let at = |film: &[(i32, usize)], ms: i32| film.iter().find(|(end, _)| *end > ms).expect("a frame is on screen at every moment").1;
+    let still = Town::pictured(&made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
+    let (stands, comes_near) = (film("stands.webp", &["--camera", "32,32,120"]), film("near.webp", &["--framing", "0:32,32,300", "--framing", "1:32,32,120"]));
+    let (before_the_battle, during_it) = (at(&stands, 900), at(&stands, 2_500));
+    let told = format!("a single picture shows {still} pixels of the town; each picture's end in milliseconds and its pixels, standing near: {stands:?}; coming near: {comes_near:?}");
+    assert!(before_the_battle > 100 && during_it > 100, "the town is in the film before the battle of hour 1 and during it: {told}");
+    assert!(at(&stands, 0) * 10 >= before_the_battle * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {told}");
+    assert!(still * 10 >= before_the_battle * 9, "a single picture shows the town full size: {told}");
+    assert!(at(&comes_near, 0) == 0, "the town is not shown from far: {told}");
+    assert!(at(&comes_near, 2_500) * 10 >= during_it * 9, "the camera is near enough after 0.7 seconds and the town grows for one, so it stands full size at 2.5: {told}");
+}
+
+#[test]
+fn the_export_preview_zooms_with_the_crop_once_its_map_is_open() {
+    use app_state::export::{Crop, ExportConfig, Output};
+    use serde_json::json;
+
+    let town = Town::new();
+    let (files, models) = (town.files(), [(TOWN_MODEL, town.roof.as_slice())]);
+    let variant = common::map::Variant { files: &files, models: &models, town: Some("zz_town"), ..Default::default() };
+    let whole = ExportConfig { output: Output::Picture, at: 0.0, width: 640, height: 360, date_stamp: false, crop: Crop::FULL, ..ExportConfig::new(playback_clock::Extent { first: 0, last: common::map::HOURS - 1 }) };
+    let near = ExportConfig { crop: Crop { x: 0.15, y: 0.15, width: 0.7, height: 0.7 }, ..whole };
+    let run = crate::map_sweep::Scripted::run_with("preview-crop", &variant, |folder| {
+        let export = |event: serde_json::Value| json!({ "app": { "Export": event } });
+        let frames = || json!({ "frames": { "count": 10, "dt": 0.1 } });
+        let pictured = |name: &str| vec![frames(), json!("settle"), frames(), json!("settle"), json!({ "shot": folder.join(name).to_string_lossy() })];
+        let open = vec![
+            json!("settle"),
+            json!({ "measure": { "name": "map" } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-pictured": { "name": "map", "seconds": 60.0 } }),
+            json!({ "app": { "ExportOf": "Map" } }),
+            export(json!({ "Edit": whole })),
+            export(json!({ "Refix": { "x": 12.0, "z": 28.0, "height": 120.0 } })),
+        ];
+        [open, pictured("whole.png"), vec![export(json!({ "Edit": near }))], pictured("near.png")].concat()
+    });
+    let [whole, near] = ["whole.png", "near.png"].map(|name| Town::pictured(&run.folder.join(name)));
+    assert!(whole > 100, "the preview shows the town: {whole} pixels\n{}", run.told());
+    assert!(near * 2 > whole * 3, "seven tenths of the picture show the town twice as large: {whole} pixels before, {near} after\n{}", run.told());
 }
 
 #[test]

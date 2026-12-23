@@ -260,6 +260,7 @@ pub struct Pass {
     angles: Vec<f64>,
     field: Field,
     random: viewer_models::entity_animation::Random,
+    repeats: bool,
     pub shown: bool,
     pub hovered: Option<(u32, u32)>,
 }
@@ -316,6 +317,7 @@ impl Pass {
             angles: Vec::new(),
             field: Field::default(),
             random: viewer_models::entity_animation::Random::from_counter(seed),
+            repeats: false,
             shown: false,
             hovered: None,
         })
@@ -324,6 +326,14 @@ impl Pass {
     pub fn set(&mut self, field: &Field) {
         if &self.field != field {
             self.field = field.clone();
+        }
+    }
+
+    pub fn repeat(&mut self) {
+        if !self.repeats {
+            self.repeats = true;
+            self.random = viewer_models::entity_animation::Random::from_counter(0);
+            self.angles.clear();
         }
     }
 
