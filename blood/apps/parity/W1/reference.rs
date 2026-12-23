@@ -22,7 +22,7 @@ fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut String)); 30] = [
+    let parts: [(&str, fn(&mut Draws, &mut String)); 31] = [
         ("numbers", value::numbers),
         ("figures", value::figures),
         ("order", value::order),
@@ -53,6 +53,7 @@ fn main() {
         ("scrolls", lists::scrolls),
         ("lists", lists::lists),
         ("choices", lists::choice_marks),
+        ("projections", lists::projections),
     ];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {

@@ -222,3 +222,89 @@ priv fn choice_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.t
         put_sheet(mut out, mut sheet, [])
     }
 }
+
+priv fn a_distance(mut d: Draws) -> f32 { d.below(4000).to_f32() / 8.0 - 100.0 }
+priv fn a_pair(mut d: Draws) -> (f32, f32) {
+    let a = a_distance(mut d)
+    (a, if d.one_in(12) { a } else { a + d.below(4000).to_f32() / 8.0 })
+}
+priv fn spot(mut d: Draws) -> draw.marks.Point {
+    let x = a_distance(mut d)
+    draw.marks.Point { x, y: a_distance(mut d) }
+}
+priv fn moved(t: draw.marks.Transform) -> str { "${p(t.translate.x)} ${p(t.translate.y)} ${p(t.scale.x)} ${p(t.scale.y)} ${p(t.opacity)}" }
+priv const FRACTIONS: [f32; 4] = [0.0f32, 0.25f32, 0.7f32, 1.0f32]
+priv fn a_projection(mut d: Draws, axis: draw.marks.Key) -> widget.core.Projection {
+    let out = widget.core.Projection { key: draw.marks.Key { bits: 1 }, opacity: 0.8 }
+    if !d.one_in(3) {
+        let px = a_pair(mut d)
+        let from = a_pair(mut d)
+        let to = a_pair(mut d)
+        out.x = .Some(widget.core.TimeWindow { px, data: draw.marks.Tween { from, to }, origin: if d.one_in(2) { 0.0 } else { from.0 } })
+    }
+    if !d.one_in(3) { out.y = .Some((axis, a_pair(mut d))) }
+    if !d.one_in(3) {
+        let from = spot(mut d)
+        out.point = .Some(draw.marks.Tween { from, to: spot(mut d) })
+    }
+    if !d.one_in(3) {
+        let at = spot(mut d)
+        let x = a_pair(mut d)
+        let y = a_pair(mut d)
+        let px = d.below(4).to_f32() * 6.0
+        let top = d.one_in(2)
+        out.fade = .Some(widget.core.EdgeFade { at, band: draw.marks.Rect.of(x.0, y.0, x.1, y.1), px, top, sides: d.one_in(2) })
+    }
+    out
+}
+priv fn a_label(mut d: Draws) -> widget.core.StackItem {
+    let from = a_distance(mut d)
+    let anchor = draw.marks.Tween { from, to: a_distance(mut d) }
+    let height = 6.0 + d.below(40).to_f32() / 2.0
+    if d.one_in(3) { anchor = draw.marks.Tween { from: 8.0f32, to: 9.0f32 } }
+    let tie: Option<u64> = if d.one_in(2) { .Some(d.below(2)) } else { .None }
+    widget.core.StackItem { key: draw.marks.Key { bits: 1 }, x: 0.0, anchor, height, tie }
+}
+priv fn projections(mut d: Draws, mut out: str) {
+    let axis = draw.marks.Key { bits: 5 }
+    for _ in 0..20000 {
+        let fraction = FRACTIONS[d.below(4)]
+        let target = a_pair(mut d)
+        let from = a_pair(mut d)
+        let domain = widget.core.Domain { key: axis, target, data: draw.marks.Tween { from, to: a_pair(mut d) } }
+        out.push("domain ${p(domain.data_at(fraction))} ${p(domain.at_rest())}\n")
+        let projection = a_projection(mut d, axis)
+        let shown: Option<(f32, f32)> = if d.one_in(3) { .None } else { .Some(domain.data_at(fraction)) }
+        out.push("project ${moved(projection.transform(fraction, shown))}\n")
+        let px = a_pair(mut d)
+        let lane = a_pair(mut d)
+        let gap = d.below(8).to_f32() / 2.0
+        let count = d.below(7)
+        let items: Vec<widget.core.StackItem> = []
+        for _ in 0..count { items.push(a_label(mut d)) }
+        let before: Vec<Option<f32>> = []
+        if d.one_in(2) { for _ in 0..count { before.push(if d.one_in(3) { .None } else { .Some(a_distance(mut d)) }) } }
+        let heights = [item.height for item in items]
+        let stack = widget.core.LabelStack { axis, px, lane, gap, items }
+        let wanted = stack.wanted(fraction, target)
+        let placed = stack.placed(wanted, before)
+        let again = [y * 0.5 for y in placed]
+        stack.keep_apart(mut again, placed)
+        let alone = wanted.clone()
+        widget.core.separate_labels(mut alone, heights, lane, gap)
+        out.push("stack ${p(wanted)} ${p(placed)} ${p(again)} ${p(alone)} ${widget.core.lane_capacity(lane, 6.0, gap)}\n")
+        let leader = widget.core.Leader { key: draw.marks.Key { bits: 2 }, x: 4.0, min: 6.0 }
+        out.push("leader ${moved(leader.transform(px.0, px.0 + d.below(30).to_f32() - 15.0, 0.5))}\n")
+        let size = d.below(9)
+        let labels: Vec<widget.core.TickLabel> = []
+        for _ in 0..size {
+            let at = d.below(900).to_f32() / 4.0 - 10.0
+            labels.push(widget.core.TickLabel { key: draw.marks.Key { bits: 3 }, at, width: 4.0 + d.below(60).to_f32() })
+        }
+        let origin = a_distance(mut d)
+        let sign: f32 = if d.one_in(2) { 1.0 } else { -1.0 }
+        let along = widget.core.AxisLabels { axis, origin, sign, gap, reach: d.below(20).to_f32() - 5.0, labels }
+        let scale = d.below(30).to_f32() / 8.0
+        out.push("labels ${p(along.placed(scale, d.below(300).to_f32()))}\n")
+    }
+}

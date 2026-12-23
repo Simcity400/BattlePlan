@@ -1,0 +1,171 @@
+/// Where the marks of a chart lie between two hours: axes whose ends move, points that travel, labels that keep apart.
+/// `fraction` is always how much of the way to the next hour has passed.
+namespace widget.core
+
+/// The upright axis of a plot. `target` are its ends once it has come to rest, `data` the smallest and the largest that is
+/// drawn, now and at the next hour.
+@derive(Copy, Eq)
+pub struct Domain { pub key: draw.marks.Key, pub target: (f32, f32), pub data: draw.marks.Tween<(f32, f32)> }
+pub fn Domain.data_at(domain: Domain, fraction: f32) -> (f32, f32) {
+    let (a, b) = (domain.data.from, domain.data.to)
+    (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction)
+}
+/// The ends of an axis that does not move: all that is drawn in this hour lies between them.
+pub fn Domain.at_rest(domain: Domain) -> (f32, f32) {
+    let (a, b) = (domain.data.from, domain.data.to)
+    (domain.target.0.min(a.0.min(b.0)), domain.target.1.max(a.1.max(b.1)))
+}
+
+/// The stretch of time a plot shows, from one edge to the other. Marks are built from `origin`, because hours since year 1
+/// are too large for the card's numbers.
+@derive(Copy, Eq)
+pub struct TimeWindow { pub px: (f32, f32), pub data: draw.marks.Tween<(f32, f32)>, pub origin: f32 }
+/// Something that vanishes at the edges of a plot, over `px` pixels.
+@derive(Copy, Eq)
+pub struct EdgeFade { pub at: draw.marks.Point, pub band: draw.marks.Rect, pub px: f32, pub top: bool, pub sides: bool }
+/// How a slot follows its axes. `y`: the key of a `Domain` and the pixels of its lower and upper end. A `point` keeps its size.
+@derive(Copy, Eq)
+pub struct Projection {
+    pub key: draw.marks.Key
+    pub x: Option<TimeWindow> = .None
+    pub y: Option<(draw.marks.Key, (f32, f32))> = .None
+    pub point: Option<draw.marks.Tween<draw.marks.Point>> = .None
+    pub fade: Option<EdgeFade> = .None
+    pub opacity: f32 = 1.0f32
+}
+priv fn along(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// Scale and shift of a time window.
+priv fn TimeWindow.scale(window: TimeWindow, fraction: f32) -> (f32, f32) {
+    let first = along(window.data.from.0 - window.origin, window.data.to.0 - window.origin, fraction)
+    let last = along(window.data.from.1 - window.origin, window.data.to.1 - window.origin, fraction)
+    let scale = if last > first { (window.px.1 - window.px.0) / (last - first) } else { 0.0 }
+    (scale, window.px.0 - first * scale)
+}
+/// `domain`: the ends of the upright axis as they are drawn now.
+pub fn Projection.transform(p: Projection, fraction: f32, domain: Option<(f32, f32)>) -> draw.marks.Transform {
+    let (sx, tx): (f32, f32) = if p.x is .Some(window) { window.scale(fraction) } else { (1.0, 0.0) }
+    let (sy, ty): (f32, f32) = (1.0, 0.0)
+    if p.y is .Some(axis) {
+        sy = 0.0
+        if domain is .Some(ends) {
+            if ends.1 > ends.0 {
+                let (bottom, top) = axis.1
+                sy = (top - bottom) / (ends.1 - ends.0)
+                ty = bottom - ends.0 * sy
+            }
+        }
+    }
+    let origin: f32 = if p.x is .Some(window) { window.origin } else { 0.0 }
+    let opacity = p.opacity
+    if p.fade is .Some(fade) {
+        let at = draw.marks.Point { x: (fade.at.x - origin) * sx + tx, y: fade.at.y * sy + ty }
+        let seen: f32 = 1.0
+        if fade.top && p.y is .Some(_) { seen = seen.min(fade.ramp(at.y - fade.band.y0)).min(fade.ramp(fade.band.y1 - at.y)) }
+        if fade.sides && p.x is .Some(_) { seen = seen.min(fade.ramp(at.x - fade.band.x0)).min(fade.ramp(fade.band.x1 - at.x)) }
+        opacity *= seen
+    }
+    let .Some(point) = p.point else { return draw.marks.Transform { translate: draw.marks.Point { x: tx, y: ty }, scale: draw.marks.Point { x: sx, y: sy }, opacity } }
+    let x = along(point.from.x - origin, point.to.x - origin, fraction)
+    let y = along(point.from.y, point.to.y, fraction)
+    draw.marks.Transform { translate: draw.marks.Point { x: if p.x is .Some(_) { x * sx + tx } else { x + origin }, y: if p.y is .Some(_) { y * sy + ty } else { y } }, opacity }
+}
+priv fn EdgeFade.ramp(fade: EdgeFade, inside: f32) -> f32 { if fade.px > 0.0 { (inside / fade.px + 1.0).clamp(0.0, 1.0) } else if inside >= 0.0 { 1.0 } else { 0.0 } }
+
+/// The line from a label that had to move to the place it speaks of. A shorter one than `min` is not drawn.
+@derive(Copy, Eq)
+pub struct Leader { pub key: draw.marks.Key, pub x: f32, pub min: f32 }
+pub fn Leader.transform(leader: Leader, wanted: f32, placed: f32, opacity: f32) -> draw.marks.Transform {
+    let rise = placed - wanted
+    draw.marks.Transform { translate: draw.marks.Point { x: leader.x, y: wanted }, scale: draw.marks.Point { x: 1.0, y: rise }, opacity: if rise.abs() >= leader.min { opacity } else { 0.0 } }
+}
+/// A label at the end of a line. `tie`: labels with the same one stand at the same height and keep their order.
+@derive(Copy, Eq)
+pub struct StackItem { pub key: draw.marks.Key, pub x: f32, pub anchor: draw.marks.Tween<f32>, pub height: f32, pub leader: Option<Leader> = .None, pub tie: Option<u64> = .None }
+/// Labels above each other that keep apart. `px`: the lower and upper end of the axis, `lane` the room the labels have.
+@derive(Eq)
+pub struct LabelStack { pub axis: draw.marks.Key, pub px: (f32, f32), pub lane: (f32, f32), pub gap: f32, pub opacity: f32 = 1.0f32, pub glide: bool = false, pub items: Vec<StackItem> }
+/// Where the labels would stand if there were no others.
+pub fn LabelStack.wanted(stack: LabelStack, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
+    let scale = if domain.1 > domain.0 { (stack.px.1 - stack.px.0) / (domain.1 - domain.0) } else { 0.0 }
+    [stack.px.0 + (draw.marks.between(item.anchor.from, item.anchor.to, fraction) - domain.0) * scale for item in stack.items]
+}
+/// Where they stand. `before`: where they stood, so that tied ones do not change places; empty for a new picture.
+pub fn LabelStack.placed(stack: LabelStack, wanted: [f32], before: [Option<f32>]) -> Vec<f32> {
+    let order = rising(wanted)
+    let start: u64 = 0
+    while start < order.len() {
+        let tie = stack.items[order[start]].tie
+        let end = start + 1
+        while end < order.len() && tie is .Some(_) && stack.items[order[end]].tie == tie { end += 1 }
+        let tied = order.view_of()[start..end].to_vec()
+        tied.sort_by({ a, b => game.number.total_cmp(stood(wanted, before, a).to_f64(), stood(wanted, before, b).to_f64()) })
+        for i in 0..tied.len() { order[start + i] = tied[i] }
+        start = end
+    }
+    let out = wanted.to_vec()
+    stack.separate(mut out, order)
+    out
+}
+priv fn stood(wanted: [f32], before: [Option<f32>], at: u64) -> f32 { if at < before.len() { before[at] ?? wanted[at] } else { wanted[at] } }
+/// The same labels at other heights, still in the order of `placed`.
+pub fn LabelStack.keep_apart(stack: LabelStack, mut at: Vec<f32>, placed: [f32]) { stack.separate(mut at, rising(placed)) }
+priv fn LabelStack.separate(stack: LabelStack, mut at: Vec<f32>, order: [u64]) {
+    let heights = [item.height for item in stack.items]
+    push_apart(mut at, order, heights, stack.lane, stack.gap)
+}
+/// Moves labels apart that would lie on each other: down from the top, and up again where the lane ends.
+pub fn separate_labels(mut at: Vec<f32>, heights: [f32], lane: (f32, f32), gap: f32) { let order = rising(at); push_apart(mut at, order, heights, lane, gap) }
+/// How many labels a lane holds.
+pub fn lane_capacity(lane: (f32, f32), height: f32, gap: f32) -> u64 {
+    let n = ((lane.1 - lane.0 + gap) / (height + gap)).floor()
+    if n > 0.0 { n.to_u64() } else { 0 }
+}
+priv fn rising(at: [f32]) -> Vec<u64> {
+    let order = [i for i in 0..at.len()]
+    order.sort_by({ a, b => game.number.total_cmp(at[a].to_f64(), at[b].to_f64()) })
+    order
+}
+priv fn push_apart(mut at: Vec<f32>, order: [u64], heights: [f32], lane: (f32, f32), gap: f32) {
+    push_down(mut at, order, heights, lane, gap)
+    let ceiling = lane.1
+    let n = order.len()
+    while n > 0 {
+        n -= 1
+        let i = order[n]
+        at[i] = at[i].min(ceiling - heights[i] * 0.5)
+        ceiling = at[i] - heights[i] * 0.5 - gap
+    }
+    push_down(mut at, order, heights, lane, gap)
+}
+priv fn push_down(mut at: Vec<f32>, order: [u64], heights: [f32], lane: (f32, f32), gap: f32) {
+    let floor = lane.0
+    for i in order {
+        at[i] = at[i].max(floor + heights[i] * 0.5)
+        floor = at[i] + heights[i] * 0.5 + gap
+    }
+}
+
+/// The words along an axis whose scale moves. `sign`: 1 to the right or down from `origin`, -1 the other way; `reach`: how
+/// far beyond the end of the axis they may stand.
+@derive(Copy, Eq)
+pub struct TickLabel { pub key: draw.marks.Key, pub at: f32, pub width: f32 }
+@derive(Eq)
+pub struct AxisLabels { pub axis: draw.marks.Key, pub origin: f32, pub sign: f32, pub gap: f32, pub reach: f32, pub labels: Vec<TickLabel>, pub opacity: f32 = 1.0f32 }
+/// The left end of each word at this scale; nothing for one beyond `shown` and for one that would lie on its neighbour.
+pub fn AxisLabels.placed(labels: AxisLabels, scale: f32, shown: f32) -> Vec<Option<f32>> {
+    let end = labels.origin + labels.sign * (shown * scale + labels.reach.max(0.0))
+    let (low, high) = (labels.origin.min(end), labels.origin.max(end))
+    let out: Vec<Option<f32>> = Vec.filled(labels.labels.len(), .None)
+    let free: f32 = std.f32.NEG_INFINITY
+    let along_axis = [labels.sign * label.at for label in labels.labels]
+    for i in rising(along_axis) {
+        let label = labels.labels[i]
+        if label.at > shown || label.at < 0.0 { continue }
+        let x = labels.origin + labels.sign * label.at * scale
+        let left = (x - label.width * 0.5).clamp(low, (high - label.width).max(low)).round()
+        if left < free { continue }
+        free = left + label.width + labels.gap
+        out[i] = .Some(left)
+    }
+    out
+}

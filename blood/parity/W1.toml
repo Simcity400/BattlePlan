@@ -1,7 +1,7 @@
 unit = "W1"
 folders = ["pkg/value", "pkg/widget/core"]
-build = "python tools/cargo.py --local build --release -p widget-data -p widget-core -p widget-frame"
-rust = "python blood/apps/parity/W1/reference.py OUT"
+build = "blood/apps/parity/W1/reference.py lays the Rust side into another checkout as the crate w1-reference; its head says how it is built"
+rust = "OUT/w1-reference.exe OUT"
 blood = "python tools/blood.py run parity.w1.main -- OUT"
 compare = "python blood/apps/parity/B1/compare.py OUT"
 inputs = "every number is drawn by the Rust side and lies in OUT/PART.draws"
@@ -90,3 +90,73 @@ what = "widget.core: natural sizes, plates, forms of a widget, columns that shar
 kind = "vectors"
 part = "axes"
 what = "widget.core: the dates of an axis at rest, moving and under a chip, from three hours to seven years; 36,000 lines"
+
+[[case]]
+kind = "marks"
+part = "icons"
+what = "widget.core: all 111 icons of the app in three places each, mark by mark; 4,041 lines"
+
+[[case]]
+kind = "marks"
+part = "pictures"
+what = "widget.core: pictures and flags in every way they are drawn: there, not there yet, not drawable, not recorded; what is asked for and in which size; 56,796 lines"
+
+[[case]]
+kind = "marks"
+part = "signs"
+what = "widget.core: hatches, plates, arrows, bands, rings and samples; 97,478 lines"
+
+[[case]]
+kind = "marks"
+part = "legend-marks"
+what = "widget.core: whole legends at the top, below and at the side, folded and open, with pictures; 163,462 lines"
+
+[[case]]
+kind = "marks"
+part = "states"
+what = "widget.core: every body state in seven sizes and both schemes, its buttons pointed at and pressed, spoken words, what breathes; how a held picture looks; 201,758 lines"
+
+[[case]]
+kind = "marks"
+part = "date-marks"
+what = "widget.core: dates laid out in slots, chips around a place, behind it and clear of others, the date in a saved picture; 237,323 lines"
+
+[[case]]
+kind = "vectors"
+part = "ticks"
+what = "widget.core: the numbers beside an axis in every format; 30,000 lines"
+
+[[case]]
+kind = "marks"
+part = "headers"
+what = "widget.core: the header at 60 to 760 pixels: its layout, what is left out, its marks, hits and spoken nodes, lights and the keyboard's ring; 471,454 lines"
+
+[[case]]
+kind = "marks"
+part = "feet"
+what = "widget.core: the foot at 20 to 720 pixels: scope, total and way back in all their lengths, and what is said beside the title instead; 265,162 lines"
+
+[[case]]
+kind = "vectors"
+part = "tracks"
+what = "widget.core: where lists come to rest, steps and pages, rows on whole pixels, rails and drags; 83,131 lines"
+
+[[case]]
+kind = "vectors"
+part = "scrolls"
+what = "widget.core: lists and pages on their way, frame by frame; 120,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "lists"
+what = "widget.core: lists that are pointed at, clicked, wheeled, walked and searched by letters, while their rows change; 106,676 lines"
+
+[[case]]
+kind = "marks"
+part = "choices"
+what = "widget.core: the list of choices at every place of its scroll; 241,399 lines"
+
+[[case]]
+kind = "vectors"
+part = "projections"
+what = "widget.core: axes and points between two hours, labels that keep apart, words along an axis; 100,000 lines"

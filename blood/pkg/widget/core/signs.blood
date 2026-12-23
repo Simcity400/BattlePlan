@@ -83,7 +83,7 @@ pub fn rank_line(x: (f32, f32), height: f32, below: bool, cx: Cx) -> draw.marks.
     draw.marks.Rect { x0: x.0, y0: y, x1: x.1, y1: y + cx.hairline() }
 }
 
-/// Behind a name that leads to more.
+/// Behind a name that leads to more, in the type `Label` and the ink of a legend's hidden entries.
 pub const DRILL_CUE: str = "›"
 /// The room it takes together with its gap.
 pub fn Cx.drill_cue_width(cx: Cx) -> f32 needs { draw.text.Measure } { (cx.width(DRILL_CUE, .Label) + cx.space(.Sm)).ceil() }
@@ -137,6 +137,8 @@ pub fn draw_rail(mut out: draw.marks.Out, key: draw.marks.Key, track: draw.marks
     }
 }
 
+/// The number under which the card holds a ramp of colours.
+pub fn ramp_of(kind: draw.style.RampKind) -> draw.marks.RampId { draw.marks.RampId { number: match kind { .Sequential => 0, .Diverging => 1 } } }
 /// A recorded colour a little nearer to the ground, where softer ones lie beside each other.
 pub fn softened(paint: Paint, soft: bool, cx: Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
     let own = paint.colour(cx.tokens)

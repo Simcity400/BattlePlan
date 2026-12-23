@@ -1,13 +1,15 @@
 use crate::fit::a_name;
 use crate::marks::{Look, a_box, all_looks, an_art, begun, cx, rect_text, sheet};
 use crate::p::{Draws, p};
-use scene_marks::{Point, Rect};
+use scene_marks::{Key, Point, Rect, Transform, Tween};
 use scene_style::{Easing, Motion};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use widget_core::body::{Action, Pick, PickRow, Set};
 use widget_core::list::{self, ListEvent, ListRules, ListState, Rail, Rows, Scroll, SmoothScroll, Track};
 use widget_core::states::{Lit, picker::Picker};
+use widget_core::out::{AxisKey, TickLabel, Ticks};
+use widget_core::project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity, separate_labels};
 use widget_core::{Button, Hit, Input, Mods, Nav, Step};
 
 struct Flat {
@@ -265,5 +267,80 @@ pub fn choice_marks(d: &mut Draws, out: &mut String) {
         let tip = picker.tip.as_ref().map_or("-".to_owned(), |tip| format!("{} {} {}", tip.title, p(&tip.sub), rect_text(tip.anchor)));
         writeln!(out, "choices {} {wheels} {} {tip}", rows.len(), made.rails.iter().map(|rail| rect_text(rail.track)).collect::<Vec<_>>().join(" ")).unwrap();
         sheet(out, made);
+    }
+}
+
+fn a_length(d: &mut Draws) -> f32 {
+    d.below(4000) as f32 / 8.0 - 100.0
+}
+fn a_pair(d: &mut Draws) -> (f32, f32) {
+    let a = a_length(d);
+    (a, if d.one_in(12) { a } else { a + d.below(4000) as f32 / 8.0 })
+}
+fn spot(d: &mut Draws) -> Point {
+    let x = a_length(d);
+    Point::new(x, a_length(d))
+}
+fn moved(t: Transform) -> String {
+    format!("{} {} {} {} {}", p(&t.translate.x), p(&t.translate.y), p(&t.scale.x), p(&t.scale.y), p(&t.opacity))
+}
+pub fn projections(d: &mut Draws, out: &mut String) {
+    let axis = AxisKey(Key(5));
+    for _ in 0..20000 {
+        let fraction = [0.0, 0.25, 0.7, 1.0][d.below(4) as usize];
+        let target = a_pair(d);
+        let from = a_pair(d);
+        let domain = Domain { key: axis, target, data: Tween { from, to: a_pair(d) } };
+        writeln!(out, "domain {} {}", p(&domain.data_at(fraction)), p(&domain.shown_at_rest())).unwrap();
+        let x = d.maybe(|d| {
+            let px = a_pair(d);
+            let from = a_pair(d);
+            let to = a_pair(d);
+            Window { px, data: Tween { from, to }, origin: if d.one_in(2) { 0.0 } else { from.0 } }
+        });
+        let y = d.maybe(|d| (axis, a_pair(d)));
+        let point = d.maybe(|d| {
+            let from = spot(d);
+            Tween { from, to: spot(d) }
+        });
+        let fade = d.maybe(|d| {
+            let at = spot(d);
+            let (x, y) = (a_pair(d), a_pair(d));
+            let px = d.below(4) as f32 * 6.0;
+            let top = d.one_in(2);
+            Fade { at, band: Rect::new(x.0, y.0, x.1, y.1), px, top, sides: d.one_in(2) }
+        });
+        let projection = Projection { key: Key(1), x, y, point, fade, opacity: 0.8 };
+        let shown = d.maybe(|_| domain.data_at(fraction));
+        writeln!(out, "project {}", moved(projection.transform(fraction, shown))).unwrap();
+        let px = a_pair(d);
+        let lane = a_pair(d);
+        let gap = d.below(8) as f32 / 2.0;
+        let items: Vec<StackItem> = d.many(6, |d| {
+            let from = a_length(d);
+            let anchor = Tween { from, to: a_length(d) };
+            let height = 6.0 + d.below(40) as f32 / 2.0;
+            let anchor = if d.one_in(3) { Tween { from: 8.0, to: 9.0 } } else { anchor };
+            StackItem { key: Key(1), x: 0.0, anchor, height, leader: None, tie: d.one_in(2).then(|| d.below(2)) }
+        });
+        let before: Vec<Option<f32>> = if d.one_in(2) { items.iter().map(|_| d.maybe(a_length)).collect() } else { Vec::new() };
+        let heights: Vec<f32> = items.iter().map(|item| item.height).collect();
+        let stack = Stack { axis, px, lane, gap, opacity: 1.0, glide: false, items };
+        let wanted = stack.wanted(fraction, target);
+        let placed = stack.placed_after(&wanted, &before);
+        let mut again: Vec<f32> = placed.iter().map(|y| y * 0.5).collect();
+        stack.kept_apart(&mut again, &placed);
+        let mut alone = wanted.clone();
+        separate_labels(&mut alone, &heights, lane, gap);
+        writeln!(out, "stack {} {} {} {} {}", p(&wanted), p(&placed), p(&again), p(&alone), capacity(lane, 6.0, gap)).unwrap();
+        let leader = Leader { key: Key(2), x: 4.0, min: 6.0 };
+        writeln!(out, "leader {}", moved(leader.transform(px.0, px.0 + d.below(30) as f32 - 15.0, 0.5))).unwrap();
+        let labels: Vec<TickLabel> = d.many(8, |d| {
+            let at = d.below(900) as f32 / 4.0 - 10.0;
+            TickLabel { key: Key(3), at, width: 4.0 + d.below(60) as f32 }
+        });
+        let ticks = Ticks { axis, origin: a_length(d), sign: if d.one_in(2) { 1.0 } else { -1.0 }, gap, reach: d.below(20) as f32 - 5.0, labels, opacity: 1.0 };
+        let scale = d.below(30) as f32 / 8.0;
+        writeln!(out, "labels {}", p(&ticks.placed(scale, d.below(300) as f32))).unwrap();
     }
 }

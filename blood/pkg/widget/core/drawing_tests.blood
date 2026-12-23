@@ -158,8 +158,17 @@ test "a date chip keeps clear of what is there" {
             let date = cx.lay_date(60_759_400, value.date.Behind { year: true, time: false }, role, cx.date_rooms(role))
             let room = draw.marks.Rect.of(0.0, 0.0, 600.0, 30.0)
             let chip = DateChip.place(date, 300.0, room, cx)
-            let .Some(moved) = DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 300.0)], cx) else { assert false; return }
-            assert moved.rect.x0 >= 300.0 && moved.rect.x0 <= 300.0 + cx.styles.date_chip.clear + 1.0
+            // It moves behind what is there, as long as it still touches its place.
+            let .Some(moved) = DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 280.0)], cx) else { assert false; return }
+            assert moved.rect.x0 == (280.0 + cx.styles.date_chip.clear).ceil() && moved.date.label == chip.date.label
+            assert DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 330.0)], cx) is .None
         }
     }
+}
+test "labels at the ends of lines keep apart" {
+    let at: Vec<f32> = [10.0, 12.0, 95.0]
+    separate_labels(mut at, [10.0, 10.0, 10.0], (0.0, 98.0), 2.0)
+    assert at == [10.0, 22.0, 93.0]
+    let labels = AxisLabels { axis: draw.marks.Key {}, origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels: [TickLabel { key: draw.marks.Key {}, at: 0.0, width: 20.0 }, TickLabel { key: draw.marks.Key {}, at: 10.0, width: 20.0 }, TickLabel { key: draw.marks.Key {}, at: 50.0, width: 20.0 }] }
+    assert labels.placed(1.0, 60.0) == [.Some(0.0), .None, .Some(40.0)]
 }
