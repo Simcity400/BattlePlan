@@ -1,0 +1,6 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct ResearchModifiersGrants {}
+
+pub const ResearchModifiersGrants.INVENTORY_INDEX: u32 = 4294967294

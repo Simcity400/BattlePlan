@@ -1,0 +1,35 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct OperativeLeader {}
+
+pub const OperativeLeader.ACTION: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x1088 }
+pub const OperativeLeader.ASSIGNMENT: engine.memory.Field<OperativeLeader, u32> = engine.memory.Field { offset: 0x1080 }
+pub const OperativeLeader.CAPTURER_COUNTRY: engine.memory.Field<OperativeLeader, u32> = engine.memory.Field { offset: 0xfb0 }
+pub const OperativeLeader.CAPTURE_HOUR: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xfc0 }
+pub const OperativeLeader.CODENAME: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xfd0 }
+pub const OperativeLeader.COOLDOWN_ASSIGNMENT: u32 = 1
+pub const OperativeLeader.COOLDOWN_END_HOUR: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xea8 }
+pub const OperativeLeader.COOLDOWN_KIND: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xe84 }
+pub const OperativeLeader.COOLDOWN_START_HOUR: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xe90 }
+pub const OperativeLeader.EXPERIENCE: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xe68 }
+pub const OperativeLeader.HANDLE_TYPE: u32 = 4713
+pub const OperativeLeader.ID: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xc }
+pub const OperativeLeader.IDENTITY: engine.memory.Field<OperativeLeader, u64> = engine.memory.Field { offset: 0x8 }
+pub const OperativeLeader.MISSION_ASSIGNMENT: u32 = 3
+pub const OperativeLeader.MODIFIER_ACCUMULATOR: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x418 }
+pub const OperativeLeader.NAME: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const OperativeLeader.NATIONALITIES: engine.memory.Field<OperativeLeader, engine.memory.List> = engine.memory.Field { offset: 0xf68 }
+pub const OperativeLeader.OPERATION_ASSIGNMENT: u32 = 4
+pub const OperativeLeader.OPERATION_REFERENCE: engine.memory.Field<OperativeLeader, u64> = engine.memory.Field { offset: 0xf80 }
+pub const OperativeLeader.OWNER_COUNTRY: engine.memory.Field<OperativeLeader, u32> = engine.memory.Field { offset: 0x120 }
+pub const OperativeLeader.PENDING_MISSION: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xf88 }
+pub const OperativeLeader.PENDING_MISSION_PRESENT: engine.memory.Field<OperativeLeader, u8> = engine.memory.Field { offset: 0xfa8 }
+pub const OperativeLeader.PORTRAIT_GFX: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
+pub const OperativeLeader.SET_OWNER_RVA: exe.Rva = exe.Rva { at: 0xc7bc30 }
+pub const OperativeLeader.SKILL_OBJECT: engine.memory.Field<OperativeLeader, u64> = engine.memory.Field { offset: 0xe60 }
+pub const OperativeLeader.TRAITS: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xdc8 }
+pub const OperativeLeader.TRAIT_CAPACITY: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xdd0 }
+pub const OperativeLeader.TRAIT_COUNT: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0xdd4 }
+pub const OperativeLeader.TYPE: engine.memory.Field<OperativeLeader, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const OperativeLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d28a0 }

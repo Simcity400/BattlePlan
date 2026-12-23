@@ -1,0 +1,72 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct EquipmentDestruction {}
+
+pub fn EquipmentDestruction.sites() -> [EquipmentDestructionSite; 18] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum DeletionContext { Ignore, Queue, Loss(game.values.equipment_destruction.Cause), Transfer(EquipmentDestructionDisposition) }
+
+@derive(Copy, Eq)
+pub enum EquipmentDestructionDisposition { Loss, Returned, Merged, HqTransferred, VolunteerTransferred, ExileTransferred }
+
+pub struct EquipmentDestructionSite { pub id: SiteId, pub kind: SiteKind, pub name: str, pub rva: exe.Rva }
+
+@derive(Copy, Eq)
+pub enum QueuedContext { Ignore, Loss(game.values.equipment_destruction.Cause), Transfer(EquipmentDestructionDisposition) }
+
+@derive(Copy, Eq)
+pub enum SiteId {
+    Land
+    Attrition
+    Air
+    Garrison
+    Delete
+    Return
+    DivisionFree
+    Queue
+    Paradrop
+    VolunteerTransfer
+    ExileTransfer
+    SetExiled
+    VolunteerReturnLoss
+    CapitulationEscapeLoss
+    ScriptedEquipmentFraction
+    ScriptedReserveEquipmentFraction
+    Merge
+    HqReturn
+}
+
+@derive(Copy, Eq)
+pub enum SiteKind { Entry, Call { target: exe.Rva } }
+
+pub fn EquipmentDestruction.air_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { sys.missing() }
+pub fn EquipmentDestruction.air_owner(wing: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.army_expeditionary_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.army_identity(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.army_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.canceled_delivery_pools(army: u64, include_upgrades: bool, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn EquipmentDestruction.classification_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.cleanup() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.current_state(receiver: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.deletion_context(return_address: u64) -> DeletionContext needs { exe.sites.Sites } { sys.missing() }
+pub fn EquipmentDestruction.fake_intel_division(army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.garrison_owner(occupation: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.is_army(unit: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.land_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { sys.missing() }
+pub fn EquipmentDestruction.merge_armies(argument: u64, mut output: [u64]) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.merge_input_count(argument: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.merge_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.merge_reserves(survivor: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.pool(receiver: u64, site: SiteId) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.queued_context(return_address: u64) -> QueuedContext needs { exe.sites.Sites } { sys.missing() }
+pub fn EquipmentDestruction.removals(mut before: [engine.equipment.EquipmentEntryRow], mut after: [engine.equipment.EquipmentEntryRow], removed: (u64, i64) -> ()) fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.reserve_owner(pool: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.reserve_pool(manager: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.snapshot(pool: u64, mut rows: [engine.equipment.EquipmentEntryRow]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.touched_reserves_if(pool: u64, selected: (u64) -> bool, mut output: [engine.equipment.EquipmentEntryRow]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestruction.variant_amount(pool: u64, variant: u64, mut scratch: [u8]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentDestructionSite.failure(move site: EquipmentDestructionSite) -> str { sys.missing() }
+pub fn EquipmentDestructionSite.label(move site: EquipmentDestructionSite) -> str { sys.missing() }
+pub fn SiteId.is_supplemental(id: SiteId) -> bool { sys.missing() }

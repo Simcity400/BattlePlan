@@ -1,0 +1,6 @@
+namespace engine.land
+
+@derive(Copy, Eq)
+pub struct FrontSectionRow { pub id: u32, pub pair_start: u64, pub pair_len: u64 }
+
+pub fn FrontSectionRow.key(row: FrontSectionRow) -> (u32, u32, u8, u16, u32) { sys.missing() }

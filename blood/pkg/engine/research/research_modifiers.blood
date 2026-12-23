@@ -1,0 +1,63 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct ResearchModifiers {}
+
+pub struct ResearchModifiersContext {}
+
+@derive(Copy, Eq)
+pub enum ResearchModifiersKind {
+    Technology
+    CountrySpeed
+    CategorySpeed
+    DesignTeam
+    Experience
+    Sharing
+    License
+    Scientist
+    Year
+    AheadFactor
+    MinimumSpeed
+    CountrySource
+    IdeaSource
+    ScriptSource
+    ScientistSource
+    SharingMultiplier
+    SharingMaximum
+    ModifierMetadata
+    ScientistCategory
+    SharingMember
+    SharingPredecessor
+    SharingFilter
+    SharingCategory
+    SharingDoctrine
+    SharingMissingMember
+    GrantCounter
+    SpeedGrant
+    CostGrant
+    GrantUses
+    GrantTechnology
+    GrantCategory
+    SharingRoster
+}
+
+@derive(Eq)
+pub struct ResearchModifiersRow {
+    pub country: u32
+    pub index: u32
+    pub ordinal: u32
+    pub technology_handle: u32
+    pub kind: ResearchModifiersKind
+    pub raw: i64
+    pub auxiliary: i64
+    pub count: u32
+    pub source_id: u32
+    pub name: ResearchInputsText
+}
+
+pub fn ResearchModifiers.scripted_sharing_roster(enabled: bool) { sys.missing() }
+pub fn ResearchModifiers.walk_country_buffer(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [game.values.script_flag.Row], mut output: Vec<ResearchModifiersRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResearchModifiers.walk_country_buffer_certified(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [game.values.script_flag.Row], mut output: Vec<ResearchModifiersRow>, certificate_available: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResearchModifiers.walk_country_buffer_certified_with_witnesses(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [game.values.script_flag.Row], mut output: Vec<ResearchModifiersRow>, certificate_available: bool, mut witnesses: ResearchModifiersSharingWitnesses) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResearchModifiersContext.read() -> ResearchModifiersContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResearchModifiersContext.digest(context: ResearchModifiersContext) -> u64 { sys.missing() }

@@ -1,0 +1,14 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct BuildingMutations {}
+
+pub const BuildingMutations.DAMAGE_STEP: engine.memory.Field<BuildingMutations, engine.memory.Place> = engine.memory.Field { offset: 0x1 }
+pub fn BuildingMutations.mutations() -> [(AdvisorMutationsMutationSite, BuildingMutationsReceiver); 8] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum BuildingMutationsReceiver { Building, Status, Structure }
+
+pub fn BuildingMutations.sites() -> Vec<(u64, AdvisorMutationsMutationSite)> { sys.missing() }
+pub fn BuildingMutationsReceiver.handle(receiver: BuildingMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn BuildingMutationsReceiver.own(receiver: BuildingMutationsReceiver) -> BuildingMutationsReceiver { sys.missing() }

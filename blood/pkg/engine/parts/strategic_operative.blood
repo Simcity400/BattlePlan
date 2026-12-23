@@ -1,0 +1,14 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct StrategicOperative {}
+
+pub const StrategicOperative.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x127f010 }
+pub const StrategicOperative.DIPLOMATIC_PRESSURE: engine.memory.Field<StrategicOperative, engine.memory.Place> = engine.memory.Field { offset: 0x110 }
+pub const StrategicOperative.MISSION_ACTIVITY: engine.memory.Field<StrategicOperative, u64> = engine.memory.Field { offset: 0x170 }
+pub const StrategicOperative.NETWORKS_DATA: engine.memory.Field<StrategicOperative, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const StrategicOperative.OPERATION_ACTIVITY: engine.memory.Field<StrategicOperative, u64> = engine.memory.Field { offset: 0x1a8 }
+pub const StrategicOperative.OWNER: engine.memory.Field<StrategicOperative, u32> = engine.memory.Field { offset: 0x8 }
+pub const StrategicOperative.SIZE: u64 = 0x1c8
+pub const StrategicOperative.TRADE_INFLUENCE: engine.memory.Field<StrategicOperative, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const StrategicOperative.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a1e598 }

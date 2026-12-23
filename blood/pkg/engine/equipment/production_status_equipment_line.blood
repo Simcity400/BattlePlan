@@ -1,0 +1,35 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ProductionStatusEquipmentLine {}
+
+pub const ProductionStatusEquipmentLine.CONVERSION: engine.memory.Field<ProductionStatusEquipmentLine, u8> = engine.memory.Field { offset: 0xec }
+pub const ProductionStatusEquipmentLine.CONVERSION_SOURCES: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const ProductionStatusEquipmentLine.CONVERSION_SOURCE_COUNT: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x7c }
+pub const ProductionStatusEquipmentLine.EQUIPMENT_VARIANT: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x88 }
+pub const ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.List> = engine.memory.Field { offset: 0xc0 }
+pub const ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+
+@derive(Eq)
+pub struct ProductionStatusEquipmentLineRow {
+    pub handle: u64
+    pub country: u32
+    pub kind: u8
+    pub variant: u64
+    pub mio: u64
+    pub active_factories: i32
+    pub requested_factories: i32
+    pub cost_raw: i64
+    pub speed_raw: i64
+    pub produced_raw: i64
+    pub priority: i32
+    pub amount: i32
+    pub max_factories: i32
+    pub efficiency_raw: i64
+}
+
+pub fn ProductionStatusEquipmentLineRow.part_count(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
+pub fn ProductionStatusEquipmentLineRow.key(row: ProductionStatusEquipmentLineRow) -> uint.U128 { sys.missing() }
+pub fn ProductionStatusEquipmentLineRow.start(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
+pub fn ProductionStatusEquipmentLineRow.len(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
+pub fn ProductionStatusEquipmentLineRow.is_empty(row: ProductionStatusEquipmentLineRow) -> bool { sys.missing() }

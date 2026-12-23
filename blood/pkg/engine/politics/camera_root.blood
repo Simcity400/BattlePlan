@@ -1,0 +1,4 @@
+namespace engine.politics
+
+@derive(Copy, Eq)
+pub struct CameraRootCamera { pub eye: [f32; 3], pub look_at: [f32; 3], pub viewport: [i32; 4] }

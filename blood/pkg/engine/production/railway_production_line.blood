@@ -1,0 +1,22 @@
+namespace engine.production
+
+@derive(Eq)
+pub struct RailwayProductionLineRow {
+    pub id: u64
+    pub country: u32
+    pub queue_ordinal: u32
+    pub active_factories: i32
+    pub cost: i64
+    pub speed: i64
+    pub produced: i64
+    pub priority: i32
+    pub amount: i32
+    pub created_hour: i32
+    pub base_level: i32
+    pub target_level: i32
+    pub completed: u8
+    pub current_segment: i32
+    pub remaining_cost: i64
+    pub route_start: u64
+    pub route_len: u64
+}

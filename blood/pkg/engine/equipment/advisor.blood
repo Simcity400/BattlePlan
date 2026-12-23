@@ -1,0 +1,47 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct Advisor {}
+
+pub const Advisor.CHARACTER: engine.memory.Field<Advisor, u64> = engine.memory.Field { offset: 0x10 }
+pub const Advisor.IDEA_TOKEN: engine.memory.Field<Advisor, engine.memory.Text> = engine.memory.Field { offset: 0x30 }
+pub const Advisor.SLOT: engine.memory.Field<Advisor, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
+pub const Advisor.TRAITS: engine.memory.Field<Advisor, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
+pub const Advisor.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a231d0 }
+
+@derive(Eq)
+pub struct AdvisorRow {
+    pub pointer: u64
+    pub character: u32
+    pub country: u32
+    pub ordinal: u32
+    pub key_start: u64
+    pub key_len: u64
+    pub idea_start: u64
+    pub idea_len: u64
+    pub slot_start: u64
+    pub slot_len: u64
+    pub modifier_start: u64
+    pub modifier_len: u64
+    pub modifier_recorded: bool
+    pub modifier_failure: Option<str>
+    pub tooltip_start: u64
+    pub tooltip_len: u64
+    pub tooltip_recorded: bool
+    pub tooltip_failure: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct DefinitionDemand { pub characters: u64, pub rows: u64, pub bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct ModifierDemand { pub rows: u64, pub bytes: u64, pub tooltip_bytes: u64 }
+
+pub fn Advisor.append_tooltips(mut rows: [AdvisorRow], mut bytes: Vec<u8>, move captured: CharacterNameWalk) -> CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Advisor.definitions_demand(game_state: u64) -> [DefinitionDemand; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Advisor.modifier_demand(game_state: u64) -> ModifierDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Advisor.walk_prefix_entry(entry: CharacterManagerEntry, mut output: Vec<AdvisorRow>, mut bytes: Vec<u8>) -> CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AdvisorRow.key(move row: AdvisorRow) -> uint.U128 { sys.missing() }
+pub fn AdvisorRow.start(move row: AdvisorRow) -> u64 { sys.missing() }
+pub fn AdvisorRow.len(move row: AdvisorRow) -> u64 { sys.missing() }
+pub fn AdvisorRow.is_empty(move row: AdvisorRow) -> bool { sys.missing() }

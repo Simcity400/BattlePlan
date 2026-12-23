@@ -1,0 +1,19 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ScriptEventRegistry {}
+
+pub const ScriptEventRegistry.PENDING_INSTANCE: engine.memory.Field<ScriptEventRegistry, u32> = engine.memory.Field { offset: 0x0 }
+pub const ScriptEventRegistry.PENDING_STRIDE: u64 = 0x38
+
+@derive(Copy, Eq)
+pub struct ScriptEventRegistryDelayed { pub pointer: u64, pub definition: u64, pub scope: u64, pub originator: u32, pub remaining: i32 }
+
+@derive(Copy, Eq)
+pub struct ScriptEventRegistryPending { pub instance: u32, pub definition: u64, pub scope: u64, pub originator: u32, pub due_hour: i32 }
+
+pub fn ScriptEventRegistry.delayed_array(country: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScriptEventRegistry.delayed_at(array: engine.memory.List, ordinal: u32) -> ScriptEventRegistryDelayed needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScriptEventRegistry.pending_last(state: u64, instance: u32) -> ScriptEventRegistryPending needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScriptEventRegistry.walk_fired(state: u64, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn ScriptEventRegistry.walk_pending(state: u64, visit: (ScriptEventRegistryPending) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

@@ -1,0 +1,17 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct Cryptology {}
+
+@derive(Copy, Eq)
+pub struct CryptologyRow {
+    pub owner_country: u32
+    pub target_country: u32
+    pub amount_raw: i64
+    pub bonus_days: i32
+    pub bonus_active: u8
+    pub decrypting: u8
+    pub ordinal: u32
+}
+
+pub fn Cryptology.walk(game_state: u64, mut output: Vec<CryptologyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,9 @@
+namespace engine.world
+
+pub struct AcclimatizationCategoryCategories {}
+
+pub fn AcclimatizationCategoryCategories.try_with_capacity(capacity: u64) -> AcclimatizationCategoryCategories { sys.missing() }
+pub fn AcclimatizationCategoryCategories.clear(mut categories: AcclimatizationCategoryCategories) { sys.missing() }
+pub fn AcclimatizationCategoryCategories.allocated_bytes(categories: AcclimatizationCategoryCategories) -> u64 { sys.missing() }
+pub fn AcclimatizationCategoryCategories.load(mut categories: AcclimatizationCategoryCategories, mut required: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AcclimatizationCategoryCategories.token(categories: AcclimatizationCategoryCategories, pointer: u64) -> Option<u32> { sys.missing() }

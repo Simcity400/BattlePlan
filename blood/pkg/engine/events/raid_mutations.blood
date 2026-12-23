@@ -1,0 +1,30 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct RaidMutations {}
+
+pub fn RaidMutations.daily_capacities() -> AdvisorMutationsMutationSite { sys.missing() }
+pub fn RaidMutations.mutations() -> [(AdvisorMutationsMutationSite, RaidMutationsReceiver); 35] { sys.missing() }
+pub const RaidMutations.ORIGIN_ROUTE_SITE: engine.memory.Field<RaidMutations, engine.memory.Place> = engine.memory.Field { offset: 0x22 }
+
+@derive(Copy, Eq)
+pub enum RaidMutationsReceiver {
+    State
+    StatePool
+    OriginState
+    Origin
+    CountryResources
+    StrategicAir
+    CountryTag
+    EveryCountry
+    PoolCapacity
+    Province
+    Route
+    OriginRoute
+    RouteSender
+    EveryRoute
+}
+
+pub fn RaidMutationsReceiver.handle(receiver: RaidMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn RaidMutationsReceiver.own(receiver: RaidMutationsReceiver) -> RaidMutationsReceiver { sys.missing() }
+pub fn RaidMutationsReceiver.renames(receiver: RaidMutationsReceiver) -> bool { sys.missing() }

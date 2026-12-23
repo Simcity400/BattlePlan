@@ -1,0 +1,53 @@
+/// Keeping what was read, to run the same readers later without the game.
+namespace engine.memory
+
+/// The stretches that were read since the trace began.
+pub service Trace { fn take() -> Image }
+
+/// Sits on another `Memory` and keeps every byte that it answers.
+pub layer Memory.Traced(): Memory, Trace needs { Memory } {
+    let reads: Shared<Mutex<Vec<Stretch>>> = Shared.new_mutex<Vec<Stretch>>([])
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let answer = Memory.word(address, width)
+        if answer is .Some(word) { keep(reads, address, [(word >> (i * 8)).to_u8() for i in 0..width]) }
+        answer
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let done = Memory.copy(address, mut to)
+        if done { keep(reads, address, to.to_vec()) }
+        done
+    }
+    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = Memory.rows(objects, parts, stride, mut to)
+        for i in 0..whole {
+            let at = i * stride
+            for part in parts {
+                keep(reads, objects[i].wrapping_add(part.from), to[at..at + part.length].to_vec())
+                at += part.length
+            }
+        }
+        whole
+    }
+    fn hint(address: u64, length: u64) { Memory.hint(address, length) }
+    fn take() -> Image { Image.joined(Shared.with_mutex(reads) { mut kept => std.mem.take(mut kept) }) }
+}
+
+priv fn keep(reads: Shared<Mutex<Vec<Stretch>>>, address: u64, move bytes: Vec<u8>) {
+    Shared.with_mutex(reads) { mut kept => kept.push(Stretch { address, bytes: move bytes }) }
+}
+
+/// An image of reads that may repeat, touch or overlap. Where two disagree, the later read counts.
+pub fn Image.joined(move reads: Vec<Stretch>) -> Image {
+    let bytes: std.OrderedMap<u64, u8> = std.OrderedMap.new()
+    for read in reads { for i in 0..read.bytes.len() { let _ = bytes.insert(read.address + i, read.bytes[i]) } }
+    let all = bytes.into_entries()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches: Vec<Stretch> = []
+    for (address, byte) in all {
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].address + stretches[last - 1].bytes.len() == address { stretches[last - 1].bytes.push(byte) }
+        else { stretches.push(Stretch { address, bytes: [byte] }) }
+    }
+    Image.new(move stretches)
+}

@@ -1,0 +1,17 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirGroup {}
+
+pub const AirGroup.HANDLE: engine.memory.Field<AirGroup, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const AirGroup.NAME: engine.memory.Field<AirGroup, engine.memory.Text> = engine.memory.Field { offset: 0x50 }
+pub const AirGroup.THEATRE_HANDLE: engine.memory.Field<AirGroup, u64> = engine.memory.Field { offset: 0x70 }
+pub const AirGroup.TYPE: u32 = 78
+pub const AirGroup.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a46a20 }
+pub const AirGroup.WINGS: engine.memory.Field<AirGroup, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
+
+@derive(Copy, Eq)
+pub struct AirGroupMemberRow { pub wing: u64, pub group: u64, pub ordinal: u32 }
+
+@derive(Copy, Eq)
+pub struct AirGroupRow { pub id: u64, pub theatre: u64, pub ordinal: u32, pub name_start: u64, pub name_len: u64 }

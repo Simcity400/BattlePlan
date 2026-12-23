@@ -1,0 +1,16 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NationalFocusProgress {}
+
+pub const NationalFocusProgress.COMPLETED_COUNT: engine.memory.Field<NationalFocusProgress, u32> = engine.memory.Field { offset: 0x4c }
+pub const NationalFocusProgress.COMPLETED_DATA: engine.memory.Field<NationalFocusProgress, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const NationalFocusProgress.COMPLETED_RVA: exe.Rva = exe.Rva { at: 0x2e7d00 }
+pub const NationalFocusProgress.COMPLETED_STRIDE: u64 = 8
+pub const NationalFocusProgress.CONTINUOUS: engine.memory.Field<NationalFocusProgress, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const NationalFocusProgress.COUNTRY: engine.memory.Field<NationalFocusProgress, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const NationalFocusProgress.CURRENT: engine.memory.Field<NationalFocusProgress, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const NationalFocusProgress.DAILY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x2e8bd0 }
+pub const NationalFocusProgress.PAUSED: engine.memory.Field<NationalFocusProgress, u8> = engine.memory.Field { offset: 0xb0 }
+pub const NationalFocusProgress.PROGRESS: engine.memory.Field<NationalFocusProgress, u64> = engine.memory.Field { offset: 0x38 }
+pub const NationalFocusProgress.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27b7ad8 }

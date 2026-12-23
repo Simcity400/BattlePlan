@@ -1,0 +1,7 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct MarketContractManager {}
+
+pub const MarketContractManager.COUNTRY_VECTOR_STRIDE: u64 = 0x18
+pub const MarketContractManager.OWNED_CONTRACTS: engine.memory.Field<MarketContractManager, engine.memory.List> = engine.memory.Field { offset: 0x0 }

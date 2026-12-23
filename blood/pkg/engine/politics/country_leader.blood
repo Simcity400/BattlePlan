@@ -1,0 +1,16 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CountryLeader {}
+
+@derive(Eq)
+pub struct CountryLeaderRow {
+    pub character: u32
+    pub country: u32
+    pub ideology: i32
+    pub current_ideology: Option<Option<u32>>
+    pub current_ideology_failure: Option<str>
+}
+
+pub fn CountryLeader.walk(game_state: u64, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryLeader.walk_entry(entry: engine.equipment.CharacterManagerEntry, mut output: Vec<CountryLeaderRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

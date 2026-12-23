@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ArmyManpowerValues {}
+
+pub const ArmyManpowerValues.CAPACITY: engine.memory.Field<ArmyManpowerValues, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ArmyManpowerValues.COUNT: engine.memory.Field<ArmyManpowerValues, engine.memory.Place> = engine.memory.Field { offset: 0x14 }
+pub const ArmyManpowerValues.DATA: engine.memory.Field<ArmyManpowerValues, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const ArmyManpowerValues.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d6bc8 }

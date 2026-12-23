@@ -1,0 +1,29 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct DecisionRuntime {}
+
+pub const DecisionRuntime.ADMISSION_OVERRIDE_RVA: exe.Rva = exe.Rva { at: 0x33ddaa2 }
+pub const DecisionRuntime.CANDIDATE_DEFINITION: engine.memory.Field<DecisionRuntime, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionRuntime.CANDIDATE_HEADERS: [u64; 4] = [0x160, 0x178, 0x190, 0x1a8]
+pub const DecisionRuntime.CANDIDATE_ROOT: engine.memory.Field<DecisionRuntime, u32> = engine.memory.Field { offset: 0x10 }
+pub const DecisionRuntime.CANDIDATE_STRIDE: u64 = 0x18
+pub const DecisionRuntime.EXPLICIT_TARGETS: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x21 }
+pub const DecisionRuntime.HEADERS: [u64; 6] = [64, 88, 112, 160, 232, 256]
+pub const DecisionRuntime.IGNORED_TOKENS: engine.memory.Field<DecisionRuntime, engine.memory.List> = engine.memory.Field { offset: 0x14f8 }
+pub const DecisionRuntime.REMOVAL_PASS_ACTIVE: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x1c1 }
+pub const DecisionRuntime.REMOVE_REQUESTED: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x2d }
+
+@derive(Copy, Eq)
+pub struct DecisionRuntimeRecord {
+    pub pointer: u64
+    pub definition: u64
+    pub days: i32
+    pub lifecycle: i32
+    pub flags: u8
+    pub country_target: Option<u32>
+    pub numeric_target: Option<i32>
+}
+
+pub fn DecisionRuntime.array(status: u64, container: u8) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DecisionRuntime.record(pointer: u64, container: u8) -> DecisionRuntimeRecord needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

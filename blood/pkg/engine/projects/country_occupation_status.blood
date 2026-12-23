@@ -1,0 +1,53 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct CountryOccupationStatus {}
+
+pub struct CountryOccupationStatusBuffersBuffer {
+    pub settings: Vec<CountryOccupationStatusRow>
+    pub laws: Vec<LawRow>
+    pub garrisons: Vec<game.values.script_flag.Row>
+    pub manpower: Vec<ManpowerRow>
+    pub reserve_manpower: Vec<ReserveManpowerRow>
+    pub names: Vec<u8>
+    pub equipment: Vec<game.values.script_flag.Row>
+}
+
+@derive(Eq)
+pub struct CountryOccupationStatusRow {
+    pub country: u32
+    pub garrison_template: Option<u64>
+    pub default_law_present: u8
+    pub law_start: u64
+    pub law_len: u64
+    pub occupied: Option<engine.country.RosterSpan>
+    pub occupied_reason: Option<str>
+}
+
+@derive(Eq)
+pub struct CountryOccupationStatusWalk {
+    pub settings: engine.memory.Outcome
+    pub laws: engine.memory.Outcome
+    pub group_laws: engine.memory.Outcome
+    pub garrisons: engine.memory.Outcome
+    pub manpower: engine.memory.Outcome
+    pub reserve_manpower: engine.memory.Outcome
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub equipment_len: u64
+    pub required_equipment: u64
+    pub fallback_law: Option<(u64, u64)>
+    pub occupied_len: u64
+    pub required_occupied: u64
+}
+
+@derive(Copy, Eq)
+pub struct ReserveManpowerRow { pub country: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+
+@derive(Copy, Eq)
+pub struct TemplateSelection { pub country: u32, pub occupied: Option<u32>, pub state: Option<u32>, pub template: Option<u64> }
+
+pub fn CountryOccupationStatus.occupied_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryOccupationStatus.template_priority(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryOccupationStatus.visit_template_selections(country: engine.memory.Country, countries: engine.country.CountryReader, visit: (TemplateSelection) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn CountryOccupationStatus.walk_with_occupied_buffer(game_state: u64, mut buffers: CountryOccupationStatusBuffersBuffer, mut occupied: Vec<u32>) -> CountryOccupationStatusWalk needs { engine.memory.Game } { sys.missing() }

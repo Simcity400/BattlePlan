@@ -1,0 +1,37 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LandEdges {}
+
+pub const LandEdges.ARMY_COMBAT_ENDED_RVA: exe.Rva = exe.Rva { at: 0xce7870 }
+pub const LandEdges.ATTACK_ACTIVITY_CALL_RVA: exe.Rva = exe.Rva { at: 0x13437d5 }
+pub const LandEdges.COMBAT_UNREADABLE: u8 = 1
+pub const LandEdges.DIVISION_UNREADABLE: u8 = 2
+pub const LandEdges.EXITED: u64 = 11
+pub const LandEdges.EXIT_WORDS: engine.memory.Field<LandEdges, engine.memory.Text> = engine.memory.Field { offset: 0xb }
+pub const LandEdges.GROUP_ACTIVITY_RVA: exe.Rva = exe.Rva { at: 0xd3d3c0 }
+pub const LandEdges.HIT: u64 = 12
+pub const LandEdges.HIT_WORDS: engine.memory.Field<LandEdges, engine.memory.Text> = engine.memory.Field { offset: 0x8 }
+pub const LandEdges.HOUR_UNREADABLE: u8 = 8
+pub const LandEdges.MEMBER_WORDS: engine.memory.Field<LandEdges, engine.memory.Place> = engine.memory.Field { offset: 0x4 }
+pub const LandEdges.NO_SIDE: u8 = 255
+pub const LandEdges.OPENED: u64 = 10
+pub const LandEdges.POOL_UNREADABLE: u8 = 16
+pub const LandEdges.SIDE_UNKNOWN: u8 = 4
+pub const LandEdges.START_COMBAT_RVA: exe.Rva = exe.Rva { at: 0xc0b8d0 }
+
+pub struct LandEdgesExit {}
+
+@derive(Copy, Eq)
+pub struct LandEdgesHit { pub combat: u64, pub attacker: u64, pub target: u64, pub army: u64, pub strength: i64, pub withheld: u8 }
+
+pub struct LandEdgesOpening { pub words: u64 }
+
+pub fn LandEdges.unpack(word: u64) -> Option<i32> { sys.missing() }
+pub fn LandEdgesExit.before(army: u64, pointer: u64) -> Option<LandEdgesExit> needs { engine.memory.Game } { sys.missing() }
+pub fn LandEdgesExit.copy_to(exit: LandEdgesExit, army: u64, put: (u64) -> ()) needs { engine.memory.Game } { sys.missing() }
+pub fn LandEdgesHit.read(observer: u64, attacker: u64, target: u64, strength: i64) -> LandEdgesHit needs { engine.memory.Game } { sys.missing() }
+pub fn LandEdgesHit.copy_to(hit: LandEdgesHit, put: (u64) -> ()) { sys.missing() }
+pub fn LandEdgesHit.decode(words: [u64]) -> Option<LandEdgesHit> { sys.missing() }
+pub fn LandEdgesOpening.read(pointer: u64) -> Option<LandEdgesOpening> needs { engine.memory.Game } { sys.missing() }
+pub fn LandEdgesOpening.copy_to(opening: LandEdgesOpening, put: (u64) -> ()) needs { engine.memory.Game } { sys.missing() }
