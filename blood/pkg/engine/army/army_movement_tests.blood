@@ -75,6 +75,17 @@ test "what the country forbids is settled before the state is looked at" {
     assert railway_in(scene.image(), 3, .Some(3))?.country_modifier == 21
 }
 
+test "an enemy's railways are not asked for what they allow their friends" {
+    let scene = railway_world()
+    scene.u32(LAND + 0xcc, 1)
+    scene.war()
+    assert railway_in(scene.torn([VALUES + 24]), 2, .Some(3)) == .Ok(game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: 0, state_modifier: .Some(0), friendly_state_modifier: .None })
+    // The war is over, and its army may pass.
+    scene.u8(0x2_dd00 + 0x49, 1)
+    scene.u64(0x2_d900 + 0x2a0, 1)
+    assert railway_in(scene.image(), 2, .Some(3)) == .Ok(game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: 0, state_modifier: .Some(0), friendly_state_modifier: .Some(17) })
+}
+
 test "each part that is not known has its own word" {
     let scene = railway_world()
     assert railway_in(scene.torn([VALUES + 24]), 2, .Some(3)) == .Err(.FriendlyStateModifier)

@@ -28,3 +28,5 @@ priv fn settled<T>(move result: Result<T, engine.memory.Refused>) -> T fails { e
 
 /// The game's own flags are bytes, and the recording keeps them as they are.
 priv fn flag(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }
+/// A field of a unit's stats behind the strength, where the game at hand keeps it.
+priv fn moved<Of, T>(field: engine.memory.Field<Of, T>) -> engine.memory.Field<Of, T> needs { exe.sites.Sites } { engine.memory.Moved<Of, T> { original: field.offset }.now() }
