@@ -22,7 +22,11 @@ fn push_raids(state: u64, mut out: str) needs { engine.memory.Game } {
         for one in rows.show_for[r.show_for_start..r.show_for_start + r.show_for_len] { say(mut out, "raid shown for", one) }
     }
     all(mut out, "raid rest", walk.cooldowns, rows.cooldowns)
-    if walk.parents is .Unavailable(_) { } else { for token in rows.type_tokens { say(mut out, "raid kind", token) } }
+    if walk.parents is .Unavailable(_) { } else {
+        out.push("raid kinds")
+        each(mut out, rows.type_tokens)
+        out.push("\n")
+    }
 
     let memo = engine.world.DefinitionMemo.try_with_capacity(64)
     let loud_rows: Vec<engine.air.RaidSpeedInputsRow> = []
@@ -64,9 +68,9 @@ priv fn push_raid_speeds(done: Result<(), engine.memory.Refused>, rows: [engine.
     }
 }
 
-fn push_launches(state: u64, mut kept: engine.air.VolunteerAir, mut out: str) needs { engine.memory.Game } {
+fn push_launches(state: u64, times: u64, mut kept: engine.air.VolunteerAir, mut out: str) needs { engine.memory.Game } {
     let certificates: [Option<(u64, u64, u64)>; 4] = [.None, .Some((1, 2, 3)), .Some((1, 2, 3)), .Some((1, 2, 4))]
-    for nth in 0..4u64 {
+    for nth in 0..times {
         let memo = engine.world.DefinitionMemo.try_with_capacity(4096)
         let rows = engine.air.RaidLaunchInputsRows {}
         let nobody = engine.air.VolunteerAir.new()

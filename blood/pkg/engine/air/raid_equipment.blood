@@ -34,11 +34,11 @@ priv fn equipment_row(live: RaidSpeedInputsRaid, mut arenas: RaidEquipmentArenas
     let kind_table = site(engine.equipment.EquipmentType.VTABLE_RVA, "module address overflow")?
     let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address: live.pointer }
     let pool = raid.address_of(RaidInstance.EQUIPMENT)
-    let headers: [[u8; 16]; 2] = [[0; 16]; 2]
-    let places = [engine.equipment.EquipmentVariantPool.ITEMS.offset, engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset]
-    for i in 0..2u64 { if !engine.memory.read_bytes(pool.wrapping_add(places[i]), mut headers[i]) { return refused("raid pool headers unreadable")? } }
-    let items = need(engine.memory.List.from_header(headers[0], engine.equipment.EquipmentEntry.STRIDE), "raid pool header invalid")?
-    let totals = need(engine.memory.List.from_header(headers[1], engine.equipment.AllocationEquipmentRow.STRIDE), "raid pool archetype header invalid")?
+    let headers: [u8; 0x28] = [0; 0x28]
+    let first = engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset
+    if !engine.memory.read_bytes(pool.wrapping_add(first), mut headers) { return refused("raid pool headers unreadable")? }
+    let items = need(engine.memory.List.from_header(headers[engine.equipment.EquipmentVariantPool.ITEMS.offset - first..], engine.equipment.EquipmentEntry.STRIDE), "raid pool header invalid")?
+    let totals = need(engine.memory.List.from_header(headers[..engine.memory.List.HEADER], engine.equipment.AllocationEquipmentRow.STRIDE), "raid pool archetype header invalid")?
     let nukes: i32 = field(raid, RaidInstance.NUKES, "raid nuke count unreadable")?
     let items_start = arenas.variants.len()
     let archetypes_start = arenas.archetype_tokens.len()
@@ -49,9 +49,10 @@ priv fn equipment_row(live: RaidSpeedInputsRaid, mut arenas: RaidEquipmentArenas
     }
     for index in 0..totals.count {
         let unreadable = "raid pool archetype total unreadable"
-        let at = need(totals.element(index, engine.equipment.AllocationEquipmentRow.STRIDE), unreadable)?
-        let kind: engine.memory.Object<engine.equipment.EquipmentType> = need(engine.memory.read(at + engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset), unreadable)?
-        let amount = need(engine.memory.read<i64>(at + engine.equipment.AllocationEquipmentRow.AMOUNT.offset), unreadable)?
+        let entry: [u8; 24] = [0; 24]
+        if !engine.memory.read_bytes(need(totals.element(index, engine.equipment.AllocationEquipmentRow.STRIDE), unreadable)?, mut entry) { return refused(unreadable)? }
+        let kind: engine.memory.Object<engine.equipment.EquipmentType> = engine.memory.Object { address: std.bytes.load_u64_le(entry, engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset) }
+        let amount = std.bytes.load_i64_le(entry, engine.equipment.AllocationEquipmentRow.AMOUNT.offset)
         let missing = "raid pool archetype null or unreadable"
         if kind.address == 0 { return refused(missing)? }
         let table = need(engine.memory.read<u64>(kind.address), missing)?

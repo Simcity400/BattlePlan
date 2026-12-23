@@ -201,9 +201,10 @@ priv fn read_pools(page: Vec<u64>, mut buffers: RegistrationBuffers, mut carrier
     let second_table = site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, overflow)?
     let rows = engine.memory.gather(page.clone(), AirBase.POOL)
     for i in 0..rows.len() {
-        let known = if rows.is_whole(i) { table_of(rows, i) } else { engine.memory.read<u64>(page[i]) }
-        if known != .Some(pool_table) { return refused(BASE_MISMATCH)? }
-        let members = need(list_in(rows, i, engine.parts.AirWingPool.WINGS, 8), "air pool wing vector unreadable or invalid")?
+        let no_wings = "air pool wing vector unreadable or invalid"
+        if !rows.is_whole(i) { return refused(if engine.memory.read<u64>(page[i]).is_some() { no_wings } else { BASE_MISMATCH })? }
+        if table_of(rows, i) != .Some(pool_table) { return refused(BASE_MISMATCH)? }
+        let members = need(list_in(rows, i, engine.parts.AirWingPool.WINGS, 8), no_wings)?
         carrier.begin_pool(page[i], members)
         let first: u32 = 0
         while first < members.count {
