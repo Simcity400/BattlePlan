@@ -140,17 +140,10 @@ pub(super) fn prepare(
     content_reader_layers::set_install_dirs(prepared.0.clone(), prepared.1.clone());
     for effect in effects {
         match effect {
-            AppEffect::Library(LibraryEffect::List { token, folder }) => {
+            AppEffect::Library(effect) => {
                 lists += 1;
                 startup_listing = true;
-                let cache_dir = folders.data.clone();
-                let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
-                run_where(
-                    &mut pool,
-                    answers.holds_up(&folder),
-                    move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
-                    move |why| Done::Listed { token, born: None, result: Err(why) },
-                );
+                run_library(&mut pool, &folders, &answers, None, effect);
             }
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let (entry, control) = make_opening(token, &wake);
@@ -447,6 +440,7 @@ pub(super) fn assemble(
         dev_session,
         watching: None,
         refreshes: 0,
+        moved: Default::default(),
         watched: 0,
         lists,
         wake,

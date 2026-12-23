@@ -194,7 +194,7 @@ impl AppEvent {
             AppEvent::Map(_, event) => event.reply().is_some(),
             AppEvent::PopOut(event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
-            AppEvent::Library(event) => event.reply().is_some(),
+            AppEvent::Library(event) => event.reply().is_some() || matches!(event, LibraryEvent::Read { .. }),
             AppEvent::Edits(event) => event.reply().is_some(),
             AppEvent::NotesWrite(event) => event.reply().is_some(),
             AppEvent::LayoutsWrite(event) => event.reply().is_some(),
@@ -1244,7 +1244,7 @@ impl App {
             AppEvent::Notice(event) => self.notices.step(event).map(|never| match never {}),
             AppEvent::Library(LibraryEvent::SetFolder(_) | LibraryEvent::Clear) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Library(event) => {
-                let listed = matches!(event, LibraryEvent::Listed { .. });
+                let listed = matches!(event, LibraryEvent::Listed { .. } | LibraryEvent::Looked { .. });
                 let outcome = self.library.step(event).map(AppEffect::Library);
                 if listed && outcome.applied() {
                     let mut effects = outcome.effects();
@@ -1255,17 +1255,18 @@ impl App {
             }
             AppEvent::Edits(event) => {
                 let rename = match (&event, self.edits.task()) {
-                    (EditsEvent::Done { result: Ok(done), .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), done.renamed.clone())),
+                    (EditsEvent::Done { result, .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), result.as_ref().ok().and_then(|done| done.renamed.clone()))),
                     _ => None,
                 };
                 let outcome = self.edits.step(event).map(AppEffect::Edits);
                 if let Some((recording, path, renamed)) = rename && outcome.applied() {
                     let mut effects = outcome.effects();
+                    let moved = std::iter::once(path.clone()).chain(renamed.clone()).collect();
                     if let Some(renamed) = renamed && self.notes.value().pinned(&recording, &path) {
                         let next = self.notes.value().edited(NoteEdit::Pin(recording.clone(), path, false)).edited(NoteEdit::Pin(recording, renamed, true));
                         effects.extend(self.change_notes(next).effects());
                     }
-                    if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Refresh).map(AppEffect::Library) {
+                    if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Moved(moved)).map(AppEffect::Library) {
                         effects.extend(listed);
                     }
                     return Outcome::Applied(effects);

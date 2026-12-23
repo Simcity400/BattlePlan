@@ -28,6 +28,7 @@ pub(crate) const OPEN_CAMPAIGNS: &str = "Open";
 pub(crate) const OPEN_ANOTHER: &str = "Open Another Recording";
 pub(crate) const FIND_RECORDING: &str = "Find A Recording";
 pub const NO_MATCHING_RECORDINGS: &str = "No Matching Recordings";
+pub const NO_LONGER_HERE: &str = "No Longer In This Folder";
 pub(crate) const ALL_OPEN: &str = "All Recordings Open";
 pub(crate) const READING_FOLDER: &str = "Reading your recordings folder…";
 pub(crate) const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";

@@ -193,7 +193,11 @@ reach!(LIBRARY: enum app_state::library::LibraryEvent {
     Clear => Setting("folders.recordings"),
     Refresh => Command("library list", ""),
     Retry => Command("library list", ""),
+    Moved => Inside("a file in the recordings folder changed"),
+    Read => Inside(ANSWER),
+    Reading => Inside(ANSWER),
     Listed => Inside(ANSWER),
+    Looked => Inside(ANSWER),
     NotListed => Inside(ANSWER),
 });
 
