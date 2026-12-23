@@ -2116,6 +2116,7 @@ pub struct Composition {
 impl Composition {
     pub fn blank(device: &wgpu::Device, queue: &wgpu::Queue, logical_size: [u32; 2]) -> std::io::Result<Self> {
         Ok(Self {
+            lights: Vec::new(),
             back_view: None,
             needs_design_button: false,
             design_edited: false,
