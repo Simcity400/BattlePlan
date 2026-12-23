@@ -36,12 +36,13 @@ SOURCES = [here / name for name in ("equipment.rs", "line.rs", "made.rs", "rows.
 CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values|game_base)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
-def newest(folder, name, hint):
+def built(folder, name, native=b""):
+    """The library of a crate. There may be several builds of it: the one that the crate engine-native was built with is
+    wanted, or its statics are not those that the readers see."""
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
-    fitting = [path for path in found if path.stem.split("-")[-1] in hint]
+    fitting = [path for path in found if path.stem.split("-")[-1].encode() in native]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
 
@@ -52,10 +53,10 @@ def rust():
         shutil.copyfile(replay / name, out / name)
     for path in SOURCES:
         shutil.copyfile(path, out / path.name)
-    hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
+    native = built(build, "engine_native").read_bytes()
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
     for crate in CRATES:
-        arguments += ["--extern", f"{crate}={newest(build, crate, hint).as_posix()}"]
+        arguments += ["--extern", f"{crate}={built(build, crate, native).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     program = out / "equipment.exe"

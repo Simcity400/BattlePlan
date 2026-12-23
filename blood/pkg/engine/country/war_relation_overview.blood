@@ -149,25 +149,46 @@ priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (e
     cache.visits.clear()
     cache.rows.clear()
     cache.goals.clear()
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        let diplomacy = object<engine.parts.DiplomacyStatus>(object<Country>(country.pointer).expect(Country.DIPLOMACY_STATUS, OVERVIEW_RECORD)?)
-        let header: [u8; 16] = [0; 16]
-        if !engine.memory.read_bytes(diplomacy.address_of(OWNED_RELATIONS), mut header) { return refused(OVERVIEW_RECORD)? }
-        let .Some(owned) = engine.memory.List.from_header(header, 8) else { return refused(OVERVIEW_LIST)? }
-        expect_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, "war diplomacy vtable withheld", OVERVIEW_TABLE)?
-        if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, OVERVIEW_RECORD)? != country.pointer { return refused("war overview diplomacy owner mismatch")? }
-        owners(country, diplomacy.address)
-        let before = cache.rows.len()
+    let .Some(table) = exe.sites.at(engine.parts.DiplomacyStatus.VTABLE_RVA) else { return refused("war diplomacy vtable withheld")? }
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let known = next_countries(countries, mut slot)?
+        let fields = engine.memory.gather([country.pointer for country in known], OVERVIEW_COUNTRY)
+        expect_whole(fields, OVERVIEW_RECORD)?
+        let heads = engine.memory.gather([fields.get(i, Country.DIPLOMACY_STATUS) ?? 0 for i in 0..known.len()], DIPLOMACY_HEAD)
+        expect_whole(heads, OVERVIEW_RECORD)?
         let relations: Vec<u64> = []
-        push_relations(owned, mut relations, "war overview owned pointer page unreadable", OVERVIEW_RECORD)?
-        let kinds = engine.memory.gather(move relations, RELATION_KIND)
-        for i in 0..kinds.len() {
-            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(OVERVIEW_RECORD)? }
-            if kind == exe.sites.fixed(.WarRelation) { push_owned_war(mut cache, countries, country, diplomacy.address, i.to_u32(), kinds.object(i))? }
+        // Where the relations of each country end.
+        let ends: Vec<u64> = []
+        for list in owned_lists(heads)? {
+            push_relations(list, mut relations, "war overview owned pointer page unreadable", OVERVIEW_RECORD)?
+            ends.push(relations.len())
         }
-        cache.visits.push(Visit { country, diplomacy: diplomacy.address, has_war: cache.rows.len() > before })
+        let kinds = engine.memory.gather(move relations, RELATION_KIND)
+        expect_whole(kinds, OVERVIEW_RECORD)?
+        for i in 0..known.len() {
+            let country = known[i]
+            let diplomacy = heads.object(i).address
+            if heads.get(i, DIPLOMACY_TABLE) != .Some(table) { return refused(OVERVIEW_TABLE)? }
+            if heads.get(i, engine.parts.DiplomacyStatus.COUNTRY) != .Some(country.pointer) { return refused("war overview diplomacy owner mismatch")? }
+            owners(country, diplomacy)
+            let before = cache.rows.len()
+            let start = if i == 0 { 0 } else { ends[i - 1] }
+            for at in start..ends[i] { if kinds.get(at, Relation.TYPE_ID) == .Some(exe.sites.fixed(.WarRelation)) { push_owned_war(mut cache, countries, country, diplomacy, (at - start).to_u32(), kinds.object(at))? } }
+            cache.visits.push(Visit { country, diplomacy, has_war: cache.rows.len() > before })
+        }
     }
+}
+priv const OVERVIEW_COUNTRY: engine.memory.Shape<Country> = engine.memory.Shape.new([Country.DIPLOMACY_STATUS.part()])
+priv fn owned_lists(heads: engine.memory.Gathered<engine.parts.DiplomacyStatus>) -> Vec<engine.memory.List> fails { engine.memory.Refused } {
+    let lists: Vec<engine.memory.List> = []
+    for i in 0..heads.len() {
+        let header: [u8; 16] = [0; 16]
+        if heads.bytes(i, OWNED_RELATIONS.offset, 16) is .Some(bytes) { sys.bytes.copy(mut header, bytes) }
+        let .Some(list) = engine.memory.List.from_header(header, 8) else { return refused(OVERVIEW_LIST)? }
+        lists.push(list)
+    }
+    lists
 }
 priv fn push_owned_war(mut cache: DiscoveryCache, countries: CountryReader, owner: engine.memory.Country, diplomacy: u64, ordinal: u32, relation: engine.memory.Object<Relation>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     expect_table(relation, WarRelation.VTABLE_RVA, "war vtable withheld", OVERVIEW_TABLE)?
