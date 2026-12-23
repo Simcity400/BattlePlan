@@ -10,12 +10,12 @@ pub fn CountryInputMutations.crew_writers() -> (u64, u64) { sys.missing() }
 pub const CountryInputMutations.EFFECT_PROGRESS_SOURCE: u32 = 2
 pub const CountryInputMutations.EXILE_EQUIPMENT_LEGITIMACY: u64 = 92
 pub const CountryInputMutations.FACTION_SHARING_BASE: u64 = 70
-pub const CountryInputMutations.GROW_INTEL_NETWORK: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x2e }
+pub const CountryInputMutations.GROW_INTEL_NETWORK: u64 = 46
 pub fn CountryInputMutations.mutations() -> [(AdvisorMutationsMutationSite, CountryInputMutationsReceiver, CountryInputMutationsTables); 98] { sys.missing() }
-pub const CountryInputMutations.PROJECT_DATABASE_RESYNC: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x36 }
-pub const CountryInputMutations.PROJECT_REWARD_OPTION: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x34 }
+pub const CountryInputMutations.PROJECT_DATABASE_RESYNC: u64 = 54
+pub const CountryInputMutations.PROJECT_REWARD_OPTION: u64 = 52
 pub const CountryInputMutations.PROVINCE_WEATHER_REBUILD_RVA: exe.Rva = exe.Rva { at: 0xfa4b50 }
-pub const CountryInputMutations.REBUILD_LOCALIZED_NAME: engine.memory.Field<CountryInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x3e }
+pub const CountryInputMutations.REBUILD_LOCALIZED_NAME: u64 = 62
 pub const CountryInputMutations.REFRESH_SHIP_CREWS: u64 = 94
 pub const CountryInputMutations.REFRESH_WING_CREWS: u64 = 93
 pub const CountryInputMutations.REMOVE_SENT_EXPEDITIONARY: u64 = 97

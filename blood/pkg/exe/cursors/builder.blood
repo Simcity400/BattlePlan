@@ -92,8 +92,8 @@ priv fn slot_address(slot: StackSlot, frame_delta: Option<i64>) -> u64 fails { e
     let delta = frame_delta ?? fail invalid("cursor vector uses RBP without a proven frame delta")
     STACK + delta.to_u64() + slot.offset
 }
-priv fn is_same_slot(slot: Option<StackSlot>, other: StackSlot, frame_delta: Option<i64>) -> bool {
-    let .Some(slot) = slot else { return false }
+priv fn is_same_slot(maybe: Option<StackSlot>, other: StackSlot, frame_delta: Option<i64>) -> bool {
+    let .Some(slot) = maybe else { return false }
     if slot == other { return true }
     let .Ok(a) = try slot_address(slot, frame_delta) else { return false }
     let .Ok(b) = try slot_address(other, frame_delta) else { return false }
@@ -141,10 +141,10 @@ priv fn is_load_call(program: exe.program.Program, i: x86.Instruction, loader: L
 }
 
 /// A call with the stack slots it is given.
-@derive(Copy)
 priv struct CallSite { index: u64, direct: Option<u32>, rcx: Option<StackSlot>, rdx: Option<StackSlot>, r8: Option<StackSlot>, r9: Option<StackSlot> }
 
 /// Which instructions build the list, and with which helpers. The places count from the function's start.
+@derive(Copy)
 priv struct Plan { start: u64, last_push: u64, load: u64, list: StackSlot, init: Option<u32>, push: u32 }
 
 priv fn locate_builder(program: exe.program.Program, code: [x86.Instruction], after: u64, loader: Loader, frame_delta: Option<i64>) -> Plan fails { exe.Invalid } {
@@ -186,7 +186,7 @@ priv fn locate_builder(program: exe.program.Program, code: [x86.Instruction], af
         let is_argument = is_same_slot(site.rdx, list, frame_delta) || is_same_slot(site.r8, list, frame_delta) || is_same_slot(site.r9, list, frame_delta)
         if site.index >= load || (!is_receiver && !is_argument) { continue }
         touching += 1
-        if is_receiver && site.rdx.is_some() && !is_argument { pushes.push(site) }
+        if is_receiver && site.rdx.is_some() && !is_argument { pushes.push(site.clone()) }
         else if pushes.is_empty() && init_site.is_none() && is_receiver && site.rdx.is_none() && !is_argument { init_site = .Some(site) }
         else { fail invalid("unverified call touches cursor vector before cursor load") }
     }
@@ -317,8 +317,8 @@ priv struct Construction {
 @overflow(wrap)
 priv fn new_construction(program: exe.program.Program, frame_delta: Option<i64>, list: u64, loader: Loader) -> Construction {
     let run = Construction { list, registers: exe.machine.Registers.new(), vectors: exe.machine.Vectors.new(), memory: exe.machine.Memory.new(), strings: [], next_heap: HEAP, paths: [] }
-    let _ = try run.registers.set(.RSP, STACK)
-    if frame_delta is .Some(delta) { let _ = try run.registers.set(.RBP, STACK + delta.to_u64()) }
+    assert (try run.registers.set(.RSP, STACK)).is_ok()
+    if frame_delta is .Some(delta) { assert (try run.registers.set(.RBP, STACK + delta.to_u64())).is_ok() }
     run.memory.write_u64(MOUSE_OBJECT, MOUSE_VTABLE)
     run.memory.write_u64(MOUSE_VTABLE + loader.vtable_offset, program.address_of(loader.entry))
     run
@@ -453,7 +453,7 @@ priv fn construct(program: exe.program.Program, plan: Plan, calls: Calls, mut ru
         if i.op0_register().full_register() is .RSP | .RBP { fail invalid("stack or frame pointer overwritten in cursor list") }
         if run.registers.address(i) is .Some(address) { set(mut run.registers, i.op0_register(), address)? } else { run.registers.remove(i.op0_register()) }
     } else if mnemonic == .Xor && clears { set(mut run.registers, i.op0_register(), 0)? }
-    else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(0, 16)) }
+    else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.from_number(0, 16)) }
     else if mnemonic == .Call {
         let target = exe.machine.call_target(program, i) ?? fail invalid("indirect call inside cursor list")
         construct_call(program, plan, calls, mut run, target)?

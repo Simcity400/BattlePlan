@@ -57,6 +57,7 @@ priv fn position(mut r: Draws, extent: game.time.Extent) -> f64 {
 priv const SPEEDS: [f64; 11] = [1.0, 0.0, -1.0, 24.0, 1e-7, std.f64.NAN, std.f64.INFINITY, 7.5, 1e300, 168.0, 0.3333333333333333]
 priv fn ends(extent: Option<game.time.Extent>) -> Option<(i32, i32)> { if extent is .Some(own) { .Some((own.first, own.last)) } else { .None } }
 
+priv const ODD_TIMES: [f64; 5] = [0.0, -1.0, std.f64.NAN, std.f64.INFINITY, 1e308]
 priv fn clocks(mut r: Draws, mut o: str) {
     for _ in 0..600 {
         let speed = SPEEDS[r.below(11)]
@@ -86,7 +87,7 @@ priv fn clocks(mut r: Draws, mut o: str) {
                 5 => clock.pause()
                 6 | 7 => clock.play()
                 8 => answer = try clock.set_speed(place / 1e6)
-                _ => clock.advance(r.below(100_000).to_f64() / 997.0)
+                _ => clock.advance(if r.one_in(6) { ODD_TIMES[r.below(5)] } else { r.below(100_000).to_f64() / 997.0 })
             }
             let sample: Option<((u64, f64, bool), (f64, u64, i32))> = if clock.sample() is .Some(s) { .Some(((s.branch, s.position, s.playing), (s.hours_per_second, s.generation, s.hour()))) } else { .None }
             o.push("step $step ${p(answer)} ${p(sample)} ${p(ends(clock.extent()))}\n")
@@ -219,7 +220,7 @@ priv fn steps(mut r: Draws, mut o: str) {
         let healthy = r.below(8).to_i16() - 1
         let health = game.values.railways.RailwayBuildingHealth { level, healthy, partial: r.maybe({ mut r => r.long() }) }
         let state: Option<game.values.railways.RailwayBuildingState> = .None
-        if !r.one_in(4) { state = .Some(game.values.railways.RailwayBuildingState { building: r.maybe({ mut r => health }) }) }
+        if !r.one_in(4) { state = .Some(game.values.railways.RailwayBuildingState { building: r.maybe({ mut _r => health }) }) }
         let first = r.next().to_i16()
         let whole = try game.values.railways.level_efficiency(first, r.next().to_i16(), a)
         let cooldown = r.below(3).to_i32() - 1
@@ -496,7 +497,7 @@ pub fn fuel(mut r: Draws, mut o: str) {
 priv fn path_of(found: Result<str, sys.process.NoFolder>) -> str { match found { .Ok(path) => p(path), .Err(none) => "!${p(none.why)}" } }
 
 pub fn folders(mut o: str) {
-    let paths = ["", "C:\\Users\\x", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"]
+    let paths = ["", "C:\\Users\\Player", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"]
     for folder in [sys.process.Folder.Config, sys.process.Folder.Data, sys.process.Folder.Cache] {
         for first in paths {
             for home in ["", "/home/me", "C:\\me"] {

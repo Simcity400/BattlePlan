@@ -1,4 +1,3 @@
-/* What only Windows itself can say or do about threads, processors, processes and the heap. */
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
@@ -8,8 +7,6 @@
 
 int32_t sys_thread_level(void) { return GetThreadPriority(GetCurrentThread()); }
 int32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level); }
-int32_t sys_process_set_background(int32_t background) { return SetPriorityClass(GetCurrentProcess(), background ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS); }
-int32_t sys_process_background(void) { return GetPriorityClass(GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS; }
 
 int32_t sys_thread_processors(uint64_t *mask, uint32_t *group) {
     GROUP_AFFINITY held = {0};
@@ -25,7 +22,6 @@ int32_t sys_thread_set_processors(uint64_t mask, uint32_t group) {
 uint64_t sys_process_processors(void) {
     DWORD_PTR process = 0, system = 0;
     if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process) return process;
-    /* More than one group: the mask is empty. */
     DWORD count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     return count >= 64 ? UINT64_MAX : ((uint64_t)1 << count) - 1;
 }
@@ -47,7 +43,6 @@ uint64_t sys_cores(uint32_t group, uint64_t *masks, size_t room) {
     return count;
 }
 
-/* PROCESS_MEMORY_COUNTERS_EX2: older systems refuse it and know no private working set. */
 int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
     HANDLE handle = process ? (HANDLE)(uintptr_t)process : GetCurrentProcess();
     PROCESS_MEMORY_COUNTERS_EX2 newer = {.cb = sizeof newer};
@@ -94,7 +89,6 @@ uint64_t sys_process_open(uint32_t pid, int32_t *gone) {
 int32_t sys_process_alive(uint64_t process) { return WaitForSingleObject((HANDLE)(uintptr_t)process, 0) != WAIT_OBJECT_0; }
 void sys_process_close(uint64_t process) { CloseHandle((HANDLE)(uintptr_t)process); }
 
-/* HeapSummary came with Windows 11. */
 typedef struct Summary { DWORD cb; SIZE_T allocated, committed, reserved, most; } Summary;
 typedef BOOL(WINAPI *Summarise)(HANDLE, DWORD, Summary *);
 uint64_t sys_heap_committed(void) {
@@ -103,5 +97,4 @@ uint64_t sys_heap_committed(void) {
     return summarise && summarise(GetProcessHeap(), 0, &summary) ? summary.committed : 0;
 }
 int32_t sys_heap_compact(void) { return HeapCompact(GetProcessHeap(), 0) != 0; }
-/* The newer heap begins with this mark at 16; the older one has its own at another place. */
 int32_t sys_heap_segmented(void) { return *(const uint32_t *)((const uint8_t *)GetProcessHeap() + 16) == 0xddeeddee; }

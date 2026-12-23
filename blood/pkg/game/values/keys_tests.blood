@@ -1,0 +1,10 @@
+namespace game.values.keys
+
+test "a chord with control needs control and nothing else" {
+    let chord = Chord.with_ctrl(.F)
+    assert chord == Chord { ctrl: true, ..Chord.of(.F) }
+    let press = Press { key: .F, physical: .None, pressed: true, again: false, modifiers: Modifiers { alt: false, ctrl: true, shift: false, command: false } }
+    assert pressed_by(chord, press, false)
+    assert !pressed_by(Chord.of(.F), press, false)
+    assert !pressed_by(chord, Press { modifiers: Modifiers { shift: true, ..press.modifiers }, ..press }, false)
+}

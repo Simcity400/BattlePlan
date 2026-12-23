@@ -7,7 +7,7 @@ pub const TechnologyTemplate.ID: engine.memory.Field<TechnologyTemplate, engine.
 pub const TechnologyTemplate.MAX_LEVEL: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3dc }
 pub const TechnologyTemplate.RESEARCH_COST: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3e0 }
 pub const TechnologyTemplate.TECHNOLOGY_HANDLE: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3c }
-pub const TechnologyTemplate.YEAR: engine.memory.Field<TechnologyTemplate, engine.memory.List> = engine.memory.Field { offset: 0x3d8 }
+pub const TechnologyTemplate.YEAR: engine.memory.Field<TechnologyTemplate, i32> = engine.memory.Field { offset: 0x3d8 }
 
 pub struct TechnologyTemplateAdmission {}
 

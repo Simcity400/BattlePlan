@@ -3,7 +3,7 @@ namespace engine.naval
 @derive(Copy)
 pub struct NavalMineInputs {}
 
-pub const NavalMineInputs.DECAY_SLICES: engine.memory.Field<NavalMineInputs, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const NavalMineInputs.DECAY_SLICES: u64 = 24
 pub const NavalMineInputs.PERSISTENT_RECEIVER: engine.memory.Field<NavalMineInputs, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub fn NavalMineInputs.writers() -> [(str, exe.Rva); 7] { sys.missing() }
 

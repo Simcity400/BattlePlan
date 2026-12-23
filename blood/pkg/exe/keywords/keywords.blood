@@ -156,8 +156,8 @@ priv fn push_row(mut rows: std.bytes.Bytes, number: u64, name: str) {
     rows.push_byte('\n')
 }
 /// The digest that the words of a known build must have.
-priv fn keyword_digest(identity: Option<exe.build.Identity>) -> Option<str> {
-    let identity = identity?
+priv fn keyword_digest(maybe: Option<exe.build.Identity>) -> Option<str> {
+    let identity = maybe?
     if identity.is_postern_1_20_2() { .Some(KEYWORDS_DIGEST_1_20_2) }
     else if exe.build.BUILD_1_20_1.matches(identity) { .Some(KEYWORDS_DIGEST_1_20_1) }
     else if exe.build.PINNED_BUILD.matches(identity) || exe.build.BUILD_1_19_4_2.matches(identity) { .Some(KEYWORDS_DIGEST) }

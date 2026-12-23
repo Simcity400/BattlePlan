@@ -1,8 +1,8 @@
-/// The game's fixed-point numbers, 100,000 for one: powers, and the text the game writes for them.
-/// `game.number` has `SCALE`, `fraction` and `log`.
+/// The game's fixed-point numbers, 100,000 for one: the sums of `game.number` with the app's refusal, and the text the
+/// game writes for them.
 namespace game.values.fixed5
 
-pub const SCALE: i64 = 100_000
+pub const SCALE: i64 = game.number.SCALE
 priv const TRAPS: str = "native fixed5 fraction traps"
 
 pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { game.Refused } {
@@ -11,24 +11,11 @@ pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { game.Refused } 
 pub fn log(value: i64) -> i64 fails { game.Refused } {
     game.number.log(value) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
 }
-/// Wraps, as the game's does.
-@overflow(wrap)
 pub fn exp(value: i64) -> i64 fails { game.Refused } {
-    let (term, sum, divisor): (i64, i64, i32) = (SCALE, SCALE, 1)
-    loop {
-        let factor = fraction(value, divisor.to_i64() * SCALE)?
-        divisor += 1
-        term = factor * term / SCALE
-        sum += term
-        if term == 0 { return sum }
-    }
+    game.number.exp(value) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
 }
-/// The game looks at the lowest bit of the exponent to give a negative base its sign back.
-@overflow(wrap)
 pub fn power(base: i64, exponent: i64) -> i64 fails { game.Refused } {
-    let logarithm = log(if base < 0 { - base } else { base })?
-    let value = exp(logarithm * exponent / SCALE)?
-    if base < 0 && exponent & 1 != 0 { - value } else { value }
+    game.number.power(base, exponent) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
 }
 
 /// `trim` leaves out zeros at the end. The decimals are cut, not rounded. The whole part keeps 32 bits.

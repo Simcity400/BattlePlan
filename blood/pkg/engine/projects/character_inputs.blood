@@ -4,7 +4,7 @@ namespace engine.projects
 pub struct CharacterInputs {}
 
 pub const CharacterInputs.CENSUS_PAGE: u64 = 64
-pub const CharacterInputs.MAP_SENTINEL: engine.memory.Field<CharacterInputs, engine.memory.Place> = engine.memory.Field { offset: 0x1a }
+pub const CharacterInputs.MAP_SENTINEL: u64 = 26
 
 pub struct CensusWalk {}
 

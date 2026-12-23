@@ -1,5 +1,5 @@
 //! What the Rust table reader says about a game folder, as text. `tables.blood` writes the same.
-//! usage: tables plan GAME  |  tables PLAN.txt GAME
+//! usage: tables plan GAME  |  tables PLAN.txt GAME  |  tables files GAME...
 use engine_executable::build::{self, ExecutableIdentity, RecordedBuild};
 use engine_executable::executable_tables::{self as tables, ExecutableTables, auxiliary, commands, cursors, numeric, pe::PeImage, recorded, registries};
 use engine_executable::fixed_tokens::FixedToken;
@@ -295,8 +295,25 @@ fn plan(game: &Path) {
     for (at, flip) in places { println!("{at:x} {flip:x}"); }
 }
 
+/// Folders in which something is missing or damaged.
+fn files(folders: &[String]) {
+    for folder in folders {
+        let folder = Path::new(folder);
+        println!("{}", folder.file_name().unwrap().to_str().unwrap());
+        for file in tables::installed_files(folder) { println!("  {}", file.strip_prefix(folder).unwrap().to_str().unwrap().replace('\\', "/")); }
+        match tables::installed(folder) {
+            Err(error) => println!("  {:?}", error.kind()),
+            Ok(installed) => {
+                println!("  read whole {}", installed.read_whole);
+                for warning in installed.tables.warnings() { println!("  {warning}"); }
+            }
+        }
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments[0] == "files" { return files(&arguments[1..]); }
     let game = Path::new(&arguments[1]);
     if arguments[0] == "plan" { return plan(game); }
     let mut out = String::new();

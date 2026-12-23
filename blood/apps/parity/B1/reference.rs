@@ -1,6 +1,3 @@
-//! What the Rust app's own crates answer, for blood/apps/parity/B1 to be compared with.
-//! usage: reference DIR. Writes for each part DIR/PART.draws, the numbers that make the inputs, and DIR/PART.rust.
-//! Every number that an input is made of comes from `Draws::next`, so the Blood side gets it from the file.
 use std::fmt::Write as _;
 
 mod p;
@@ -32,4 +29,5 @@ fn main() {
     part(&dir, "wars", model::wars);
     part(&dir, "peace", model::peace);
     part(&dir, "folders", values::folders);
+    part(&dir, "constants", values::constants);
 }

@@ -9,7 +9,7 @@ pub const ProvinceNeighbour.CROSSING_KIND: engine.memory.Field<ProvinceNeighbour
 pub const ProvinceNeighbour.FLAG: engine.memory.Field<ProvinceNeighbour, u8> = engine.memory.Field { offset: 0x11 }
 pub const ProvinceNeighbour.MOVEMENT_DISTANCE: engine.memory.Field<ProvinceNeighbour, i64> = engine.memory.Field { offset: 0x18 }
 /// Two `i32`, first x.
-pub const ProvinceNeighbour.CROSSING_POINT: engine.memory.Field<ProvinceNeighbour, u32> = engine.memory.Field { offset: 0x20 }
+pub const ProvinceNeighbour.CROSSING_POINT: engine.memory.Field<ProvinceNeighbour, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
 
 @derive(Copy, Eq)
 pub struct ProvinceNeighbourRecord { pub id: u32, pub crossing_kind: u8, pub flag: u8, pub distance: i64, pub crossing: [i32; 2] }

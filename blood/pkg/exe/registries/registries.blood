@@ -139,8 +139,8 @@ pub fn RegistryTables.decode(program: exe.program.Program, keywords: exe.keyword
         tables.effect_identities.push((row.token, project_class_name(canonical(row.class))?, class))
     }
     for (class, vtable) in raw.contexts {
-        let identity = class_identity(mut identities, class, vtable)
-        tables.context_effect_names.insert(identity, project_class_name(canonical(class))?)
+        let own = class_identity(mut identities, class, vtable)
+        tables.context_effect_names.insert(own, project_class_name(canonical(class))?)
     }
     tables.unmatched = std.mem.replace(mut identities.unmatched, std.BTreeMap.new())
     tables

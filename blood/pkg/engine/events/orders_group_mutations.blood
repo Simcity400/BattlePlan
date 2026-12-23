@@ -3,7 +3,7 @@ namespace engine.events
 @derive(Copy)
 pub struct OrdersGroupMutations {}
 
-pub const OrdersGroupMutations.DAILY_UPDATE: engine.memory.Field<OrdersGroupMutations, engine.memory.Place> = engine.memory.Field { offset: 0x3 }
+pub const OrdersGroupMutations.DAILY_UPDATE: u64 = 3
 pub fn OrdersGroupMutations.mutations() -> [(AdvisorMutationsMutationSite, OrdersGroupMutationsReceiver); 6] { sys.missing() }
 
 @derive(Copy, Eq)
