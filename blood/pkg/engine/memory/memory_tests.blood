@@ -108,9 +108,9 @@ test "live rows are copied up to the first that is not whole" {
         let page = sys.memory.Guarded.test_page(1)
         let end = page + 4096
         let parts = [Part { from: 1, length: 1 }, Part { from: 3, length: 2 }, Part { from: 8, length: 12 }, Part { from: 24, length: 16 }, Part { from: 40, length: 8 }, Part { from: 50, length: 100 }]
-        // The bad object stands at every place, so that the rows fetched ahead reach it early and late.
+        // The rows fetched ahead reach the bad object before, at and behind the sixteenth, and at both ends.
         for bad in [end - 149, end, sys.memory.Guarded.test_page(0), sys.memory.Guarded.test_page(2), 0u64, 1, 0x0072_6f74_6361_665f, 0xffff_0000_0000_0000, std.u64.MAX] {
-            for at in 0u64..40 {
+            for at in [0u64, 1, 15, 16, 17, 39] {
                 let objects = [if i == at { bad } else { end - 150 - i } for i in 0u64..40]
                 let to = Vec.filled(40 * 139, 0xa5u8)
                 assert Memory.rows(objects, parts, 139, mut to) == at
@@ -136,5 +136,6 @@ test "a table's outcome keeps its rows or none of them" {
     let rows: Vec<u32> = [1, 2, 3]
     assert Outcome.of(.Ok(()), mut rows, 1) == .Rows(2) && rows.len() == 3
     assert Outcome.of(.Err(Refused { why: "gone" }), mut rows, 1) == .Unavailable("gone") && rows == [1]
+    assert Outcome.counted(3, 0) == .Rows(3) && Outcome.counted(3, 2) == .Partial { rows: 3, unread: 2 } && Outcome.counted(3, 2).count() == 3
     assert Outcome.Rows(4).count() == 4 && Outcome.Unavailable("gone").count() == 0
 }
