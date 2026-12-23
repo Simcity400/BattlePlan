@@ -7,11 +7,13 @@ test "a thread's level is what was asked for, and its own again afterwards" {
     provide { Native } {
         let own = Native.level()
         let there_are_levels = std.os.target() is .Windows
-        for level in [Level.Lowest, Level.Low, Level.Normal, Level.High] {
+        // Windows' numbers: THREAD_PRIORITY_LOWEST to THREAD_PRIORITY_ABOVE_NORMAL.
+        let wanted: [(Level, i32, i32)] = [(.Lowest, -2, -2), (.Low, -1, -2), (.Normal, 0, -1), (.High, 1, 0)]
+        for (level, asked, lowered) in wanted {
             let before = enter(level)
-            assert !there_are_levels || Native.level() == number(level)
+            assert !there_are_levels || Native.level() == asked
             set_level(level.lowered())
-            assert !there_are_levels || Native.level() == number(level.lowered())
+            assert !there_are_levels || Native.level() == lowered
             leave(move before)
             assert Native.level() == own
         }
@@ -39,7 +41,7 @@ test "long work stays on its cores until it is done" {
 
         let before = enter_half()
         assert current() == .Some(Processors { mask: upper_half(cores) ?? own.mask, group: own.group })
-        assert !(std.os.target() is .Windows) || Native.level() == number(.Low)
+        assert !(std.os.target() is .Windows) || Native.level() == -1
         leave(move before)
         assert current() == .Some(own)
         assert Native.level() == level
