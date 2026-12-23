@@ -1,10 +1,8 @@
-//! The small pure functions of the marks that no sheet reaches.
 use crate::{Random, bits};
 use scene_marks::*;
 use scene_style::*;
 use std::fmt::Write as _;
 
-/// Without the sign of 0: which of 0 and -0 is the smaller is left open by Rust itself.
 fn plus(r: Rect) -> Rect { Rect::new(r.x0 + 0.0, r.y0 + 0.0, r.x1 + 0.0, r.y1 + 0.0) }
 
 pub fn cases() -> String {
@@ -30,7 +28,10 @@ pub fn cases() -> String {
         let at = e.at(v[8] / 300.0, v[9] / 300.0);
         write!(out, "{} {} {} {} {} ", text(Rect::new(f.a0, f.a1, f.b0, f.b1)), bits(at.0), bits(at.1), bits(e.span().0), bits(e.span().1)).unwrap();
         write!(out, "{:?} {:08x} {:08x} {:08x} ", c.tint_over(d).map(bits), Color::hex(c.0 & 0xff_ffff).0, c.with_alpha(v[8] / 300.0).0, Color::from(tokens[0].colour(ColourRole::ALL[r.below(1) as usize])).0).unwrap();
+        write!(out, "{} {} ", text(a.with_x(v[8], v[9])), text(a.with_y(v[8], v[9]))).unwrap();
         let mut b2 = SceneBuilder::new();
+        b2.slot(Key(3), t);
+        write!(out, "{:?} {} ", b2.slot_transform(Key(3)).map(|t| [t.translate.x, t.translate.y, t.scale.x, t.scale.y, t.opacity].map(bits)), b2.slot_transform(Key(4)).is_none()).unwrap();
         let source = if case % 2 == 0 { GlassSource::Live } else { GlassSource::Backdrop };
         b2.glass_surface_on(Key(2), b, &tokens[case as usize % 2].material(GlassSurface::ALL[case as usize % 4]), source);
         let mut scene = Scene::new();

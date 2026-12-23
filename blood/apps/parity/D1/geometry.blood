@@ -28,7 +28,11 @@ pub fn geometry_answers(cases: str, mut out: str) needs { sys.maths.C, sys.maths
         let tint = c.tint_over(d)
         answer.push("[\"${bits(tint[0])}\", \"${bits(tint[1])}\", \"${bits(tint[2])}\"] ")
         for color in [draw.marks.Rgba.from_hex(c.bits & 0xff_ffff), c.with_alpha(v[8] / 300.0), draw.marks.Rgba.from_colour(looks[0].colour.get(.SurfaceCanvas))] { put_word(mut answer, color.bits); answer.push(" ") }
+        answer.push("${rect_text(a.with_x(v[8], v[9]))} ${rect_text(a.with_y(v[8], v[9]))} ")
         let sheet = draw.marks.Sheet.new()
+        let _ = sheet.out.slot(draw.marks.Key { bits: 3 }, t)
+        if sheet.out.slot_transform(draw.marks.Key { bits: 3 }) is .Some(held) { answer.push("Some([\"${bits(held.translate.x)}\", \"${bits(held.translate.y)}\", \"${bits(held.scale.x)}\", \"${bits(held.scale.y)}\", \"${bits(held.opacity)}\"]) ") }
+        answer.push("${sheet.out.slot_transform(draw.marks.Key { bits: 4 }).is_none()} ")
         sheet.out.glass_surface(draw.marks.Key { bits: 2 }, b, looks[case % 2].material(draw.style.GlassSurface.ALL[case % 4]), if case % 2 == 0 { .Live } else { .Backdrop })
         sheet.settle(draw.marks.Fades.NONE)
         let list = sheet.draw_list()

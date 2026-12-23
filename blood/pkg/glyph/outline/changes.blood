@@ -1,6 +1,9 @@
 /// Numbers that change with the place on the axes, kept by region (OpenType's item variation store).
 namespace glyph.outline
 
+/// Whether an index map can be read at all.
+priv fn is_map(map: [u8]) -> bool { let form = u8_at(map, 0) ?? 255; (form == 0 && map.len() >= 4) || (form == 1 && map.len() >= 6) }
+
 /// Which entry of the store belongs to an item: the list in the upper 16 bits, the row in the lower.
 priv fn change_index(map: [u8], item: u32) -> u32 fails { Broken } {
     let form = u8_at(map, 1)?
@@ -10,36 +13,57 @@ priv fn change_index(map: [u8], item: u32) -> u32 fails { Broken } {
     let list: u64 = if wide { 6 } else { 4 }
     let size = ((form & 0x30) >> 4).to_u64() + 1
     let bits = (form & 0x0f).to_u32() + 1
+    let _ = part(map, list, count.to_u64() * size)?
     let entry: u32 = 0
     for i in 0..size { entry = (entry << 8) | u8_at(map, list + std.num.min(item, count - 1).to_u64() * size + i)?.to_u32() }
     ((entry >> bits) << 16) | ((entry & ((1u32 << bits) - 1)) & 0xffff)
+}
+
+/// One list of changes. `.None` where the store has none under that number.
+priv fn changes_of(store: [u8], list: u16) -> Option<[u8]> from { store } fails { Broken } {
+    let lists = u16_at(store, 6)?.to_u64()
+    if list.to_u64() >= lists || (try part(store, 8, lists * 4)).ok() is .None { return .None }
+    let at = u32_at(store, 8 + list.to_u64() * 4)?.to_u64()
+    if at == 0 { return .None }
+    let data = rest(store, at)?
+    let _ = part(data, 0, 6)?
+    .Some(data)
+}
+/// How many regions a list of changes names. None when it is cut off among them.
+priv fn listed(data: [u8]) -> u64 fails { Broken } {
+    let count = u16_at(data, 4)?.to_u64()
+    if (try part(data, 6, count * 2)).ok() is .None { 0 } else { count }
+}
+/// How many bytes one region takes, and all of them, none when they are cut off.
+priv fn regions_of(store: [u8]) -> (u64, [u8]) from { store } fails { Broken } {
+    let at = u32_at(store, 2)?.to_u64()
+    if at == 0 { fail Broken {} }
+    let regions = rest(store, at)?
+    let size = u16_at(regions, 0)?.to_u64() * 6
+    (size, part(regions, 4, u16_at(regions, 2)?.to_u64() * size) ?? regions[0..0])
 }
 
 /// The change of one item in 48.16.
 @overflow(wrap)
 priv fn change_at(store: [u8], index: u32, place: [i16]) -> i64 fails { Broken } {
     if place.len() == 0 || index == 0xffff_ffff { return 0 }
-    let outer = (index >> 16).to_u64()
-    if outer >= u16_at(store, 6)?.to_u64() { return 0 }
-    let at = u32_at(store, 8 + outer * 4)?.to_u64()
-    if at == 0 { return 0 }
-    let regions = rest(store, u32_at(store, 2)?.to_u64())?
-    let axes = u16_at(regions, 0)?.to_u64()
-    let list = rest(store, at)?
-    let words = u16_at(list, 2)?
-    let count = u16_at(list, 4)?.to_u64()
+    let data = changes_of(store, (index >> 16).to_u16())? ?? { return 0 }
+    let (area, areas) = regions_of(store)?
+    let words = u16_at(data, 2)?
+    let named = u16_at(data, 4)?.to_u64()
     let long = words & 0x8000 != 0
-    let wide = std.num.min((words & 0x7fff).to_u64(), count)
-    let size: u64 = if long { 2 } else { 1 }
-    let row = 6 + count * 2 + (index & 0xffff).to_u64() * (wide * 2 + (count - wide)) * size
+    let wide = (words & 0x7fff).to_u64()
+    let small: u64 = if long { 2 } else { 1 }
+    let row = (wide * 2 + named.saturating_sub(wide)) * small
+    // Rows that are cut off, and a row past the end, have no changes.
+    let rows = part(data, 6 + named * 2, u16_at(data, 0)?.to_u64() * row) ?? { return 0 }
+    let here = (index & 0xffff).to_u64() * row
     let sum: i64 = 0
-    for i in 0..count {
-        let here = if i < wide { row + i * 2 * size } else { row + (wide * 2 + (i - wide)) * size }
-        // A row past the end of the list has no changes.
-        let raw = (try raw_change(list, here, i < wide, long)).ok() ?? { break }
-        let area = u16_at(list, 6 + i * 2)?.to_u64()
-        if area >= u16_at(regions, 2)?.to_u64() { fail Broken {} }
-        sum += in_region(part(regions, 4 + area * axes * 6, axes * 6)?, place).to_i64() * raw.to_i64()
+    for i in 0..listed(data)? {
+        let raw = (try raw_change(rows, here, i < wide, long)).ok() ?? { break }
+        here += if i < wide { small * 2 } else { small }
+        if area == 0 { fail Broken {} }
+        sum += in_region(part(areas, u16_at(data, 6 + i * 2)?.to_u64() * area, area)?, place).to_i64() * raw.to_i64()
     }
     sum
 }
@@ -72,9 +96,13 @@ priv fn in_region(axes: [u8], place: [i16]) -> i32 {
 /// How the place changes a glyph's advance, in whole font units.
 priv fn advance_change(font: Font, glyph: u32, place: [i16]) -> i32 {
     if place.len() == 0 { return 0 }
-    let store = rest(font.hvar, (u32_at(font.hvar, 4) ?? 0).to_u64()) ?? { return 0 }
+    let at = (u32_at(font.hvar, 4) ?? 0).to_u64()
+    if at == 0 { return 0 }
+    let store = rest(font.hvar, at) ?? { return 0 }
+    // Without a map that can be read, a glyph's own number is its row.
     let map = (u32_at(font.hvar, 8) ?? 0).to_u64()
-    let index = if map == 0 { glyph & 0xffff } else { change_index(rest(font.hvar, map) ?? { return 0 }, glyph) ?? { return 0 } }
+    let entries: [u8] = if map == 0 { font.hvar[0..0] } else { rest(font.hvar, map) ?? font.hvar[0..0] }
+    let index = if is_map(entries) { change_index(entries, glyph) ?? { return 0 } } else { glyph & 0xffff }
     let change = change_at(store, index, place) ?? 0
     (change.wrapping_add(0x8000) >> 16).to_i32()
 }

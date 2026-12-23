@@ -1,10 +1,14 @@
-folders = ["pkg/draw/style", "pkg/draw/marks", "pkg/draw/acts", "pkg/draw/text", "pkg/draw/icons", "pkg/draw/controls"]
+folders = ["pkg/draw/style", "pkg/draw/marks", "pkg/draw/acts", "pkg/draw/text", "pkg/draw/icons", "pkg/draw/controls", "pkg/draw/card"]
 
-# One answer holds inputs and results: pure functions (style, controls, geometry, keys, motion, live) and 400 sheets that
-# scripts build, change and leave (marks.in). The Rust side is blood/apps/parity/D1/rust.
 [[case]]
 name = "draw"
 kind = "marks"
 rust = ["reference", "draw"]
 blood = ["{answer:draw}"]
 files = ["*.txt"]
+
+[[allowed]]
+case = "draw"
+line = 'ridden .*'
+reason = "after a slot moved that another slot rides on, the Rust scene keeps its old grid and picks nothing until the next build; ours finds the mark at its new place"
+agreed = "2026-12-24"

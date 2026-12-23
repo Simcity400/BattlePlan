@@ -61,7 +61,7 @@ pub fn Drawings.parts(drawings: Drawings, icon: Icon) -> [Part] { drawings.icons
 pub fn Drawings.new() -> Drawings {
     let out = Drawings { grid: 1.0, stroke: 1.0, icons: [] }
     for _ in Icon.ALL { out.icons.push([]) }
-    for line in DRAWINGS.lines() {
+    for line in game.text.lines(DRAWINGS) {
         if !line.contains("|") {
             let words = words_of(line)
             if words.len() >= 2 && words[0] == "grid" { out.grid = number(words[1]) ?? 1.0 }
@@ -69,13 +69,13 @@ pub fn Drawings.new() -> Drawings {
             continue
         }
         let split = line.find("|") ?? 0
-        let .Some(icon) = Icon.from_name(line[..split].trim()) else { continue }
+        let .Some(icon) = Icon.from_name(game.text.trim(line[..split])) else { continue }
         let drawn = "${line[split + 1..]}"
         for piece in drawn.split(";") { if part_of(words_of(piece)) is .Some(part) { out.icons[icon.at()].push(part.clone()) } }
     }
     out
 }
-priv fn words_of(text: str) -> Vec<str> { [word.clone() for word in text.split(" ") if !word.is_empty()] }
+priv fn words_of(text: str) -> Vec<str> { ["$word" for word in game.text.words(text)] }
 priv fn number(text: str) -> Option<f32> { (try std.num.parse_f32(text)).ok() }
 priv fn points(words: [str]) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []

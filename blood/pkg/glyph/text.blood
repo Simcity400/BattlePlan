@@ -58,7 +58,7 @@ pub fn Text.choose(text: Text, families: Families) -> Choice {
 }
 
 /// Places the glyphs of one line. With `max_width` a longer text loses its end and gets three dots.
-pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     let words = glyph.shape.composed(words)
     let (first, known) = text.state.with { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
@@ -70,7 +70,7 @@ pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_
 }
 priv fn nothing() -> ShapedText { ShapedText { glyphs: [], width: 0.0, ascent: 0.0, descent: 0.0, truncated: false } }
 
-pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     let words = glyph.shape.composed(words)
     let (first, known) = text.state.with { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
@@ -82,7 +82,7 @@ pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f
 }
 
 /// The width of the widest, 0 for none.
-pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub fn Text.widest(text: Text, choice: Choice, words: [str], style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     let widest: f32 = 0.0
     for one in words { widest = widest.max(text.width(choice, one, style)) }
     widest
@@ -130,7 +130,7 @@ pub fn Text.missing_box(text: Text, id: GlyphId) -> Option<MissingBox> {
 pub struct InstalledFamily { pub name: str, pub monospace: bool }
 
 /// Every family a theme can name, in the order of a list to choose from. The first call reads the installed fonts.
-pub fn Text.installed_families(text: Text) -> Vec<InstalledFamily> needs { std.sys.Env, std.sys.Fs } {
+pub fn Text.installed_families(text: Text) -> Vec<InstalledFamily> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     text.state.with { mut state => {
         if state.faces.fonts == .Installed { state.faces.need_installed() }
         if state.faces.installed is .Some(catalogue) { catalogue.families.clone() } else { state.faces.theme.families.clone() }
@@ -150,7 +150,7 @@ pub fn Families.built_in(families: Families) -> bool {
 pub struct FaceId { priv at: u16 }
 
 /// The upright face at weight 400 for each family that `families` names, in the order of `TypeFamily`.
-pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>> needs { std.sys.Env, std.sys.Fs } {
+pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     text.state.with { mut state => {
         let list: List = if families.built_in() || state.faces.fonts == .BuiltIn { .Theme } else { .Installed }
         if list == .Installed { state.faces.need_installed() }
@@ -172,7 +172,7 @@ pub fn Text.regular_faces(text: Text, families: Families) -> Vec<Option<FaceId>>
 priv const CJK_SAMPLES: [u32; 8] = [0x4e2d, 0x3042, 0x30a2, 0xd55c, 0x7ebf, 0x555f, 0x2_0bb7, 0x2_82e2]
 
 /// The installed faces that together cover Chinese, Japanese and Korean, in the order of the stand-ins.
-pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Env, std.sys.Fs } {
+pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     text.state.with { mut state => {
         state.faces.need_installed()
         let left: Vec<u32> = [c for c in CJK_SAMPLES]

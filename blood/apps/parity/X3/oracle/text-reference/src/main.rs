@@ -43,6 +43,7 @@ fn main() {
         ["outlines", font, index, size, weight, out] => masks::outlines(font, index, size, weight, out),
         ["same", sizes, weights] => masks::same_as_the_app(sizes, weights),
         ["face", font, index, out] => masks::face(font, index, out),
+        ["damage", font, index, seed, count, out] => masks::damage(font, index, seed, count, out),
         ["pairs", font, index, out] => masks::pairs(font, index, out),
         ["tables", out] => unicode::tables(out),
         ["split", cases, out] => unicode::split(cases, out),

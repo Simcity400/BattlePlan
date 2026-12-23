@@ -93,10 +93,17 @@ pub fn Digest.u16(mut d: Digest, value: u16) { d.push(value.to_u64(), 2) }
 pub fn Digest.u32(mut d: Digest, value: u32) { d.push(value.to_u64(), 4) }
 pub fn Digest.u64(mut d: Digest, value: u64) { d.push(value, 8) }
 pub fn Digest.f32(mut d: Digest, value: f32) { d.push(value.to_bits().to_u64(), 4) }
-pub fn Digest.bytes(mut d: Digest, value: [u8]) { for byte in value { d.push(byte.to_u64(), 1) } }
+pub fn Digest.bytes(mut d: Digest, value: [u8]) {
+    let at: u64 = 0
+    while at + 8 <= value.len() {
+        d.push(std.bytes.load_u64_le(value, at), 8)
+        at += 8
+    }
+    for i in at..value.len() { d.push(value[i].to_u64(), 1) }
+}
 /// A text and its end, so that two texts one after the other cannot be taken for another two.
 pub fn Digest.text(mut d: Digest, value: str) {
-    for i in 0..value.len() { d.push(value.byte(i).to_u64(), 1) }
+    d.bytes(value)
     d.push(0xff, 1)
 }
 pub fn Digest.finish(d: Digest) -> u64 {

@@ -11,7 +11,7 @@ pub struct Line {
     /// Numbers can change by fading over or by rolling.
     pub is_number: bool = false
     /// The letters 0 to 9 in this style, when every digit of the line is one of them.
-    pub digits: Option<Box<[glyph.GlyphId; 10]>> = .None
+    pub digits: Option<[glyph.GlyphId; 10]> = .None
     pub width: f32 = 0.0f32
     pub ascent: f32 = 0.0f32
     pub descent: f32 = 0.0f32

@@ -3,28 +3,32 @@ namespace glyph.outline
 
 priv const WEIGHT_AXIS: u32 = 0x7767_6874
 
-priv fn Font.axes(font: Font) -> (u64, u64, u64) fails { Broken } {
+/// Bytes for each axis.
+priv const AXIS: u64 = 20
+
+/// Where the list of axes begins, and how many there are.
+priv fn Font.axes(font: Font) -> (u64, u64) fails { Broken } {
     let list = u16_at(font.fvar, 4)?.to_u64()
     let count = u16_at(font.fvar, 8)?.to_u64()
-    let size = u16_at(font.fvar, 10)?.to_u64()
-    let _ = part(font.fvar, list, count * size)?
-    (list, count, size)
+    if list == 0 { fail Broken {} }
+    let _ = part(font.fvar, list, count * AXIS)?
+    (list, count)
 }
 
 pub fn Font.has_weights(font: Font) -> bool {
-    let (list, count, size) = font.axes() catch { Broken {} => return false }
-    for i in 0..count { if (u32_at(font.fvar, list + i * size) ?? 0) == WEIGHT_AXIS { return true } }
+    let (list, count) = font.axes() catch { Broken {} => return false }
+    for i in 0..count { if (u32_at(font.fvar, list + i * AXIS) ?? 0) == WEIGHT_AXIS { return true } }
     false
 }
 
 /// The place of a weight in 2.14, one number for each axis. Empty where it changes nothing.
 pub fn Font.place(font: Font, weight: f32) -> Vec<i16> {
-    let (list, count, size) = font.axes() catch { Broken {} => return [] }
+    let (list, count) = font.axes() catch { Broken {} => return [] }
     if !font.has_weights() { return [] }
     let wanted = (weight.to_f64() * 65536.0 + (if weight < 0.0 { -0.5 } else { 0.5 })).to_i32()
     let places: Vec<i32> = [0 for _ in 0..count]
     for i in 0..count {
-        let at = list + i * size
+        let at = list + i * AXIS
         if (u32_at(font.fvar, at) ?? 0) == WEIGHT_AXIS {
             places[i] = on_axis((u32_at(font.fvar, at + 4) ?? 0).to_i32(), (u32_at(font.fvar, at + 8) ?? 0).to_i32(), (u32_at(font.fvar, at + 12) ?? 0).to_i32(), wanted)
         }

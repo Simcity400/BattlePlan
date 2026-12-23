@@ -1,0 +1,30 @@
+/// One case for each rule of controls that is not a number of the design.
+namespace draw.controls
+
+test "a tip that says what is shown already is left out" {
+    let save: Option<str> = .Some(" Save\u{a0}")
+    assert tip_that_adds(save, "SAVE") is .None && tip_that_adds(save, "\u{2003}save") is .None && tip_that_adds(.None, "\u{a0}") is .None
+    assert tip_that_adds(save, " Save all") == .Some(" Save all") && tip_that_adds(.None, "Save") == .Some("Save")
+}
+
+test "played hours fade no longer than they last, and very short ones not at all" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.built[0], draw.style.Scale.ONE)
+        let whole = draw.marks.Fades { enter: tokens.motion.enter.seconds(), exit: tokens.motion.exit.seconds() }
+        assert played_fades(tokens, 60.0) == whole
+        assert played_fades(tokens, 0.02) == draw.marks.Fades { enter: 0.02, exit: 0.02 }
+        for interval in [0.0f32, 0.0166, -1.0, std.f32.NAN] { assert played_fades(tokens, interval) == draw.marks.Fades.NONE }
+    }
+}
+
+test "arrows on keycaps have a type of their own, but not in menus" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let chrome = draw.style.Tokens.resolved(design, design.built[0], draw.style.Scale.ONE).styles(design).chrome
+        assert keycap_font(chrome, .Regular, "↑") == chrome.keycap_arrow_font && keycap_font(chrome, .Regular, "Ctrl") == chrome.keycap_font
+        assert keycap_font(chrome, .Menu, "↑") == chrome.keycap_menu_font
+    }
+}
+
+test "shortcuts are read out one after the other" { assert spoken_chords(["Ctrl+S", "F5"]) == "Ctrl+S or F5" && spoken_chords([]) == "" }

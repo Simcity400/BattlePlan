@@ -28,7 +28,7 @@ pub service Plain {
     fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
 }
-pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { text.shape(choice, words, style, max_width) }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { text.width(choice, words, style) }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { text.widest(choice, words, style) }
@@ -38,10 +38,16 @@ pub layer Measure.Pilled(look: PillLook): Measure needs { Plain } {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line { shape_line(look, words, style, max_width) }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { line_width(look, words, style) }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
-        let plain: Vec<str> = []
-        let most: f32 = 0.0
-        for text in words { if holds_unrecorded(text) { most = most.max(line_width(look, text, style)) } else { plain.push(text.clone()) } }
-        Plain.widest(plain, style).max(most)
+        // Each stretch of plain texts goes to the fonts as a whole.
+        let (most, from): (f32, u64) = (0.0, 0)
+        for i in 0..=words.len() {
+            let has_sign = if i < words.len() { holds_unrecorded(words[i]) } else { false }
+            if i < words.len() && !has_sign { continue }
+            if i > from { most = most.max(Plain.widest(words[from..i], style)) }
+            if has_sign { most = most.max(line_width(look, words[i], style)) }
+            from = i + 1
+        }
+        most
     }
 }
 
@@ -114,8 +120,8 @@ priv fn has_digit(words: str) -> bool {
     false
 }
 /// The letters 0 to 9 of a line that is one plain number, so that it can roll to another.
-priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option<Box<[glyph.GlyphId; 10]>> needs { Plain } {
-    let trimmed = words.trim()
+priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option<[glyph.GlyphId; 10]> needs { Plain } {
+    let trimmed = game.text.trim(words)
     let (from, to): (u64, u64) = (0, trimmed.len())
     loop {
         if from < to && (trimmed.byte(from) == '+' || trimmed.byte(from) == '-') { from += 1; continue }
@@ -140,6 +146,6 @@ priv fn rolling_digits(line: Line, words: str, style: glyph.TypeStyle) -> Option
         if c >= '0' && c <= '9' && digits[(c - '0').to_u64()] != line.glyphs[at].id { return .None }
         at += 1
     }
-    .Some(Box.new(digits))
+    .Some(digits)
 }
 priv fn is_unit(c: u8) -> bool { c == '%' || c == 'K' || c == 'M' || c == 'B' || c == 'T' }

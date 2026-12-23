@@ -123,9 +123,9 @@ pub fn ChipSize.is_plated(chip: ChipSize, lifted: bool) -> bool { lifted || chip
 
 /// A tip, unless it says no more than what is shown already.
 pub fn tip_that_adds(shown: Option<str>, tip: str) -> Option<str> {
-    let said = tip.trim()
+    let said = game.text.trim(tip)
     if said.is_empty() { return .None }
-    if shown is .Some(text) && text.trim().eq_ignore_ascii_case(said) { return .None }
+    if shown is .Some(text) && std.text.eq_ignore_ascii_case(game.text.trim(text), said) { return .None }
     .Some(tip.clone())
 }
 /// Shortcuts as they are read out.
@@ -134,6 +134,14 @@ pub fn spoken_chords(chords: Vec<str>) -> str { std.text.join(chords, " or ") }
 /// The chrome's look for bars and buttons that float over the page.
 pub fn floating_chrome(c: draw.style.ChromeStyle) -> draw.style.ChromeStyle {
     draw.style.ChromeStyle { button_band: c.menu_control_band, tab_selected_band: c.menu_selected_band, control_line: c.menu_control_line, switch_band: c.menu_switch_band, switch_line: c.menu_switch_line, ..c }
+}
+
+/// The shortest hour of playback in which something can still be seen to fade: one refresh of a screen with 60 a second.
+priv const SHORTEST_FADE: f32 = 0.016666668f32
+/// How long rows and numbers of a page fade while an hour is played in `interval` seconds: never longer than the hour lasts.
+pub fn played_fades(tokens: draw.style.Tokens, interval: f32) -> draw.marks.Fades {
+    if !(interval >= SHORTEST_FADE) { return draw.marks.Fades.NONE }
+    draw.marks.Fades { enter: tokens.motion.enter.seconds().min(interval), exit: tokens.motion.exit.seconds().min(interval) }
 }
 
 /// The times and distances the pages scroll and turn by.

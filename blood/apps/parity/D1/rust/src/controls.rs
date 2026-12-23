@@ -1,4 +1,3 @@
-//! Controls, icons, pictures in boxes, and lines of text.
 use crate::{Random, bits};
 use scene_controls::{Availability, Kind, Toggle, chip, metrics, paint::{self, Live, Paint}, runtime::Measures};
 use scene_marks::*;
@@ -66,6 +65,9 @@ pub fn cases() -> String {
         }
         writeln!(out, "sizes {look} once\t{:?} {:?} {:?} {:?} {:?} {:?} {:?}", metrics::switch(c), metrics::zoom(c), metrics::caption(c), metrics::shell_icon_button(c), chip::shell(c), chip::widget(tokens, &styles.frame), Measures::of(tokens, styles)).unwrap();
         writeln!(out, "floating {look}\t{:?}", c.floating()).unwrap();
+        for density in [metrics::Density::Regular, metrics::Density::Menu] { for part in ["\u{2191}", "\u{2193}", "\u{2190}", "\u{2192}", "Ctrl", ""] { writeln!(out, "keycap {look} {density:?} {part}\t{:?}", chrome_controls::keycap::font(c, density, part)).unwrap(); } }
+        for interval in [0.0, 0.004, 0.016666666, 1.0 / 60.0, 0.016666672, 0.05, 0.1, 0.2, 3.0, -1.0, f32::NAN] { let f = scene_controls::runtime::fades(tokens, interval); writeln!(out, "fades {look} {}\t{} {}", bits(interval), bits(f.enter), bits(f.exit)).unwrap(); }
+        for n in [0.0, 1.0, 13.5, -7.25] { writeln!(out, "logical {look} {}\t{} {} {}", bits(n), bits(tokens.scale.logical(n)), bits(scroll_eps(n)), bits(scroll_drift_eps())).unwrap(); }
         for role in ColourRole::ALL { writeln!(out, "drawing {look} {}\t{:?}", role.name(), paint::roles_drawing(tokens, [Color::from(tokens.colour(role)).0, 0])).unwrap(); }
     }
     writeln!(out, "held\t{:?} {:?}", Availability::held_if(true, "why").reason(), Availability::held_if(false, "why").reason()).unwrap();
@@ -80,6 +82,17 @@ pub fn cases() -> String {
         writeln!(out, "art {} {} {}\t{} | {} | {} | {:?}", text(rect), size.map(|n| n.to_string()).join(" "), content.map(|n| n.to_string()).join(" "), text(art::contained(rect, size)), text(art::trimmed(rect, &look)), text(art::snapped(rect)), art::pixels(rect)).unwrap();
     }
     for value in [None, Some(false), Some(true)] { let t = Toggle::from(value); writeln!(out, "toggle\t{:?} {:?} {}", t, t.on(), t.flipped()).unwrap(); }
+    for (shown, tip) in [("", "Save"), ("Save", "save"), (" Save\u{a0}", "SAVE"), ("Save", "\u{2003}save\u{202f}"), ("Save", "Save all"), ("Save", " "), ("Save", "\u{a0}"), ("", ""), ("\u{c4}rger", "\u{e4}rger"), ("-", "Close"), ("-", " ")] {
+        writeln!(out, "tip\t{shown}\t{tip}\t{:?}", chrome_controls::tip::adds((shown != "-").then_some(shown), tip)).unwrap();
+    }
+    for chords in [&[][..], &["Ctrl+S"], &["Ctrl+S", "F5", "\u{2191}"]] { writeln!(out, "chords\t{}\t{}", chords.join(","), chrome_controls::keycap::spoken(&chords.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>())).unwrap(); }
+    let own = Typography { own: std::array::from_fn(|i| i % 2 == 1), ..Typography::default() };
+    writeln!(out, "owns\t{:?}", TypeFamily::ALL.map(|f| own.owns(f))).unwrap();
+    for case in 0..60u32 {
+        let size = [1 + r.below(5) as u32, r.below(4) as u32];
+        let rgba: Vec<u8> = (0..size[0] * size[1] * 4).map(|_| if r.below(3) == 0 { 0 } else { r.next() as u8 }).collect();
+        writeln!(out, "look {} {} {}\t{case}\t{}", size[0], size[1], hex(&rgba), art::ArtLook::of(size, &rgba).map_or("none".into(), |l| format!("{:?} {} {} {:?}", l.size, bits(l.luminance), l.opaque, l.content))).unwrap();
+    }
     writeln!(out, "row font\t{:?} {:?}", paint::row_font(true), paint::row_font(false)).unwrap();
     for handle in ["icon:plane", "icon:nothing", "plane", "missing/1/Flag Not Recorded", "missing/1/why", "x flag-chain/1/GER", ""] {
         let art = art::Art::new(handle, "words");
@@ -92,13 +105,12 @@ pub fn cases() -> String {
     out + &lines(r, &looks[0].0)
 }
 
-/// Lines through the real fonts. Glyphs are numbered anew in the order they are first seen.
 fn lines(r: &mut Random, tokens: &Tokens) -> String {
     let mut out = String::new();
     let system = scene_text::TextSystem::bundled_only();
     let look = PillLook::of(tokens);
     let measure = Measure::new(&system, tokens);
-    let words = ["1,234", "12.5K", "-7", "\u{2212}42%", "+3.75M", "1.2.3", "99 of 100", "", " 5 ", "0", "12:30", "Production Lines", "\u{2039}name\u{203a}", "\u{2039}adjective\u{203a} Army of \u{2039}name\u{203a}", "a \u{2039} b", "\u{2039}value\u{203a} per day", "\u{141}\u{f3}d\u{17a} \u{2039}text\u{203a}", "7,500 \u{2039}value\u{203a}", "\u{2039}value\u{203a}\u{2039}value\u{203a}", "The 1st Panzer Division", "3\u{d7}4", "\u{2039}nam", "1234567890123"];
+    let words = ["1,234", "12.5K", "-7", "\u{2212}42%", "+3.75M", "1.2.3", "99 of 100", "", " 5 ", "0", "12:30", "Production Lines", "\u{2039}name\u{203a}", "\u{2039}adjective\u{203a} Army of \u{2039}name\u{203a}", "a \u{2039} b", "\u{2039}value\u{203a} per day", "\u{141}\u{f3}d\u{17a} \u{2039}text\u{203a}", "7,500 \u{2039}value\u{203a}", "\u{2039}value\u{203a}\u{2039}value\u{203a}", "The 1st Panzer Division", "3\u{d7}4", "\u{2039}nam", "1234567890123", "\u{a0}12", "12\u{202f}", "\u{2003}7.5K\u{a0}", "+-", "1,2\u{2039}value\u{203a}", "8", "\u{2212}\u{a0}5"];
     let mut numbers: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     writeln!(out, "pill\t{} {} {:08x} {:08x}", bits(look.pad), bits(look.radius), look.ink.0, look.plate.0).unwrap();
     for text in words {

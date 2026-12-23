@@ -48,6 +48,10 @@ for source in sources:
 for _ in range(20000):
     n = pick.choice([pick.randrange(100), pick.randrange(100_000), pick.random() * 1000])
     seen.add(pick.choice(["{:,}", "{}", "{:.1f}%", "{:.2f}M", "{:.1f}K", "≥{}", "{} / 24", "+{}", "-{:.3f}"]).format(n))
+# Letters with marks that no single character stands for: where a mark sits is worked out from the font and the weight.
+letters = [chr(c) for c in [*range(0x41, 0x5b), *range(0x61, 0x7b), *range(0xc0, 0x250), *range(0x391, 0x3ca), *range(0x400, 0x460)] if c != 0x3a2]
+for _ in range(20000):
+    seen.add("".join(pick.choice(letters) + "".join(chr(pick.randrange(0x300, 0x345)) for _ in range(pick.randrange(1, 4))) for _ in range(pick.randrange(1, 6))))
 rows = sorted(seen)
 pick.shuffle(rows)
 lines = []

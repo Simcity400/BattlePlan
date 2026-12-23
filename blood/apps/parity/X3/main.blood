@@ -3,7 +3,7 @@ namespace parity_x3
 struct Fault { why: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
         let words = std.os.args()
         try { run(words)? } catch {
             Fault { why } => {
@@ -19,10 +19,11 @@ pub fn main() -> u8 {
     }
 }
 
-fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "face" if words.len() == 4 => face(words[1], number(words[2])?, words[3])?
+        "damage" if words.len() == 6 => damage(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "pairs" if words.len() == 5 => pairs(words[1], number(words[2])?, words[3], words[4])?
         "outlines" if words.len() == 6 => outlines(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "masks" if words.len() == 7 => masks(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
@@ -33,16 +34,7 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.
         "fonts" if words.len() == 3 => fonts(words[1], words[2])?
         "atlas" if words.len() == 5 => atlas(number(words[1])?, number(words[2])?, words[3], words[4])?
         "listed" if words.len() == 3 => listed(words[1], words[2])?
-        "cjk" if words.len() == 2 => {
-            let text = glyph.Text.open(.Installed)
-            let out = std.bytes.Bytes.new()
-            for face in text.cjk_faces() {
-                let file = text.face_file(face)
-                out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
-            }
-            text.close()
-            std.sys.Fs.write(words[1], out.into_vec())?
-        }
+        "cjk" if words.len() == 2 => some_faces(words[1])?
         "tabular" if words.len() == 2 => {
             let font = glyph.fonts.tabular_inter() ?? { fail Fault { why: "the numerals do not follow each other" } }
             std.sys.Fs.write(words[1], font)?
@@ -103,6 +95,75 @@ fn face(path: str, index: u32, to: str) needs { std.sys.Fs } fails { Fault, std.
     std.sys.Fs.write(to, out.into_vec())?
 }
 
+/// The numbers of splitmix64, as the Rust side draws them.
+@overflow(wrap)
+fn draw(mut state: u64) -> u64 {
+    state += 0x9e37_79b9_7f4a_7c15
+    let z = (state ^ (state >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+fn word_at(file: [u8], at: u64) -> u64 { if at + 4 > file.len() { 0 } else { (file[at].to_u64() << 24) | (file[at + 1].to_u64() << 16) | (file[at + 2].to_u64() << 8) | file[at + 3].to_u64() } }
+
+/// A font file with some bytes changed: mostly in the list of tables and in the heads of the tables, where it hurts.
+fn damaged(whole: Vec<u8>, mut state: u64) -> Vec<u8> {
+    let file = whole.clone()
+    let edits = 1 + draw(mut state) % 6
+    for _ in 0..edits {
+        let tables = (whole[4].to_u64() << 8) | whole[5].to_u64()
+        let table = 12 + 16 * (draw(mut state) % std.num.max(tables, 1))
+        let (start, len) = (word_at(whole, table + 8), word_at(whole, table + 12))
+        let kind = draw(mut state) % 8
+        let limit = if kind == 0 { 12 + 16 * tables } else if kind <= 4 { std.num.clamp(len, 1, 60) } else { std.num.max(len, 1) }
+        let step = draw(mut state) % limit
+        let at = if kind == 0 { step } else { start + step }
+        let value = draw(mut state) % 4
+        let byte: u8 = if value == 0 { 0 } else if value == 1 { 255 } else { (draw(mut state) % 256).to_u8() }
+        if at < file.len() { file[at] = byte }
+    }
+    file
+}
+
+/// What is left of a font after damage: its measures, some characters, and the advances and outlines of some glyphs. HarfBuzz
+/// lays a word with it too, which only has to end.
+fn damage(path: str, index: u32, seed: u32, count: u32, to: str) needs { glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let whole = std.sys.Fs.read(path)?
+    let state = seed.to_u64()
+    let out = std.bytes.Bytes.new()
+    for _ in 0..count {
+        let file = damaged(whole, mut state)
+        let picks: Vec<u64> = []
+        for _ in 0..12u64 { picks.push(draw(mut state)) }
+        if (try glyph.outline.Font.read(file, index)).ok() is .Some(font) { left_of(mut out, font, picks) } else { out.push_str("refused") }
+        out.push_byte('\n')
+        let shaper = glyph.shape.Shaper.open(file, index, .Some(650))
+        let word = "AVe\u{301} fi 9\u{5d0}\u{5b0}"
+        let _ = shaper.shape(word, 0, word.len(), glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
+        shaper.close()
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+}
+fn left_of(mut out: std.bytes.Bytes, font: glyph.outline.Font, picks: Vec<u64>) {
+    let digest = Digest.new()
+    let (ascent, descent) = font.line()
+    for n in [font.units_per_em.to_u32(), ascent.to_bits(), (-descent).to_bits()] { digest.number(n) }
+    for c in [0x41u32, 0x65, 0x39, 0xe9, 0x416, 0x4e2d, 0x1_f600] { digest.number(font.glyph(c) ?? 0xffff_ffff) }
+    digest.show(mut out)
+    let place = font.place(650.0)
+    let path = glyph.outline.Path.new()
+    for pick in picks {
+        let id = (pick % (font.glyphs.to_u64() + 2)).to_u32()
+        let digest = Digest.new()
+        digest.number((font.advance_at(id, 13.0, place) ?? -1.0f32).to_bits())
+        font.outline(id, 13.0, place, mut path)
+        let shown = std.bytes.Bytes.new()
+        show_path(mut shown, path)
+        digest.bytes(shown.into_vec())
+        out.push_byte(' ')
+        hex32(mut out, digest.state.to_u32())
+    }
+}
+
 /// Looks up the pairs of a character and a selector that stand in the answers of the Rust side.
 fn pairs(path: str, index: u32, answers: str, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
     let file = std.sys.Fs.read(path)?
@@ -130,18 +191,21 @@ fn outlines(path: str, index: u32, size: u32, weight: u32, to: str) needs { std.
     for id in 0..font.glyphs {
         font.outline(id, size.to_f32() / 64.0, place, mut path)
         out.push_str("$id")
-        for step in path.steps {
-            match step {
-                .Move(p) => show_step(mut out, 'M', [p])
-                .Line(p) => show_step(mut out, 'L', [p])
-                .Quad(a, p) => show_step(mut out, 'Q', [a, p])
-                .Cubic(a, b, p) => show_step(mut out, 'C', [a, b, p])
-                .Close => show_step(mut out, 'Z', [])
-            }
-        }
+        show_path(mut out, path)
         out.push_byte('\n')
     }
     std.sys.Fs.write(to, out.into_vec())?
+}
+fn show_path(mut out: std.bytes.Bytes, path: glyph.outline.Path) {
+    for step in path.steps {
+        match step {
+            .Move(p) => show_step(mut out, 'M', [p])
+            .Line(p) => show_step(mut out, 'L', [p])
+            .Quad(a, p) => show_step(mut out, 'Q', [a, p])
+            .Cubic(a, b, p) => show_step(mut out, 'C', [a, b, p])
+            .Close => show_step(mut out, 'Z', [])
+        }
+    }
 }
 fn show_step(mut out: std.bytes.Bytes, name: u8, points: [glyph.outline.Point]) {
     out.push_byte(' ')
@@ -306,13 +370,13 @@ fn family_at(at: u32) -> glyph.TypeFamily { match at { 0 => .Interface, 1 => .Di
 
 /// `styles` holds lines `choose NAME|NAME|..` and `style SIZE WEIGHT TRACKING TABULAR FAMILY`, `cases` lines
 /// `CHOICE STYLE WIDTH TEXT`. Floats are bits in hex, texts UTF-8 in hex.
-fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
+fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let text = glyph.Text.open(fonts_of(kind)?)
     let answer = try { laid_lines(text, styles, cases, whole)? }
     text.close()
     std.sys.Fs.write(to, answer?)?
 }
-fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } fails { Fault } {
+fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault } {
     let choices: Vec<glyph.Choice> = []
     let looks: Vec<glyph.TypeStyle> = []
     for line in read_text(styles)?.lines() {
@@ -355,7 +419,7 @@ fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8>
 }
 
 /// The families to choose from, the face that each picks at every weight, and the order of the stand-ins.
-fn fonts(kind: str, to: str) needs { std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
+fn fonts(kind: str, to: str) needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let catalogue = glyph.fonts.Catalogue.over(if fonts_of(kind)? == .Installed { glyph.fonts.list_installed() } else { glyph.fonts.theme_faces() })
     let out = std.bytes.Bytes.new()
     for family in catalogue.families {
@@ -384,13 +448,13 @@ fn show_face(mut out: std.bytes.Bytes, face: glyph.fonts.Listed) {
 /// Runs the steps of a file on an atlas: `take SIZE WEIGHT INK TEXT` lays a text and takes its glyphs, `ahead ..` draws them
 /// first, `back N` gives the glyphs of the N-th text back, `again` lets the waiting ones try. After each step stands what
 /// changed.
-fn atlas(page: u32, budget: u32, steps: str, to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+fn atlas(page: u32, budget: u32, steps: str, to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
     let text = glyph.Text.open(.BuiltIn)
     let answer = try { atlas_steps(text, page, budget, steps)? }
     text.close()
     std.sys.Fs.write(to, answer?)?
 }
-fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault } {
+fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault } {
     let atlas = glyph.masks.Atlas.new(page, budget.to_u64())
     let taken: Vec<Vec<glyph.InkedGlyph>> = []
     let out = std.bytes.Bytes.new()
@@ -428,6 +492,42 @@ fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> 
         out.push_str(" ${s.pages} ${s.max_pages} ${s.page_bytes} ${s.resident} ${s.referenced} ${s.evictions} ${s.refused}\n")
     }
     out.into_vec()
+}
+
+const REGULAR: [str; 10] = ["Fraunces", "IBM Plex Mono", "Manrope", "Space Mono", "Source Serif 4", "Arial", "Consolas", "DejaVu Sans", "Segoe UI", "No Such Font"]
+
+/// The faces that together cover Chinese, Japanese and Korean, the families to choose from, the face at 400 of some, and the ink
+/// for many colours.
+fn some_faces(to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let text = glyph.Text.open(.Installed)
+    let out = std.bytes.Bytes.new()
+    for family in text.installed_families() { out.push_str("family ${family.name} ${family.monospace}\n") }
+    for start in [0u64, 5] {
+        let names: Vec<Option<str>> = [Option.Some(REGULAR[start + i].clone()) for i in 0..5u64]
+        let faces = text.regular_faces(glyph.Families { interface: names[0].clone(), display: names[1].clone(), tables: names[2].clone(), diagnostics: names[3].clone(), figures: names[4].clone() })
+        for i in 0..5u64 {
+            out.push_str("regular ${REGULAR[start + i]} ")
+            if faces[i] is .Some(face) {
+                let file = text.face_file(face)
+                out.push_str("${file.index} ${file.size}\n")
+            } else { out.push_str("none\n") }
+        }
+    }
+    let digest = Digest.new()
+    let color: u32 = 0
+    while color < 1 << 24 {
+        digest.byte(if glyph.Ink.of_tint(color | 0xff00_0000) is .Light { 1 } else { 0 })
+        color += 7
+    }
+    out.push_str("inks ")
+    digest.show(mut out)
+    out.push_byte('\n')
+    for face in text.cjk_faces() {
+        let file = text.face_file(face)
+        out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
+    }
+    text.close()
+    std.sys.Fs.write(to, out.into_vec())?
 }
 
 /// Every face of the font files that `list` names.

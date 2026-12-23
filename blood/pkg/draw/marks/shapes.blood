@@ -144,8 +144,13 @@ pub fn Out.moving_text(mut out: Out, key: Key, origin: Tween<Point>, line: draw.
 /// Text that slides sideways and does not jump from pixel to pixel.
 pub fn Out.sliding_text(mut out: Out, key: Key, origin: Point, line: draw.text.Line, color: Rgba) { out.put_text(key, still(origin), line, color, HORIZONTAL_SUBPIXEL) }
 priv fn Out.put_text(mut out: Out, key: Key, o: Tween<Point>, line: draw.text.Line, color: Rgba, flags: u8) {
-    let kind: BuiltKind = if line.is_number && line.pills.is_empty() { .Number(line.digits.clone()) } else { .Text }
-    begin_mark(mut out, key, move kind, laid_box(line))
+    let kind: BuiltKind = .Text
+    if line.is_number && line.pills.is_empty() {
+        let digits: Option<u32> = .None
+        if line.digits is .Some(set) { digits = .Some(digits_place(mut out, set)) }
+        kind = .Number(digits)
+    }
+    begin_mark(mut out, key, kind, laid_box(line))
     let count = line.glyphs.len()
     for pill in line.pills {
         if pill.first >= pill.end || pill.end.to_u64() > count { continue }
@@ -165,6 +170,12 @@ priv fn Out.put_text(mut out: Out, key: Key, o: Tween<Point>, line: draw.text.Li
         for pill in line.pills { if i >= pill.first.to_u64() && i < pill.end.to_u64() { ink = covered(pill.ink, color); break } }
         push_mark(mut out, Mark { a, f, kind: GLYPH, flags: two | flags, color: ink.bits, color2: g.id.number })
     }
+}
+/// The number of a set of digits: equal sets have the same.
+priv fn digits_place(mut out: Out, digits: [glyph.GlyphId; 10]) -> u32 {
+    for i in 0..out.digits.len() { if out.digits[i] == digits { return i.to_u32() } }
+    out.digits.push(digits)
+    (out.digits.len() - 1).to_u32()
 }
 /// A pill's colour as clear as the text it stands in.
 priv fn covered(c: Rgba, text: Rgba) -> Rgba { Rgba.of(c.r(), c.g(), c.b(), ((c.a().to_u32() * text.a().to_u32() + 127) / 255).to_u8()) }

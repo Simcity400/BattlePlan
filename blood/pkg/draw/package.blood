@@ -3,5 +3,7 @@
 Package {
     name: "draw"
     caps: [.Env, .Fs, .Scheduler]
+    // The tests provide C's maths.
+    ffi: Ffi {}
     deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler] }]
 }

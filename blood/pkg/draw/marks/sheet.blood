@@ -31,6 +31,8 @@ pub struct MarkState {
     shrunk: bool = false
     owner: Option<Owner> = .None
     laid: Option<Rect> = .None
+    /// Its part's place in `Sheet.parts`, while it is not leaving.
+    part_at: u32 = 0
 }
 pub fn MarkState.len(m: MarkState) -> u32 { m.pool.len().to_u32() }
 priv fn MarkState.fits(m: MarkState) -> bool { m.at != UNPLACED && m.len() <= m.cap }
@@ -41,9 +43,7 @@ pub fn MarkState.need(m: MarkState) -> u32 {
 }
 priv fn MarkState.preferred(m: MarkState) -> u32 { if m.fits() { m.cap } else { m.need() } }
 
-/// A part, or loose things between parts, as it was built last. `marks` are places in `Sheet.states`.
-pub struct ItemState { part: Option<(Key, Stamp)> = .None, marks: Vec<u32> = [], hits: Vec<BuiltHit> = [], nodes: Vec<BuiltNode> = [] }
-/// A place that can still be hit while its slot leaves. It lies above the item `above - 1`.
+/// A place that can still be hit while its slot leaves. It lies above the part `above - 1`.
 pub struct Fading { above: u32, part: Option<Key>, clip: Option<Rect>, hit: BuiltHit }
 /// How a sheet's hour moved with the last build.
 @derive(Copy, Eq)
@@ -79,7 +79,8 @@ pub struct Sheet {
     /// The marks of the sheet from the lowest to the highest, those that leave among them. Places in `states`.
     priv seq: Vec<u32>
     priv order: Vec<u32>
-    priv items: Vec<ItemState>
+    /// From the lowest to the highest, the loose things between parts as parts of their own.
+    priv parts: Vec<Part>
     priv fading: Vec<Fading>
     /// How many of `seq` are in the last build.
     priv present: u64
@@ -98,12 +99,16 @@ pub struct Sheet {
     priv fraction: f32
     priv opacity: f32
     priv generation: u64
+    /// How often slots died; a dead one keeps the number in `seen`.
+    priv burials: u64
     priv pick_revision: u64
     priv spoken_revision: u64
     priv faults: Vec<Fault>
     priv hour: Option<i32>
     priv numbers: Numbers
     priv regions: Regions
+    priv kin: Kin
+    priv told: Told
     priv dirty_marks: Vec<u32>
     priv dirty_order: Vec<u32>
     priv dirty_slots: Vec<u32>
@@ -115,13 +120,16 @@ pub struct Sheet {
     priv sent_slots: u32
     // Kept only for their memory.
     priv next: Vec<Mark>
+    priv desk: Desk
 }
+/// Lists that `settle` works with. They are empty in between and keep their memory.
+struct Desk { old: Vec<Part> = [], old_at: Map<Key, u64> = Map.new(), present: Vec<u32> = [], starts: Vec<u32> = [], keep: Vec<bool> = [], tails: Vec<u64> = [], before: Vec<u64> = [], lens: Vec<u32> = [], preferred: Vec<u32> = [], rest: Vec<u32> = [], until: Vec<u32> = [], clips: Vec<Rect> = [], paces: Map<Key, Fades> = Map.new(), riding: Vec<u16> = [] }
 
 pub fn Sheet.new() -> Sheet {
     Sheet {
-        out: Out.new(), marks: [Mark {}], free: [], states: [], states_free: [], state_at: Map.new(), seq: [], order: [], items: [], fading: [], present: 0, need: 0, slots: [SlotState {}], moving: [], active_slots: 0,
-        slot_at: Map.new(), slot_free: [], riding: [], slot_map: [], clips: [], live_clips: 0, fraction: 1.0, opacity: 1.0, generation: 0, pick_revision: 0, spoken_revision: 0, faults: [], hour: .None, numbers: Numbers.new(), regions: Regions.new(),
-        dirty_marks: [BLANK], dirty_order: [], dirty_slots: [0], clips_dirty: true, look_dirty: true, sent_marks: UNPLACED, sent_order: UNPLACED, sent_slots: UNPLACED, next: [],
+        out: Out.new(), marks: [Mark {}], free: [], states: [], states_free: [], state_at: Map.new(), seq: [], order: [], parts: [], fading: [], present: 0, need: 0, slots: [SlotState {}], moving: [], active_slots: 0,
+        slot_at: Map.new(), slot_free: [], riding: [], slot_map: [], clips: [], live_clips: 0, fraction: 1.0, opacity: 1.0, generation: 0, burials: 0, pick_revision: 0, spoken_revision: 0, faults: [], hour: .None, numbers: Numbers.new(), regions: Regions.new(), kin: Kin {}, told: Told {},
+        dirty_marks: [BLANK], dirty_order: [], dirty_slots: [0], clips_dirty: true, look_dirty: true, sent_marks: UNPLACED, sent_order: UNPLACED, sent_slots: UNPLACED, next: [], desk: Desk {},
     }
 }
 
@@ -133,6 +141,7 @@ pub fn Sheet.settle(mut sheet: Sheet, fades: Fades) {
     sheet.pick_revision += 1
     sheet.spoken_revision += 1
     sheet.regions.is_built = false
+    sheet.kin.is_known = false
     let revived = sheet.settle_slots(fades)
     sheet.settle_rides()
     sheet.faults.clear()
@@ -152,8 +161,8 @@ pub fn Sheet.settle(mut sheet: Sheet, fades: Fades) {
     if same {
         for f in 0..sheet.out.fresh.len() {
             let i = sheet.out.fresh[f].to_u64()
-            sheet.items[i].part = sheet.out.items[i].part
-            fill_item(mut sheet.items[i], sheet.out, i, sheet.slot_map)
+            sheet.parts[i].name = sheet.out.items[i].part
+            fill_part(mut sheet.parts[i], mut sheet.out, i, sheet.slot_map)
         }
     } else { sheet.restructure() }
     sheet.compact_if_bloated()
@@ -171,16 +180,20 @@ priv fn item_end(out: Out, i: u64, kind: Kind) -> u64 {
     }
     match kind { .Marks => out.marks.len(), .Hits => out.hits.len(), .Nodes => out.nodes.len() }
 }
-priv fn fill_item(mut item: ItemState, out: Out, i: u64, map: [u16]) {
-    item.hits.clear()
+/// Moves the places and nodes of item `i` into its part.
+priv fn fill_part(mut part: Part, mut out: Out, i: u64, map: [u16]) {
+    part.is_changed = true
+    part.hits.clear()
     for h in out.items[i].hits.to_u64()..item_end(out, i, .Hits) {
-        let hit = out.hits[h]
-        item.hits.push(BuiltHit { key: hit.key, slot: map[hit.slot.to_u64()], clip: hit.clip, rect: hit.rect, act: hit.act.clone() })
+        let hit = std.mem.replace(mut out.hits[h], BuiltHit { key: Key {}, slot: 0, clip: 0, rect: still(Rect {}), act: .Named })
+        hit.slot = map[hit.slot.to_u64()]
+        part.hits.push(move hit)
     }
-    item.nodes.clear()
+    part.nodes.clear()
     for n in out.items[i].nodes.to_u64()..item_end(out, i, .Nodes) {
-        let node = out.nodes[n]
-        item.nodes.push(BuiltNode { said: node.said.clone(), slot: map[node.slot.to_u64()], clip: node.clip, parent: node.parent })
+        let node = std.mem.replace(mut out.nodes[n], BuiltNode { said: draw.acts.Said { key: Key {}, role: .Group, bounds: Rect {} }, slot: 0, clip: 0, parent: .None })
+        node.slot = map[node.slot.to_u64()]
+        part.nodes.push(move node)
     }
 }
 
@@ -221,8 +234,12 @@ priv fn Sheet.settle_mark(mut sheet: Sheet, m: u64, part: Option<Key>, step: Clo
     let generation = sheet.generation
     sheet.states[s].part = part
     sheet.states[s].slot = slot
-    sheet.states[s].kind = sheet.out.marks[m].kind.clone()
-    sheet.states[s].owner = sheet.out.marks[m].owner.clone()
+    sheet.states[s].kind = sheet.out.marks[m].kind
+    if sheet.out.marks[m].owner is .Some(at) {
+        let owner = at.to_u64()
+        let is_held = if sheet.states[s].owner is .Some(held) { is_same_owner(held, sheet.out.owners[owner]) } else { false }
+        if !is_held { sheet.states[s].owner = .Some(sheet.out.owners[owner].clone()) }
+    } else { sheet.states[s].owner = .None }
     sheet.states[s].laid = sheet.out.marks[m].laid
     sheet.states[s].exiting = false
     sheet.states[s].seen = generation
@@ -269,21 +286,21 @@ priv fn put(mut order: Vec<u32>, mut dirty: Vec<u32>, at: u32, value: u32) {
 
 /// Whether the build has the items and marks of the last one, in the same order.
 priv fn Sheet.has_same_items(sheet: Sheet) -> bool {
-    if sheet.out.items.len() != sheet.items.len() { return false }
-    for i in 0..sheet.items.len() {
+    if sheet.out.items.len() != sheet.parts.len() { return false }
+    for i in 0..sheet.parts.len() {
         let item = sheet.out.items[i]
-        if part_key(item.part) != part_key(sheet.items[i].part) { return false }
+        if part_key(item.part) != part_key(sheet.parts[i].name) { return false }
         if item.kept { continue }
         let first = item.marks.to_u64()
         let count = item_end(sheet.out, i, .Marks) - first
-        if count != sheet.items[i].marks.len() { return false }
-        for j in 0..count { if sheet.out.marks[first + j].key != sheet.states[sheet.items[i].marks[j].to_u64()].key { return false } }
+        if count != sheet.parts[i].marks.len() { return false }
+        for j in 0..count { if sheet.out.marks[first + j].key != sheet.states[sheet.parts[i].marks[j].to_u64()].key { return false } }
     }
     true
 }
 
 /// The places that can be hit in slots that are leaving, each with the mark it lies above.
-priv fn Sheet.leaving(mut sheet: Sheet) -> Vec<(Option<u32>, Fading)> {
+priv fn Sheet.leaving_hits(mut sheet: Sheet) -> Vec<(Option<u32>, Fading)> {
     let out: Vec<(Option<u32>, Fading)> = []
     let old = std.mem.take(mut sheet.fading)
     let any = !old.is_empty()
@@ -293,16 +310,16 @@ priv fn Sheet.leaving(mut sheet: Sheet) -> Vec<(Option<u32>, Fading)> {
     for item in sheet.out.items { if item.kept && item.part is .Some(part) { let _ = kept.insert(part.0) } }
     let anchor: Option<u32> = .None
     let next: u64 = 0
-    for i in 0..sheet.items.len() {
+    for i in 0..sheet.parts.len() {
         while next < old.len() && old[next].above.to_u64() <= i {
             if sheet.is_leaving(old[next].hit.slot) && !sheet.is_dropped(old[next].part) { out.push((anchor, old[next].clone())) }
             next += 1
         }
-        let part = part_key(sheet.items[i].part)
+        let part = part_key(sheet.parts[i].name)
         let still = if part is .Some(key) { kept.contains(key) } else { false }
-        for m in sheet.items[i].marks { if still || sheet.states[m.to_u64()].seen == sheet.generation { anchor = .Some(m) } }
+        for m in sheet.parts[i].marks { if still || sheet.states[m.to_u64()].seen == sheet.generation { anchor = .Some(m) } }
         if still || sheet.is_dropped(part) { continue }
-        for hit in sheet.items[i].hits {
+        for hit in sheet.parts[i].hits {
             if sheet.is_leaving(hit.slot) { out.push((anchor, Fading { above: 0, part, clip: clip_rect_of(sheet, hit.clip), hit: hit.clone() })) }
         }
     }
@@ -317,32 +334,48 @@ priv fn Sheet.is_dropped(sheet: Sheet, part: Option<Key>) -> bool { if part is .
 
 /// Puts the build's items and marks in their order. Marks whose slot leaves stay above the mark they lay above.
 priv fn Sheet.restructure(mut sheet: Sheet) {
-    let leaving = sheet.leaving()
+    let leaving = sheet.leaving_hits()
     let generation = sheet.generation
-    let old = std.mem.take(mut sheet.items)
-    let old_at: Map<Key, u64> = Map.new()
-    for i in 0..old.len() { if old[i].part is .Some(part) && !sheet.out.dropped.contains(part.0) { old_at.insert(part.0, i) } }
-    let present: Vec<u32> = []
+    let desk = std.mem.replace(mut sheet.desk, Desk {})
+    std.mem.swap(mut desk.old, mut sheet.parts)
+    for i in 0..desk.old.len() { if desk.old[i].name is .Some(part) && !sheet.out.dropped.contains(part.0) { desk.old_at.insert(part.0, i) } }
+    // How high the kept parts before this one lay, and how far the loose things of before are used up.
+    let (highest, loose): (u64, u64) = (0, 0)
     for i in 0..sheet.out.items.len() {
         let item = sheet.out.items[i]
-        let state = ItemState {}
-        if item.part is .Some(part) && old_at.remove(part.0) is .Some(at) { state = std.mem.replace(mut old[at], ItemState {}) }
+        let state = Part {}
+        let lay: u64 = 0
+        if item.part is .Some(part) && desk.old_at.remove(part.0) is .Some(at) {
+            state = std.mem.replace(mut desk.old[at], Part {})
+            lay = at + 1
+        } else if item.part is .None {
+            // Which of them it was before doesn't matter: all are told as changed. So their lists keep their memory.
+            while loose < desk.old.len() && (desk.old[loose].name is .Some(_) || desk.old[loose].marks.is_empty()) { loose += 1 }
+            if loose < desk.old.len() { state = std.mem.replace(mut desk.old[loose], Part {}) }
+        }
         if item.kept {
             for m in state.marks {
                 sheet.states[m.to_u64()].seen = generation
                 sheet.states[m.to_u64()].exiting = false
             }
+            // It lay above one of them before and lies below it now.
+            if lay < highest { state.is_changed = true } else { highest = lay }
         } else {
-            state.part = item.part
+            state.name = item.part
             state.marks.clear()
             for m in item.marks.to_u64()..item_end(sheet.out, i, .Marks) { if sheet.state_at.lookup(sheet.out.marks[m].key) is .Some(s) { state.marks.push(s) } }
-            fill_item(mut state, sheet.out, i, sheet.slot_map)
+            fill_part(mut state, mut sheet.out, i, sheet.slot_map)
         }
-        for m in state.marks { present.push(m) }
-        sheet.items.push(move state)
+        for m in state.marks {
+            sheet.states[m.to_u64()].part_at = i.to_u32()
+            desk.present.push(m)
+        }
+        sheet.parts.push(move state)
     }
+    for part in desk.old { if !part.box.is_empty() { sheet.told.gone.push(part.box) } }
+    sheet.told.is_leaving_new = true
     sheet.settle_leaving(move leaving)
-    sheet.present = present.len()
+    sheet.present = desk.present.len()
 
     // Marks that are not in the build any more, by the mark they lie above.
     let head: Vec<u32> = []
@@ -357,17 +390,24 @@ priv fn Sheet.restructure(mut sheet: Sheet) {
             if last is .Some(p) { tails.push_entry(p, s) } else { head.push(s) }
         } else { sheet.give_back(s) }
     }
-    sheet.seq = move head
-    for s in present {
-        sheet.seq.push(s)
-        if tails.get_view(s) is .Some(tail) { for t in tail.view_of() { sheet.seq.push(t) } }
+    // The old list keeps its memory.
+    seq.clear()
+    for s in head { seq.push(s) }
+    for s in desk.present {
+        seq.push(s)
+        if tails.get_view(s) is .Some(tail) { for t in tail.view_of() { seq.push(t) } }
     }
+    sheet.seq = move seq
+    desk.old.clear()
+    desk.old_at.clear()
+    desk.present.clear()
+    sheet.desk = move desk
     sheet.place()
 }
 priv fn Sheet.settle_leaving(mut sheet: Sheet, move leaving: Vec<(Option<u32>, Fading)>) {
     if leaving.is_empty() { return }
     let above: Map<u32, u32> = Map.new()
-    for i in 0..sheet.items.len() { for m in sheet.items[i].marks { above.insert(m, i.to_u32() + 1) } }
+    for i in 0..sheet.parts.len() { for m in sheet.parts[i].marks { above.insert(m, i.to_u32() + 1) } }
     for item in move leaving {
         let (anchor, fading) = item
         fading.above = if anchor is .Some(m) { above.lookup(m) ?? 0 } else { 0 }
@@ -389,28 +429,33 @@ priv fn Sheet.give_back(mut sheet: Sheet, s: u32) {
     for p in state.pool { sheet.free.push(p) }
 }
 
-/// Which of these places rise from one to the next, as many as possible.
-priv fn increasing(starts: [u32]) -> Vec<bool> {
+/// Which of the places in `starts` rise from one to the next, as many as possible.
+priv fn Desk.find_rising(mut desk: Desk) {
     let none = std.u64.MAX
-    let tails: Vec<u64> = []
-    let before: Vec<u64> = Vec.filled(starts.len(), none)
-    for i in 0..starts.len() {
-        if starts[i] == UNPLACED { continue }
-        let (low, high): (u64, u64) = (0, tails.len())
+    let count = desk.starts.len()
+    desk.tails.clear()
+    refill(mut desk.before, count, none)
+    refill(mut desk.keep, count, false)
+    for i in 0..count {
+        let start = desk.starts[i]
+        if start == UNPLACED { continue }
+        let (low, high): (u64, u64) = (0, desk.tails.len())
         while low < high {
             let middle = (low + high) / 2
-            if starts[tails[middle]] < starts[i] { low = middle + 1 } else { high = middle }
+            if desk.starts[desk.tails[middle]] < start { low = middle + 1 } else { high = middle }
         }
-        if low > 0 { before[i] = tails[low - 1] }
-        if low == tails.len() { tails.push(i) } else { tails[low] = i }
+        if low > 0 { desk.before[i] = desk.tails[low - 1] }
+        if low == desk.tails.len() { desk.tails.push(i) } else { desk.tails[low] = i }
     }
-    let keep: Vec<bool> = Vec.filled(starts.len(), false)
-    let at = if tails.is_empty() { none } else { tails[tails.len() - 1] }
+    let at = if desk.tails.is_empty() { none } else { desk.tails[desk.tails.len() - 1] }
     while at != none {
-        keep[at] = true
-        at = before[at]
+        desk.keep[at] = true
+        at = desk.before[at]
     }
-    keep
+}
+priv fn refill<T: std.Copy>(mut list: Vec<T>, count: u64, value: T) {
+    list.clear()
+    for _ in 0..count { list.push(value.clone()) }
 }
 priv fn compaction_threshold(need: u64, marks: u64) -> u64 { 2 * (need + marks) + 64 }
 priv fn Sheet.compact_if_bloated(mut sheet: Sheet) { if sheet.order.len() > compaction_threshold(sheet.need, sheet.seq.len()) { sheet.place() } }
@@ -418,12 +463,13 @@ priv fn Sheet.compact_if_bloated(mut sheet: Sheet) { if sheet.order.len() > comp
 /// Gives every mark a run in the order, and moves as few of them as possible.
 priv fn Sheet.place(mut sheet: Sheet) {
     let n = sheet.seq.len()
-    let starts: Vec<u32> = Vec.with_capacity(n)
-    for s in sheet.seq { starts.push(if sheet.states[s.to_u64()].fits() { sheet.states[s.to_u64()].at } else { UNPLACED }) }
-    let keep = increasing(starts)
+    let desk = std.mem.replace(mut sheet.desk, Desk {})
+    desk.starts.clear()
+    for s in sheet.seq { desk.starts.push(if sheet.states[s.to_u64()].fits() { sheet.states[s.to_u64()].at } else { UNPLACED }) }
+    desk.find_rising()
     let cursor: u32 = 0
-    let lens: Vec<u32> = Vec.with_capacity(n)
-    let preferred: Vec<u32> = Vec.with_capacity(n)
+    desk.lens.clear()
+    desk.preferred.clear()
     let need: u32 = 0
     let total: u32 = 0
     let inserted: u32 = 0
@@ -431,13 +477,13 @@ priv fn Sheet.place(mut sheet: Sheet) {
         let s = sheet.seq[i].to_u64()
         let len = sheet.states[s].len()
         let want = sheet.states[s].preferred()
-        lens.push(len)
-        preferred.push(want)
+        desk.lens.push(len)
+        desk.preferred.push(want)
         total += want
-        if starts[i] == UNPLACED { inserted += want }
+        if desk.starts[i] == UNPLACED { inserted += want }
         need += sheet.states[s].need()
-        if keep[i] && sheet.states[s].at >= cursor { cursor = sheet.states[s].at + sheet.states[s].cap } else {
-            keep[i] = false
+        if desk.keep[i] && sheet.states[s].at >= cursor { cursor = sheet.states[s].at + sheet.states[s].cap } else {
+            desk.keep[i] = false
             cursor += len
         }
     }
@@ -446,39 +492,39 @@ priv fn Sheet.place(mut sheet: Sheet) {
     let tail = total
     let keeping: u64 = 0
     for i in 0..n {
-        tail -= preferred[i]
+        tail -= desk.preferred[i]
         let s = sheet.seq[i].to_u64()
-        if keep[i] && sheet.states[s].at + sheet.states[s].cap + tail <= limit { keeping = i + 1 }
+        if desk.keep[i] && sheet.states[s].at + sheet.states[s].cap + tail <= limit { keeping = i + 1 }
     }
-    for i in keeping..n { keep[i] = false }
+    for i in keeping..n { desk.keep[i] = false }
     sheet.need = need.to_u64()
     let bloated = cursor.to_u64() > compaction_threshold(sheet.need, n)
     if bloated {
         for i in 0..n {
-            keep[i] = false
+            desk.keep[i] = false
             let s = sheet.seq[i].to_u64()
             if sheet.states[s].cap > sheet.states[s].need() { sheet.states[s].shrunk = true }
             sheet.states[s].at = UNPLACED
-            preferred[i] = sheet.states[s].preferred()
+            desk.preferred[i] = sheet.states[s].preferred()
         }
     }
     // For each mark, how much has to fit before the next one that keeps its place, and where that is.
-    let rest: Vec<u32> = Vec.filled(n, 0)
-    let until: Vec<u32> = Vec.filled(n, UNPLACED)
+    refill(mut desk.rest, n, 0u32)
+    refill(mut desk.until, n, UNPLACED)
     let (sum, next): (u32, u32) = (0, UNPLACED)
     for back in 0..n {
         let i = n - 1 - back
-        rest[i] = sum
-        until[i] = next
-        if keep[i] {
+        desk.rest[i] = sum
+        desk.until[i] = next
+        if desk.keep[i] {
             sum = 0
             next = sheet.states[sheet.seq[i].to_u64()].at
-        } else { sum += lens[i] }
+        } else { sum += desk.lens[i] }
     }
     if !bloated {
         for i in 0..n {
             let s = sheet.seq[i].to_u64()
-            if keep[i] || sheet.states[s].at == UNPLACED { continue }
+            if desk.keep[i] || sheet.states[s].at == UNPLACED { continue }
             let (at, shown) = (sheet.states[s].at, sheet.states[s].shown)
             for p in at..std.num.max(at, std.num.min(at + shown, sheet.order.len().to_u32())) { put(mut sheet.order, mut sheet.dirty_order, p, BLANK) }
         }
@@ -486,14 +532,14 @@ priv fn Sheet.place(mut sheet: Sheet) {
     cursor = 0
     for i in 0..n {
         let s = sheet.seq[i].to_u64()
-        let len = lens[i]
-        if keep[i] && sheet.states[s].at >= cursor {
+        let len = desk.lens[i]
+        if desk.keep[i] && sheet.states[s].at >= cursor {
             cursor = sheet.states[s].at + sheet.states[s].cap
             continue
         }
-        let cap = preferred[i]
-        if until[i] != UNPLACED {
-            let room = until[i].saturating_sub(cursor).saturating_sub(rest[i])
+        let cap = desk.preferred[i]
+        if desk.until[i] != UNPLACED {
+            let room = desk.until[i].saturating_sub(cursor).saturating_sub(desk.rest[i])
             cap = std.num.max(std.num.min(cap, room), len)
         }
         sheet.states[s].at = cursor
@@ -508,12 +554,14 @@ priv fn Sheet.place(mut sheet: Sheet) {
         cursor += cap
     }
     sheet.order.truncate(cursor.to_u64())
+    sheet.desk = move desk
 }
 
 /// Takes over the build's slots. `true` when one that was leaving came back.
 priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
     let generation = sheet.generation
-    let paces: Map<Key, Fades> = Map.new()
+    let paces = std.mem.replace(mut sheet.desk.paces, Map.new())
+    paces.clear()
     for pace in sheet.out.paces { paces.insert(pace.0, pace.1) }
     sheet.slot_map.clear()
     sheet.slot_map.push(0)
@@ -587,8 +635,8 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
         }
     }
     if cancelled { sheet.stop_resting_slots() }
-    if missing == 0 { return revived }
     for i in 0..sheet.out.slots.len() {
+        if missing == 0 { break }
         if sheet.slot_map[i + 1] != 0 { continue }
         let slot = sheet.out.slots[i]
         let pace = paces.lookup(slot.0)
@@ -608,6 +656,7 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
         sheet.slot_map[i + 1] = idx
         if rate != 0.0 { sheet.moving.push(idx) }
     }
+    sheet.desk.paces = move paces
     revived
 }
 priv fn at_pace(fades: Fades, pace: Option<Fades>) -> Fades { if fades == Fades.NONE { fades } else { pace ?? fades } }
@@ -631,7 +680,8 @@ priv fn Sheet.stop_resting_slots(mut sheet: Sheet) {
     sheet.moving.truncate(kept)
 }
 priv fn Sheet.settle_rides(mut sheet: Sheet) {
-    let riding: Vec<u16> = []
+    let riding = std.mem.take(mut sheet.desk.riding)
+    riding.clear()
     for i in 0..sheet.out.rides.len() {
         let ride = sheet.out.rides[i]
         let .Some(child) = sheet.slot_at.lookup(ride.0) else { continue }
@@ -642,7 +692,7 @@ priv fn Sheet.settle_rides(mut sheet: Sheet) {
         }
         riding.push(child)
     }
-    riding.sort()
+    riding.sort_unstable()
     for i in 0..sheet.riding.len() {
         let was = sheet.riding[i]
         let at = was.to_u64()
@@ -652,27 +702,32 @@ priv fn Sheet.settle_rides(mut sheet: Sheet) {
             sheet.dirty_slots.push(was.to_u32())
         }
     }
-    sheet.riding = move riding
+    std.mem.swap(mut sheet.riding, mut riding)
+    sheet.desk.riding = move riding
 }
 /// Frees the slots that have left, with their marks and places.
 priv fn Sheet.release_dead_slots(mut sheet: Sheet) {
     let released = false
+    sheet.burials += 1
     for i in 1..sheet.slots.len() {
         if !(sheet.slots[i].is_live && sheet.slots[i].exiting && sheet.slots[i].fade <= 0.0) { continue }
         let _ = sheet.slot_at.remove(sheet.slots[i].key)
-        sheet.slots[i] = SlotState {}
+        sheet.slots[i] = SlotState { seen: sheet.burials }
         sheet.slot_free.push(i.to_u16())
-        for r in 1..sheet.slots.len() {
-            if sheet.slots[r].is_live && sheet.slots[r].parent.to_u64() == i {
-                sheet.slots[r].parent = 0
-                sheet.dirty_slots.push(r.to_u32())
-            }
-        }
         sheet.dirty_slots.push(i.to_u32())
         released = true
     }
     if !released { return }
+    // What rode on one of them stands by itself.
+    for r in 1..sheet.slots.len() {
+        let up = sheet.slots[r].parent.to_u64()
+        if up != 0 && !sheet.slots[up].is_live && sheet.slots[up].seen == sheet.burials {
+            sheet.slots[r].parent = 0
+            sheet.dirty_slots.push(r.to_u32())
+        }
+    }
     sheet.regions.is_built = false
+    sheet.told.is_leaving_new = true
     let fading = std.mem.take(mut sheet.fading)
     for f in move fading { if sheet.slots[f.hit.slot.to_u64()].is_live { sheet.fading.push(move f) } }
     let kept: u64 = 0
@@ -700,7 +755,8 @@ priv fn Sheet.settle_clips(mut sheet: Sheet, same: bool) {
     if is_prefix { for i in 0..count { if sheet.out.clips[i] != sheet.clips[i] { is_prefix = false; break } } }
     if same && fading && is_prefix { return }
     if !fading && is_prefix && count == sheet.clips.len() { return }
-    let clips: Vec<Rect> = []
+    let clips = std.mem.take(mut sheet.desk.clips)
+    clips.clear()
     for clip in sheet.out.clips { clips.push(clip) }
     if fading {
         let at: Map<ClipBits, u16> = Map.new()
@@ -747,13 +803,15 @@ priv fn Sheet.settle_clips(mut sheet: Sheet, same: bool) {
         if !retired.is_empty() { sheet.retire(retired) }
     }
     if clips != sheet.clips {
-        sheet.clips = move clips
+        std.mem.swap(mut sheet.clips, mut clips)
         sheet.clips_dirty = true
     }
+    sheet.desk.clips = move clips
 }
 /// Ends marks that are leaving at once, because there is no room for their clips.
 priv fn Sheet.retire(mut sheet: Sheet, retired: Set<u32>) {
     sheet.regions.is_built = false
+    sheet.told.is_leaving_new = true
     let slots: Vec<u16> = []
     let kept: u64 = 0
     for i in 0..sheet.seq.len() {
@@ -971,6 +1029,7 @@ pub fn Sheet.slot(sheet: Sheet, i: u64) -> Slot {
 /// Writes into `into` what changed since the last time, and counts it as told.
 pub fn Sheet.take_changes(mut sheet: Sheet, mut into: Changes) {
     into = Changes { marks: cleared(move into.marks), order: cleared(move into.order), slots: cleared(move into.slots) }
+    note_slots(mut sheet)
     let marks = sheet.marks.len().to_u32()
     if sheet.is_unsent() {
         // Places nobody uses are told empty.
@@ -985,6 +1044,7 @@ pub fn Sheet.take_changes(mut sheet: Sheet, mut into: Changes) {
     let slots = sheet.slots.len().to_u32()
     if slots != sheet.sent_slots { into.slots_len = .Some(slots); sheet.sent_slots = slots }
     runs_of(mut sheet.dirty_slots, slots, mut into.slots)
+    sheet.told.noted = 0
     into.clips = sheet.clips_dirty
     into.look = sheet.look_dirty
     sheet.clips_dirty = false
@@ -996,7 +1056,7 @@ priv fn cleared(move runs: Vec<Run>) -> Vec<Run> {
 }
 /// The places in `dirty` below `len` as runs, each once; `dirty` is empty afterwards.
 priv fn runs_of(mut dirty: Vec<u32>, len: u32, mut into: Vec<Run>) {
-    dirty.sort()
+    dirty.sort_unstable()
     for place in dirty {
         if place >= len { break }
         let last = into.len()
@@ -1020,9 +1080,12 @@ pub fn Sheet.resend(mut sheet: Sheet) {
     sheet.dirty_order.clear()
     for i in 0..sheet.order.len() { sheet.dirty_order.push(i.to_u32()) }
     sheet.dirty_slots.clear()
+    sheet.told.noted = 0
     for i in 0..sheet.slots.len() { sheet.dirty_slots.push(i.to_u32()) }
     sheet.clips_dirty = true
     sheet.look_dirty = true
+    for part in mut sheet.parts { part.is_changed = true }
+    sheet.told.is_leaving_new = true
 }
 /// Every mark that is drawn, from the lowest to the highest, with its slot worked out.
 pub fn Sheet.draw_list(sheet: Sheet) -> Vec<(Mark, Slot)> {
@@ -1030,9 +1093,13 @@ pub fn Sheet.draw_list(sheet: Sheet) -> Vec<(Mark, Slot)> {
     for i in sheet.order {
         if i == BLANK { continue }
         let mark = sheet.marks[i.to_u64()]
-        let slot = sheet.slot(mark.slot.to_u64())
-        out.push((mark, if slot.parent == 0 { slot } else { slot.riding(sheet.slot(slot.parent.to_u64())) }))
+        out.push((mark, resolved_slot(sheet, mark.slot)))
     }
     out
+}
+/// A slot with what its parent does to it.
+priv fn resolved_slot(sheet: Sheet, i: u16) -> Slot {
+    let slot = sheet.slot(i.to_u64())
+    if slot.parent == 0 { slot } else { slot.riding(sheet.slot(slot.parent.to_u64())) }
 }
 pub fn Sheet.mark_count(sheet: Sheet) -> u64 { sheet.seq.len() }
