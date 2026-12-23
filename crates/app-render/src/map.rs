@@ -419,6 +419,10 @@ impl MapView {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
     }
 
+    pub fn drew(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.drew())
+    }
+
     pub fn settling(&self) -> Option<&'static str> {
         self.held.as_ref().and_then(|held| held.map.settling())
     }

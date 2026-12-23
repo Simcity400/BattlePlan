@@ -1903,6 +1903,10 @@ impl Viewer {
         self.export_projection.is_some() || self.exported.is_some()
     }
 
+    pub(crate) fn drew(&self) -> bool {
+        self.rendered.is_some()
+    }
+
     pub(crate) fn settling(&self) -> Option<&'static str> {
         if self.zoom_moving || self.picker.find.going() {
             Some("The map is still moving to its place.")

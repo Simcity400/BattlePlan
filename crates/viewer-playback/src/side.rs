@@ -546,6 +546,10 @@ impl SideThread {
         self.products.draws(name)
     }
 
+    pub fn awaits(&self, name: &str) -> bool {
+        self.products.awaits(name)
+    }
+
     pub fn composing(&self) -> bool {
         self.products.composing
     }
@@ -1088,6 +1092,7 @@ pub struct Products {
     pub missed: Option<&'static str>,
     pub names: Vec<&'static str>,
     drawn: Vec<bool>,
+    awaited: Vec<bool>,
     on_screen: Option<OnScreen>,
     untimed: (Option<Hour>, Option<Hour>),
     pub failure: Option<String>,
@@ -1189,6 +1194,10 @@ impl Products {
         self.names.iter().zip(&self.drawn).any(|(held, &drawn)| *held == name && drawn)
     }
 
+    fn awaits(&self, name: &str) -> bool {
+        self.names.is_empty() || self.names.iter().zip(&self.awaited).any(|(held, &awaited)| *held == name && awaited)
+    }
+
     pub fn overlay_coming(&self) -> bool {
         self.vision_refused.is_none() && self.failure.is_none() && !self.overlay_refused
     }
@@ -1260,6 +1269,8 @@ impl Products {
         }
         self.drawn.clear();
         self.drawn.extend(side.names().iter().map(|name| side.draws(name)));
+        self.awaited.clear();
+        self.awaited.extend(side.names().iter().map(|name| side.awaits(name)));
         self.on_screen = side.on_screen();
         let orders = drawn::<viewer_layers_forces::orders::Orders>(side, "orders");
         if side.orders_policy().may_lag() {

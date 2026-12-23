@@ -483,13 +483,18 @@ impl Operator<'_> {
     }
 
     pub(super) fn pictured(&self) -> (bool, Vec<Value>) {
+        self.pictured_since(None)
+    }
+
+    fn pictured_since(&self, asked: Option<i32>) -> (bool, Vec<Value>) {
         let shell = self.frames.view();
         if shell.app.campaigns().shown().is_none() {
             return (true, Vec::new());
         }
         let Some(sample) = crate::measure::playhead(shell) else { return (false, Vec::new()) };
         let hour = sample.hour();
-        let census = crate::measure::census(shell, |shown| shown == hour);
+        let caught_up = |shown: i32| shown == hour || (sample.playing && asked.is_some_and(|asked| (asked..=hour).contains(&shown)));
+        let census = crate::measure::census(shell, caught_up);
         let waiting: Vec<Value> = census
             .widgets
             .iter()
@@ -597,6 +602,16 @@ impl Operator<'_> {
         out
     }
 
+    fn map_drew_input(&mut self, request: &Request) -> Result<(), Failure> {
+        let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(10.0));
+        self.clock_held(|this| {
+            while this.frames.view().map_input_waits() && Instant::now() < deadline {
+                this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
+            }
+            Ok(())
+        })
+    }
+
     fn draw_once(&mut self) -> Result<(), Failure> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
@@ -629,8 +644,9 @@ impl Operator<'_> {
         let deadline = Instant::now() + timeout;
         self.clock_held(|this| {
             this.turn(0.0, Vec::new(), Vec::new())?;
+            let asked = this.frames.view().app.sample().map(|sample| sample.hour());
             loop {
-                let (pictured, waiting) = this.pictured();
+                let (pictured, waiting) = this.pictured_since(asked);
                 let shell = this.frames.view();
                 let scrolling = shell.any_scrolling();
                 let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
@@ -1436,6 +1452,9 @@ impl Operator<'_> {
                     }
                     out.insert("framed".into(), json!(text));
                 }
+                if moving {
+                    self.frames.shell().map_changed();
+                }
                 let settled = if moving || mode.is_some() {
                     self.settle(request)?
                 } else {
@@ -1484,6 +1503,7 @@ impl Operator<'_> {
                     this.holding(held, |this| {
                         let clicked = (0..clicks).try_for_each(|_| {
                             this.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), press(at, button, held, true)])?;
+                            this.map_drew_input(request)?;
                             this.turn(0.0, Vec::new(), vec![press(at, button, held, false)])
                         });
                         if clicked.is_err() {

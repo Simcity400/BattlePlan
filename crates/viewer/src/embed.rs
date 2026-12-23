@@ -519,6 +519,10 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn drew(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.drew())
+    }
+
     pub fn settling(&self) -> Option<&'static str> {
         self.0.as_ref().and_then(|held| held.viewer.settling())
     }

@@ -1304,6 +1304,8 @@ fn zoom(app: &App) -> f32 {
 }
 
 
+const MAP_FRAMES_TO_LIST: u8 = 3;
+
 pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
     (since < interval).then_some(interval - since)
@@ -3378,7 +3380,6 @@ impl Shell {
             self.map_frames_due = self.map_frames_due.max(1);
             return;
         }
-        self.map_frames_due = self.map_frames_due.saturating_sub(1);
         self.map_framed = self.time;
         let map_scale = self.app.settings().value().map.map_scale.map(|scale| f32::from(scale) / 100.0);
         self.map.interface_scale(map_scale);
@@ -3429,6 +3430,12 @@ impl Shell {
         self.map.set_tile(matches!(at, MapAt::Tile { .. }));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
         let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner: 0.0, text: 1.0 }, self.time);
+        if self.map.drew() {
+            self.map_frames_due = self.map_frames_due.saturating_sub(1);
+        }
+        if self.map.settling().is_some() {
+            self.map_frames_due = self.map_frames_due.max(MAP_FRAMES_TO_LIST - 1);
+        }
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -4365,7 +4372,7 @@ impl Shell {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
                 Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::App(event) => self.act(*event),
-                Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
+                Act::MapAccess(request) => self.map_input(egui::Event::AccessKitActionRequest(request)),
                 Act::Window(ask) => self.popout_window_asks.push(ask),
                 _ => {}
             }
@@ -5848,13 +5855,21 @@ impl Shell {
         }
     }
 
+    pub(crate) fn map_changed(&mut self) {
+        self.map_frames_due = MAP_FRAMES_TO_LIST;
+    }
+
+    pub(crate) fn map_input_waits(&self) -> bool {
+        self.map_frames_due == MAP_FRAMES_TO_LIST && self.map.is_open() && (self.map_takes(0) || self.map_takes(2))
+    }
+
     fn map_input(&mut self, event: egui::Event) {
-        self.map_frames_due = 2;
+        self.map_changed();
         self.map.input(event);
     }
 
     fn map_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
-        self.map_frames_due = 2;
+        self.map_changed();
         self.map.key(key, modifiers)
     }
 

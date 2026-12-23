@@ -198,11 +198,41 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
     assert!(std::fs::read_to_string(&made).unwrap().contains("battleplan-theme"));
 }
 
+const FIND_GUI: &str = r#"guiTypes = {
+	containerWindowType = {
+		name = "MapmodesInterface_Ingame"
+		position = { x = 0 y = 0 }
+		size = { width = 64 height = 16 }
+		buttonType = { name = "open_find_view_button" position = { x = 0 y = 0 } spriteType = "GFX_zz_counter" shortcut = "F" }
+	}
+	containerWindowType = {
+		name = "find_view_item"
+		size = { width = 160 height = 20 }
+		instantTextboxType = { name = "name" position = { x = 0 y = 0 } font = "zz_font" maxWidth = 160 maxHeight = 20 }
+	}
+	containerWindowType = {
+		name = "find_view"
+		position = { x = 20 y = 20 }
+		size = { width = 200 height = 160 }
+		editBoxType = { name = "to_find_text" position = { x = 0 y = 0 } size = { x = 160 y = 20 } font = "zz_font" text = "" }
+		containerWindowType = {
+			name = "results_window"
+			position = { x = 0 y = 24 }
+			size = { width = 200 height = 100 }
+			gridboxtype = { name = "results_grid_box" position = { x = 0 y = 0 } size = { width = 200 height = 100 } slotsize = { width = 160 height = 20 } max_slots_horizontal = 1 format = "UPPER_LEFT" }
+		}
+		buttonType = { name = "find_button" position = { x = 0 y = 130 } spriteType = "GFX_zz_counter" shortcut = "RETURN" }
+		buttonType = { name = "goto_home_button" position = { x = 40 y = 130 } spriteType = "GFX_zz_counter" }
+		buttonType = { name = "back_button" position = { x = 80 y = 130 } spriteType = "GFX_zz_counter" shortcut = "ESCAPE" }
+	}
+}
+"#;
+
 #[test]
 fn the_map_is_framed_read_and_moved_by_hand() {
     let session = common::map::Session::new("map-changes");
     let recording = session.folder.join("map.battleplan");
-    let game = common::map::world(&recording);
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &[("interface/zz_find.gui", FIND_GUI)], ..Default::default() });
     session.open(&game, &recording);
     session.loaded(0, &[]);
     assert_eq!(unnamed(&session.ok(&["app", "ui", "--all", "--limit", "0"])), [""; 0], "everything on a map that takes a click has a name");
@@ -234,14 +264,17 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let later = session.ok(&["app", "map"])["camera"].clone();
     let apart = |side: &str| (landed[side].as_f64().unwrap() - later[side].as_f64().unwrap()).abs();
     assert!(["x", "z", "height"].iter().all(|side| apart(side) < 0.5), "the reply waits until the map is there: {landed} then {later}");
-    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K"]);
+    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K", "--set", "map.frame_limit=30"]);
     session.ok(&["app", "click", "map:32,32"]);
     session.ok(&["app", "key", "shift+K"]);
-    session.ok(&["app", "type", "ZZA"]);
+    session.ok(&["app", "type", "Zedland"]);
+    session.ok(&["app", "map", "--move", "20,20,40"]);
+    session.ok(&["app", "click", "Zedland", "--role", "button"]);
+    session.ok(&["app", "key", "shift+K"]);
     session.ok(&["app", "show", "settings:about"]);
     assert_eq!(session.cli(&["app", "type", "lost"])["error"]["code"], "ui.notFocused", "the map's search takes no typing from behind the settings");
     session.ok(&["app", "show", "map"]);
-    session.ok(&["app", "type", "ZZB"]);
+    session.ok(&["app", "type", "Bexmark"]);
     session.ok(&["app", "key", "Escape"]);
     session.ok(&["app", "map", "--move", "32,32,60"]);
     session.ok(&["app", "click", "map:32,32", "--hold", "ctrl"]);

@@ -343,6 +343,7 @@ impl Viewer {
         }
         let head = head_rows::head(live_of(&self.playhead_map));
         let Some(ours) = self.shown_vision().ok().map(|vision| vision.ours()) else {
+            self.picker.find.reading = true;
             return;
         };
         let side = live_of(&self.playhead_map);
@@ -362,8 +363,10 @@ impl Viewer {
             find.index = Some((key, built));
             find.generation += 1;
         }
+        let playing = self.playing;
         let find = &mut self.picker.find;
-        find.reading = missing || (labels_due && find.index.as_ref().is_some_and(|(key, _)| key.labels.is_err()));
+        let unlaid = find.index.as_ref().is_none_or(|(key, _)| key.labels.is_err());
+        find.reading = if playing { unlaid && (missing || labels_due) } else { missing || (labels_due && unlaid) };
         find.search();
     }
 
