@@ -81,7 +81,9 @@ class App:
     def ask(self, words, keep=True):
         """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
         started = time.monotonic()
-        done = subprocess.run([str(self.cli), *words, "--data", str(self.data)], env=self.environment, capture_output=True,
+        # `battleplan-cli` only starts the app beside it with this mark; starting it ourselves saves a process a command.
+        done = subprocess.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, "--data", str(self.data)],
+                              env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
         said = done.stdout.decode("utf-8", "replace").strip()
         try:
@@ -165,6 +167,9 @@ class App:
         self.write(f"{target}.nodes.json", nodes)
         if "marks" in whole:
             Path(f"{target}.marks.txt").write_text("".join(f"{widget['title']}\t{at}\t{mark}\n" for widget in whole["marks"] for at, mark in enumerate(widget["marks"])), encoding="utf-8", newline="\n")
+        for window in whole.get("quads") or ():
+            with open(f"{target}.quads.txt", "a", encoding="utf-8", newline="\n") as file:
+                file.write(f"{window['title']} size {window['size']} origin {window['origin']}\n" + "".join(f"{line}\n" for line in window["lines"]))
         self.write(f"{target}.state.json", {"state": state, **{part: whole.get(part) for part in KEPT_STATE}})
 
     def write(self, path, value):
@@ -279,7 +284,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="python tools/blood.py e2e", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="+", metavar="NAME[/CASE]")
     parser.add_argument("--program", choices=("blood", "rust"), default="blood")
-    parser.add_argument("--marks", action="store_true", help="the Rust program of the exporter, which also writes every widget's marks; nothing is kept in the repository")
+    parser.add_argument("--marks", action="store_true", help="the Rust program of the exporter, which also writes the marks of every widget and the sprites of every game window; nothing is kept in the repository")
     parser.add_argument("--freeze", action="store_true", help="keep what the Rust program shows; a kept picture is only replaced with --again")
     parser.add_argument("--again", action="store_true")
     parser.add_argument("--look", action="append", help="only this one, like dark@1")

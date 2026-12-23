@@ -20,9 +20,11 @@ that writes the app's answers down. Nothing here writes to a game folder, a user
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -99,16 +101,22 @@ def program(name, part=None):
 
 
 def tree_hash(folder):
-    """A content stack's folder by every file's path and size, and by the bytes of its descriptors and its program."""
-    import hashlib
-
+    """A folder of a content stack by the path and size of every file, and by the bytes of its program and descriptors."""
     digest = hashlib.sha256()
     for path in sorted(path for path in folder.rglob("*") if path.is_file()):
         line = f"{path.relative_to(folder).as_posix()} {path.stat().st_size}"
-        if path.name in ("hoi4.exe", "descriptor.mod", "hoi4_rev.txt"):
+        if path.name in ("hoi4.exe", "descriptor.mod", "hoi4_rev.txt", "dlc_load.json"):
             line += f" {blood.sha256(path)}"
         digest.update(f"{line}\n".encode())
     return digest.hexdigest()
+
+
+def stack_hashes(name):
+    """The game of a stack, and the mods its user folder turns on, in their order. Where they lie does not count."""
+    folders = stack(name)
+    enabled = json.loads((folders["user"] / "dlc_load.json").read_text(encoding="utf-8"))["enabled_mods"]
+    places = [re.search(r'^path="([^"]+)"', (folders["user"] / mod).read_text(encoding="utf-8-sig"), re.M)[1] for mod in enabled]
+    return {"game": tree_hash(folders["game"]), "mods": [f"{Path(mod).name} {tree_hash(Path(place))}" for mod, place in zip(enabled, places)]}
 
 
 def add(name, source):
@@ -150,12 +158,12 @@ def check(whole):
         return f"{path} does not have the hash that is named" if whole and blood.sha256(path) != wanted["sha256"] else None
 
     def stands(name, wanted):
-        for part, folder in stack(name).items():
+        for folder in stack(name).values():
             if not folder.is_dir():
                 return f"{folder} is missing"
-            if whole and part in wanted and tree_hash(folder) != wanted[part]:
-                return f"{folder} is not the {part} folder that is named"
-        return None
+        found = stack_hashes(name) if whole else wanted
+        parts = [part for part in ("game", "mods") if found[part] != wanted[part]]
+        return f"its {' and '.join(parts)} are not those that are named: {found}" if parts else None
 
     for name, wanted in named()["recording"].items():
         line(f"recording {name}", trouble(lambda: held(name, wanted)))

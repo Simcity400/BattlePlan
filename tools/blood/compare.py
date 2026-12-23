@@ -26,6 +26,8 @@ Both commands get `--out DIR` behind their words and answer in files there; the 
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
 {answer:CASE}, the Rust side's answer to another case of the unit, for input that both sides need. No input may come
 from our side. In a case of kind `replies` both sides are the command line itself: its reply and exit code are the answer.
+In one of kind `passes` the Rust side is the exporter's viewer, and `passes` names the render passes to write down by their
+labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
 The Rust side's answers are kept outside the repository by the commits that gave them and by what was asked, so units that
 ask the same share one answer (tools/blood/reference.py).
@@ -108,7 +110,7 @@ class Unit:
             raise Refused(f"{{{found[1]}}} is no place that compare knows")
         return re.sub(r"\{(\w+(?::[\w.-]+)?)\}", place, word)
 
-    def asked(self, words):
+    def asked(self, words, passes=None):
         """What decides the Rust side's answer: the words, the inputs they name by hash, and the programs' commits."""
         inputs = []
         for what, name in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
@@ -117,22 +119,22 @@ class Unit:
             elif what == "hours":
                 inputs.append(blood.sha256(HOURS / f"{name}.txt") if (HOURS / f"{name}.txt").is_file() else "missing")
             elif what in ("game", "user"):
-                inputs.append(reference.named()["stack"][name].get(what, name))
+                inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
         part = "app" if words[0] in reference.PROGRAMS["app"] else "exporter"
-        return hashlib.sha256(json.dumps([words, inputs, reference.commit(part)]).encode()).hexdigest()[:16]
+        return hashlib.sha256(json.dumps([words, inputs, reference.commit(part), *([passes] if passes else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
         words = self.cases[name]["rust"]
-        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words)}"
+        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'))}"
         if not kept.is_dir():
             kept.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
                 staged = Path(staged)
                 program = reference.program(words[0])
-                answer(program, [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name]["kind"])
+                answer(program, [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
                 (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
                 (staged / "answer").rename(kept)
                 shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
@@ -154,11 +156,28 @@ def reply(program, words, folder):
     (folder / "answer" / "exit.txt").write_text(f"{done.returncode}\n", encoding="utf-8", newline="\n")
 
 
-def answer(program, words, folder, who, kind=None):
+def captured(program, words, folder, passes):
+    """One still of the map with what the named render passes read and drew: picture.png, the scene in half floats before the
+    copy in scene.rgba16f, and each pass's buffers, textures, bindings and shaders below inputs/."""
+    (folder / "answer").mkdir()
+    out = folder / "answer"
+    environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "WGPU_BACKEND": "vulkan",
+                   "WGPU_CAPTURE_PASSES": passes, "WGPU_CAPTURE": str(out / "inputs"), "BATTLEPLAN_MAP_SCENE_RGBA16F": str(out / "scene.rgba16f")}
+    with blood.ticket(["card"], "a captured map scene"):
+        done = subprocess.run([str(program), *words, "--out", str(out / "picture.png")], env=environment, stdin=subprocess.DEVNULL, capture_output=True)
+    if done.returncode or not (out / "inputs").is_dir():
+        raise Refused(f"the viewer ended with {done.returncode} and captured {'something' if (out / 'inputs').is_dir() else 'nothing'}: "
+                      f"{done.stderr.decode('utf-8', 'replace')[-1500:]}")
+
+
+def answer(program, words, folder, who, case=None):
     """Runs one side. It answers whole or not at all: a program that fails has no answer."""
     (folder / "cache").mkdir(parents=True, exist_ok=True)
+    kind = case and case["kind"]
     if kind == "replies":
         return reply(program, words, folder)
+    if kind == "passes" and program.stem == "viewer":
+        return captured(program, words, folder, case["passes"])
     done = subprocess.run([str(program), *words, "--out", str(folder / "answer")], env=reference.private(folder / "private"),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
     if done.returncode:
@@ -205,7 +224,7 @@ def compare(unit, case, program, diffs):
     allowed = agree.rules([entry for entry in unit.allowed if entry["case"] == case["name"]])
     with tempfile.TemporaryDirectory(prefix="parity-", ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
-        answer(program, [unit.put(word, folder / "cache") for word in case["blood"]], folder, f"{case['name']}: our side", case["kind"])
+        answer(program, [unit.put(word, folder / "cache") for word in case["blood"]], folder, f"{case['name']}: our side", case)
         found_here = folder / "answer"
         if "files" in case:
             wanted, found_here = chosen(wanted, case["files"], folder / "theirs"), chosen(found_here, case["files"], folder / "ours")

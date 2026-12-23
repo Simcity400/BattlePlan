@@ -96,9 +96,20 @@ sha256 = "f6b9b81ce50e87253a0c6253e89d821f67bf675099d24169d1c574b51e020197"
 
 [stack.campaign]
 about = "the game at build 1.20.2.1 with the one mod the campaign was recorded with, Workshop item 3747646769"
+game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
+mods = ["ugc_3747646769.mod 0d128c4dcaed04e56162e450f916b7573fd8c66b13271d74f24b48bde7c94eab"]
 
 [stack.vanilla]
 about = "the same game with no mod"
+game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
+mods = []
 
 [stack.uk]
 about = "the same game with the small mod of uk8, which only adds a scripted effect"
+game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
+mods = ["bpnaval.mod 58b5edc6b1559df54ce307a98e8cda195a3ccc4cc4613b86a2e8193714111800"]
+
+[stack.modded]
+about = "the same game with a total conversion, Workshop item 1521695605 at version 1.7.2: 73 replaced folders, other countries, ideologies and buildings"
+game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
+mods = ["ugc_1521695605.mod 25203f0447e17afcf9c805ee12eff679a2915090f797f41b9f89a6909925f88e"]

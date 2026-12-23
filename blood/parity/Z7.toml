@@ -31,3 +31,23 @@ name = "content-of-vanilla"
 kind = "content"
 rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "passes-of-europe"
+kind = "passes"
+passes = "map world,post copy"
+rust = ["viewer", "--dump", "{recording:fixture8}", "--hour", "60759600", "--free-camera", "3150,420,1200,0,-60", "--width", "1280", "--height", "720", "--layers", "counters,labels,trees,borders,gradient,rivers,weather,orders,models,sprawl,buildings,rails", "--no-water", "--no-trees", "--no-shadows", "--postfx", "off", "--fog", "off", "--day-night", "off", "--game-dir", "{game:vanilla}", "--user-dir", "{user:vanilla}"]
+blood = ["passes", "{answer:passes-of-europe}"]
+files = ["picture.png", "scene.rgba16f"]
+
+[[case]]
+name = "reply-of-a-refusal"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "info", "{recording:old1}"]
+blood = ["recording", "info", "{recording:old1}"]
+
+[[case]]
+name = "reply-with-histories"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "branches", "{recording:joined7}"]
+blood = ["recording", "branches", "{recording:joined7}"]
