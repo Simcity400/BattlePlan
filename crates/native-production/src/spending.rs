@@ -44,7 +44,7 @@ pub(crate) static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
     version: 10,
     title: "Production spending",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
@@ -600,6 +600,11 @@ impl Spending {
         }
     }
 
+    fn spenders(&self) -> BTreeSet<u32> {
+        let lines = self.held.keys().chain(self.banked.keys()).map(|&(id, _, _)| id);
+        lines.chain(self.held_countries.keys().chain(self.banked_countries.keys()).copied()).collect()
+    }
+
     fn has_lines(&self, id: u32) -> bool {
         self.held.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
             || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
@@ -1017,11 +1022,9 @@ impl Spending {
             self.held_countries.insert(id, spent);
         }
         let mut slots: BTreeSet<u32> = BTreeSet::new();
-        let mut all_ids: BTreeSet<u32> = self.held.keys().map(|&(id, _, _)| id).chain(self.held_countries.keys().copied()).collect();
         self.missed.remove(&STALE);
         self.missed.remove(&UNREAD);
-        all_ids.extend(self.banked.keys().map(|&(id, _, _)| id).chain(self.banked_countries.keys().copied()));
-        for id in all_ids {
+        for id in self.spenders() {
             slots.extend(self.place(holders, &links, id));
         }
         let mut shown: HashSet<Id> = HashSet::new();
@@ -1162,7 +1165,7 @@ impl Fold for Spending {
         }
         if !changed.variants.is_empty() || !kinds_variants.is_empty() {
             let vset: HashSet<u64> = changed.variants.iter().chain(&kinds_variants).copied().collect();
-            for &(id, v, _) in self.held.keys() {
+            for &(id, v, _) in self.held.keys().chain(self.banked.keys()) {
                 if vset.contains(&v) {
                     dirty_ids.insert(id);
                 }
@@ -1175,10 +1178,8 @@ impl Fold for Spending {
             }
         }
         if !holders.changed().is_empty() {
-            let check: Vec<u32> = self.unplaced.iter().copied().collect();
-            for id in check {
-                dirty_ids.insert(id);
-            }
+            dirty_ids.extend(self.unplaced.iter().copied());
+            dirty_ids.extend(self.spenders().into_iter().filter(|&id| holders.holding().slots_of_id(id).next().is_none()));
         }
         if dirty_ids.is_empty() && dirty_slots.is_empty() && fast_updates.is_empty() {
             return;

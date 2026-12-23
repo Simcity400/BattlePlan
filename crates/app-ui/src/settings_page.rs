@@ -26,7 +26,7 @@ pub const SETTINGS: &str = "Settings";
 pub const CLOSE_SETTINGS: &str = "Close Settings";
 pub const SEARCH_SETTINGS: &str = "Search";
 pub const SEARCH_SETTINGS_LABEL: &str = "Search Settings";
-pub(crate) const NO_SETTINGS_MATCH: &str = "No matching settings.";
+pub const NO_SETTINGS_MATCH: &str = "No Matching Settings";
 pub const DETECT_FOLDERS: &str = "Detect Folders";
 pub(crate) const EXPORT_ENCODING: &str = "Export";
 pub const ENCODER: &str = "Video Encoder";
@@ -34,7 +34,6 @@ pub use app_base::chrome_host::FFMPEG_PATH;
 pub(crate) const NONE_CHOSEN: &str = "None Chosen";
 pub(crate) const FOUND_ON_PATH: &str = "Found On This Computer";
 pub(crate) const YOURS: &str = "Yours";
-pub const CUSTOM: &str = "Custom";
 pub(crate) const BUILT_IN_GROUP: &str = "Built In";
 pub const SIGNATURE: &str = "Signature";
 pub(crate) const COPY_SUFFIX: &str = "Copy";
@@ -63,7 +62,7 @@ pub(crate) const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics 
 pub(crate) const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
 
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
-pub(crate) const DESIGNERS_UNLOCKED_ONLY: &str = "Limit Designers To The Country's Unlocks";
+pub(crate) const DESIGNERS_UNLOCKED_ONLY: &str = "Limit Designers To The Country’s Unlocks";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub(crate) const NO_LIMIT: &str = "No Limit";
 pub(crate) const FPS: &str = "FPS";
@@ -149,15 +148,10 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.frame_limit", section: GRAPHICS, title: FRAME_LIMIT, keywords: "fps cap battery limit maps" },
     SettingEntry { id: "map.diagnostics", section: GRAPHICS, title: "Technical Overlay", keywords: "fps debug stats overlay diagnostics technical ctrl f3 problems" },
     SettingEntry { id: "map.map_scale", section: GRAPHICS, title: "Map Interface Scale", keywords: "map zoom ui size match game" },
-    SettingEntry { id: "map.quality", section: GRAPHICS, title: "Quality", keywords: "resolution shaders reflections shadows day night cycle" },
-    SettingEntry { id: "map.world", section: LAYERS, title: "World", keywords: "map layers water borders rivers trees railways buildings weather sky" },
-    SettingEntry { id: "map.labels", section: LAYERS, title: "Labels And Tooltips", keywords: "map layers country city names floating text tooltips" },
-    SettingEntry { id: "map.units", section: LAYERS, title: "Units", keywords: "map layers 3d units counters icons nato arrows" },
+    SettingEntry { id: "map.match_scale", section: GRAPHICS, title: MATCH_GAME_SCALE, keywords: "zoom ui size follow" },
     SettingEntry { id: "map.air_missions", section: LAYERS, title: crate::map_rows::AIR_MISSIONS_TITLE, keywords: "map layers aircraft air missions flights patrol bombing" },
-    SettingEntry { id: "map.plans", section: LAYERS, title: "Plans", keywords: "map layers battle plans front lines allied" },
     SettingEntry { id: "map.fog", section: LAYERS, title: "Fog Of War", keywords: "shroud visibility map view" },
     SettingEntry { id: "map.muted", section: SOUND, title: "Mute Map Audio", keywords: "sound volume quiet" },
-    SettingEntry { id: "map.sound", section: SOUND, title: "Volumes", keywords: "sound volume music ambient voice audio" },
     SettingEntry { id: "map.visual_mods", section: VISUAL_MODS, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
     SettingEntry { id: "widgets.footers", section: Section::Widgets, title: "Widget Footers", keywords: "display widgets totals counts units labels" },
     SettingEntry { id: "widgets.highlight", section: Section::Widgets, title: "Highlight Selected Country", keywords: "selected followed band tint emphasis widgets" },
@@ -166,7 +160,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.rank_changes", section: Section::Widgets, title: "Rank Changes", keywords: "triangles rankings race tables widgets" },
     SettingEntry { id: "widgets.row_height", section: Section::Widgets, title: "Row Height", keywords: "tables compact comfortable density widgets" },
     SettingEntry { id: "widgets.bars", section: Section::Widgets, title: "Bars Behind Figures", keywords: "tables columns sorted widgets" },
-    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend Position", keywords: "charts key top bottom side right widgets" },
+    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend", keywords: "charts key position top bottom side right hide off widgets" },
     SettingEntry { id: "widgets.end_labels", section: Section::Widgets, title: "End Labels", keywords: "charts lines names widgets" },
     SettingEntry { id: "widgets.bar_labels", section: Section::Widgets, title: "Labels On Bars And Rings", keywords: "charts bars rings parts values widgets" },
     SettingEntry { id: "widgets.area", section: Section::Widgets, title: "Area Fill", keywords: "charts lines shading widgets" },
@@ -190,24 +184,60 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "diagnostics.report", section: Section::About, title: SUPPORT_REPORT, keywords: "copy log support cache diagnostics" },
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Match {
+    TitleStart,
+    Title,
+    Keyword,
+    Page,
+}
+
 pub(crate) fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
-    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let plain = |text: &str| text.to_lowercase().replace('\u{2019}', "'");
+    let whole = plain(query.trim());
+    let terms: Vec<&str> = whole.split_whitespace().collect();
     if terms.is_empty() {
         return Vec::new();
     }
-    ENTRIES
-        .iter()
-        .chain(crate::settings_keys::entries())
-        .filter(|entry| {
-            let haystack = format!("{} {} {} {}", entry.title, entry.keywords, section_label(entry.section), page_label(entry.section)).to_lowercase();
-            terms.iter().all(|term| haystack.contains(term.as_str()))
-        })
-        .collect()
+    let holds = |text: &str| terms.iter().all(|term| text.contains(term));
+    let rank = |entry: &SettingEntry| {
+        let title = plain(entry.title);
+        let keyed = format!("{title} {}", entry.keywords).to_lowercase();
+        match () {
+            () if title.starts_with(&whole) => Some(Match::TitleStart),
+            () if holds(&title) => Some(Match::Title),
+            () if holds(&keyed) => Some(Match::Keyword),
+            () if holds(&format!("{keyed} {} {}", section_label(entry.section), page_label(entry.section)).to_lowercase()) => Some(Match::Page),
+            () => None,
+        }
+    };
+    let entries = ENTRIES.iter().chain(crate::settings_map::entries()).chain(crate::settings_keys::entries());
+    let mut found: Vec<(Match, &'static SettingEntry)> = entries.filter_map(|entry| rank(entry).map(|at| (at, entry))).collect();
+    found.sort_by_key(|(at, _)| *at);
+    if found.first().is_some_and(|(best, _)| *best < Match::Keyword) {
+        found.retain(|(at, _)| *at < Match::Page);
+    }
+    let mut pages: Vec<Section> = Vec::new();
+    for (_, entry) in &found {
+        if !pages.contains(&entry.section) {
+            pages.push(entry.section);
+        }
+    }
+    found.sort_by_key(|(_, entry)| pages.iter().position(|page| *page == entry.section));
+    found.into_iter().map(|(_, entry)| entry).collect()
 }
 
-pub fn marked(title: &str, query: &str) -> Option<(usize, usize)> {
-    let lower = title.to_lowercase();
-    query.split_whitespace().map(str::to_lowercase).find_map(|term| lower.find(&term).map(|at| (at, at + term.len()))).filter(|(from, to)| title.is_char_boundary(*from) && title.is_char_boundary(*to))
+pub fn sought(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|data| data.get_temp::<SearchFlash>(search_flash_key())).is_some_and(|flash| flash.target == id && !flash.scrolled)
+}
+
+fn marked(title: &str, query: &str) -> Vec<(usize, usize)> {
+    let (lower, query) = (title.to_lowercase(), query.trim().to_lowercase());
+    let at = |words: &str| lower.find(words).map(|from| (from, from + words.len())).filter(|(from, to)| title.is_char_boundary(*from) && title.is_char_boundary(*to));
+    let mut marks: Vec<(usize, usize)> = at(&query).map_or_else(|| query.split_whitespace().filter_map(at).collect(), |whole| vec![whole]);
+    marks.sort_unstable();
+    marks.dedup_by(|next, held| next.0 < held.1);
+    marks
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -323,6 +353,12 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
             }
             m.scroll(list, height, |m| {
                 for (index, &entry) in results.iter().enumerate() {
+                    if index == 0 || results[index - 1].section != entry.section {
+                        let above = if index == 0 { 0.0 } else { m.kit.space(SpaceRole::Sm) };
+                        let page = if matches!(entry.section, Section::Map(_)) { format!("{} \u{b7} {}", section_label(entry.section), page_label(entry.section)) } else { page_label(entry.section).to_owned() };
+                        let style = Style { padding: taffy::Rect { left: length(c.nav_item_pad_left), right: length(c.nav_item_pad_right), top: length(above), bottom: length(m.kit.space(SpaceRole::Xs)) }, ..build::row(0.0) };
+                        m.boxed(style, |m| m.text(&page, c.group_font, c.quiet_ink));
+                    }
                     let id = egui::Id::new(("settings result", entry.id, page_label(entry.section)));
                     let response = nav_row(m, id, None, index == selected, false, |m| result_line(m, entry, &query));
                     if index == selected && field.has_focus() && (up || down) {
@@ -357,25 +393,26 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
 fn result_line(m: &mut Menu<'_>, entry: &SettingEntry, query: &str) {
     let c = m.kit.c;
     let title = entry.title;
-    let pad = m.kit.space(SpaceRole::Xs);
-    let lines = Style { flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(c.nav_row_gap), height: length(0.0) }, padding: build::pad(0.0, pad), ..build::grow(build::row(0.0)) };
-    m.boxed(lines, |m| {
-        m.boxed(Style { flex_wrap: FlexWrap::Wrap, flex_grow: 1.0, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| match marked(title, query) {
-            Some((from, to)) => {
-                for (run, font) in [(&title[..from], c.nav_parent_font), (&title[from..to], c.nav_parent_current_font), (&title[to..], c.nav_parent_font)] {
-                    for word in run.split_inclusive(' ') {
-                        m.text(word, font, c.row_ink);
-                    }
-                }
+    let words = Style { flex_wrap: FlexWrap::Wrap, padding: build::pad(0.0, m.kit.space(SpaceRole::Xs)), min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) };
+    m.boxed(words, |m| {
+        for (run, found) in marked_runs(title, query) {
+            for word in run.split_inclusive(' ') {
+                m.text(word, c.nav_child_font, if found { scene_style::ColourRole::AccentInk } else { c.row_ink });
             }
-            None => {
-                for word in title.split_inclusive(' ') {
-                    m.text(word, c.nav_parent_font, c.row_ink);
-                }
-            }
-        });
-        m.wrapped(page_label(entry.section), c.nav_detail_font, c.quiet_ink);
+        }
     });
+}
+
+pub fn marked_runs<'t>(title: &'t str, query: &str) -> Vec<(&'t str, bool)> {
+    let mut runs = Vec::new();
+    let mut from = 0;
+    for (start, end) in marked(title, query) {
+        runs.extend([(&title[from..start], false), (&title[start..end], true)]);
+        from = end;
+    }
+    runs.push((&title[from..], false));
+    runs.retain(|(run, _)| !run.is_empty());
+    runs
 }
 
 fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
@@ -406,8 +443,6 @@ fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
 pub fn change(acts: &mut Vec<Act>, next: Settings) {
     acts.push(Act::app(AppEvent::Settings(next)));
 }
-
-pub use app_base::ui_types::DraftRefused;
 
 pub struct Inputs<'a> {
     pub diagnostics: Option<&'a str>,
@@ -539,6 +574,13 @@ pub(crate) fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, heigh
     settings_row_in(m, target_id, first, height, None, add);
 }
 
+fn cards(m: &mut Menu<'_>, target_id: &str, add: impl FnOnce(&mut Menu<'_>)) {
+    let edge = -m.kit.row().pad_x;
+    let lift = -m.kit.row().pad_y;
+    let out = Style { margin: taffy::Rect { left: length(edge), right: length(edge), top: length(lift), bottom: length(lift) }, ..build::column(0.0) };
+    m.boxed(out, |m| settings_row(m, target_id, true, Height::Row, add));
+}
+
 pub(crate) fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<(scene_style::ColourRole, f32)>, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     if !first {
@@ -667,6 +709,9 @@ fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: 
             let held = m.field_face(id, false, style, |m| m.label(&shown, c.field_font, c.overlay_ink, false));
             held.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{IN_USE_THIS_SESSION}: {shown}")));
             held_tip(m, held, &shown);
+            let choose = m.kit.button(Size::Small);
+            let beside = m.width(CHOOSE, m.kit.c.button_font) + choose.pad_x + choose.pad_x;
+            m.space_x(beside);
         });
     }
 }
@@ -766,7 +811,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
     };
     let mut out = Vec::new();
     heading(m, "Colour Scheme", None, |_| {});
-    settings_row(m, "appearance.scheme", true, Height::Row, |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
+    cards(m, "appearance.scheme", |m| crate::theme_library::scheme_tiles(m, settings, &mut out));
     m.space(m.kit.c.settings_block_gap);
     let mut asked = Vec::new();
     heading(
@@ -785,7 +830,9 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
             }
         },
     );
-    settings_row(m, "appearance.themes", true, Height::Row, |m| crate::theme_library::library(m, settings, (room, compact), &mut out, acts));
+    let edges = m.kit.row().pad_x;
+    m.space(m.kit.space(SpaceRole::Sm));
+    cards(m, "appearance.themes", |m| crate::theme_library::library(m, settings, (room + edges + edges, compact), &mut out, acts));
     files_status(m, app, acts);
     m.space(m.kit.c.settings_block_gap);
     acts.extend(asked);
@@ -992,7 +1039,7 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
                 out.push(next);
             }
         });
-        row(m, "about.designers", true, DESIGNERS_UNLOCKED_ONLY, |m| {
+        row(m, "about.designers", false, DESIGNERS_UNLOCKED_ONLY, |m| {
             if let Some(limited) = switch(m, "limit designers to unlocks", settings.windows.designers_unlocked_only, DESIGNERS_UNLOCKED_ONLY) {
                 let mut next = settings.clone();
                 next.windows.designers_unlocked_only = limited;

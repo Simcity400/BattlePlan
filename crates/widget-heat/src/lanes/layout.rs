@@ -392,25 +392,26 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let st = &cx.styles.heat_lanes;
     let spec = &model.spec.0;
     let size = Size::lanes(body, cx);
-    let wide = size == Size::Wide;
+    let wide = size == Size::Wide && widget_core::paint::plot_beside_legend(body, cx);
     let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let at = spec.legend.shown(wide);
     let stacked = size.stacked();
     let tiny = size == Size::Tiny;
-    let value_font = cx.ty(TypeRole::Data);
+    let value_room = body.width() * cx.styles.bars.readout_max_ratio;
     let now_w = if stacked { 0.0 } else { cx.text.width(facts::NOW, &cx.ty(TypeRole::Label)) };
-    let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(now_w, f32::max).ceil() };
-    let head_w = if stacked || tiny || at != LegendAt::Top { 0.0 } else { value_w + st.pad };
+    let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.fit_joined(&r.text, TypeRole::Data, value_room).width).fold(now_w, f32::max).min(value_room).ceil() };
+    let head_w = if stacked || tiny || at != LegendAt::Top { 0.0 } else { now_w + st.pad };
     let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width() - head_w), max_lines, st.legend_step_width, cx) };
     let band = cx.styles.legend.row_height * lines as f32;
     let (legend_rect, plot_area) = if legend.is_empty() {
         (None, body)
     } else {
-        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
+        let gap = if at == LegendAt::Side { st.pad } else { st.plot_top_pad };
+        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, gap);
         let shrunk = if split.at == LegendAt::Top { Rect::new(split.legend.x0, split.legend.y0, (split.legend.x1 - head_w).max(split.legend.x0), split.legend.y1) } else { split.legend };
         (Some((shrunk, split.at)), split.plot)
     };
-    let now_band = legend_rect.filter(|(_, a)| *a == LegendAt::Top && head_w > 0.0).map(|(r, _)| Rect::new(body.x1 - value_w, r.y0, body.x1, r.y0 + cx.styles.legend.row_height));
+    let now_band = legend_rect.filter(|(_, a)| *a == LegendAt::Top && head_w > 0.0).map(|(r, _)| Rect::new(body.x1 - now_w, r.y0, body.x1, r.y0 + cx.styles.legend.row_height));
     let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };
     let axis_y0 = (plot_area.y1 - st.axis_height).max(rows_top);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
@@ -593,7 +594,7 @@ fn edge_after(m: &LanesModel, last: i32) -> Option<i32> {
 
 fn readout(said: &Said2, rect: Rect, cx: &Ctx<'_>) -> PlacedReadout {
     let st = &cx.styles.heat_lanes;
-    let t = cx.fit_whole(&said.text, TypeRole::Data, fits(rect.width()));
+    let t = cx.fit_joined(&said.text, TypeRole::Data, fits(rect.width()));
     let ink = if said.quiet { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let x = rect.x0;
     let whole = (!t.truncated && !t.glyphs.is_empty()).then(|| said.text.clone());

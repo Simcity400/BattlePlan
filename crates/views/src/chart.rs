@@ -65,8 +65,8 @@ pub fn months(options: &Options) -> Option<Months> {
 
 pub const LEGEND: OptionSpec = OptionSpec {
     name: widget_data::legend_at::OPTION,
-    label: "Legend Position",
-    kind: OptionKind::Choice { choices: &[(widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::TOP },
+    label: "Legend",
+    kind: OptionKind::Choice { choices: &[(widget_data::legend_at::WHEN_NEEDED, "When Needed"), (widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::WHEN_NEEDED },
 };
 
 pub const fn legend_when(when: When) -> OptionSpec {
@@ -124,6 +124,7 @@ pub struct Asked {
     pub share: Option<bool>,
     pub months: Option<Months>,
     pub placed: Option<widget_data::legend_at::LegendAt>,
+    pub legend: bool,
     pub hidden: Vec<Arc<str>>,
     pub plain: bool,
 }
@@ -151,6 +152,7 @@ impl Asked {
             share,
             months: months(options),
             placed: options.get(LEGEND.name).map(|_| legend_at(options)),
+            legend: options.choice(LEGEND.name) != widget_data::legend_at::WHEN_NEEDED,
             hidden: hidden(options),
             plain: !options.emphasis(),
         }
@@ -166,7 +168,7 @@ impl Asked {
         b.log(self.log);
         b.split(self.split);
         if let Some(at) = self.placed {
-            b.placed(at).legend(true);
+            b.placed(at).legend(self.legend);
         }
         b.hidden(&self.hidden);
         b.emphasis(!self.plain);

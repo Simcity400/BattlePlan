@@ -196,7 +196,7 @@ impl Renderer<'_, '_, '_> {
             return Ok(String::new());
         };
         let collection =
-            content_reader_politics::collections::compile(input, self.context.content.collections)?;
+            content_reader_politics::collections::compile(input, self.context.content.collections())?;
         let Some(selected) = self
             .evaluator()?
             .collection_representative(&collection, scopes)
@@ -1215,7 +1215,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .industrial_organisations
+            .industrial_organisations()
             .ok_or_else(|| self.content_gap("industrial organisation visibility"))?;
         let template = database.template(token)?;
         let evaluator = self.evaluator()?;

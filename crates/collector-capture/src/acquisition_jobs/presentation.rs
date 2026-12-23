@@ -5,7 +5,7 @@ mod final_inputs;
 mod inputs;
 mod stitch;
 pub(crate) use final_inputs::FinalInputsDispatch;
-pub(crate) use inputs::PresentationInputs;
+pub(crate) use inputs::{ClosedInputs, PresentationInputs};
 pub(crate) use stitch::PresentationFanIn;
 
 pub struct RangeTicket {

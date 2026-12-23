@@ -420,7 +420,7 @@ impl Renderer<'_, '_, '_> {
         let maximum = self
             .context
             .content
-            .max_railway_level
+            .max_railway_level()
             .ok_or_else(|| self.content_gap("MAX_RAILWAY_LEVEL"))?;
         if level > maximum {
             return Ok(String::new());
@@ -590,7 +590,7 @@ impl Renderer<'_, '_, '_> {
     fn buildings(&self) -> Result<&content_reader_key_names::buildings::Buildings, String> {
         self.context
             .content
-            .buildings
+            .buildings()
             .ok_or_else(|| self.content_gap("buildings"))
     }
 
@@ -605,7 +605,7 @@ impl Renderer<'_, '_, '_> {
         if self
             .context
             .content
-            .key_names
+            .key_names()
             .is_some_and(|names| !names.counts.is_building(token.as_bytes()))
         {
             return Ok(None);
@@ -683,7 +683,7 @@ impl Renderer<'_, '_, '_> {
     fn resources(&self) -> Result<&[content_reader_key_names::resources::Resource], String> {
         self.context
             .content
-            .resources
+            .resources()
             .ok_or_else(|| self.content_gap("resources"))
     }
 

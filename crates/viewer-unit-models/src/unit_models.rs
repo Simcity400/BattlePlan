@@ -2869,6 +2869,18 @@ impl PreparedModels {
         shown: impl Fn(&crate::trade_routes::ConvoyDefines) -> bool,
         refused: &mut BTreeMap<String, usize>,
     ) -> Vec<(usize, ModelInstance)> {
+        self.convoy_units_from(crate::trade_routes::ConvoyStart::Fresh, assets, time, height, shown, refused)
+    }
+
+    pub fn convoy_units_from(
+        &self,
+        start: crate::trade_routes::ConvoyStart,
+        assets: &UnitModelAssets,
+        time: f32,
+        height: &dyn Fn(f32, f32) -> f32,
+        shown: impl Fn(&crate::trade_routes::ConvoyDefines) -> bool,
+        refused: &mut BTreeMap<String, usize>,
+    ) -> Vec<(usize, ModelInstance)> {
         let Some((lines, defines, fleet)) = &self.convoys else {
             return Vec::new();
         };
@@ -2900,7 +2912,7 @@ impl PreparedModels {
             crate::trade_routes::ConvoyFleet::new(
                 lines,
                 defines,
-                &crate::trade_routes::presentation_counter,
+                &|line| start.counter(line, time),
                 &|name| radii.get(name).copied().flatten(),
                 height,
             )

@@ -115,6 +115,19 @@ impl Palette {
         self.seen[i].apart(colour)
     }
 
+    pub fn of(mode: crate::theme::Mode, own: impl IntoIterator<Item = (usize, Srgb8)>) -> Self {
+        let mut slots: Vec<Colour> = crate::theme::ModeDesign::live(mode).series.iter().copied().map(Colour::opaque).collect();
+        for (slot, colour) in own {
+            if let Some(held) = slots.get_mut(slot) {
+                *held = Colour::opaque(colour);
+            }
+        }
+        Self::new(slots)
+    }
+
+    pub fn colour_blind_safe(&self) -> bool {
+        crate::gate::neighbours_apart(&self.slots, crate::generated::GATE.cvd_target, crate::generated::GATE.normal_floor).is_ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2464,7 +2464,7 @@ impl ModelPass {
                                 }
                                 if !self.ready[source.material_index] {
                                     if !settled && self.live_art.is_some() {
-                                        arena.request_frame();
+                                        arena.draw_waited(|| format!("{} {:?}", self.label, mesh.name));
                                         if let Some(recording) = recording.as_deref_mut() {
                                             recording.wait();
                                         }
@@ -2499,7 +2499,7 @@ impl ModelPass {
                                     || descriptor.lods.iter().flatten().cloned().collect(),
                                     settled,
                                 ) else {
-                                    arena.request_frame();
+                                    arena.draw_waited(|| format!("{} {:?}", self.label, mesh.name));
                                     if let Some(recording) = recording.as_deref_mut() {
                                         recording.wait();
                                     }
@@ -2569,7 +2569,7 @@ impl ModelPass {
                                 }
                             }
                             if !built {
-                                arena.request_frame();
+                                arena.draw_waited(|| format!("{} {:?}", self.label, mesh.name));
                                 if let Some(recording) = recording.as_deref_mut() {
                                     recording.wait();
                                 }

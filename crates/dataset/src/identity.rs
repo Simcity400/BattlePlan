@@ -234,7 +234,14 @@ impl Identities {
     }
 
     pub fn changes_in(&self, after: i32, through: i32) -> bool {
-        after < through && self.held().edges.range(after + 1..=through).next().is_some()
+        self.next_change(after, through).is_some()
+    }
+
+    pub fn next_change(&self, after: i32, through: i32) -> Option<i32> {
+        if after >= through {
+            return None;
+        }
+        self.held().edges.range(after + 1..=through).next().copied()
     }
 
     pub fn valid_range(&self, hour: i32) -> (i32, i32) {

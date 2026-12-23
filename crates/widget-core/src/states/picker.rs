@@ -87,7 +87,10 @@ impl Picker {
             let focused = self.list.keyboard && self.list.focus.as_ref() == Some(&row.pick.set);
             let hovered = lit.is_some();
             if hovered || focused {
-                paint::band(out, key.child("hover"), rect, st.hover_band, cx);
+                let body = Key::of("body");
+                let slot = out.b.select_slot(body);
+                paint::hover_band(out, key.child("lit"), (body, slot), rect, st.hover_band, cx);
+                out.still();
             }
             if focused {
                 paint::focus_ring(out, key.child("focus"), rect.inset(cx.hairline()), cx);

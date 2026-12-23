@@ -387,7 +387,7 @@ fn cause_text(key: &NameKey, names: &Names) -> Option<TextValue> {
     let attr_text = stored_text(attribution, names);
     if *cause_record != 0 {
         return Some(match attr_text.and_then(|t| Text::new(t).ok()) {
-            Some(t) => TextValue::Known(t),
+            Some(t) => sinkings_log::capitalised(TextValue::Known(t)),
             None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
         });
     }

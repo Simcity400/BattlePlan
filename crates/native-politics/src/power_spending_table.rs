@@ -178,6 +178,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let share_col = b.figure_as("share", "Share", Format::Share, Kind::Share).id();
     let date_col = b.date("last", "Last").id();
     b.sort(spent_col, Direction::Descending);
+    b.noun("Category", "Categories");
     b.title(&summary(&whole_val, gained_val, lost_val, spec));
 
     if let Some(why) = withheld(population) {

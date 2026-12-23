@@ -1,4 +1,4 @@
-use game_values::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
+use game_values::calendar::{MONTHS_PER_QUARTER, QUARTERS_PER_YEAR, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
 use widget_core::{Bound, Ctx, Value};
@@ -442,12 +442,12 @@ fn initial(name: &str) -> String {
     name.chars().next().map(String::from).unwrap_or_default()
 }
 
-fn wanted(cols: &[MonthCol], g: (usize, usize), columns: Columns, narrow: bool, every: Option<u8>) -> Vec<(String, bool, u8)> {
+fn wanted(cols: &[MonthCol], g: (usize, usize), columns: Columns, (narrow, short): (bool, bool), every: Option<u8>) -> Vec<(String, bool, u8)> {
     let (y0, m0) = month_year(cols[g.0].month);
     let (y1, _) = month_year(cols[g.1].last);
-    let year = |y: i32| if narrow { widget_core::date::short_year(y) } else { y.to_string() };
+    let year = |y: i32| if short { widget_core::date::short_year(y) } else { y.to_string() };
     if g.1 > g.0 || cols[g.0].last > cols[g.0].month {
-        let text = if y0 == y1 { year(y0) } else if narrow { format!("{}\u{2013}{:02}", year(y0), year_in_century(y1)) } else { format!("{y0}\u{2013}{:02}", year_in_century(y1)) };
+        let text = if y0 == y1 { year(y0) } else if narrow { format!("{}\u{2013}{:02}", widget_core::date::short_year(y0), year_in_century(y1)) } else { format!("{y0}\u{2013}{:02}", year_in_century(y1)) };
         return vec![(text, true, 0)];
     }
     match columns {
@@ -504,6 +504,9 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
     } else {
         None
     };
+    let year_w = if columns == Columns::Years { slot_w } else { slot_w * f32::from(MONTHS_PER_QUARTER * QUARTERS_PER_YEAR) };
+    let widest_year = cols.iter().map(|c| cx.text.width(&month_year(c.last).0.to_string(), &font)).fold(0.0, f32::max);
+    let short = room.narrow && year_w < widest_year + st.month_label_gap;
     let Before { slots: mut before_slots, labels: before_labels, stamps: before_stamps, totals: before_totals } =
         before.unwrap_or(Before { slots: Vec::new(), labels: Stamp::fresh(), stamps: Vec::new(), totals: Vec::new() });
     let stamp_of = |month: i32| before_stamps.binary_search_by_key(&month, |s| s.0).ok().map(|i| before_stamps[i].1);
@@ -523,7 +526,7 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         let stamp = prior.filter(|_| unchanged).unwrap_or_else(Stamp::fresh);
         let centre = x + f32::midpoint(w, 0.0);
         let mut labels = Vec::new();
-        for (text, major, row) in wanted(&cols, g, columns, room.narrow, every) {
+        for (text, major, row) in wanted(&cols, g, columns, (room.narrow, short), every) {
             let half = f32::midpoint(cx.text.width(&text, &font), 0.0);
             let slot = usize::from(row.min(rows - 1));
             let centre = if row == 1 && every.is_none() { (x + f32::midpoint(w, 0.0)).max(room.plot.x0 + half) } else { centre };

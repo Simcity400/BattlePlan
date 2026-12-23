@@ -181,7 +181,7 @@ impl<'a> Air<'a> {
         (self.embarked(side, at) * SCALE / deck).clamp(0, SCALE)
     }
 
-    pub(crate) fn submarine_search(&mut self, side: usize, members: &[Member]) -> i64 {
+    pub(crate) fn submarine_search(&mut self, side: usize, members: &[Member], bonuses: &[[i64; 2]]) -> i64 {
         let search = self.rules.air_search;
         if search.factor <= 0 {
             return 0;
@@ -191,7 +191,7 @@ impl<'a> Air<'a> {
             let share = match flight.carrier {
                 None => search.external,
                 Some(carrier) if members[carrier].phase.fighting() => {
-                    scaled(self.sortie(side, at, &members[carrier]).clamp(0, SCALE), search.sortie).max(0)
+                    scaled(self.sortie(side, at, &members[carrier], bonuses[at]).clamp(0, SCALE), search.sortie).max(0)
                 }
                 Some(_) => 0,
             }
@@ -214,27 +214,26 @@ impl<'a> Air<'a> {
         self.rules.stance_ratios.get(stance).copied().unwrap_or(SCALE / 2)
     }
 
-    fn sortie(&self, side: usize, at: usize, member: &Member) -> i64 {
-        let sortie = self.sorted(side, at, member);
+    fn sortie(&self, side: usize, at: usize, member: &Member, bonuses: [i64; 2]) -> i64 {
+        let sortie = self.sorted(side, at, member, bonuses);
         scaled(sortie.organisation, sortie.flown).max(0)
     }
 
-    fn sorted(&self, side: usize, at: usize, member: &Member) -> Sortie {
+    fn sorted(&self, side: usize, at: usize, member: &Member, [bonus, fighter_bonus]: [i64; 2]) -> Sortie {
         let wing = &self.wings.sides[side][self.flights[side][at].wings[0]];
         let base = if self.hours < self.rules.stance_from {
             if side == self.attacker { self.stance(wing.stance) } else { SCALE - self.stance(wing.stance) }
         } else {
             self.rules.base_sortie
         };
-        let bonus = member.now[Factor::SortieEfficiency];
-        let fighter_bonus = if wing.fighter { member.now[Factor::FighterSortieEfficiency] } else { 0 };
+        let fighter_bonus = if wing.fighter { fighter_bonus } else { 0 };
         let weather = (SCALE + wing.weather + self.traffic_change).clamp(0, SCALE);
         let night = (SCALE + scaled(wing.night, self.darkness)).clamp(0, SCALE);
         let flown = scaled(night, scaled(weather, scaled(base + bonus + fighter_bonus, wing.crowding))).max(0);
         Sortie { base, bonus, fighter_bonus, crowding: wing.crowding, weather, night, organisation: ratio(member.hull.organisation, member.hull.maximum_organisation), flown }
     }
 
-    pub(crate) fn presence(&mut self, side: usize, members: &[Member]) -> (i64, i64) {
+    pub(crate) fn presence(&mut self, side: usize, members: &[Member], bonuses: &[[i64; 2]]) -> (i64, i64) {
         let (mut planes, mut fill, mut flights) = (0, 0, 0_i64);
         for at in 0..self.flights[side].len() {
             let Some(carrier) = self.flights[side][at].carrier else { continue };
@@ -243,7 +242,7 @@ impl<'a> Air<'a> {
                 self.flights[side][at].readiness = 0;
                 continue;
             }
-            let readiness = self.sortie(side, at, member);
+            let readiness = self.sortie(side, at, member, bonuses[at]);
             self.flights[side][at].readiness = readiness;
             planes += i64::from(self.flying(side, at)) * readiness;
             let aboard = self.embarked(side, carrier) * SCALE;
@@ -507,14 +506,20 @@ impl Battle<'_> {
         self.air.flights[side][at].joined
     }
 
+    pub(crate) fn sortie_bonuses(&self, side: usize) -> Vec<[i64; 2]> {
+        let bonuses = |ship: usize| [Factor::SortieEfficiency, Factor::FighterSortieEfficiency].map(|factor| self.value(side, ship, factor));
+        self.air.flights[side].iter().map(|flight| flight.carrier.map_or([0; 2], bonuses)).collect()
+    }
+
     pub(crate) fn squadrons(&self, side: usize) -> Vec<Squadron> {
         let mut air = self.air.clone();
         air.tick(self.hours, self.darkness(), self.plan().weather_change(self.hours));
+        let bonuses = self.sortie_bonuses(side);
         let mut squadrons: Vec<_> = air.planes[side].iter().map(|&planes| Squadron { planes, aloft: false, grounded: false, sortie: Sortie::default() }).collect();
         for (at, flight) in air.flights[side].iter().enumerate() {
             let wing = &air.wings.sides[side][flight.wings[0]];
             let (aloft, sortie) = match flight.carrier.map(|ship| &self.members[side][ship]) {
-                Some(carrier) => (carrier.phase.fighting(), air.sorted(side, at, carrier)),
+                Some(carrier) => (carrier.phase.fighting(), air.sorted(side, at, carrier, bonuses[at])),
                 None => (wing.told(self.hours).unwrap_or(flight.joined), Sortie { organisation: SCALE, flown: SCALE, ..Sortie::default() }),
             };
             let grounded = scaled(sortie.organisation, sortie.flown) < SCALE / 2;

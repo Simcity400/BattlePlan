@@ -23,7 +23,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 9,
+    version: 10,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -344,7 +344,7 @@ impl Construction {
         let mut tree = Tree::default();
         for (&(repair, railway, token), acc) in &parts {
             let Some(value) = acc.value() else { continue };
-            let purpose = if repair { top(REPAIR, "repair", "Repairs", true) } else { top(NEW, "new", "New buildings", true) };
+            let purpose = if repair { top(REPAIR, "repair", "Repairs", true) } else { top(NEW, "new", "New Buildings", true) };
             let building = match self.buildings.get(&building_code(railway, token)) {
                 Some(building) => building.clone(),
                 None => {

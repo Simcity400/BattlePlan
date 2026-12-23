@@ -394,15 +394,20 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     assert!(hours.iter().any(|hour| standing(hour, 0, "engaged") && guns(hour) > 0.0), "engaged ships do");
     let planes = |hour: &Value| hour["sides"][0]["planes"][0]["full"].as_u64().unwrap();
     assert!(planes(&hours[0]) == 0 && hours.iter().any(|hour| planes(hour) == 40), "planes show once their carrier has arrived");
-    let mut careful = versus(&[(BATTLESHIP, 2), (CARRIER, 1), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
-    careful["conditions"]["attacker"] = json!("Own");
-    let nation = &mut careful["sides"][0]["nations"][0];
-    nation["planes"] = battle["sides"][0]["nations"][0]["planes"].clone();
-    nation["forces"][0]["stance"] = json!(0);
-    nation["bonuses"] = json!({ "own_bonuses": { "sortie_efficiency": 3 * SCALE / 10 } });
-    let careful = bench.run("careful", &careful)["hours"].clone();
-    let grounded: Vec<bool> = careful.as_array().unwrap().iter().filter(|hour| planes(hour) > 0).map(|hour| hour["sides"][0]["planes"][0]["grounded"] == true).collect();
-    assert!(grounded[0] && grounded.contains(&false), "a cautious carrier keeps most planes aboard until the first hours are over: {grounded:?}");
+    let grounded = |name: &str, mut careful: Value| {
+        careful["conditions"]["attacker"] = json!("Own");
+        let nation = &mut careful["sides"][0]["nations"][0];
+        nation["planes"] = battle["sides"][0]["nations"][0]["planes"].clone();
+        nation["forces"][0]["stance"] = json!(0);
+        nation["bonuses"] = json!({ "own_bonuses": { "sortie_efficiency": -SCALE / 10 } });
+        let careful = bench.run(name, &careful)["hours"].clone();
+        careful.as_array().unwrap().iter().filter(|hour| planes(hour) > 0).map(|hour| hour["sides"][0]["planes"][0]["grounded"] == true).collect::<Vec<_>>()
+    };
+    let screened = grounded("screened", versus(&[(BATTLESHIP, 2), (CARRIER, 1), (DESTROYER, 12)], &[(BATTLESHIP, 2), (DESTROYER, 12)]));
+    assert!(screened[0] && screened.contains(&false), "a cautious carrier keeps most planes aboard until the first hours are over: {screened:?}");
+    let bare = grounded("bare", versus(&[(BATTLESHIP, 2), (CARRIER, 1)], &[(BATTLESHIP, 2)]));
+    let first = screened.iter().position(|grounded| !grounded).unwrap_or(usize::MAX);
+    assert!(bare.len() > first && !bare.contains(&false), "only what the screen adds lets most of them fly afterwards: {bare:?}");
     let crowded = |hours: &[Value]| hours.iter().any(|hour| hour["sides"][0]["crowded"] == true);
     battle["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(400);
     assert!(!crowded(hours) && crowded(bench.run("crowded", &battle)["hours"].as_array().unwrap()), "only more planes than the enemy fleet leaves room for are too many");

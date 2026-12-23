@@ -100,14 +100,13 @@ const NO_FACTORS: &str = "No stability factors recorded";
 
 fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     views::recorded(state)?;
-    let (slot, country) = chosen_slot(options, beside)?;
-    let flag = series::Labels::of(beside).who(slot).2;
+    let (slot, _) = chosen_slot(options, beside)?;
     let slot = u32::try_from(slot).unwrap_or(u32::MAX);
     let table = &state.table;
     let column = |key: &str| table.column(key).ok_or(NO_FACTORS).map_err(views::not_recorded);
     let (name, kind, value) = (column(dataset::NAME.key)?, column(stability_parts::KIND)?, column(stability_parts::VALUE)?);
     let mut b = BarsBuilder::net(hour, EFFECT, SIGNED_PERCENT, ("In", "Out"), Format::Integer);
-    b.balance().caption(country, None).caption_flag(flag);
+    b.balance();
     let mut shown = 0;
     for (measure, label, icon) in [(STABILITY_MEASURE, STABILITY_LINE.label, STABILITY_ICON), (WAR_SUPPORT_MEASURE, WAR_SUPPORT_LINE.label, WAR_SUPPORT_ICON)] {
         let prefix = stability_parts::prefix(slot, measure);

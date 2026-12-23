@@ -93,9 +93,7 @@ fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: 
     let s = label.slice.shown;
     let p = &s.piece;
     let hover = c.hover() == Some(p);
-    let fill = layout::colour_of(s, cx);
-    let lighter = widget_core::ctx::mix(fill, ink.primary, st.dim_opacity);
-    let accent = widget_core::ctx::readable_on(layout::ground(cx), lighter, ink.primary);
+    let accent = layout::accent_of(s, cx);
     let colour = layout::dimmed(accent, !hover, cx);
     let centre = dial.centre();
     let (sin, cos) = label.slice.angle.sin_cos();
@@ -187,6 +185,7 @@ pub(super) fn draw<'a>(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<S
             if label.slice.parent && label.share.is_some() {
                 shares.insert(&label.slice.shown.piece);
             }
+            layout.anchors.insert(layout::label_of(&label.slice.shown.piece), rect);
             paint_label(c, label, rect, dial, marks);
         }
     }

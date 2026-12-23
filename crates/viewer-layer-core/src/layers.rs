@@ -306,6 +306,10 @@ pub trait Layer: AsAny + Send {
         true
     }
 
+    fn finish_placing(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn rows_reach(&self, _head: Hour, _mirrors: &Mirrors) -> bool {
         true
     }

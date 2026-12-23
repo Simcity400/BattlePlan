@@ -147,7 +147,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .state_categories
+            .state_categories()
             .ok_or_else(|| self.content_gap("state categories"))?;
         self.withheld("state categories", category)?;
         if database.find(category)?.is_none() {

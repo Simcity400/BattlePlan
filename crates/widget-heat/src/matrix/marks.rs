@@ -2,7 +2,7 @@ use scene_marks::{Color, Corners, Key, Node, Paint, Point, Rect, RectStyle, Role
 use widget_core::art::{flag, flag_alone};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide};
-use widget_core::paint::{drawn_stamp, focus_ring, lift_plate, ramp_id, rect_bits};
+use widget_core::paint::{drawn_stamp, focus_ring, hover_slot, lift_plate, ramp_id, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
 use crate::legend;
@@ -343,6 +343,13 @@ fn lit(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> (Option<
     }
 }
 
+fn lit_column(t: &MatrixTarget) -> Option<&str> {
+    match t {
+        MatrixTarget::Cell(_, c) | MatrixTarget::Column(c) => Some(c),
+        _ => None,
+    }
+}
+
 fn lift(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let g = &l.geo;
     let Some(d) = state.drag.as_ref().filter(|d| d.drag.moved) else { return };
@@ -368,15 +375,20 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
     }
     if let Some(t) = state.list.hover.as_ref().or(state.list.focus.as_ref().filter(|_| state.list.keyboard)) {
         let colour = cx.ink(st.hover_band);
-        let k = Key::of(("heat-matrix", "hover-band"));
+        let k = Key::of(("heat-matrix", "lit"));
+        let (across, down) = (t.row().map(widget_core::model::RowKey::as_str), lit_column(t));
         let (y, x) = lit(model, l, t);
         if let Some(y) = y {
             enter(out, "heads", c.rows);
-            out.b.rect(k.child("across"), Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
+            let k = k.child(("across", across));
+            let _ = hover_slot(out, k, slot("heads"), cx);
+            out.b.rect(k, Rect::new(g.body.x0, y, c.rows.x1, y + g.ch), &RectStyle::fill(colour).radius(radius));
         }
         if let Some(x) = x {
             enter(out, "cols", c.cols);
-            out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
+            let k = k.child(("top", down));
+            let _ = hover_slot(out, k, slot("cols"), cx);
+            out.b.rect(k, Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
         }
     }
     leave(out);
@@ -395,11 +407,15 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
         let (y, x) = lit(model, l, t);
         if let Some(x) = x {
             enter(out, "cells", c.cells);
-            out.b.rect(Key::of(("heat-matrix", "lit-column")), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &band);
+            let k = Key::of(("heat-matrix", "lit-column", lit_column(t)));
+            let _ = hover_slot(out, k, slot("cells"), cx);
+            out.b.rect(k, Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &band);
         }
         if let Some(y) = y {
             enter(out, "heads", c.cells);
-            out.b.rect(Key::of(("heat-matrix", "lit-row")), Rect::new(c.cells.x0, y, c.cells.x1, y + g.ch), &band);
+            let k = Key::of(("heat-matrix", "lit-row", t.row().map(widget_core::model::RowKey::as_str)));
+            let _ = hover_slot(out, k, slot("heads"), cx);
+            out.b.rect(k, Rect::new(c.cells.x0, y, c.cells.x1, y + g.ch), &band);
         }
         if let MatrixTarget::Cell(row, column) = t
             && let Some(rect) = cell_rect(row, column)
@@ -407,7 +423,9 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
         {
             enter(out, "cells", c.cells);
             let ring = RectStyle::fill(Color::TRANSPARENT).radius(cell_radius(cx)).stroke(st.hover_stroke, cx.ink(st.name_ink));
-            out.b.rect(Key::of(("heat-matrix", "lit-cell")), rect, &ring);
+            let k = Key::of(("heat-matrix", "lit-cell", row.as_str(), &**column));
+            let _ = hover_slot(out, k, slot("cells"), cx);
+            out.b.rect(k, rect, &ring);
         }
     }
     if state.list.keyboard

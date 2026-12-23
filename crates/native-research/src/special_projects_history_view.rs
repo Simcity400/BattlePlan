@@ -116,7 +116,7 @@ struct LiveProject {
 impl LiveProject {
     fn subtitle(&self) -> Option<TextValue> {
         let status = match self.state.as_str() {
-            STATE_RUNNING => self.progress.map(|p| format!("In progress \u{00b7} {}", widget_data::format::percent_text(p))).or_else(|| Some("In progress".to_owned())),
+            STATE_RUNNING => self.progress.map(|p| format!("In Progress \u{00b7} {}", widget_data::format::percent_text(p))).or_else(|| Some("In Progress".to_owned())),
             STATE_PAUSED => self.progress.map(|p| format!("Paused \u{00b7} {}", widget_data::format::percent_text(p))).or_else(|| Some("Paused".to_owned())),
             STATE_COMPLETED => match self.completed_at {
                 Some(h) => Some(format!("Completed \u{00b7} {}", format_day(h))),
@@ -191,8 +191,8 @@ struct ClippedRun {
 pub const STATE: &str = "State";
 pub const PROGRESS: &str = "Progress";
 pub const READ: &str = "Read";
-pub const IN_PROGRESS: &str = "In progress";
-pub(crate) const NOT_IN_PROGRESS: &str = "Not in progress";
+pub const IN_PROGRESS: &str = "In Progress";
+pub(crate) const NOT_IN_PROGRESS: &str = "Not In Progress";
 
 
 
@@ -287,7 +287,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             None => {
                 let def_id = proj_runs.last().map_or(0, |r| r.def_id);
                 let (n, _, a) = fallback_names.who(def_id);
-                (n, a, Some(known("Not in progress")), None)
+                (n, a, Some(known("Not In Progress")), None)
             }
         };
         let mut lane = b.lane(&lane_key, lane_name).swatch(paint).blank(known(NOT_IN_PROGRESS));

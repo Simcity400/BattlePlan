@@ -41,7 +41,14 @@ fn padded<R>(m: &mut menu::Menu<'_>, add: impl FnOnce(&mut menu::Menu<'_>) -> R)
     m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
-pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+pub struct Measured<'a> {
+    pub label: &'a str,
+    pub option: &'a str,
+    pub on: bool,
+}
+
+pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, measures: &[Measured<'_>], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let measure = |measure: &Measured<'_>, on: bool| set(Change::Option(measure.option.to_owned(), app_state::layout::OptionValue::Toggle(on)));
     let c = m.kit.c;
     let id = egui::Id::new(("table columns", menu.columns.len()));
     if menu.order_changed && padded(m, |m| m.button_as(id.with("reset order"), Kind::Quiet, Size::Small, Some(Icon::Undo), RESET_ORDER, true)).clicked() {
@@ -57,14 +64,21 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let label = &*column.label;
             let key = egui::Id::new(("table column", &*column.key));
             let (rect, handle) = line(m, key, label, column.locked, |m| {
+                let measured = measures.iter().find(|one| one.on && one.label == label);
+                if column.none {
+                    state_word(m, key.with("none"), crate::popovers::NONE);
+                }
                 if column.unrecorded {
                     state_word(m, key.with("unrecorded"), widget_core::missing::BLANK_VALUE);
+                    if let Some(one) = measured && m.switch(key.with("shown"), true, &column_switch(label, true), Availability::Open).to == Some(false) {
+                        acts.push(measure(one, false));
+                    }
                 } else if column.cramped {
                     if let Some(true) = m.switch(key.with("kept"), false, &column_switch(label, false), Availability::Open).to {
                         acts.push(put(menu, set, menu.kept(&column.key)));
                     }
                 } else if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
-                    acts.push(put(menu, set, menu.shown(&column.key, shown)));
+                    acts.push(measured.filter(|_| !shown).map_or_else(|| put(menu, set, menu.shown(&column.key, shown)), |one| measure(one, false)));
                 }
             });
             rows.push(rect);
@@ -89,6 +103,15 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
                     }
                 });
             }
+        }
+        for one in measures.iter().filter(|one| !one.on) {
+            let key = egui::Id::new(("table measure", one.option));
+            let hit = m.kit.icon_button().hit;
+            m.setting_row_with(key, one.label, false, |m| m.space_x(hit), |m| {
+                if m.switch(key.with("shown"), false, &column_switch(one.label, false), Availability::Open).to == Some(true) {
+                    acts.push(measure(one, true));
+                }
+            });
         }
         let ctx = m.ctx();
         if let (Some((from, dropped)), Some(pointer), Some(top)) = (lifted, ctx.pointer_interact_pos(), top) {
@@ -134,6 +157,11 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
     if let Some(density) = choice(m, id.with("height"), ROW_HEIGHT, &ROW_HEIGHTS, menu.density, density_default, own.density.is_some()) {
         acts.push(put(menu, set, Choices { density, ..own.clone() }));
     }
+    if menu.bars_offered
+        && let Some(bars) = choice(m, id.with("bars"), BARS, &BARS_CHOICES, menu.bars, bars_default, own.bars.is_some())
+    {
+        acts.push(put(menu, set, Choices { bars, ..own.clone() }));
+    }
     extra(m, acts);
     if menu.ranked {
         let switched = crate::popovers::value_label_of_switch(rank_default);
@@ -143,11 +171,6 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
         } else if let Some(on) = flip.to {
             acts.push(put(menu, set, Choices { rank: (on != rank_default).then_some(on), ..own.clone() }));
         }
-    }
-    if menu.bars_offered
-        && let Some(bars) = choice(m, id.with("bars"), BARS, &BARS_CHOICES, menu.bars, bars_default, own.bars.is_some())
-    {
-        acts.push(put(menu, set, Choices { bars, ..own.clone() }));
     }
     trailing(m, acts);
     if menu.widths_set && padded(m, |m| m.boxed(build::row(0.0), |m| m.button_as(id.with("widths"), Kind::Secondary, Size::Small, None, RESET_WIDTHS, true))).clicked() {

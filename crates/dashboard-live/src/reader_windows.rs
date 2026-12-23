@@ -30,25 +30,12 @@ fn refused(name: &'static str, detail: String) -> Refusal {
 pub enum Windowed {
     Walked(&'static dataset::Dataset),
     Chart(CountrySeries),
-    SeriesRows(Registration, i32),
+    SeriesRows(Registration),
     BattleDetails(Registration),
     Form(Registration),
     Log(&'static Decl, Registration),
     Raw(Registration),
     Spans(Registration),
-}
-
-fn series_rows_warmup(instance: &Instance) -> i32 {
-    if instance.name() == "production.produced" {
-        match instance.params.get("measure").unwrap_or("day") {
-            "week" => 7 * 24 + 7 * 24 + 1,
-            "month" => 31 * 24 + 7 * 24 + 1,
-            "total" => 0,
-            _ => 24 + 7 * 24 + 1,
-        }
-    } else {
-        0
-    }
 }
 
 fn celled(registration: Registration, series: Option<CountrySeries>) -> Option<CountrySeries> {
@@ -75,17 +62,17 @@ pub fn windowed(registered: fn(&str) -> Option<Registration>, series: SeriesOf, 
             }
             (Some(Kind::Log), None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
-            (Some(Kind::Series), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
+            (Some(Kind::Series), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration)),
             (Some(Kind::Series), None) => Ok(Windowed::Form(registration)),
             (Some(Kind::History | Kind::Series), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
-            (None, None) if registration.streams() == Some(Kind::Series) && !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
+            (None, None) if registration.streams() == Some(Kind::Series) && !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration)),
             (None, None) if registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
             (None, _) => Err(refused(NOT_LIVE, format!("{instance} is read at an hour, not as a window"))),
         },
         Route::Rows => match celled(registration, series(instance)).filter(|_| scope.log.is_none()) {
             Some(series) => Ok(Windowed::Chart(series)),
             None => match (stream, recorder_forms::decl::written_of(name), &scope.log) {
-                (Some(Kind::Series), Some(_), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
+                (Some(Kind::Series), Some(_), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration)),
                 (Some(Kind::Series), Some(_), None) => Ok(Windowed::Form(registration)),
                 (Some(Kind::History), Some(_), None) => Ok(Windowed::Spans(registration)),
                 (Some(Kind::Log), Some(decl), Some(_)) if matches!(decl.shape, recorder_forms::decl::Shape::Counts) => Ok(Windowed::Raw(registration)),
@@ -97,18 +84,18 @@ pub fn windowed(registered: fn(&str) -> Option<Registration>, series: SeriesOf, 
                 (Some(Kind::Log), _, None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
                 (Some(Kind::History | Kind::Series), Some(_), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
                 (Some(Kind::Series), None, None) if matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => {
-                    Ok(Windowed::SeriesRows(registration, i32::from(registration.seed() == Seed::HourBefore)))
+                    Ok(Windowed::SeriesRows(registration))
                 }
                 (Some(_), _, _) => Err(refused(
                     OUTPUT_NOT_STORED,
                     format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
                 )),
                 (None, Some(_), None) if registration.chain() && registration.streams() == Some(Kind::Series) && !recorder_forms::is_stored_instance(instance) => {
-                    Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance)))
+                    Ok(Windowed::SeriesRows(registration))
                 }
                 (None, Some(_), None) if registration.chain() && registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
                 (None, None, None) if registration.chain() && registration.streams() == Some(Kind::Series) && matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => {
-                    Ok(Windowed::SeriesRows(registration, i32::from(registration.seed() == Seed::HourBefore)))
+                    Ok(Windowed::SeriesRows(registration))
                 }
                 (None, _, None) if registration.chain() && registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
                 (None, _, _) => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
@@ -838,7 +825,7 @@ const SHUT_VERSION: u32 = 2;
 fn shut_cache_key(on: &OnReader, instance: &Instance, version: u32, shift: u32, buckets: &Range<i64>) -> Vec<u8> {
     let rev = recorder_forms::local_cache::reader_identity(on.reader());
     let line = on.line();
-    let name = instance.to_string();
+    let name = instance.rows().map_or_else(|| instance.to_string(), |rows| format!("{instance} {rows}"));
     let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + name.len());
     key.extend_from_slice(&SHUT_VERSION.to_le_bytes());
     key.extend_from_slice(&rev.number.to_le_bytes());
@@ -1504,14 +1491,13 @@ pub(crate) struct FromSeriesRows<'a> {
     pub registration: Registration,
     pub instance: &'a Instance,
     pub span: Span,
-    pub warmup: i32,
     pub generation: &'a Generation,
     pub expected: u64,
 }
 
 impl FromSeriesRows<'_> {
     fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
-        match recorder_forms::series_rows::timeline_with_warmup(
+        match recorder_forms::series_rows::timeline(
             self.on.reader(),
             self.on.line(),
             self.generation,
@@ -1520,7 +1506,6 @@ impl FromSeriesRows<'_> {
             self.on.facts(),
             from,
             through,
-            self.warmup,
             self.expected,
         ) {
             Ok(out) => Ok(out),

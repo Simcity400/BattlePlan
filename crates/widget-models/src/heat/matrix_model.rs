@@ -304,6 +304,10 @@ pub fn check(spec: &MatrixSpec, columns: &Table<Cell>, rows: &Table<MCell>) -> R
 impl Model for MatrixModel {
     type Delta = MatrixDelta;
 
+    fn names_countries(&self) -> bool {
+        self.columns.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> MatrixDelta {
         MatrixDelta {
             hour: (self.hour != next.hour).then_some(next.hour),

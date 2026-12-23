@@ -693,18 +693,8 @@ pub(crate) struct CacheBuildOptions {
     pub progress: Option<ProgressSink>,
     pub on_shard_ready: Option<ShardReadySink>,
     pub cache_root: Option<PathBuf>,
-    pub already_cached: Option<BTreeSet<String>>,
+    pub already_cached: BTreeSet<String>,
     pub lacking: Option<crate::local_cache::Lacking>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CacheBuildReport {
-    pub built_groups: usize,
-    pub cached_groups: usize,
-    pub shard_paths: Vec<PathBuf>,
-    pub runs: usize,
-    pub total_hours: usize,
-    pub unsettled: Option<crate::local_cache::Lacking>,
 }
 
 fn stale_for_groups(groups: BTreeSet<String>) -> StaleForms {
@@ -728,32 +718,16 @@ pub(crate) fn build_groups_to_cache(
     src: &RecordingFile,
     facts: &Facts,
     options: &CacheBuildOptions,
-) -> io::Result<CacheBuildReport> {
+) -> io::Result<Option<crate::local_cache::Lacking>> {
     if !src.root().open.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot build cached forms while runs are still open"));
     }
     check_cancelled(options.cancel.as_deref())?;
     let total_hours: usize = src.runs().iter().map(|run| (run.through - run.first + 1).max(0) as usize).sum();
-    if src.runs().is_empty() || options.wanted_groups.is_empty() {
-        return Ok(CacheBuildReport { runs: src.runs().len(), total_hours, ..CacheBuildReport::default() });
-    }
-
     let root = options.cache_root.clone().unwrap_or_else(crate::local_cache::cache_root);
-    let already = match &options.already_cached {
-        Some(already) => already.clone(),
-        None => crate::local_cache::cached_groups_on_disk_in(&root, src, options.lacking.as_slice()),
-    };
-    let remaining: BTreeSet<String> = options.wanted_groups.difference(&already).cloned().collect();
-    let cached_groups = options.wanted_groups.len().saturating_sub(remaining.len());
-    if remaining.is_empty() {
-        return Ok(CacheBuildReport {
-            built_groups: 0,
-            cached_groups,
-            shard_paths: Vec::new(),
-            runs: src.runs().len(),
-            total_hours,
-            unsettled: None,
-        });
+    let remaining: BTreeSet<String> = options.wanted_groups.difference(&options.already_cached).cloned().collect();
+    if src.runs().is_empty() || remaining.is_empty() {
+        return Ok(None);
     }
 
     let cache_dir = crate::local_cache::recording_dir_in(&root, src, options.lacking.as_ref());
@@ -775,14 +749,7 @@ pub(crate) fn build_groups_to_cache(
     tracker.emit(0, 0);
 
     if ordered_runs.is_empty() || buckets.is_empty() {
-        return Ok(CacheBuildReport {
-            built_groups: 0,
-            cached_groups,
-            shard_paths: Vec::new(),
-            runs: ordered_runs.len(),
-            total_hours,
-            unsettled: None,
-        });
+        return Ok(None);
     }
 
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
@@ -805,7 +772,6 @@ pub(crate) fn build_groups_to_cache(
         skip_carry_rows: true,
     };
     let cancel = tracker.cancel_flag();
-    let ready_paths: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let on_shard_ready = options.on_shard_ready.as_ref();
 
     let unsettled: std::sync::OnceLock<crate::local_cache::ActiveCacheGuard> = std::sync::OnceLock::new();
@@ -824,7 +790,6 @@ pub(crate) fn build_groups_to_cache(
         let final_path = cache_dir.join(crate::local_cache::bucket_file_name(&names));
         if final_path.exists() {
             if crate::local_cache::open_valid_overlay_for_groups(src, &final_path, &names).is_some() {
-                ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
                 if let Some(cb) = on_shard_ready {
                     cb(final_path, names);
                 }
@@ -884,9 +849,7 @@ pub(crate) fn build_groups_to_cache(
         queue.flushing(task);
         file.sync_data().map_err(dropping(&tmp_path))?;
         drop(file);
-        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
-        ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path);
-        Ok(())
+        crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)
     };
 
     queue.drain("bp-cache", &tracker, run_one);
@@ -899,15 +862,7 @@ pub(crate) fn build_groups_to_cache(
     let keep = shown.map(|lacking| crate::local_cache::recording_fingerprint(src, lacking));
     crate::local_cache::evict_lru(&root, &keep, crate::local_cache::max_cache_bytes());
 
-    let shard_paths = ready_paths.into_inner().unwrap_or_else(PoisonError::into_inner);
-    Ok(CacheBuildReport {
-        built_groups,
-        cached_groups,
-        shard_paths,
-        runs: ordered_runs.len(),
-        total_hours,
-        unsettled: once.get().copied(),
-    })
+    Ok(once.get().copied())
 }
 
 fn rebuild_into_writer<S: Sink + Send>(

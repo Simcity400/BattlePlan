@@ -268,7 +268,8 @@ pub(crate) fn board(options: &Options, state: &State, population: &Population, b
             _ => def.toggle.label,
         };
         let column = b.figure(def.key, def.toggle.label, spec.format.clone()).short(short).bars().absent(absent.clone());
-        let id = if KEPT_NARROW.contains(&def.key) { column.id() } else { column.priority(1).id() };
+        let added = matches!(def.toggle.kind, OptionKind::Toggle { default: false });
+        let id = column.priority(if added || KEPT_NARROW.contains(&def.key) { 1 } else { 2 }).id();
         built.push((at, def.key, id));
     }
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
@@ -303,7 +304,8 @@ pub(crate) fn board(options: &Options, state: &State, population: &Population, b
         });
     }
     b.emphasis(options.emphasis());
-    let found = contenders(options, t);
+    let figures: Vec<usize> = COLUMNS.iter().filter(|def| matches!(def.toggle.kind, OptionKind::Toggle { default: true })).filter_map(|def| t.column(def.key)).collect();
+    let found = contenders(options, t, &figures);
     let (name, paint, art) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key));
     for &i in &found.rows {
         let key = t.rows()[i].key.as_str();

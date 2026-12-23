@@ -206,7 +206,7 @@ impl Renderer<'_, '_, '_> {
     fn units_equipment(&self) -> Result<&content_reader_key_names::equipment::Database, String> {
         self.context
             .content
-            .equipment
+            .equipment()
             .ok_or_else(|| self.content_gap("equipment"))
     }
 
@@ -340,7 +340,7 @@ impl Renderer<'_, '_, '_> {
                 || self
                     .context
                     .content
-                    .key_names
+                    .key_names()
                     .ok_or_else(|| self.content_gap("effect key names"))?
                     .countries
                     .contains(creator.as_bytes());
@@ -1800,7 +1800,7 @@ impl Renderer<'_, '_, '_> {
         let units = self
             .context
             .content
-            .key_names
+            .key_names()
             .and_then(|names| names.sub_units.as_ref())
             .ok_or_else(|| self.content_gap("effect key names"))?;
         let index = match units.get(name) {

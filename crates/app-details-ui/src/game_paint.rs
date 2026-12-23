@@ -44,6 +44,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     };
     nodes.push(access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: said.clone().into_owned(), value, bounds: body });
 
+    let own_close = held.own_close().then(|| Rect::from_size(w - pad - chrome.icon_button_size, pad, chrome.icon_button_size, chrome.icon_button_size));
     let mut tipped = None;
     if let Some(shown) = shown {
         let [ox, oy] = panel_origin(body, shown.composition.logical_size, shown.scale);
@@ -62,30 +63,25 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             };
             let navigate = copies > 0 && !draft;
             let side = chrome.icon_button_size.min(chrome.designer_button_size * shown.scale);
-            let top = oy + half(chrome.designer_header_height * shown.scale - side);
-            let start = ox + pad;
-            let x = if navigate { start + side } else { start + pad };
-            let space = (w * chrome.designer_label_ratio - (x - ox) - side).max(0.0);
-            let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(space));
-            let rect = Rect::from_size(x, top, shaped.width, side);
-            let colour = if draft || edited || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
-            let key = key(Hit::Body).child("design origin");
-            f.text(key, Point::new(x, widget_core::ctx::baseline(top, side, &shaped)), &shaped, ink(colour));
-            nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Label, actionable: false, name: label, value: None, bounds: rect });
+            let header = Rect::new(ox, oy, w, oy + chrome.designer_header_height * shown.scale);
+            let first = nodes.len();
+            let closes = shown.composition.regions.iter().filter(|region| region.close).map(|region| place(region.rect)).filter(|rect| rect.y0 < header.y1);
+            let beside = closes.chain(own_close).min_by(|a, b| a.x0.total_cmp(&b.x0)).unwrap_or(Rect::new(w, header.y0, w, header.y1));
+            let top = beside.y0 + half(beside.height() - side);
+            let mut right = beside.x0 - twice(pad);
             if held.needs_design_button() {
                 let label = if draft { "Reset" } else { "Duplicate" };
-                let left = rect.x1 + if navigate { side } else { pad };
-                let rect = Rect::from_size(left, top, text.shape(label, &tokens.type_scale.get(chrome.button_font), None).width + twice(pad), side);
+                let width = text.shape(label, &tokens.type_scale.get(chrome.button_font), None).width + twice(pad);
+                let rect = Rect::from_size(right - width, top, width, side);
                 let action = controls::Button { key: self::key(Hit::DesignButton), rect, label, name: label, face: controls::Face::Action, enabled: true, focused: held.ring(Hit::DesignButton) };
                 nodes.push(controls::button(&mut f, &kit, &action).0);
                 hits.push((rect, Hit::DesignButton));
+                right = if navigate { rect.x0 } else { rect.x0 - pad };
             }
             if navigate {
-                for (hit, left, icon, name) in [
-                    (Hit::PreviousDesign, start, Icon::ChevronLeft, "Previous design"),
-                    (Hit::NextDesign, rect.x1, Icon::ChevronRight, "Next design"),
-                ] {
-                    let bounds = Rect::from_size(left, top, side, side);
+                for (hit, icon, name) in [(Hit::NextDesign, Icon::ChevronRight, "Next design"), (Hit::PreviousDesign, Icon::ChevronLeft, "Previous design")] {
+                    right -= side;
+                    let bounds = Rect::from_size(right, top, side, side);
                     let key = self::key(hit);
                     controls::glyph(&mut f, &kit, key, bounds, icon, chrome.quiet_ink);
                     if held.ring(hit) {
@@ -95,6 +91,13 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
                     hits.push((bounds, hit));
                 }
             }
+            let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(w * chrome.designer_label_ratio));
+            let rect = Rect::from_size(right - shaped.width, top, shaped.width, side);
+            let colour = if draft || edited || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
+            let key = key(Hit::Body).child("design origin");
+            f.text(key, Point::new(rect.x0, widget_core::ctx::baseline(top, side, &shaped)), &shaped, ink(colour));
+            nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Label, actionable: false, name: label, value: None, bounds: rect });
+            nodes[first..].reverse();
         }
         for (at, placeholder_art) in shown.composition.placeholders.iter().enumerate() {
             let rect = place(placeholder_art.rect);
@@ -135,9 +138,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     }
     f.set_clip(scene_marks::ClipId::WIDGET);
 
-    if held.own_close() {
-        let side = chrome.icon_button_size;
-        let close = Rect::new(w - pad - side, pad, w - pad, pad + side);
+    if let Some(close) = own_close {
         f.rect(key(Hit::Close).child("placeholder"), close, &placeholder);
         controls::glyph(&mut f, &kit, key(Hit::Close), close, Icon::Close, chrome.quiet_ink);
         if held.ring(Hit::Close) {

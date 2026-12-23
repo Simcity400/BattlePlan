@@ -316,7 +316,7 @@ pub fn stepper(m: &mut Menu<'_>, id: Id, label: &str, value: f64, span: Span, un
     let before = two_places(value);
     let mut shown = before;
     let steps = Steps { low: span.low, high: span.high.max(before), step: span.step, text: &wording::typed };
-    m.stepper(id, &mut shown, &steps, label, unit, Availability::Open);
+    m.stepper(id, &mut shown, &steps, label, unit);
     ((shown - before).abs() > f64::EPSILON).then_some(shown)
 }
 

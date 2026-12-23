@@ -38,7 +38,7 @@ pub fn value_text(value: &TipValue) -> (String, bool) {
 }
 
 pub fn dated(facts: &Tooltip) -> Option<String> {
-    facts.hour.map(widget_data::date::format_date_time)
+    facts.hour.map(widget_data::date::format_day)
 }
 
 pub struct Paint<'a> {
