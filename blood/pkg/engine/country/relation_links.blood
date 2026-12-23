@@ -159,7 +159,7 @@ priv fn is_link(kind: u32) -> bool needs { exe.sites.Sites } {
 
 /// Pushes the rows of one country. Answers whether one of its wars has ended.
 priv fn push_links(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut output: Vec<RelationStatusLinkRow>, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let relations = owned_relations(diplomacy)?
+    let relations = owned_relations(diplomacy, OWNED_SHAPE)?
     let start = output.len()
     output.push(RelationStatusLinkRow { country: country.id, target: country.canonical_slot, links: 0, transport_subject: .Some(.Ok(TransportSubject { sample_hour: hour, complete_owner: true, target_raw: .None, subject: .None })) })
     let has_ended_war = false

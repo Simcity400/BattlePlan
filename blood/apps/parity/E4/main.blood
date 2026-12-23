@@ -1,0 +1,57 @@
+/// `parity_e4 GAME_EXE TRACE NOT_HELD`: every table of `engine.country` at every hour of the trace, line for line what the Rust
+/// tool `trace-replay countries` prints. NOT_HELD names the tables that the Rust readers could not read from the
+/// trace, a line `HOUR TABLE` for each; they are left out here too. Every other byte must be in the trace.
+namespace parity_e4
+
+struct Failure { text: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("usage: parity_e4 GAME_EXE TRACE NOT_HELD")
+        return 2
+    }
+    try {
+        provide { std.tasks.PoolTasks } { print_all(args[0], args[1], args[2])? }
+        0
+    } catch {
+        Failure { text } => {
+            std.sys.Stdio.eprintln(text)
+            1
+        }
+    }
+}
+
+priv fn print_all(game: str, path: str, not_held_path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+    let left_out = std.text.from_utf8_lossy(std.sys.Fs.read(not_held_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $not_held_path" } })
+    let not_held: Map<str, bool> = Map.new()
+    for line in left_out.split("\n") { not_held.insert(line.clone(), true) }
+    let program = std.sys.Fs.read(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $game" } }
+    let trace = engine.trace.File.open(move file) catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
+    let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, trace.base) catch { withheld => fail Failure { text: "$withheld" } }
+    let read = try exe.tables.Tables.of_executable(game)
+    let .Ok(installed) = read else { fail Failure { text: "cannot read the tables of $game" } }
+    let words = installed.tables.fixed_words()
+    provide { engine.trace.Replayed(move trace) } {
+        let cache = engine.country.DiscoveryCache.new()
+        let hours: u64 = 0
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
+            let .Some(step) = next else { break }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let lines = Lines { hour: step.hour, name: "", not_held: not_held.clone(), text: std.bytes.Bytes.new() }
+            provide { exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+                lines.read_countries(state)
+                lines.read_factions(state)
+                lines.read_relations(state)
+                lines.read_wars(state, mut cache)
+            }
+            std.sys.Stdio.write_out(lines.text) catch { std.sys.IoError { .. } => fail Failure { text: "the answer could not be printed" } }
+            hours += 1
+        }
+        let told = engine.trace.Replay.told()
+        std.sys.Stdio.eprintln("$hours hours; reads ${told.reads}, at their place ${told.exact}, from an earlier place ${told.carried}, refused ${told.refused}")
+    }
+}
