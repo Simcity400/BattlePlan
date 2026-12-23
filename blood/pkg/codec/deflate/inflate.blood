@@ -1,0 +1,22 @@
+/// Deflate as miniz_oxide 0.9.1 writes it, as fdeflate 0.3.7 writes and reads it (inside PNG files), and miniz_oxide's
+/// inflater one call at a time (for ZIP archives).
+namespace codec.deflate
+
+/// What one call of `Inflate.step` did.
+@derive(Copy, Eq)
+pub struct Step {
+    /// Bytes taken from the input.
+    pub taken: u64
+    /// Bytes put at the start of the output.
+    pub made: u64
+    /// False once the stream has ended, is damaged, or can't go on with what it was given.
+    pub going: bool
+}
+
+/// A raw deflate stream that is unpacked piece by piece.
+pub struct Inflate { priv done: bool }
+
+pub fn Inflate.new() -> Inflate { sys.missing() }
+
+/// Unpacks as much of `input` as fits into `out`.
+pub fn Inflate.step(mut inflate: Inflate, input: [u8], mut out: [u8]) -> Step { sys.missing() }

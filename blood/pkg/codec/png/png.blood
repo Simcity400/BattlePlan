@@ -1,0 +1,54 @@
+/// PNG files as the `png` crate 0.18.1 reads and writes them, refusals included.
+namespace codec.png
+
+@derive(Copy, Eq)
+pub enum Color { Grayscale, Rgb, Indexed, GrayscaleAlpha, Rgba }
+
+@derive(Copy, Eq)
+pub struct Header { pub width: u32, pub height: u32, pub color: Color, pub depth: u8, pub interlaced: bool }
+
+/// How a file is read. The three changes are those of the crate's `Transformations`.
+@derive(Copy)
+pub struct Reading {
+    /// Palettes, small depths and transparent colours become whole samples.
+    pub expand: bool = false
+    /// `expand`, and every pixel has an alpha.
+    pub alpha: bool = false
+    /// Sixteen bits become eight.
+    pub strip_16: bool = false
+    /// Bytes that one picture may take.
+    pub limit: u64 = 67_108_864
+    /// Passes over the texts in the file, which otherwise count against the limit.
+    pub ignore_texts: bool = false
+}
+
+pub struct Picture { pub width: u32, pub height: u32, pub color: Color, pub depth: u8, pub row_bytes: u64, pub pixels: Vec<u8> }
+
+/// Why a file can't be read. Each text is the crate's own.
+@derive(Eq)
+pub enum Fault { Io(str), Format(str), Parameter(str), Limits }
+
+pub fn Fault.text(fault: Fault) -> str { sys.missing() }
+
+/// What the first chunk says, before anything after it is read.
+pub fn header(bytes: [u8]) -> Header fails { Fault } { sys.missing() }
+
+/// The file's first picture.
+pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { sys.missing() }
+
+/// Reads every row and keeps none.
+pub fn check(bytes: [u8], how: Reading) fails { Fault } { sys.missing() }
+
+/// How hard `write` packs: the crate's `Compression` and `Filter`.
+@derive(Copy, Eq)
+pub enum Packing {
+    /// The crate's default.
+    Balanced
+    /// `Compression::Fast`.
+    Fast
+    /// `Compression::Fastest` with `Filter::NoFilter`.
+    Fastest
+}
+
+/// Eight bits a sample; `color` is `Rgb` or `Rgba`. `srgb` writes the chunk that says so.
+pub fn write(width: u32, height: u32, color: Color, pixels: [u8], packing: Packing, srgb: bool) -> Vec<u8> fails { codec.Refused } { sys.missing() }

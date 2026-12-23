@@ -1,0 +1,6 @@
+/// The LZ4 block encoder of lz4_flex 0.14.2. A recording's sections are named by their bytes, so another encoder that
+/// packs just as well won't do.
+namespace codec.lz4
+
+/// One block without its length in front.
+pub fn compress(raw: [u8]) -> Vec<u8> { sys.missing() }

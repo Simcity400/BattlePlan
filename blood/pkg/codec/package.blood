@@ -1,0 +1,6 @@
+/// Packed bytes, pictures and sound: what goes in and out of files, byte for byte as the Rust app's libraries do it.
+Package {
+    name: "codec"
+    caps: []
+    deps: [Dep { name: "sys", allow_ffi: true }]
+}

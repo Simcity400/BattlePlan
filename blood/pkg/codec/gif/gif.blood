@@ -1,0 +1,28 @@
+/// GIF loops as the `gif` crate 0.14.2 writes them, with the palettes of `color_quant` 2.0.0.
+namespace codec.gif
+
+/// A GIF that is being written and plays for ever.
+pub struct Writer { priv out: Vec<u8> }
+
+pub fn Writer.new(width: u16, height: u16) -> Writer fails { codec.Refused } { sys.missing() }
+
+/// Adds a whole picture that stays for `delay` hundredths of a second. `palette` holds red, green and blue of each colour.
+pub fn Writer.add(mut writer: Writer, delay: u16, palette: [u8], indices: [u8]) fails { codec.Refused } { sys.missing() }
+
+/// Takes the bytes made since the last call, so that a long loop needn't lie in memory.
+pub fn Writer.take(mut writer: Writer) -> Vec<u8> { sys.missing() }
+
+/// The last bytes of the file.
+pub fn Writer.finish(move writer: Writer) -> Vec<u8> { sys.missing() }
+
+/// The colours that stand for a picture's own: `color_quant`'s NeuQuant.
+pub struct Colours { priv count: u64 }
+
+/// Looks at every `sample`-th pixel of `rgba`; `count` is 2 to 256.
+pub fn Colours.of(sample: i32, count: u64, rgba: [u8]) -> Colours { sys.missing() }
+
+/// Red, green and blue of each colour.
+pub fn Colours.rgb(colours: Colours) -> Vec<u8> { sys.missing() }
+
+/// The colour nearest to four bytes of RGBA.
+pub fn Colours.nearest(colours: Colours, pixel: [u8]) -> u64 { sys.missing() }

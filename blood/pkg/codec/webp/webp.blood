@@ -1,0 +1,16 @@
+/// Animated WebP files, written by the C library libwebp 1.5.0 as `webp-animation` 0.10.0 calls it.
+namespace codec.webp
+
+/// A loop that is being written and plays for ever. Its memory is C's: it ends with `finish` or `close`.
+pub linear struct Writer { priv made: bool }
+
+/// `quality` is 0 to 100. With `frame_bytes` each picture is packed up to six times to come near that size.
+pub fn Writer.new(width: u32, height: u32, quality: f32, frame_bytes: Option<u64>) -> Writer fails { codec.Refused } { sys.missing() }
+
+/// Adds a picture that appears `at_ms` thousandths of a second after the start.
+pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) fails { codec.Refused } { sys.missing() }
+
+/// The whole file; its last picture stays until `end_ms`.
+pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> fails { codec.Refused } { let Writer { .. } = move writer; sys.missing() }
+
+pub fn Writer.close(move writer: Writer) { let Writer { .. } = move writer; sys.missing() }
