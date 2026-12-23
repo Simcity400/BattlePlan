@@ -565,12 +565,8 @@ pub struct Changing {
 }
 
 impl FrameContent {
-    pub fn changing(&self, control: FrameControl) -> Option<&str> {
-        self.changing.iter().find(|changing| changing.control == control).map(|changing| &*changing.text)
-    }
-
-    pub fn busy_on(&self, control: FrameControl) -> bool {
-        self.busy && (self.changing(control).is_some() || control == FrameControl::Time && self.changing.is_empty())
+    pub fn time_busy(&self) -> bool {
+        self.busy && (self.changing.is_empty() || self.changing.iter().any(|changing| changing.control == FrameControl::Time))
     }
 }
 

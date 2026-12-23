@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use dataset::{Descriptor, Instance, ParamError, State};
 use widget_models::bars::{BarsModel, Bind};
+use widget_data::frame::FrameControl;
 use widget_data::model::Valid;
 
 pub use dataset;
@@ -361,6 +362,29 @@ impl View {
 
     pub fn header_replaces_country(&self) -> bool {
         self.header_rows().is_some_and(|(spec, _)| COUNTRY_FOLLOWING_ROWS.contains(&spec.name))
+    }
+
+    pub fn control_of(&self, option: &str) -> Option<FrameControl> {
+        let is = |spec: &OptionSpec| spec.name == option;
+        let country = option == common::TOP.name || self.options.iter().any(|spec| is(spec) && matches!(spec.kind.plain(), OptionKind::Country | OptionKind::Countries));
+        let measure = self.measure().is_some_and(is) || self.header_rows().is_some_and(|(spec, _)| is(spec)) || country && self.header_replaces_country();
+        let time = [chart::WINDOW.name, flow::PERIOD.name, flow::SINCE.name, flow::UNTIL.name].contains(&option);
+        let control = if measure {
+            FrameControl::Measure
+        } else if country {
+            FrameControl::Country
+        } else if time {
+            FrameControl::Time
+        } else {
+            FrameControl::Menu
+        };
+        (option != chart::HIDDEN.name).then_some(control)
+    }
+
+    pub fn changed(&self, options: &Options, (next, chosen): (&View, &Options)) -> Vec<&'static OptionSpec> {
+        let offered = |view: &View| view.options.iter().chain(view.looks()).collect::<Vec<_>>();
+        let kept = offered(next);
+        offered(self).into_iter().filter(|spec| kept.iter().any(|other| other.name == spec.name) && options.differs(chosen, spec.name)).collect()
     }
 
     pub fn ranked(&self) -> bool {

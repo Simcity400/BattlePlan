@@ -863,8 +863,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
 pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
-    let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != widget_core::legend_toggle::OPTION && option.name != views::flow::PERIOD.name && option.name != views::flow::SINCE.name && option.name != views::flow::UNTIL.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    crate::catalogue::find(view).is_none_or(|view| view.control_of(&option.name) == Some(widget_core::FrameControl::Menu))
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {

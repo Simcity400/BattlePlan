@@ -417,9 +417,9 @@ fn spots_same(kept: &[crate::arrange::Spot], shown: &[crate::arrange::Spot], hov
         && kept.iter().zip(shown).all(|(kept, shown)| {
             let (a, b) = (&kept.controls, &shown.controls);
             let rects = [a.menu, a.country, a.time, a.view_menu, a.measure, a.icon] == [b.menu, b.country, b.time, b.view_menu, b.measure, b.icon];
-            let labels = |controls: &app_base::ui_types::SpotControls| [&controls.time_label, &controls.country_label, &controls.view_label, &controls.measure_label, &controls.menu_label].map(Clone::clone);
+            let labels = [a, b].map(|controls| [&controls.time_label, &controls.country_label, &controls.view_label, &controls.measure_label, &controls.menu_label].map(Option::as_deref));
             let hovered = hover.is_some_and(|at| [b.menu, b.country, b.time, b.view_menu, b.measure].iter().flatten().any(|rect| rect.contains(at)));
-            kept.placement == shown.placement && kept.title == shown.title && kept.rect == shown.rect && kept.table == shown.table && rects && (!hovered || (kept.answered == shown.answered && labels(a) == labels(b)))
+            kept.placement == shown.placement && kept.title == shown.title && kept.rect == shown.rect && kept.table == shown.table && rects && (!hovered || (kept.answered == shown.answered && labels[0] == labels[1]))
         })
 }
 

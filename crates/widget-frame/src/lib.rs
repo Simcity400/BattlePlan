@@ -85,13 +85,10 @@ fn lights(content: &FrameContent, l: &FrameLayout, lights: Lights, cx: &Ctx<'_>,
         let edge = RectStyle::fill(Color::TRANSPARENT).radius(cx.radius(f.panel_radius)).stroke(cx.hairline(), cx.ink(f.panel_lit_edge));
         out.b.rect(key, Rect::new(0.0, 0.0, l.width, l.height), &edge);
     }
-    let pointed = lights.hover.filter(|control| content.changing(*control).is_none()).map(|control| (control, lights.pressed));
-    for (control, pressed) in content.changing.iter().map(|changing| (changing.control, true)).chain(pointed) {
-        let rect = match control {
-            FrameControl::Grip => l.grip,
-            _ => l.measure.iter().chain(&l.controls).find(|placed| placed.control == control).map(|placed| placed.rect),
-        };
-        let Some(rect) = rect else { continue };
+    let controls = || l.measure.iter().chain(&l.controls).map(|placed| (placed.control, placed.rect));
+    let used = controls().filter(|(control, _)| changing(content, l, *control).is_some()).map(|(control, rect)| (control, rect, true));
+    let pointed = l.grip.map(|rect| (FrameControl::Grip, rect)).into_iter().chain(controls()).filter(|(control, _)| lights.hover == Some(*control) && changing(content, l, *control).is_none()).map(|(control, rect)| (control, rect, lights.pressed));
+    for (control, rect, pressed) in used.chain(pointed) {
         let still = control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
         if !still {
             let key = Key::of(("frame", "lit", control));
@@ -105,6 +102,11 @@ fn lights(content: &FrameContent, l: &FrameLayout, lights: Lights, cx: &Ctx<'_>,
         }
     }
     out.b.set_slot(scene_marks::SlotId::NONE);
+}
+
+fn changing<'a>(content: &'a FrameContent, l: &FrameLayout, control: FrameControl) -> Option<&'a str> {
+    let placed = |control: FrameControl| l.measure.iter().chain(&l.controls).any(|placed| placed.control == control);
+    content.changing.iter().find(|changing| changing.control == control || control == FrameControl::Menu && !placed(changing.control)).map(|changing| &*changing.text)
 }
 
 fn turning_mark<T: Hash + Clone>(out: &mut Out<T>, cx: &Ctx<'_>, key: Key, within: Rect, reduced: bool) {
@@ -388,7 +390,7 @@ fn stage(content: &FrameContent, width: f32, show_summary: bool, title_w: f32, f
     let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
     let country_w = |form: Form| content.country.as_ref().map_or(0.0, |c| m.country(c, country_form(c, form)));
     let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
-    let time_w = |form: Form| content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), time_form(content, form), content.busy_on(FrameControl::Time)));
+    let time_w = |form: Form| content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), time_form(content, form), content.time_busy()));
     let expand = expand_of(content);
     let expand_w = if expand.is_some() { f.menu_width } else { 0.0 };
     let fits = |s: &Stage| {
@@ -442,7 +444,7 @@ fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: 
 
     let country_item = content.country.as_ref().map(|c| (FrameControl::Country, m.country(c, country_form(c, st.country))));
     let view_item = content.views.as_ref().filter(|_| has_views).map(|v| (FrameControl::ViewMenu, m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), st.view)));
-    let time_item = content.time.as_ref().map(|t| (FrameControl::Time, m.time(t, content.window.as_deref(), time_form(content, st.time), content.busy_on(FrameControl::Time))));
+    let time_item = content.time.as_ref().map(|t| (FrameControl::Time, m.time(t, content.window.as_deref(), time_form(content, st.time), content.time_busy())));
     let ordered = match f.controls_order {
         scene_style::FrameControlsOrder::CountryViewTime => [country_item, view_item, time_item],
         scene_style::FrameControlsOrder::ViewCountryTime => [view_item, country_item, time_item],
@@ -595,7 +597,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let t = content.time.expect("time chip");
             let form = time_form(content, st.time);
             let label = time_text(&t, content.window.as_deref(), form);
-            let busy = content.busy_on(control);
+            let busy = content.time_busy();
             let size = mark_slot(&t, busy, form, f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {
@@ -700,9 +702,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         && let Look::Chip { text, glyph, flag, .. } = &p.look
     {
         let key = Key::of(("frame", p.control));
-        let changing = content.changing(p.control);
+        let changing = changing(content, l, p.control);
         let hovered = hover == Some(p.control) || changing.is_some();
-        let turning = content.busy_on(p.control).then_some(reduced);
+        let turning = (content.busy && changing.is_some()).then_some(reduced);
         let ink = cx.ink(if hovered { f.title_ink } else { f.summary_ink });
         let mut x = p.rect.x0 + f.measure_pad_x;
         if let (Some(rect), Some(art)) = (flag, &content.measure_flag) {
@@ -736,9 +738,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     }
     for p in &l.controls {
         let key = Key::of(("frame", p.control));
-        let changing = content.changing(p.control);
+        let changing = changing(content, l, p.control);
         let hovered = hover == Some(p.control) || changing.is_some();
-        let turning = (p.control != FrameControl::Time && content.busy_on(p.control)).then_some(reduced);
+        let turning = (p.control != FrameControl::Time && content.busy && changing.is_some()).then_some(reduced);
         match &p.look {
             Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
@@ -787,7 +789,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
                 if let Some(r) = mark {
                     let form = if text.is_none() { Form::Icon } else { Form::Full };
-                    let mark = content.time.map(|t| t.mark_in(content.busy_on(p.control), form));
+                    let mark = content.time.map(|t| t.mark_in(content.time_busy(), form));
                     if mark == Some(Mark::LiveClock) {
                         icons::draw(out, key.child("mark"), Rect::from_size(r.x0, r.y0, f.time_icon_size, f.time_icon_size), Icon::Clock, cx.ink(f.time_mark));
                     }

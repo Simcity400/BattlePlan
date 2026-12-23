@@ -421,6 +421,15 @@ impl Options {
         self.0.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
     }
 
+    pub fn value(&self, name: &str) -> Option<OptionValue> {
+        let looks = [(crate::common::HIGHLIGHT.name, self.4.emphasis), (crate::common::RANK_CHANGES.name, self.4.cues), (crate::common::NAMES.name, self.4.names)];
+        looks.into_iter().find(|(look, _)| *look == name).map(|(_, on)| OptionValue::Toggle(on)).or_else(|| self.get(name).cloned())
+    }
+
+    pub(crate) fn differs(&self, other: &Options, name: &str) -> bool {
+        self.value(name) != other.value(name) || name == crate::common::COUNTRY.name && self.4.following_header != other.4.following_header
+    }
+
     pub fn choice(&self, name: &str) -> &str {
         match self.get(name) {
             Some(OptionValue::Choice(v)) => v,

@@ -344,9 +344,9 @@ pub struct Widget<P: Projection> {
 
 fn worded(spec: &views::OptionSpec, options: &Options) -> Option<String> {
     use views::{OptionKind, OptionValue};
-    match (spec.kind.plain(), options.get(spec.name)?) {
-        (OptionKind::Measure { choices, .. } | OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.iter().find(|(key, _)| *key == &**chosen).map(|(_, label)| (*label).to_owned()),
-        (_, OptionValue::Toggle(on)) => Some(if *on { "On" } else { "Off" }.to_owned()),
+    match (spec.kind.plain(), options.value(spec.name)?) {
+        (OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.iter().find(|(key, _)| *key == &*chosen).map(|(_, label)| (*label).to_owned()),
+        (_, OptionValue::Toggle(on)) => Some(if on { "On" } else { "Off" }.to_owned()),
         (_, OptionValue::Count(Some(count))) => Some(count.to_string()),
         _ => None,
     }
@@ -362,42 +362,40 @@ fn time_word(time: TimeBind) -> String {
     .label()
 }
 
-fn changes(old: &Showing<'_>, next: &Placement, presentation: &Presentation, time: TimeBind, grouping: bool) -> Vec<Changing> {
-    let mut changes: Vec<Changing> = Vec::new();
-    let mut tell = |control: FrameControl, name: &str, from: Option<String>, to: Option<String>| {
-        if !changes.iter().any(|held| held.control == control) {
-            let text = match (from, to) {
-                (Some(from), Some(to)) if from != to => format!("{from}, changing to {to}"),
-                (from, _) => format!("{}, changing", from.as_deref().unwrap_or(name)),
-            };
-            changes.push(Changing { control, text });
+fn said(side: &Showing<'_>, control: FrameControl, spec: Option<&views::OptionSpec>) -> Option<String> {
+    let Presentation { country, measure, window, .. } = side.presentation;
+    match control {
+        FrameControl::ViewMenu => Some(side.placement.view.label.to_owned()),
+        FrameControl::Time => Some(window.clone().unwrap_or_else(|| time_word(side.time))),
+        FrameControl::Country => country.as_ref().map(|chip| chip.label.clone()),
+        FrameControl::Measure => measure.clone(),
+        _ => worded(spec?, &side.placement.options),
+    }
+}
+
+fn changes(old: &Showing<'_>, new: &Showing<'_>, grouping: bool) -> Vec<Changing> {
+    let (view, next) = (old.placement.view, new.placement.view);
+    let named = |control| said(old, control, None) != said(new, control, None);
+    let mut used: Vec<(FrameControl, Option<&views::OptionSpec>)> = [(!std::ptr::eq(view, next), FrameControl::ViewMenu), (old.time != new.time, FrameControl::Time), (grouping && named(FrameControl::Country), FrameControl::Country)]
+        .into_iter()
+        .filter_map(|(changed, control)| changed.then_some((control, None)))
+        .collect();
+    for spec in view.changed(&old.placement.options, (next, &new.placement.options)) {
+        if let Some(control) = view.control_of(spec.name).filter(|control| !used.iter().any(|(held, _)| held == control)) {
+            used.push((control, Some(spec)));
         }
+    }
+    let text = |control, spec: Option<&views::OptionSpec>| {
+        let name = spec.map_or(view.title, |spec| spec.label);
+        let (from, to) = (said(old, control, spec), said(new, control, spec));
+        let to = to.filter(|to| from.as_ref().is_some_and(|from| from != to)).map_or_else(String::new, |to| format!(" to {to}"));
+        let from = match from {
+            Some(from) if control == FrameControl::Menu => format!("{name}: {from}"),
+            from => from.unwrap_or_else(|| name.to_owned()),
+        };
+        format!("{from}, changing{to}")
     };
-    let (view, shown) = (old.placement.view, old.presentation);
-    let country = |presentation: &Presentation| presentation.country.as_ref().map(|chip| chip.label.clone());
-    let or_menu = |there: bool, control: FrameControl| if there { control } else { FrameControl::Menu };
-    let switched = !std::ptr::eq(view, next.view);
-    if switched {
-        tell(or_menu(shown.views.is_some(), FrameControl::ViewMenu), view.title, Some(view.label.to_owned()), Some(next.view.label.to_owned()));
-    }
-    if old.time != time {
-        tell(FrameControl::Time, view.title, Some(time_word(old.time)), Some(time_word(time)));
-    }
-    if grouping && country(shown) != country(presentation) {
-        tell(or_menu(shown.country.is_some(), FrameControl::Country), view.title, country(shown), country(presentation));
-    }
-    let measured = view.measure().or_else(|| view.header_rows().map(|(spec, _)| spec)).map(|spec| spec.name);
-    let offered = |spec: &&views::OptionSpec| !switched || next.view.options.iter().any(|other| other.name == spec.name);
-    for spec in view.options.iter().filter(offered).filter(|spec| spec.name != widget_core::legend_toggle::OPTION && old.placement.options.get(spec.name) != next.options.get(spec.name)) {
-        if [views::common::TOP.name, views::common::COUNTRIES.name, views::common::COUNTRY.name].contains(&spec.name) {
-            tell(or_menu(shown.country.is_some(), FrameControl::Country), spec.label, country(shown), country(presentation));
-        } else if measured == Some(spec.name) && shown.measure.is_some() {
-            tell(FrameControl::Measure, spec.label, shown.measure.clone(), presentation.measure.clone());
-        } else {
-            tell(FrameControl::Menu, spec.label, worded(spec, &old.placement.options).map(|from| format!("{}: {from}", spec.label)), worded(spec, &next.options));
-        }
-    }
-    changes
+    used.into_iter().map(|(control, spec)| Changing { control, text: text(control, spec) }).collect()
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -1199,10 +1197,10 @@ where
     }
 
     fn say_changes(&mut self, time: TimeBind) {
-        if let Some(before) = self.before.as_mut() {
-            let changing = changes(&before.showing(time), &self.placement, &self.presentation, time, self.idle);
-            before.set_changing(changing);
-        }
+        let Some(before) = self.before.as_mut() else { return };
+        let chosen = Showing { placement: &self.placement, presentation: &self.presentation, time, hour: None, answered: false, own: self.panel.body() };
+        let changing = changes(&before.showing(time), &chosen, self.idle);
+        before.set_changing(changing);
     }
 
     fn set_changing(&mut self, changing: Vec<Changing>) {
@@ -1218,8 +1216,8 @@ where
             before.set_presentation(presentation.clone());
         }
         let presentation = if self.left.is_some() {
-            let Presentation { zoom, editing, footers, expand, expand_key, pane, .. } = presentation;
-            Presentation { zoom, editing, footers, expand, expand_key, pane, ..self.presentation.clone() }
+            let Presentation { zoom, editing, footers, table, expand, expand_key, pane, .. } = presentation;
+            Presentation { zoom, editing, footers, table, expand, expand_key, pane, ..self.presentation.clone() }
         } else {
             presentation
         };
