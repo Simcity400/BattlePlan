@@ -56,6 +56,7 @@ mod fact_windows;
 mod form_rows;
 mod game_clock;
 mod identity;
+mod live_charts;
 mod map_sweep;
 mod mod_stack;
 #[cfg(windows)]
