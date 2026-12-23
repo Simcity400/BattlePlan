@@ -1,0 +1,22 @@
+/// Variables that the game itself keeps.
+namespace content.script.variable_builtins
+
+@derive(Copy, Eq)
+pub enum Holder { Global, Country, State, Character, Organisation, Project }
+
+/// Whether the holder has a variable of this name from the game.
+pub fn contains(words: content.script.Vocabulary, holder: Holder, name: [u8]) -> bool fails { content.Refused } {
+    let tables = match words.variables { .Ok(tables) => tables, .Err(withheld) => fail content.script.refused(withheld) }
+    let names: [str] = match holder {
+        .Global => tables.global
+        .Country => tables.country
+        .State => tables.state
+        .Character => tables.unit_leader
+        .Organisation => tables.industrial_organisation
+        .Project => tables.project
+    }
+    let at = std.slice.partition_point(names, { entry => std.bytes.cmp(entry, name) is .Less })
+    if at >= names.len() { return false }
+    let found: [u8] = names[at]
+    found == name
+}

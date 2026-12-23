@@ -1,7 +1,9 @@
+/// The names a recording's content defines, as far as they decide how scripts are read.
 namespace content.script.key_names
 
 @derive(Eq, Default)
 pub struct KeyNames {
+    /// Scripted triggers.
     pub scripted: std.BTreeSet<Vec<u8>>
     pub scripted_effects: std.BTreeSet<Vec<u8>>
     pub counts: content.script.trigger_keys.CountTriggerNames
@@ -11,15 +13,140 @@ pub struct KeyNames {
     pub province_buildings: std.BTreeMap<Vec<u8>, Option<bool>>
     pub effects: content.script.effect_names.EffectNames
     pub sub_units: Option<content.script.sub_units.SubUnits>
+    /// How many columns a division template has: regiments, support, regimental support.
     pub template_columns: Option<Result<[i32; 3], str>>
 }
 
+/// When in its start the game reads a file: some names are not known yet.
 @derive(Copy, Eq)
-pub enum Point {
-    IdeaTags
-    StaticModifiers
-    BeforeBuildings
-    Late
+pub enum Point { IdeaTags, StaticModifiers, BeforeBuildings, Late }
+
+/// What the key of a trigger loads.
+@derive(Eq)
+pub enum Load {
+    Conditional
+    Coded(u32, exe.registries.TriggerReader)
+    Scope
+    OneValue
+    Invalid
+    Unknown(str)
+}
+/// Whether the enclosing block has a child more, if that is known.
+pub fn Load.adds_child(load: Load) -> Option<bool> {
+    match load { .Coded(_, _) => .Some(true), .Scope => .Some(true), .OneValue => .Some(true), .Conditional => .Some(false), .Invalid => .Some(false), .Unknown(_) => .None }
 }
 
-pub fn KeyNames.at(key_names: KeyNames, point: Point) -> KeyNames { sys.missing() }
+priv fn is_scope_prefix(text: str) -> bool { content.parser.same_word(text, "mio") || content.parser.same_word(text, "sp") || content.parser.same_word(text, "scope") }
+
+/// The names as they are known at a point of the game's start.
+pub fn KeyNames.at(names: KeyNames, point: Point) -> KeyNames {
+    let early = names.clone()
+    match point {
+        .IdeaTags => {
+            early.scripted_effects.clear()
+            early.aliases.clear()
+            early.characters.clear()
+            early.sub_units = .None
+            early.counts = .default()
+            early.province_buildings.clear()
+            early.effects.terrains.clear()
+            early.effects.terrains_gap = .None
+            early.effects.equipment.clear()
+            early.effects.equipment_gap = .None
+            early.effects.equipment_upgrades.clear()
+            early.effects.equipment_upgrades_gap = .None
+            early.effects.modifiers = names.effects.early_modifiers.clone()
+            early.effects.modifiers_gap = names.effects.early_modifiers_gap.clone()
+        }
+        .StaticModifiers | .BeforeBuildings => {
+            early.sub_units = .None
+            early.counts.buildings.clear()
+            early.province_buildings.clear()
+            if point == .StaticModifiers {
+                early.counts.resources.clear()
+                early.counts.resources_gap = .None
+            }
+        }
+        .Late => ()
+    }
+    early
+}
+
+/// Whether the key names a scope of this content.
+pub fn KeyNames.step(names: KeyNames, text: [u8], quoted: bool) -> content.script.trigger_keys.ScopeStep<str> {
+    let read = std.text.from_utf8_slice(text) catch { std.Malformed {} => return .Unknown("key ${content.script.native.lossy(text)} is not UTF-8, so whether it is a scope is not read") }
+    let asked: Option<str> = .None
+    let target = content.script.scopes.parse(read, quoted,
+        { tag => names.countries.contains(std.bytes.of_str(tag)) || names.aliases.contains(content.parser.lower(tag)) },
+        { token => names.characters.contains(content.parser.lower(token)) },
+        { prefix =>
+            let known = is_scope_prefix(prefix)
+            if !known { asked = .Some("whether its prefix $prefix is a lexer token is not known to the content read") }
+            known
+        })
+    if target is .Unknown(_) {
+        return if asked is .Some(why) { .Unknown("whether key $read is a scope is unknown: $why") } else { .NotScope }
+    }
+    .Scope(target)
+}
+
+/// The tags in a file of country tags, up to a lone closing brace.
+pub fn file_tags(words: content.script.Vocabulary, input: [u8]) -> Vec<Vec<u8>> {
+    let read = content.script.native.read<()>(words, input, .KeepMark, .File(()), .None, { _, _ => .One })
+    let tags: Vec<Vec<u8>> = []
+    for item in read.items {
+        let .Some(key) = item.key else { continue }
+        if !item.key_quoted && key.view_of() == b"}" { break }
+        let tag = content.parser.c_string(key)
+        if tag.len() == 3 { tags.push(tag.to_vec()) }
+    }
+    tags
+}
+
+priv const UNNAMED: str = "the reader was given no content names, so whether it names a scope, a content count or a scripted trigger is not known"
+
+/// What the key loads. Without names of the content only the game's own triggers and plain scopes are known.
+pub fn load_key(words: content.script.Vocabulary, names: Option<view KeyNames>, field: content.script.native.Field) -> Load {
+    let keyword = field.keyword_bytes()
+    if keyword is .Some(word) {
+        if content.parser.same_word(word, "else") || content.parser.same_word(word, "else_if") { return .Conditional }
+        match try registered(words, word) {
+            .Ok(found) => if found is .Some(load) { return load }
+            .Err(refused) => return .Unknown(refused.why)
+        }
+    }
+    let text = field.key.c_str()
+    let unless_scope: Option<str> = .None
+    if field.opens() {
+        let quoted = field.key.kind == .Quoted
+        let step = if names is .Some(names) { names.step(text, quoted) } else { step_without_names(text, quoted) }
+        match move step {
+            .Scope(_) => return .Scope
+            .NotScope => ()
+            .Unknown(why) => { unless_scope = .Some(why) }
+        }
+    }
+    if keyword is .Some(word) {
+        let .Some(names) = names else { return .Unknown(UNNAMED) }
+        match try names.counts.count_kind(words, word) {
+            .Ok(found) => if found is .Some(_) { return if unless_scope is .Some(why) { .Unknown(why.clone()) } else { .OneValue } }
+            .Err(refused) => return .Unknown(refused.why)
+        }
+    }
+    if unless_scope is .Some(why) { return .Unknown(why.clone()) }
+    let .Some(names) = names else { return .Unknown(UNNAMED) }
+    if names.scripted.contains(content.parser.lower(text)) { .OneValue } else { .Invalid }
+}
+
+/// The trigger of the game with this name.
+priv fn registered(words: content.script.Vocabulary, word: [u8]) -> Option<Load> fails { content.Refused } {
+    let .Some(token) = words.trigger(word)? else { return .None }
+    if words.trigger_class(token)? is .Some(class) { return .Some(.Coded(token, class.1)) }
+    .Some(.Unknown("trigger $token has no class reader in the recorded trigger registry"))
+}
+
+priv fn step_without_names(text: [u8], quoted: bool) -> content.script.trigger_keys.ScopeStep<str> {
+    let read = std.text.from_utf8_slice(text) catch { std.Malformed {} => return .Unknown(UNNAMED) }
+    let target = content.script.scopes.parse(read, quoted, { _ => false }, { _ => false }, { prefix => is_scope_prefix(prefix) })
+    if target is .Unknown(_) { .Unknown(UNNAMED) } else { .Scope(target) }
+}

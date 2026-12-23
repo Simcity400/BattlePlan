@@ -1,7 +1,27 @@
+/// Colours in scripts.
 namespace content.script.color_reads
 
-@derive(Eq)
-pub struct ColorReads {}
+pub const WHITE: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
 
-pub fn ColorReads.read(mut color_reads: ColorReads, item: content.parser.Item) { sys.missing() }
-pub fn ColorReads.color(color_reads: ColorReads) -> [f32; 4] fails { content.Refused } { sys.missing() }
+/// The colour that a sequence of `color` fields leaves. Red, green, blue, opacity.
+@derive(Copy, Eq)
+pub struct ColorReads { pub color: [f32; 4] }
+pub fn ColorReads.new() -> ColorReads { ColorReads { color: WHITE } }
+
+pub fn ColorReads.read(mut reads: ColorReads, item: content.parser.Item) {
+    let .Some(components) = item.value.items() else {
+        if item.number() && item.value.scalar() is .Some(text) {
+            let packed: u32 = match content.parser.scan_x32(text) { .Stored(value) => value, .End => 0, .NoMatch => return }
+            reads.color = [share(packed >> 16), share(packed >> 8), share(packed), share(packed >> 24)]
+        }
+        return
+    }
+    for index in 0..std.num.min(components.len(), 4) {
+        let scanned: Option<f32> = if components[index].value.scalar() is .Some(text) { content.parser.scan_f32(text) } else { content.parser.scan_f32("") }
+        if scanned is .Some(value) { reads.color[index] = value }
+        if index == 3 { return }
+        if reads.color[index] > 1.0f32 { reads.color[index] = reads.color[index] / 255.0f32 }
+        if index == 2 { reads.color[3] = 1.0f32 }
+    }
+}
+priv fn share(value: u32) -> f32 { (value & 0xff).to_f32() / 255.0f32 }

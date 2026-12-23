@@ -25,7 +25,8 @@ priv fn check(mut out: str, tables: exe.tables.Tables) {
 
 priv fn verified<T>(mut out: str, name: str, part: exe.Part<T>, show: (mut str, T) -> ()) {
     out.push("-- $name\n")
-    match (try part.get_view()) { .Ok(value) => { show(mut out, value) }, .Err(withheld) => { out.push("$withheld\n") } }
+    if part.withheld() is .Some(withheld) { out.push("$withheld\n") }
+    part.with { value => show(mut out, value) }
 }
 
 /// Every row of every table.
