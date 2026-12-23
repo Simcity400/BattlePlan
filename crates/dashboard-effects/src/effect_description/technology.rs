@@ -23,7 +23,7 @@ impl Renderer<'_, '_, '_> {
     pub(in crate::effect_description) fn technology_catalog(&self) -> Result<&content_reader_military::technology::Catalog, String> {
         self.context
             .content
-            .doctrines
+            .doctrines()
             .ok_or_else(|| self.content_gap("doctrines"))?
             .technologies
             .as_ref()
@@ -115,10 +115,8 @@ impl Renderer<'_, '_, '_> {
         let mut tokens = Vec::new();
         let world = self.context.world()?;
         let catalog = self
-            .character_content()?
-            .special_projects
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .special_projects()?;
         for entry in fields
             .iter()
             .filter(|entry| entry.keyword_is("specialization"))
@@ -318,10 +316,8 @@ impl Renderer<'_, '_, '_> {
         let token = std::str::from_utf8(token)
             .map_err(|_| "raid target project definition is not UTF-8")?;
         let catalog = self
-            .character_content()?
-            .special_projects
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .special_projects()?;
         if let Some(why) = &catalog.unsettled {
             return Err(why.clone());
         }
@@ -394,7 +390,7 @@ impl Renderer<'_, '_, '_> {
         let buildings = self
             .context
             .content
-            .buildings
+            .buildings()
             .ok_or_else(|| self.content_gap("buildings"))?;
         let rows = self.complete::<tables::ProvinceBuildings>(BUILDING_STATUS)?;
         for province in provinces {
@@ -710,7 +706,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .doctrines
+            .doctrines()
             .ok_or_else(|| self.content_gap("doctrines"))?;
         self.withheld("doctrines", operand)?;
         let Some(name) = database.name(kind, operand)? else {
@@ -815,7 +811,7 @@ impl Renderer<'_, '_, '_> {
                 let database = self
                     .context
                     .content
-                    .doctrines
+                    .doctrines()
                     .ok_or_else(|| self.content_gap("doctrines"))?;
                 self.withheld("doctrines", operand)?;
                 let folder = database.folder_exact(operand)?;
@@ -984,7 +980,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .doctrines
+            .doctrines()
             .ok_or_else(|| self.content_gap("doctrines"))?;
         self.withheld("doctrines", value)?;
         let folder = database.folder(value)?.ok_or_else(|| {
@@ -1021,7 +1017,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .doctrines
+            .doctrines()
             .ok_or_else(|| self.content_gap("doctrines"))?;
         self.withheld("doctrines", folder)?;
         let folder = database

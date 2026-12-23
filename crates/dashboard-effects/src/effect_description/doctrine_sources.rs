@@ -60,11 +60,10 @@ fn doctrine_sources(
     refused: &mut BTreeMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let kind = wanted.kind;
-    let database = context.content.doctrines.ok_or_else(|| {
+    let database = context.content.doctrines().ok_or_else(|| {
         context
             .content
-            .gaps
-            .and_then(|gaps| gaps.get("doctrines"))
+            .gap("doctrines")
             .map(|why| format!("Doctrine {kind} sources unavailable: {why}"))
             .unwrap_or_else(|| format!("Doctrine {kind} sources unavailable"))
     })?;

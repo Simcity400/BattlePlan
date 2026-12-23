@@ -33,7 +33,7 @@ impl Renderer<'_, '_, '_> {
     fn adds_child(&self, item: &Item) -> bool {
         self.context
             .content
-            .key_names
+            .key_names()
             .map(|names| content_reader_script::effect_keys::adds_child(item, names).unwrap_or(true))
             .unwrap_or_else(|| self.effect_class(item).map_or(true, |class| class.is_some()))
     }
@@ -298,7 +298,7 @@ impl<'c> Renderer<'_, 'c, '_> {
     ) -> Result<Option<TemplateFrame<'c>>, String> {
         let name = content_reader_parser::parser::c_string(item.key.as_deref().unwrap_or_default())
             .to_ascii_lowercase();
-        let database = self.context.content.scripted_effects
+        let database = self.context.content.scripted_effects()
             .ok_or_else(|| self.content_gap("scripted effects"))?;
         self.withheld("scripted effects", &name)?;
         let (name, body) = database.bodies.get_key_value(&name)
@@ -583,7 +583,7 @@ impl<'c> Renderer<'_, 'c, '_> {
         let names = self
             .context
             .content
-            .key_names
+            .key_names()
             .ok_or_else(|| self.content_gap("effect key names"))?;
         let body = content_reader_script::effect_keys::read_body(&generated, names)?;
         Ok(self.group(&body, scopes, indent))

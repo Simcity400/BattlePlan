@@ -31,7 +31,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
@@ -72,7 +72,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
@@ -116,7 +116,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(name) = database.category(item.value.scalar().unwrap_or_default())? else {
@@ -146,7 +146,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
@@ -310,7 +310,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", &id)?;
         let Some(definition) = database.decision(id)? else {
@@ -407,7 +407,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or_else(|| self.content_gap("decisions"))?;
         self.withheld("decisions", item.value.scalar().unwrap_or_default())?;
         let Some(definition) = database.decision(item.value.scalar().unwrap_or_default())? else {
@@ -565,7 +565,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .industrial_organisations
+            .industrial_organisations()
             .ok_or_else(|| self.content_gap("industrial organisation visibility"))?;
         let token = if database
             .templates
@@ -748,8 +748,8 @@ impl Renderer<'_, '_, '_> {
                 Some(
                     self.context
                         .content
-                        .industrial_organisations
-                        .ok_or_else(|| self.content_gap("industrial organisations"))?
+                        .industrial_organisations()
+                        .ok_or_else(|| self.content_gap("industrial organisation visibility"))?
                         .policies
                         .policy(spelling)?
                         .clone(),

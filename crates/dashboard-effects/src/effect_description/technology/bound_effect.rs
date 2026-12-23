@@ -280,7 +280,7 @@ impl Renderer<'_, '_, '_> {
                 let database = self
                     .context
                     .content
-                    .buildings
+                    .buildings()
                     .ok_or_else(|| self.content_gap("buildings"))?;
                 let mut buildings = Vec::new();
                 for (token, level) in &template.buildings {
@@ -430,7 +430,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .key_names
+            .key_names()
             .and_then(|names| names.sub_units.as_ref())
             .ok_or("sub-unit catalogue unavailable")?;
         let mut roster = Vec::new();

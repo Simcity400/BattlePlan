@@ -23,7 +23,7 @@ impl Renderer<'_, '_, '_> {
         if self
             .context
             .content
-            .key_names
+            .key_names()
             .is_some_and(|names| names.scripted_effects.contains(&name.to_ascii_lowercase()))
         {
             return identified(effect_identity::SCRIPTED).map(Some);

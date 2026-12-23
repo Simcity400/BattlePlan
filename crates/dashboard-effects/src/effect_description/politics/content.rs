@@ -1,88 +1,16 @@
 use super::*;
 use crate::scripted_text::{EventObject, EventScope, random};
-use content_reader_layers::ResolvedLayers;
 use replay_data::rows::{PoliticalPartyRow, TechSharingGroupRow, TechSharingMemberRow};
 
 const PARTY_TOKEN: u64 = mask::<PoliticalPartyRow>(&["token"]);
 const SHARING_COUNT: u64 = mask::<TechSharingGroupRow>(&["member_count"]);
 const SHARING_MEMBER: u64 = mask::<TechSharingMemberRow>(&["country"]);
 
-pub(in crate::effect_description) struct PoliticsContent {
-    pub(in crate::effect_description) notes: Vec<String>,
-    focuses: Result<content_reader_focus::focus::Focuses, String>,
-    tactics: Result<content_reader_military::combat_tactics::Database, String>,
-    upgrades: Result<content_reader_military::intelligence::AgencyUpgrades, String>,
-    tokens: Result<content_reader_military::intelligence::OperationTokens, String>,
-    sharing: Result<content_reader_military::technology_sharing::TechnologySharing, String>,
-    pub(super) triggers: Result<content_reader_script::scripted_trigger_grammar::ScriptedTriggers, String>,
-    pub(super) continents: Result<Vec<String>, String>,
-}
-
-impl PoliticsContent {
-    pub(in crate::effect_description) fn read(layers: &ResolvedLayers) -> Self {
-        let mut notes = Vec::new();
-        let focuses = content_reader_focus::focus::read_national(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
-            .map(|(db, diagnostics)| {
-                notes.extend(diagnostics.into_iter().map(|(_, why)| why));
-                db
-            })
-            .map_err(|why| why.to_string());
-        let tactics = content_reader_military::combat_tactics::read(layers)
-            .inspect(|db| {
-                notes.extend(db.logged.iter().cloned());
-            })
-            .map_err(|why| why.to_string());
-        let upgrades = content_reader_military::intelligence::read_agency_upgrades(layers)
-            .inspect(|db| {
-                notes.extend(db.warnings.iter().cloned());
-            })
-            .map_err(|why| why.to_string());
-        let tokens = content_reader_military::intelligence::read_operation_tokens(layers)
-            .inspect(|db| {
-                notes.extend(db.warnings.iter().cloned());
-            })
-            .map_err(|why| why.to_string());
-        let sharing = content_reader_military::technology_sharing::read(layers)
-            .inspect(|db| {
-                notes.extend(db.warnings.iter().cloned());
-            })
-            .map_err(|why| why.to_string());
-        let triggers = content_reader_key_names::scripted_triggers::read_descriptions(layers, content_reader_defines::defines::read)
-            .inspect(|db| {
-                notes.extend(db.logged.iter().cloned());
-            })
-            .map_err(|why| why.to_string());
-        Self {
-            notes,
-            focuses,
-            tactics,
-            upgrades,
-            tokens,
-            sharing,
-            triggers,
-            continents: content_reader_map::terrain::read_default_map(layers)
-                .and_then(|map| layers.read(&map.file("continent")?))
-                .and_then(|bytes| {
-                    content_reader_map::continents::names(
-                        &bytes,
-                    )
-                })
-                .map_err(|why| why.to_string()),
-        }
-    }
-}
-
 impl Renderer<'_, '_, '_> {
     pub(in crate::effect_description) fn politics_ideologies(
         &self,
     ) -> Result<&content_reader_key_names::ideologies::Ideologies, String> {
         self.context.text.content().environment()?.ideologies()
-    }
-
-    pub(in crate::effect_description) fn politics_content(
-        &self,
-    ) -> Result<&PoliticsContent, String> {
-        Ok(&self.context.text.content().effects()?.politics)
     }
 
     pub(in crate::effect_description) fn politics_popularities(
@@ -190,11 +118,9 @@ impl Renderer<'_, '_, '_> {
         .unwrap_or_default();
         let id = std::str::from_utf8(content_reader_parser::parser::c_string(id))
             .map_err(|_| "national-focus ID is not UTF-8")?;
-        let content = self.politics_content()?;
+        let content = self.sources()?;
         let definition = content
-            .focuses
-            .as_ref()
-            .map_err(Clone::clone)?
+            .focuses()?
             .get_in(content_reader_focus::focus::Database::National, id)
             .map_err(|gap| format!("national focus {id}: {gap}"))?
             .ok_or_else(|| format!("national focus {id} is absent from recorded content"))?;
@@ -244,11 +170,9 @@ impl Renderer<'_, '_, '_> {
         remove: bool,
     ) -> Result<String, String> {
         let token = item.value.c_str().map_err(|why| why.to_string())?;
-        let content = self.politics_content()?;
+        let content = self.sources()?;
         let Some(group) = content
-            .sharing
-            .as_ref()
-            .map_err(Clone::clone)?
+            .technology_sharing()?
             .group(token)?
         else {
             return Ok(String::new());
@@ -319,10 +243,8 @@ impl Renderer<'_, '_, '_> {
         let id = std::str::from_utf8(content_reader_parser::parser::c_string(id))
             .map_err(|_| "technology-sharing ID is not UTF-8")?;
         let group = self
-            .politics_content()?
-            .sharing
-            .as_ref()
-            .map_err(Clone::clone)?
+            .sources()?
+            .technology_sharing()?
             .group(id)?
             .ok_or_else(|| {
                 format!("technology-sharing group {id} is absent from recorded content")
@@ -352,11 +274,9 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<String, String> {
         let token = item.value.c_str().map_err(|why| why.to_string())?;
-        let content = self.politics_content()?;
+        let content = self.sources()?;
         let Some(upgrade) = content
-            .upgrades
-            .as_ref()
-            .map_err(Clone::clone)?
+            .agency_upgrades()?
             .upgrade(token)?
         else {
             return Ok(String::new());
@@ -397,11 +317,9 @@ impl Renderer<'_, '_, '_> {
             .unwrap_or_default();
         let token = std::str::from_utf8(content_reader_parser::parser::c_string(token))
             .map_err(|_| "operation-token ID is not UTF-8")?;
-        let content = self.politics_content()?;
+        let content = self.sources()?;
         let token = content
-            .tokens
-            .as_ref()
-            .map_err(Clone::clone)?
+            .operation_tokens()?
             .token(token)?
             .ok_or_else(|| format!("operation token {token} is absent from recorded content"))?;
         let name = self.localised(token.name.as_bytes(), &[], scopes, true)?;
@@ -441,8 +359,8 @@ impl Renderer<'_, '_, '_> {
         scopes: Scopes,
     ) -> Result<String, String> {
         let token = item.value.scalar().unwrap_or_default();
-        let content = self.politics_content()?;
-        let database = content.tactics.as_ref().map_err(Clone::clone)?;
+        let content = self.sources()?;
+        let database = content.tactics()?;
         if !database.unsupported.is_empty() {
             return Err(database.unsupported.join("; "));
         }

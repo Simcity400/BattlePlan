@@ -399,12 +399,8 @@ impl Inputs<'_> {
             .as_ref()
             .as_ref()
             .map_err(Clone::clone)?;
-        let effects = scripted.effects()?;
-        let view = effects.view(None);
-        let static_modifiers = view
-            .static_modifiers
-            .ok_or("naval mine static modifier content is unavailable")?;
-        Ok(static_modifiers
+        Ok(scripted
+            .static_modifiers()
             .get(&scripted.layers.layers, "naval_mines_effect")?
             .0
             .is_some())

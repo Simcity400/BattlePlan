@@ -35,10 +35,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         scopes: Scopes,
     ) -> Result<Option<String>, String> {
         let catalog = self
-            .character_content()?
-            .special_projects
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .special_projects()?;
         let token = Token::c_str(operand);
         let Some(name) = catalog.specialization(&token)? else {
             return Ok(None);
@@ -175,10 +173,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         }
         let token = item.value.c_str().map_err(|why| why.to_string())?;
         let traits = self
-            .character_content()?
-            .scientist_traits
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .scientist_traits()?;
         let Some(trait_) = traits.get(token)? else {
             return Ok(String::new());
         };
@@ -219,10 +215,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             for entry in list.value.items().unwrap_or_default() {
                 let token = entry.value.c_str().map_err(|why| why.to_string())?;
                 let traits = self
-                    .character_content()?
-                    .scientist_traits
-                    .as_ref()
-                    .map_err(Clone::clone)?;
+                    .sources()?
+                    .scientist_traits()?;
                 let name = if let Some(trait_) = traits.get(token)? {
                     let key = trait_.display_key()?;
                     self.localised(key.as_bytes(), &[], scopes, false)?
