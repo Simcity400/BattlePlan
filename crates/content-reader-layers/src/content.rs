@@ -3668,7 +3668,7 @@ impl ResolvedLayers {
     }
 
     fn save_nowhere(&mut self) {
-        self.cache_dir = Arc::new(Mutex::new(SavingPlace::Off));
+        self.cache_dir = Arc::new(std::sync::Mutex::new(SavingPlace::Off));
         self.each_shown(Self::save_nowhere);
     }
 
