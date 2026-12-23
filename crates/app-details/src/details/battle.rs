@@ -1435,7 +1435,11 @@ impl Battles {
 
     pub fn loading(&self, tokens: &Tokens) -> Option<f64> {
         let busy = !self.reduced && self.held.values().any(|held| held.game_busy() || held.details_busy());
-        busy.then(|| style(tokens).pulse_seconds / f64::from(PULSE_STEPS))
+        busy.then(|| {
+            let step = style(tokens).pulse_seconds / f64::from(PULSE_STEPS);
+            let shown = self.origin.map_or(0.0, |origin| origin.elapsed().as_secs_f64()) % step;
+            step + f64::midpoint(step, 0.0) - shown
+        })
     }
 
     pub fn set_reduced(&mut self, reduced: bool) {
