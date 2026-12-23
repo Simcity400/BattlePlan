@@ -15,7 +15,7 @@ pub fn proxy_of(given: [Option<str>]) -> Option<Proxy> {
 /// Whether a host is reached without the proxy: `*`, `*.end`, `.end`, `start*`, `start.` or the whole name. Blanks belong to
 /// the entry.
 pub fn goes_past(entries: str, host: str) -> bool {
-    let host = std.bytes.of_str(host)
+    let whole = std.bytes.of_str(host)
     for entry in entries.split(",") {
         let held = std.bytes.of_str(entry)
         let size = held.len()
@@ -23,8 +23,8 @@ pub fn goes_past(entries: str, host: str) -> bool {
         if size == 1 && held[0] == '*' { return true }
         let (from, to): (u64, u64) = (if held[0] == '*' { 1 } else { 0 }, if held[0] != '*' && held[0] != '.' && held[size - 1] == '*' { size - 1 } else { size })
         let part = held[from..to]
-        if part.len() > host.len() { continue }
-        let fits = if held[0] == '*' || held[0] == '.' { same(part, host[host.len() - part.len()..]) } else if to < size || held[size - 1] == '.' { same(part, host[0..part.len()]) } else { same(part, host) }
+        if part.len() > whole.len() { continue }
+        let fits = if held[0] == '*' || held[0] == '.' { same(part, whole[whole.len() - part.len()..]) } else if to < size || held[size - 1] == '.' { same(part, whole[0..part.len()]) } else { same(part, whole) }
         if fits { return true }
     }
     false
@@ -157,8 +157,8 @@ priv fn decoded(text: [u8]) -> Option<str> {
 }
 
 priv fn digit(byte: u8) -> Option<u8> {
-    let byte = small(byte)
-    if byte >= '0' && byte <= '9' { .Some(byte - '0') } else if byte >= 'a' && byte <= 'f' { .Some(byte - 'a' + 10) } else { .None }
+    let sign = small(byte)
+    if sign >= '0' && sign <= '9' { .Some(sign - '0') } else if sign >= 'a' && sign <= 'f' { .Some(sign - 'a' + 10) } else { .None }
 }
 
 /// Where one request goes: straight on, the way the system says, or through a proxy.
