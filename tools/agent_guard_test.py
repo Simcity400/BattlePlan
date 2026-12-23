@@ -136,6 +136,7 @@ class Refusals(unittest.TestCase):
                         "$p = Start-Process python -ArgumentList 'tools/blood.py ticket game -- D:/game/hoi4.exe' -PassThru"):
             self.assertEqual(rules(command), [], command)
 
+    @unittest.skip("the rule comes back once every unit has tools/blood.py")
     def test_the_blood_compiler_runs_only_through_its_tool(self):
         for command in ("blood check", "blood.exe test pkg/game", r"& .\toolchain\blood.exe build cli.main -o cli.exe", "nice -n 10 timeout 60 blood lint pkg/sys",
                         "BLOOD_JOBS=2 blood --all-errors check", "blood --db store run k7.main", "bdev bootstrap --seed blood.exe",
@@ -143,6 +144,12 @@ class Refusals(unittest.TestCase):
             self.assertEqual(rules(command), ["blood-entry"], command)
         for command in ("python tools/blood.py check", "python tools/blood.py build cli --dev", "python tools/blood.py ticket heavy -- python tools/cargo.py build --release -p app-shell",
                         "cd blood && ls pkg", "git add blood", "git diff --stat main -- blood", "grep -rn check blood", "blood --version"):
+            self.assertEqual(rules(command), [], command)
+
+    def test_a_search_names_its_folder(self):
+        for command in ("find / -name uint*", 'grep x $(find / -type d -name "uint*" | head -1)', "find /c -name x", "find C:/ -name x", "ls; find -L / -name x"):
+            self.assertEqual(rules(command), ["whole-drive"], command)
+        for command in ("find . -name x", "find /c/Users/me/work -name x", "find blood -name x", "ls /", "git grep find"):
             self.assertEqual(rules(command), [], command)
 
     def test_each_segment_of_a_chain_is_checked(self):
