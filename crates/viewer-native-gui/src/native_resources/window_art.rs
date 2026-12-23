@@ -54,7 +54,6 @@ type Read = (Option<Item>, Diagnostics);
 struct Ahead {
     reader: GuiResources,
     left: std::vec::IntoIter<(Kind, Vec<u8>)>,
-    pipelines: shader_pipeline::stream::Stream,
 }
 
 pub(super) struct WindowArt {
@@ -102,7 +101,7 @@ impl WindowArt {
             version: AtomicU64::new(0),
             warnings: Mutex::default(),
             reader: Mutex::new(reader()),
-            ahead: Mutex::new(Ahead { reader: reader(), left: left.into_iter(), pipelines: shader_pipeline::stream::Stream::gui() }),
+            ahead: Mutex::new(Ahead { reader: reader(), left: left.into_iter() }),
             layers,
             textures: Arc::clone(textures),
         });
@@ -127,23 +126,15 @@ impl WindowArt {
             .collect()
     }
 
-    pub(super) fn load_next_ahead(&self, device: &wgpu::Device, target: crate::sprites::PipelineTarget) -> bool {
+    pub(super) fn load_next_ahead(&self) -> bool {
         let mut ahead = self.ahead.lock().unwrap_or_else(|err| err.into_inner());
-        let Ahead { reader, left, pipelines } = &mut *ahead;
+        let Ahead { reader, left } = &mut *ahead;
         let Some((kind, name)) = left.next() else { return false };
-        let slot = &self.items[kind as usize][&name];
-        if slot.ready.get().is_none() {
+        if self.items[kind as usize][&name].ready.get().is_none() {
             let mut warnings = Vec::new();
             let read = self.read(reader, kind, &name, &mut warnings);
             self.note(reader, warnings);
             self.keep(kind, &name, read);
-        }
-        if let Some((Some(item), _)) = slot.ready.get()
-            && let Item::Sprite(sprite, _) = &**item
-        {
-            for effect in sprite.effects() {
-                let _ = caught(|| target.build(pipelines, device, &effect));
-            }
         }
         true
     }
@@ -294,6 +285,9 @@ impl PendingLoad for WindowArt {
         }
         let mut warnings = Vec::new();
         for (kind, name) in batch {
+            if self.items[kind as usize][&name].ready.get().is_some() {
+                continue;
+            }
             let read = self.read(&mut reader, kind, &name, &mut warnings);
             self.keep(kind, &name, read);
         }

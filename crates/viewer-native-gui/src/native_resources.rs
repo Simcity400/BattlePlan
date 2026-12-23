@@ -266,7 +266,10 @@ impl GuiResources {
         self.registry = registry.into();
     }
 
-    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, ahead: Assets, textures: &Arc<LazyTextures>) {
+    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, mut ahead: Assets, textures: &Arc<LazyTextures>) {
+        ahead.sprites.retain(|name| !self.sprites.contains_key(name) && !self.has_lazy_plain(name));
+        ahead.fonts.retain(|name| !self.font_names.contains_key(name));
+        ahead.textures.retain(|path| ![Stack::Retried, Stack::Shown].into_iter().any(|stack| self.textures.contains_key(&(stack, path.clone()))));
         let reader = || {
             let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
             reader.recorded_registry.clone_from(&self.recorded_registry);
@@ -277,8 +280,8 @@ impl GuiResources {
         self.window = Some(WindowArt::new(reader, layers.clone(), assets, ahead, textures));
     }
 
-    pub fn load_window_art_ahead(&self, device: &wgpu::Device, target: crate::sprites::PipelineTarget) -> bool {
-        self.window.as_ref().is_some_and(|art| art.load_next_ahead(device, target))
+    pub fn load_window_art_ahead(&self) -> bool {
+        self.window.as_ref().is_some_and(|art| art.load_next_ahead())
     }
 
     pub fn window_warnings(&self) -> Vec<String> {

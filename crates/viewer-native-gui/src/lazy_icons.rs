@@ -90,8 +90,6 @@ impl LazyTextures {
                 cells: Default::default(),
             },
         );
-        drop(registry);
-        self.bump();
         id
     }
 
@@ -106,16 +104,12 @@ impl LazyTextures {
             entry.revision += 1;
             Arc::make_mut(&mut entry.cells).insert(cell, entry.revision);
         }
-        drop(registry);
-        self.bump();
     }
 
     fn remove(&self, id: usize) {
         let mut registry = lock(&self.registry);
         registry.entries.remove(&id);
         registry.drawn.remove(&id);
-        drop(registry);
-        self.bump();
     }
 
     pub fn frame(&self) -> u64 {
@@ -138,12 +132,8 @@ impl LazyTextures {
         lock(&self.registry).drawn.get(&id).copied()
     }
 
-    pub fn snapshot(&self) -> Vec<(usize, Resident)> {
-        lock(&self.registry)
-            .entries
-            .iter()
-            .map(|(id, entry)| (*id, entry.clone()))
-            .collect()
+    pub(crate) fn resident(&self, id: usize) -> Option<Resident> {
+        lock(&self.registry).entries.get(&id).cloned()
     }
 
     pub fn resident_bytes(&self) -> usize {
@@ -208,6 +198,16 @@ impl LazyTextures {
         }
     }
 
+    fn settle_until_quiet(&self) {
+        loop {
+            self.settle_all();
+            self.running.store(false, Ordering::Release);
+            if !self.has_pending() || self.running.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
+    }
+
     pub fn set_background(&self, on: bool) {
         self.background.store(on, Ordering::Release);
     }
@@ -221,21 +221,14 @@ impl LazyTextures {
             .name("lazy icon loader".into())
             .spawn_carried(move || {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
-                loop {
-                    textures.settle_all();
-                    textures.running.store(false, Ordering::Release);
-                    if !textures.has_pending() || textures.running.swap(true, Ordering::AcqRel) {
-                        break;
-                    }
-                }
+                textures.settle_until_quiet();
                 let wake = lock(&textures.wake).clone();
                 if let Some(wake) = wake {
                     wake();
                 }
             });
         if spawned.is_err() {
-            this.settle_all();
-            this.running.store(false, Ordering::Release);
+            this.settle_until_quiet();
         }
     }
 }

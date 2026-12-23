@@ -7062,12 +7062,8 @@ impl Viewer {
             && !self.for_export()
             && let Some(scene) = self.scene.as_ref()
         {
-            self.static_sprites_warmed = crate::document::Content::load_ahead(&document.content, crate::document::Ahead {
-                pages: scene.cold_static_sprite_pages(),
-                rows: self.overlay_frame.clone().filter(|_| !self.dashboard_map),
-                device: state.device.clone(),
-                pipelines: scene.sprite_pipelines(),
-            });
+            let rows = self.overlay_frame.clone().filter(|_| !self.dashboard_map);
+            self.static_sprites_warmed = crate::document::Content::load_ahead(&document.content, scene.cold_static_sprite_pages(), rows);
         }
         let scene = self.scene.as_mut().unwrap();
         scene.suspend_map_buildings(suspend_buildings);

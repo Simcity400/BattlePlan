@@ -1321,10 +1321,6 @@ impl SpritePass {
         self.changed_dynamic.clear();
     }
 
-    pub fn pipeline_target(&self) -> PipelineTarget {
-        PipelineTarget { format: self.native_format, alpha: frame_alpha(self.layer) }
-    }
-
     pub fn defer_builds(&mut self, defer: bool) {
         let builds = defer.then(|| self.builds.clone());
         for stream in [
@@ -1349,8 +1345,7 @@ impl SpritePass {
                 unique.push(effect);
             }
         }
-        let target = self.pipeline_target();
-        let format = target.format;
+        let (format, alpha) = (self.native_format, frame_alpha(self.layer));
         let Self {
             native,
             fade_stream,
@@ -1413,7 +1408,17 @@ impl SpritePass {
                 }
             });
             for selection in selections_ref {
-                target.warm(native, device, selection);
+                for (topology, default_blend) in [TriangleStrip, TriangleList]
+                    .into_iter()
+                    .flat_map(|topology| [(topology, false), (topology, true)])
+                {
+                    native.warm(
+                        device,
+                        selection,
+                        (default_blend, alpha),
+                        (format, 1, topology),
+                    );
+                }
             }
             content_reader_layers::parallel::join(h_fade);
             content_reader_layers::parallel::join(h_bake);
@@ -1467,45 +1472,26 @@ impl SpritePass {
         if self.synced == Some(version) {
             return;
         }
-        let resident = self.lazy.snapshot();
-        let uploaded: HashMap<usize, u64> = self
-            .dynamic
-            .iter()
-            .map(|(id, page)| (*id, page.revision))
-            .collect();
-        let revisions: Vec<(usize, u64)> = resident
-            .iter()
-            .map(|(id, entry)| (*id, entry.revision))
-            .collect();
-        let plan = plan_sync(&uploaded, &self.failed, &revisions);
-        for id in &plan.drop {
-            if self.dynamic.remove(id).is_some() {
-                self.changed_dynamic.insert(*id);
-            }
-            self.failed.remove(id);
-        }
-        for (id, entry) in resident {
-            if !plan.upload.contains(&id) {
+        self.failed.retain(|id, revision| self.lazy.resident(*id).is_some_and(|entry| entry.revision == *revision));
+        for id in self.dynamic.keys().copied().collect::<Vec<_>>() {
+            let Some(entry) = self.lazy.resident(id) else {
+                self.dynamic.remove(&id);
+                self.changed_dynamic.insert(id);
                 continue;
-            }
-            if let Some(page) = self.dynamic.get_mut(&id)
-                && !entry.cells.is_empty()
-            {
-                page.texture.update_cells(
-                    queue,
-                    &entry.texture,
-                    entry.cells.iter().filter_map(|(cell, revision)| {
-                        (*revision > page.revision).then_some(*cell)
-                    }),
-                );
-                page.revision = entry.revision;
-                self.failed.remove(&id);
-                continue;
-            }
-            self.failed.remove(&id);
-            if self.dynamic.contains_key(&id) {
+            };
+            let Some(page) = self.dynamic.get_mut(&id).filter(|page| page.revision != entry.revision) else { continue };
+            if entry.cells.is_empty() {
                 self.put_on_card(device, queue, id, &entry);
+                continue;
             }
+            page.texture.update_cells(
+                queue,
+                &entry.texture,
+                entry.cells.iter().filter_map(|(cell, revision)| {
+                    (*revision > page.revision).then_some(*cell)
+                }),
+            );
+            page.revision = entry.revision;
         }
         self.synced = Some(version);
     }
@@ -1617,10 +1603,8 @@ impl SpritePass {
             self.drawn_dynamic.sort_unstable();
             self.drawn_dynamic.dedup();
             self.drawn_dynamic_valid = true;
-        }
-        if self.drawn_dynamic.iter().any(|id| !self.dynamic.contains_key(id) && !self.failed.contains_key(id)) {
-            for (id, entry) in self.lazy.snapshot() {
-                if self.drawn_dynamic.binary_search(&id).is_ok() && !self.dynamic.contains_key(&id) && !self.failed.contains_key(&id) {
+            for id in self.drawn_dynamic.clone() {
+                if !self.dynamic.contains_key(&id) && !self.failed.contains_key(&id) && let Some(entry) = self.lazy.resident(id) {
                     self.put_on_card(device, queue, id, &entry);
                 }
             }
@@ -3024,27 +3008,6 @@ fn stream_self_contained(batch: &Batch) -> bool {
 
 type View = Result<Option<shader_pipeline::gpu::TextureBinding>, String>;
 
-#[derive(Clone, Copy)]
-pub struct PipelineTarget {
-    format: wgpu::TextureFormat,
-    alpha: Alpha,
-}
-
-impl PipelineTarget {
-    fn warm(self, stream: &mut shader_pipeline::stream::Stream, device: &wgpu::Device, selection: &shader_pipeline::library::Selection) {
-        use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
-        for (topology, default_blend) in [(TriangleStrip, false), (TriangleStrip, true), (TriangleList, false), (TriangleList, true)] {
-            stream.warm(device, selection, (default_blend, self.alpha), (self.format, 1, topology));
-        }
-    }
-
-    pub(crate) fn build(self, stream: &mut shader_pipeline::stream::Stream, device: &wgpu::Device, effect: &Arc<shader_pipeline::library::Effect>) {
-        for index in 0..effect.source.techniques.len() {
-            self.warm(stream, device, &shader_pipeline::library::Selection { effect: Arc::clone(effect), index });
-        }
-    }
-}
-
 fn frame_alpha(layer: bool) -> Alpha {
     if layer { Alpha::Accumulate } else { Alpha::Cover }
 }
@@ -3213,36 +3176,6 @@ fn prepare_draw(
             packet.source_draws(draw.source_draws);
             packet
         })
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct SyncPlan {
-    drop: Vec<usize>,
-    upload: Vec<usize>,
-}
-
-fn plan_sync(
-    uploaded: &HashMap<usize, u64>,
-    failed: &HashMap<usize, u64>,
-    resident: &[(usize, u64)],
-) -> SyncPlan {
-    let live: HashSet<usize> = resident.iter().map(|(id, _)| *id).collect();
-    let mut drop: Vec<usize> = uploaded
-        .keys()
-        .chain(failed.keys())
-        .filter(|id| !live.contains(id))
-        .copied()
-        .collect();
-    drop.sort_unstable();
-    drop.dedup();
-    let upload = resident
-        .iter()
-        .filter(|(id, revision)| {
-            uploaded.get(id) != Some(revision) && failed.get(id) != Some(revision)
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    SyncPlan { drop, upload }
 }
 
 struct Stream {
