@@ -1,0 +1,61 @@
+"""Writes the texts that both sides lay out: STYLES, and CASES with a choice of fonts, a style and a width for each text.
+
+usage: python parity/X3/text_cases.py STYLES CASES SEED SOURCE...
+
+A SOURCE is a file of UTF-8 texts in hex, one a line (`text-reference cases`), a folder of the game's localisation, or a folder
+of Rust code, whose string literals hold the app's own wording.
+"""
+import pathlib
+import random
+import re
+import struct
+import sys
+
+styles, cases, seed, *sources = sys.argv[1:]
+pick = random.Random(int(seed))
+bits = lambda x: struct.pack(">f", x).hex()
+
+CHOICES = ["||||", "Fraunces||||", "|IBM Plex Mono|||", "Source Serif 4|Space Grotesk|Manrope|IBM Plex Mono|Space Mono",
+           "IBM Plex Sans Condensed||IBM Plex Sans Condensed||", "Segoe UI|Arial|Consolas|Courier New|Times New Roman",
+           "Bahnschrift|Microsoft YaHei UI|Segoe UI Variable||No Such Font"]
+SIZES = [9, 10, 10.5, 11, 11.25, 12, 12.6, 13, 13.75, 14, 15, 16, 17.5, 18, 20, 22, 24, 28, 31.5, 36, 48]
+looks = [(size, weight, tracking, tabular, family)
+         for size in SIZES for weight in (300, 400, 450, 500, 600, 650, 700, 800) for tracking in (0, 0, 0, 0.4, -0.25)
+         for tabular in (0, 1) for family in range(5)]
+pick.shuffle(looks)
+looks = looks[:900]
+with open(styles, "w", encoding="ascii", newline="\n") as out:
+    out.writelines(f"choose {names}\n" for names in CHOICES)
+    out.writelines(f"style {bits(size)} {weight} {bits(tracking)} {tabular} {family}\n" for size, weight, tracking, tabular, family in looks)
+
+
+def texts(source):
+    path = pathlib.Path(source)
+    if path.is_file():
+        yield from (bytes.fromhex(line).decode() for line in path.read_text().splitlines())
+    elif any(path.glob("*/*.yml")) or any(path.glob("*.yml")):
+        for file in sorted(path.rglob("*.yml")):
+            yield from re.findall(r'^\s*[^\s#:]+:\d*\s*"(.*)"', file.read_text(encoding="utf-8-sig", errors="replace"), re.M)
+    else:
+        for file in sorted(path.rglob("*.rs")):
+            for literal in re.findall(r'"((?:[^"\\\n]|\\.)*)"', file.read_text(encoding="utf-8")):
+                yield re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m[1], 16)), literal).replace('\\"', '"').replace("\\n", "\n")
+
+
+seen, numbers = set(), []
+for source in sources:
+    seen.update(text for text in texts(source) if text and "\0" not in text)
+for _ in range(20000):
+    n = pick.choice([pick.randrange(100), pick.randrange(100_000), pick.random() * 1000])
+    seen.add(pick.choice(["{:,}", "{}", "{:.1f}%", "{:.2f}M", "{:.1f}K", "≥{}", "{} / 24", "+{}", "-{:.3f}"]).format(n))
+rows = sorted(seen)
+pick.shuffle(rows)
+lines = []
+for text in rows:
+    choice = pick.choices(range(len(CHOICES)), (6, 1, 1, 2, 1, 2, 1))[0]
+    style = pick.randrange(len(looks))
+    width = "-" if pick.random() < 0.5 else bits(pick.choice([pick.uniform(5, 80), pick.uniform(20, 400), pick.uniform(0, 3)]))
+    lines.append((choice, f"{choice} {style} {width} {text.encode('utf-8', 'surrogatepass').hex()}\n"))
+with open(cases, "w", encoding="ascii", newline="\n") as out:
+    out.writelines(line for _, line in lines)
+print(f"{len(rows)} texts, {len(looks)} styles, {len(CHOICES)} choices of fonts")

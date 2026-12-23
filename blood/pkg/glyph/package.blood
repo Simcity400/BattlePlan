@@ -2,9 +2,9 @@
 Package {
     name: "glyph"
     caps: [.Env, .Fs, .Scheduler]
-    deps: [Dep { name: "sys", allow_ffi: true }]
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["hb_*", "glyph_*"]
+        symbols: ["hb_*", "glyph_*", "memcpy"]
         common: Link {
             c_sources: ["native/shaper.cc", "native/processor.c"]
             include_dirs: ["native/harfbuzz/src"]

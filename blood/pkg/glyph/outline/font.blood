@@ -22,10 +22,10 @@ pub struct Font {
     priv characters: Characters
 }
 
-priv const TRUE_TYPE: u32 = 0x0001_0000
-priv const TRUE: u32 = 0x7472_7565
-priv const OTTO: u32 = 0x4f54_544f
-priv const TTCF: u32 = 0x7474_6366
+pub const TRUE_TYPE: u32 = 0x0001_0000
+pub const TRUE: u32 = 0x7472_7565
+pub const OTTO: u32 = 0x4f54_544f
+pub const TTCF: u32 = 0x7474_6366
 
 /// How many faces the file holds.
 pub fn faces_in(file: [u8]) -> u32 {
@@ -107,8 +107,24 @@ pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Optio
     if glyph >= font.glyphs { return .None }
     let advance = advance(font, glyph)
     if font.hvar.len() > 0 { advance = wrapping(advance, advance_change(font, glyph, place)) }
-    else if font.gvar.len() > 0 { advance = wrapping(advance, phantom_change(font, glyph, place)) }
+    else if font.gvar.len() > 0 {
+        let (start, end) = phantom_moves(font, glyph, place)
+        advance = wrapping(advance, whole(wrapping(end, 0 - start)))
+    }
     .Some(mul_div(scale(font, size), advance, 64).to_f32() * (1.0f32 / 65536.0f32))
+}
+
+/// The advance of every glyph in whole font units, as shaping rounds it: the two points each for itself.
+pub fn Font.advances(font: Font, place: [i16]) -> Vec<i32> {
+    let long = (u16_at(font.hhea, 34) ?? 0).to_u64()
+    [{
+        let still = if long == 0 { (font.units_per_em / 2).to_i32() } else { advance(font, glyph) }
+        if font.hvar.len() > 0 { still.saturating_add(advance_change(font, glyph, place)) }
+        else if font.gvar.len() > 0 {
+            let (start, end) = phantom_moves(font, glyph, place)
+            still.saturating_add(whole(end).saturating_sub(whole(start)))
+        } else { still }
+    } for glyph in 0..font.glyphs]
 }
 
 /// 16.16 from font units to 26.6 pixels.

@@ -79,7 +79,5 @@ extern service C {
     fn find(@ptr xs: [u8], c: i32, n: u64) -> u64 = "memchr"
     fn copy(@ptr mut to: [u8], source: u64, n: u64) -> u64 = "memcpy"
 }
-priv fn read_late() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() }
-priv fn read_kept() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() + v.len() - 4096 }
-pub fn f_address_late() -> u64 { provide { C } { read_late() } }
-pub fn f_address_kept() -> u64 { provide { C } { read_kept() } }
+pub fn f_address_late() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() }
+pub fn f_address_kept() -> u64 needs { C } { let v: Vec<u8> = Vec.filled(4096, 7); let at = C.find(v.view_of(), 7, 4096); let w: Vec<u8> = Vec.filled(4096, 9); let out: [u8; 8] = [0; 8]; let _ = C.copy(mut out, at, 8); out[3].to_u64() * 10 + w[0].to_u64() + v.len() - 4096 }

@@ -185,7 +185,7 @@ def ticket(folder, kinds, who, why, room, quiet):
             del os.environ[HELD]
             with gate(folder):
                 if "timing" in kinds:
-                    quiet.unlink(missing_ok=True)
+                    silence(quiet, {})
                 note(lock, request, "done")
     with contextlib.suppress(PermissionError, FileNotFoundError):
         path.unlink()
