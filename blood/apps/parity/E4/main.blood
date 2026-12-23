@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
     let left_out = std.text.from_utf8_lossy(std.sys.Fs.read(not_held_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $not_held_path" } })
     let asked = std.text.from_utf8_lossy(std.sys.Fs.read(asked_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $asked_path" } })
@@ -37,23 +37,29 @@ priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) nee
     let .Ok(installed) = read else { fail Failure { text: "cannot read the tables of $game" } }
     let words = installed.tables.fixed_words()
     provide { engine.trace.Replayed(move trace) } {
+        // `TABLE SEED` prints that damaged table whole.
+        let full = (try std.os.env("E4_FULL")).ok() ?? ""
         let cache = engine.country.DiscoveryCache.new()
+        let left = std.text.parse_u64((try std.os.env("E4_FROM")).ok() ?? "0") catch { _ => fail Failure { text: "E4_FROM is not a number" } }
         let hours: u64 = 0
         loop {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
             let .Some(step) = next else { break }
             if step.kind != .GateClosed || step.what != 1 { continue }
+            if left > 0 {
+                left -= 1
+                continue
+            }
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
-            let lines = Lines { hour: step.hour, name: "", not_held: not_held.clone(), text: std.bytes.Bytes.new() }
+            let lines = Lines { hour: step.hour, name: "", only: "", not_held: not_held.clone(), text: std.bytes.Bytes.new() }
             provide { exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
-                lines.read_countries(state)
-                lines.read_factions(state)
-                lines.read_relations(state)
-                lines.read_wars(state, mut cache)
-                lines.answer_all(state, questions)
+                lines.read_all(state, mut cache)
+                lines.answer_all(state, questions, mut cache, full)
             }
             std.sys.Stdio.write_out(lines.text) catch { std.sys.IoError { .. } => fail Failure { text: "the answer could not be printed" } }
             hours += 1
+            // A changed pointer leads to memory that the trace does not hold, so no other place can follow.
+            if asks_for_damage(questions, step.hour) { break }
         }
         let told = engine.trace.Replay.told()
         std.sys.Stdio.eprintln("$hours hours; reads ${told.reads}, at their place ${told.exact}, from an earlier place ${told.carried}, refused ${told.refused}")

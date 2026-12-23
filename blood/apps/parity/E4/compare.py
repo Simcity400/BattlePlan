@@ -6,6 +6,7 @@
 `tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs.
 """
 import argparse
+import os
 from collections import Counter
 from itertools import zip_longest
 from pathlib import Path
@@ -19,7 +20,11 @@ options.add_argument("--game", type=Path, required=True)
 options.add_argument("--rust", type=Path, required=True)
 options.add_argument("--blood", type=Path, required=True)
 options.add_argument("--keep", action="store_true", help="use the answers of the Rust side that are already in OUT")
+options.add_argument("--from", dest="first", type=int, default=0, help="how many captures to leave out at the start")
+options.add_argument("--seed", type=int, default=1, help="the first seed of the damage in the last hour")
+options.add_argument("--seeds", type=int, default=60, help="how many seeds")
 options = options.parse_args()
+os.environ.update(E4_FROM=str(options.first), E4_SEED=str(options.seed), E4_SEEDS=str(options.seeds))
 options.out.mkdir(parents=True, exist_ok=True)
 
 

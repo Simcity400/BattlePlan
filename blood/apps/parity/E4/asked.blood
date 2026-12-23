@@ -18,7 +18,9 @@ fn questions_of(text: str) -> Vec<Question> fails { Failure } {
     all
 }
 
-fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question]) needs { engine.memory.Game } {
+fn asks_for_damage(questions: [Question], hour: i32) -> bool { std.slice.any(questions) { question => question.hour == hour && question.name.starts_with("damage.") } }
+
+fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question], mut overview: engine.country.DiscoveryCache, full: str) needs { engine.memory.Game, std.sys.Stdio } {
     let made = try engine.country.CountryReader.new(state)
     let .Ok(reader) = made else { return }
     let cache = engine.country.CoreSupplyAccessCache.new(state, reader)
@@ -27,7 +29,8 @@ fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question]) needs {
         lines.text.push_str("${question.hour} ${question.name}")
         for number in question.asked { lines.text.push_str(" $number") }
         lines.text.push_str(" =")
-        answer(mut lines.text, question.name, question.asked, reader, mut cache)
+        if question.name.starts_with("damage.") { push_damaged(mut lines.text, lines.hour, question.name[7..].clone(), state, question.asked[0], question.asked[1], mut overview, full) }
+        else { answer(mut lines.text, question.name, question.asked, reader, mut cache) }
         lines.text.push_str("\n")
     }
 }

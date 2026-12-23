@@ -1,0 +1,20 @@
+# What unit E4 is compared by. `python blood/apps/parity/E4/compare.py OUT --game DIR --rust EXE --blood EXE TRACE...`
+# runs all of it. The Rust side is `trace-replay` of the branch blood/E4-reference, not `reference`, so `blood.py compare`
+# has no program for it yet.
+unit = "E4"
+folders = ["pkg/engine/country"]
+rust = "trace-replay countries GAME_EXE TRACE"
+blood = "parity_e4 GAME_EXE TRACE NOT_HELD ASKED"
+inputs = "Z6's recorded runs of the game; the Rust side says which tables and which single questions a trace can answer"
+
+[[case]]
+kind = "trace"
+what = "every table of countries, factions, relations and wars at every hour of the trace"
+
+[[case]]
+kind = "trace"
+what = "single questions: what countries sent each other, naval bases, friend or enemy, rivers and supply for every pair and every area that the trace holds"
+
+[[case]]
+kind = "trace"
+what = "every table again in the memory of the last hour with damaged words: changed, cut to a half, null or unreadable; rows or the words of the refusal"
