@@ -72,6 +72,10 @@ pub fn contained(rect: Rect, [width, height]: ArtSize) -> Rect {
 pub trait ArtAtlas {
     fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId>;
 
+    fn settled(&self, handle: &str, size: ArtSize) -> bool {
+        self.sprite(handle, size).is_some()
+    }
+
     fn shown(&self, handle: &str) -> bool {
         self.sprite(handle, [1, 1]).is_some_and(|sprite| !self.placeholder(sprite))
     }

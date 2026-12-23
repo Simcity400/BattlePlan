@@ -90,6 +90,16 @@ pub trait Family {
 
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
+    fn unshown(model: &Self::Model, layout: &Self::Layout, shown: &dyn Fn(&crate::Art) -> bool) -> Vec<crate::fact::Drawn> {
+        let _ = (model, layout, shown);
+        Vec::new()
+    }
+
+    fn outlives_art(model: &Self::Model, layout: &Self::Layout, cx: &Ctx<'_>) -> bool {
+        let _ = (model, layout, cx);
+        false
+    }
+
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
 
     fn rows_in(model: &Self::Model, layout: &Self::Layout, room: Rect) -> Option<u32> {

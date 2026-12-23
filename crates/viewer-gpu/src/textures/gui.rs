@@ -778,11 +778,15 @@ impl DeferredGui {
                         }
                     }
                 };
-                let loaded = if self.strict {
+                let loaded = viewer_runtime::errors::caught(|| if self.strict {
                     content_reader_layers::content::strict(load)
                 } else {
                     load()
-                };
+                })
+                .unwrap_or_else(|why| {
+                    warnings.push(format!("map icon {index} (reading it stopped: {why})"));
+                    transparent_placeholder(&self.device, &self.queue, &format!("map icon {index}"), &self.unpack)
+                });
                 if !warnings.is_empty() {
                     self.warnings
                         .lock()
