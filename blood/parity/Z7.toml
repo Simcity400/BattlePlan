@@ -1,0 +1,33 @@
+# The comparison compared: one small case of each kind that the exporter answers today. `our side` is the exporter itself, or
+# a stand-in that changes one value, given with --program. It is the pattern for a unit's own file.
+folders = []
+
+[[case]]
+name = "rows-of-ships"
+kind = "bytes"
+rust = ["reference", "rows", "Ships"]
+blood = ["rows", "Ships"]
+
+[[case]]
+name = "digests-of-42-days"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture8}"]
+blood = ["digests", "{recording:fixture8}"]
+
+[[case]]
+name = "cells-at-20-hours"
+kind = "cells"
+rust = ["reference", "cells", "{recording:fixture8}", "--hours", "{hours:fixture8.20}"]
+blood = ["cells", "{recording:fixture8}", "--hours", "{hours:fixture8.20}"]
+
+[[case]]
+name = "answers-of-one-dataset"
+kind = "answers"
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "land.army", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "land.army", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "content-of-vanilla"
+kind = "content"
+rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]

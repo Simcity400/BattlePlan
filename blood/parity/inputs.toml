@@ -1,0 +1,104 @@
+# What the Blood version is compared with, by size and SHA-256. The files lie outside the repository, in the folder that
+# `python tools/blood.py reference at DIR` names.
+
+[reference]
+app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
+exporter = "0000000000"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+
+[recording.spain1]
+about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
+bytes = 1044380912
+sha256 = "1720599fd7e6d96cef7522c4484ded036826ec89eb22f22b243d7a1a1434fbe3"
+stack = "campaign"
+
+[recording.long6]
+about = "the same campaign in format 6, the speed gate's recording"
+bytes = 282352408
+sha256 = "cea4497a00aa8e3e2d5afe0cbc0c968457e7ddaad95bb1cdda9141ff401401fe"
+stack = "campaign"
+
+[recording.long8]
+about = "the same campaign in format 8, tightened"
+bytes = 253769393
+sha256 = "1e4d04f3a112f7f0fbdabe4cbc0c5a5ba3a685afa8e869e99a6ae105fc4b930a"
+stack = "campaign"
+
+[recording.fixture6]
+about = "a few hours in format 6"
+bytes = 2018646
+sha256 = "d3d373e29f74d568a9b404e7c5a7b84521036b9401ed382ee38a8737f4c06aa0"
+
+[recording.fixture8]
+about = "42 days in format 8"
+bytes = 5225657
+sha256 = "6a6c0bd70bfb5b4baee0551298fcdc568fdac301d6bc345ba9d882f61c6388a2"
+
+[recording.loads8]
+about = "format 8 with saves loaded in between"
+bytes = 28762000
+sha256 = "dadfe4eaac78a7e39610f41400114f67656262fd02942f53f1e78b175846cc7e"
+
+[recording.open8]
+about = "format 8, copied while it was still being written"
+bytes = 20452715
+sha256 = "3ae9f9f2713a8e2914ab57f414ecffcde6b36550c5b5a5f2a68c9a0cb6c9ee02"
+
+[recording.uk8]
+about = "a second campaign in format 8, 1939 to 1943 in one run, recorded by a build close to the reference with a small mod: it holds the tables the first campaign lacks"
+bytes = 299606588
+sha256 = "c0e42c93204ff44e67a8d0b83dd40e5be16991105168cb6d58040359474f68b7"
+stack = "uk"
+
+[recording.main7]
+about = "48 made-up hours with every table filled, written by main while it wrote format 7"
+bytes = 135555
+sha256 = "f8e32c37b95bf1f462be6c4ea2d1463444aa9f505eb0708d1b5aa50a3e68a4f6"
+
+[recording.joined7]
+about = "a made-up recording in format 7 with a second run that goes on from the first"
+bytes = 39266
+sha256 = "620485c09ccc501ebafaeff3b972a9de3a9ec923a7d8846e7ef272c0bdfa0589"
+
+[recording.lowest6]
+about = "format 6 with numbers at the edge of 64 bits"
+bytes = 106973
+sha256 = "7686ad2ecf9a76480815c6b5c4164dbe6320e5d751a90fb3536eb5731b7db716"
+
+[recording.old1]
+about = "a small recording in format 1"
+bytes = 228884
+sha256 = "1c073692a88cbf39e15cb782cc41fbebaa12b056009d29ad4a3c7f992eedf071"
+
+[recording.made-packed]
+about = "made-up columns whose sections are packed only"
+bytes = 4353982
+sha256 = "4a2e72f65845dee3bdcd85b2734f02887ca7064ad6a68a6ca177b65bf0824b4e"
+
+[recording.made-lz4]
+about = "the same columns with LZ4"
+bytes = 2742689
+sha256 = "cbfb71155869c85f9b7e8da6edff62d055ce10bf1088aa79ad8d30dc08091241"
+
+[recording.made-zstd]
+about = "the same columns with zstd"
+bytes = 1830962
+sha256 = "595c949309361f163ff7fb4b59cd5e4861c540a27e2fbfde8966641e85b4fc08"
+
+[recording.made-tight]
+about = "the same columns, tightened"
+bytes = 1687234
+sha256 = "88443b4b6e667d7e6f0e2095c9241439785e121f8705be9e95b5e8f7aca128b1"
+
+[recording.made-extremes]
+about = "numbers whose steps need more than 64 bits"
+bytes = 3378
+sha256 = "f6b9b81ce50e87253a0c6253e89d821f67bf675099d24169d1c574b51e020197"
+
+[stack.campaign]
+about = "the game at build 1.20.2.1 with the one mod the campaign was recorded with, Workshop item 3747646769"
+
+[stack.vanilla]
+about = "the same game with no mod"
+
+[stack.uk]
+about = "the same game with the small mod of uk8, which only adds a scripted effect"
