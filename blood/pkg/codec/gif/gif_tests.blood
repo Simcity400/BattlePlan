@@ -1,0 +1,25 @@
+namespace codec.gif
+
+test "a small film is the gif crate's" {
+    provide { std.sys.Host } {
+        for case in codec.small("gif")? {
+            // colours=C,frames=F
+            let words = [std.num.parse_u64(word.split("=")[1])? for word in case.options.split(",")]
+            let width = std.bytes.load_u32_le(case.bytes, 0).to_u16()
+            let height = std.bytes.load_u32_le(case.bytes, 4).to_u16()
+            let pixels = case.bytes[8..]
+            let writer = Writer.new(width, height)
+            let file: Vec<u8> = []
+            for index in 0..words[1] {
+                // Every second frame begins with the last pixel.
+                let rgba = [pixels[if index % 2 == 1 { pixels.len() - 4 - i / 4 * 4 + i % 4 } else { i }] for i in 0..pixels.len()]
+                let colours = Colours.of(10, words[0], rgba)
+                let indices = [colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() for i in 0..rgba.len() / 4]
+                writer.add(3 + index.to_u16(), colours.rgb(), indices)?
+                file.push_bytes(writer.take())
+            }
+            file.push_bytes(writer.finish())
+            assert case.gives(file)
+        }
+    }
+}

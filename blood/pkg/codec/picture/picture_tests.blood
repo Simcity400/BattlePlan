@@ -1,0 +1,28 @@
+namespace codec.picture
+
+test "small files read as the image crate reads them" {
+    provide { std.sys.Host } {
+        for case in codec.small("picture")? {
+            let format: Format = match case.options {
+                "tga" => .Tga
+                "bmp" => .Bmp
+                "ico" => .Ico
+                _ => {
+                    // Only guessed from its first bytes.
+                    let name = if guess(case.bytes) is .Some(format) { format.name() } else { "unknown" }
+                    assert case.answer == name
+                    continue
+                }
+            }
+            try {
+                let opened = open(case.bytes, format)?
+                let head = "${format.name()} ${opened.width} ${opened.height} ${opened.rgba8} ${opened.total_bytes}"
+                assert case.answer.starts_with(head)
+                if case.answer != head { assert case.gives(opened.rgba(case.bytes)?) }
+            } catch {
+                Fault.Limits(why) => assert case.refused("${format.name()} limits $why")
+                Fault.Other(why) => assert case.refused("${format.name()} other $why")
+            }
+        }
+    }
+}
