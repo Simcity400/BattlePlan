@@ -1,0 +1,105 @@
+/// Reads every section of a recording to its end, or names the first one that is damaged.
+namespace record.file
+
+@derive(Copy)
+pub struct Verified {
+    pub sections: u64
+    pub raw_bytes: u64
+    /// How many sections each codec stored.
+    pub packed: u64
+    pub lz4: u64
+    pub zstd: u64
+    pub zstd_on: u64
+}
+
+/// Checks and unpacks each section the last revision names and compares its kind with the place that names it.
+pub fn Container.verify(container: Container, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    let claims = container.distinct_claims(mut unpacker)?
+    let bytes: u64 = 0
+    for claim in claims {
+        let raw = container.section(claim.section.extent, mut unpacker)?
+        check_kind(claim, SectionKind.of(raw)?)?
+        bytes += raw.len()
+    }
+    Verified {
+        sections: claims.len(), raw_bytes: bytes
+        packed: count_stored(claims, .Packed), lz4: count_stored(claims, .Lz4), zstd: count_stored(claims, .Zstd), zstd_on: count_stored(claims, .ZstdOn)
+    }
+}
+
+priv fn count_stored(claims: [Claim], codec: Codec) -> u64 {
+    let count: u64 = 0
+    for claim in claims {
+        if claim.section.extent.codec == codec { count += 1 }
+    }
+    count
+}
+
+/// One claim on each extent the last revision names, by offset.
+priv fn Container.distinct_claims(container: Container, mut unpacker: Unpacker) -> Vec<Claim> needs { Reading } fails { Refused } {
+    let Tally { claims, .. } = container.tally(mut unpacker)?
+    claims.sort_by_key { claim => claim.section.extent.offset }
+    claims.dedup_by { a, b => a.section.extent.offset == b.section.extent.offset }
+    claims
+}
+
+/// Each extent the last revision names, once, by offset.
+pub fn Container.extents(container: Container, mut unpacker: Unpacker) -> Vec<Extent> needs { Reading } fails { Refused } {
+    [claim.section.extent for claim in container.distinct_claims(mut unpacker)?]
+}
+
+/// Refuses a section of another kind than the place that names it needs.
+priv fn check_kind(claim: Claim, found: SectionKind) fails { Refused } {
+    if claim.section.slot is .Some(_) && (found == .Pack || found == .Bundle) { return }
+    let expected = kind_named_by(claim.part)
+    if found != expected { fail damaged("an extent", "holds a ${found.name()} section where a ${expected.name()} was named") }
+}
+
+priv fn kind_named_by(part: Part) -> SectionKind {
+    match part {
+        .Changes => .EpochPart
+        .DirectoryPages => .DirectoryPage
+        .Snapshots => .Epoch
+        .Facts => .Facts
+        .Keys => .Keys
+        .Lexicon => .Lexicon
+        .LogAmendments => .LogAmendments
+        .LogRows => .LogRows
+        .Named => .Named
+        .RunDirectory => .RunDirectory
+        .RunList => .RunList
+        .YearPages => .YearPage
+        .Header | .Root | .Superseded => .Root
+    }
+}
+
+/// Reads the contents of a section to their end, for the kinds that need nothing beside them.
+pub fn read_alone(raw: [u8], coding: Coding) fails { Refused } {
+    match SectionKind.of(raw)? {
+        .RunList => { let _ = decode_run_list(raw)? }
+        .RunDirectory => { let _ = RunDirectory.decode(raw, coding)? }
+        .YearPage => { let _ = decode_year_page(raw, coding)? }
+        .Lexicon => {
+            let words: Vec<str> = []
+            read_words_onto(raw, mut words)?
+        }
+        .Keys => {
+            let keys: Vec<Key> = []
+            read_keys(raw, coding, mut keys)?
+        }
+        .DirectoryPage => {
+            let directory = RunDirectory.starting(0, RunStart.nowhere())
+            directory.apply(raw, coding)?
+        }
+        .Named => {
+            // Its name is not known here, so it is read as either entry of the recorder.
+            if (try check_entry(raw)) is .Ok(_) { return }
+            let records = Records.none()
+            records.read_link(raw)?
+        }
+        .LogRows => { let _ = LogRows.decode(raw, coding)? }
+        .LogAmendments => { let _ = Amendments.decode(raw, coding, [.Number, .Bytes, .Number, .Bytes])? }
+        .Pack | .Bundle => { let _ = slot_weights(raw)? }
+        _ => ()
+    }
+}

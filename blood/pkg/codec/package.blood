@@ -2,5 +2,53 @@
 Package {
     name: "codec"
     caps: []
+    ffi: Ffi {
+        symbols: ["ZSTD_*", "WebP*", "memcpy"]
+        common: Link {
+            c_sources: [
+                "native/zstd.c",
+                "native/libwebp/src/dec/alpha_dec.c", "native/libwebp/src/dec/buffer_dec.c",
+                "native/libwebp/src/dec/frame_dec.c", "native/libwebp/src/dec/idec_dec.c", "native/libwebp/src/dec/io_dec.c",
+                "native/libwebp/src/dec/quant_dec.c", "native/libwebp/src/dec/tree_dec.c",
+                "native/libwebp/src/dec/vp8_dec.c", "native/libwebp/src/dec/vp8l_dec.c", "native/libwebp/src/dec/webp_dec.c",
+                "native/libwebp/src/dsp/alpha_processing.c", "native/libwebp/src/dsp/alpha_processing_sse2.c",
+                "native/libwebp/src/dsp/cost.c", "native/libwebp/src/dsp/cost_sse2.c", "native/libwebp/src/dsp/cpu.c",
+                "native/libwebp/src/dsp/dec.c", "native/libwebp/src/dsp/dec_clip_tables.c",
+                "native/libwebp/src/dsp/dec_sse2.c", "native/libwebp/src/dsp/enc.c", "native/libwebp/src/dsp/enc_sse2.c",
+                "native/libwebp/src/dsp/filters.c", "native/libwebp/src/dsp/filters_sse2.c",
+                "native/libwebp/src/dsp/lossless.c", "native/libwebp/src/dsp/lossless_enc.c",
+                "native/libwebp/src/dsp/lossless_enc_sse2.c", "native/libwebp/src/dsp/lossless_sse2.c",
+                "native/libwebp/src/dsp/rescaler.c", "native/libwebp/src/dsp/rescaler_sse2.c",
+                "native/libwebp/src/dsp/ssim.c", "native/libwebp/src/dsp/ssim_sse2.c", "native/libwebp/src/dsp/upsampling.c",
+                "native/libwebp/src/dsp/upsampling_sse2.c", "native/libwebp/src/dsp/yuv.c",
+                "native/libwebp/src/dsp/yuv_sse2.c", "native/libwebp/src/enc/alpha_enc.c",
+                "native/libwebp/src/enc/analysis_enc.c", "native/libwebp/src/enc/backward_references_cost_enc.c",
+                "native/libwebp/src/enc/backward_references_enc.c", "native/libwebp/src/enc/config_enc.c",
+                "native/libwebp/src/enc/cost_enc.c", "native/libwebp/src/enc/filter_enc.c",
+                "native/libwebp/src/enc/frame_enc.c", "native/libwebp/src/enc/histogram_enc.c",
+                "native/libwebp/src/enc/iterator_enc.c", "native/libwebp/src/enc/near_lossless_enc.c",
+                "native/libwebp/src/enc/picture_csp_enc.c", "native/libwebp/src/enc/picture_enc.c",
+                "native/libwebp/src/enc/picture_psnr_enc.c", "native/libwebp/src/enc/picture_rescale_enc.c",
+                "native/libwebp/src/enc/picture_tools_enc.c", "native/libwebp/src/enc/predictor_enc.c",
+                "native/libwebp/src/enc/quant_enc.c", "native/libwebp/src/enc/syntax_enc.c",
+                "native/libwebp/src/enc/token_enc.c", "native/libwebp/src/enc/tree_enc.c",
+                "native/libwebp/src/enc/vp8l_enc.c", "native/libwebp/src/enc/webp_enc.c",
+                "native/libwebp/src/mux/anim_encode.c", "native/libwebp/src/mux/muxedit.c",
+                "native/libwebp/src/mux/muxinternal.c", "native/libwebp/src/mux/muxread.c",
+                "native/libwebp/src/utils/bit_reader_utils.c", "native/libwebp/src/utils/bit_writer_utils.c",
+                "native/libwebp/src/utils/color_cache_utils.c", "native/libwebp/src/utils/filters_utils.c",
+                "native/libwebp/src/utils/huffman_encode_utils.c", "native/libwebp/src/utils/huffman_utils.c",
+                "native/libwebp/src/utils/palette.c", "native/libwebp/src/utils/quant_levels_dec_utils.c",
+                "native/libwebp/src/utils/quant_levels_utils.c", "native/libwebp/src/utils/random_utils.c",
+                "native/libwebp/src/utils/rescaler_utils.c", "native/libwebp/src/utils/thread_utils.c",
+                "native/libwebp/src/utils/utils.c", "native/libwebp/sharpyuv/sharpyuv.c",
+                "native/libwebp/sharpyuv/sharpyuv_cpu.c", "native/libwebp/sharpyuv/sharpyuv_csp.c",
+                "native/libwebp/sharpyuv/sharpyuv_dsp.c", "native/libwebp/sharpyuv/sharpyuv_gamma.c",
+                "native/libwebp/sharpyuv/sharpyuv_sse2.c"
+            ]
+            include_dirs: ["native/zstd", "native/libwebp"]
+            c_flags: ["-std=c17", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
+        }
+    }
     deps: [Dep { name: "sys", allow_ffi: true }]
 }

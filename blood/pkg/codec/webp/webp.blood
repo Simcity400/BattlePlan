@@ -1,16 +1,127 @@
 /// Animated WebP files, written by the C library libwebp 1.5.0 as `webp-animation` 0.10.0 calls it.
 namespace codec.webp
 
+/// `WebPConfig`.
+@repr(C) @derive(Copy)
+priv struct Config {
+    lossless: i32, quality: f32, method: i32, hint: i32, target_size: i32, target_quality: f32, segments: i32, noise: i32
+    filter_strength: i32, filter_sharpness: i32, filter_type: i32, auto_filter: i32, alpha_packing: i32, alpha_filter: i32
+    alpha_quality: i32, passes: i32, show_packed: i32, preprocessing: i32, partitions: i32, partition_limit: i32
+    like_jpeg: i32, threads: i32, low_memory: i32, near_lossless: i32, exact: i32, delta_palette: i32, sharp_yuv: i32
+    least_step: i32, most_step: i32
+}
+
+/// `WebPPicture`. Addresses are plain numbers, because only the library follows them.
+@repr(C) @derive(Copy)
+priv struct Picture {
+    argb_used: i32, colorspace: i32, width: i32, height: i32, y: u64, u: u64, v: u64, y_stride: i32, uv_stride: i32
+    a: u64, a_stride: i32, pad1: [u32; 2], argb: u64, argb_stride: i32, pad2: [u32; 3], writer: u64, custom: u64
+    extra_type: i32, extra: u64, stats: u64, error: i32, progress: u64, user: u64, pad3: [u32; 3], pad4: u64, pad5: u64
+    pad6: [u32; 8], memory: u64, memory_argb: u64, pad7: [u64; 2]
+}
+
+/// `WebPAnimEncoderOptions`.
+@repr(C) @derive(Copy)
+priv struct Options { background: u32, loops: i32, smallest: i32, least_keys: i32, most_keys: i32, mixed: i32, verbose: i32, padding: [u32; 4] }
+
+/// `WebPData`.
+@repr(C) @derive(Copy)
+priv struct Data { at: u64, size: u64 }
+
+pub shareable extern service Library {
+    priv fn begin_config(mut config: Config, preset: i32, quality: f32, version: i32) -> i32 = "WebPConfigInitInternal"
+    priv fn check_config(config: Config) -> i32 = "WebPValidateConfig"
+    priv fn begin_picture(mut picture: Picture, version: i32) -> i32 = "WebPPictureInitInternal"
+    priv fn import(mut picture: Picture, @ptr rgba: [u8], stride: i32) -> i32 = "WebPPictureImportRGBA"
+    priv fn free_picture(mut picture: Picture) = "WebPPictureFree"
+    priv fn begin_options(mut options: Options, version: i32) -> i32 = "WebPAnimEncoderOptionsInitInternal"
+    priv fn new_encoder(width: i32, height: i32, options: Options, version: i32) -> u64 = "WebPAnimEncoderNewInternal"
+    priv fn add(encoder: u64, mut picture: Picture, at_ms: i32, config: Config) -> i32 = "WebPAnimEncoderAdd"
+    priv fn end(encoder: u64, picture: u64, at_ms: i32, config: u64) -> i32 = "WebPAnimEncoderAdd"
+    priv fn assemble(encoder: u64, mut data: Data) -> i32 = "WebPAnimEncoderAssemble"
+    priv fn free_encoder(encoder: u64) = "WebPAnimEncoderDelete"
+    priv fn free(at: u64) = "WebPFree"
+    priv fn copy_out(@ptr mut out: [u8], from: u64, size: u64) -> u64 = "memcpy"
+}
+
+priv const ENCODER_VERSION: i32 = 0x0210
+priv const MUX_VERSION: i32 = 0x0109
+
 /// A loop that is being written and plays for ever. Its memory is C's: it ends with `finish` or `close`.
-pub linear struct Writer { priv made: bool }
+pub linear struct Writer { priv encoder: u64, priv picture: Picture, priv config: Config, priv last_ms: i32 }
 
 /// `quality` is 0 to 100. With `frame_bytes` each picture is packed up to six times to come near that size.
-pub fn Writer.new(width: u32, height: u32, quality: f32, frame_bytes: Option<u64>) -> Writer fails { codec.Refused } { sys.missing() }
+/// A refusal is the name that `webp-animation` gives it.
+pub fn Writer.new(width: u32, height: u32, quality: f32, frame_bytes: Option<u64>) -> Writer needs { Library } fails { codec.Refused } {
+    if width == 0 || height == 0 { fail codec.Refused { why: "DimensionsMustbePositive" } }
+    let options = Options { background: 0, loops: 0, smallest: 0, least_keys: 0, most_keys: 0, mixed: 0, verbose: 0, padding: [0; 4] }
+    if Library.begin_options(mut options, MUX_VERSION) != 1 { fail codec.Refused { why: "OptionsInitFailed" } }
+    options = Options { loops: 0, smallest: 0, least_keys: 0, most_keys: 0, mixed: 0, verbose: 0, ..options }
+    let config = lossy(quality, frame_bytes)?
+    let encoder = Library.new_encoder(width.to_i32(), height.to_i32(), options, MUX_VERSION)
+    if encoder == 0 { fail codec.Refused { why: "EncoderCreateFailed" } }
+    let picture = Picture {
+        argb_used: 0, colorspace: 0, width: 0, height: 0, y: 0, u: 0, v: 0, y_stride: 0, uv_stride: 0, a: 0, a_stride: 0, pad1: [0; 2]
+        argb: 0, argb_stride: 0, pad2: [0; 3], writer: 0, custom: 0, extra_type: 0, extra: 0, stats: 0, error: 0, progress: 0
+        user: 0, pad3: [0; 3], pad4: 0, pad5: 0, pad6: [0; 8], memory: 0, memory_argb: 0, pad7: [0; 2]
+    }
+    assert Library.begin_picture(mut picture, ENCODER_VERSION) != 0
+    picture.width = width.to_i32()
+    picture.height = height.to_i32()
+    picture.argb_used = 1
+    Writer { encoder, picture, config, last_ms: -1 }
+}
+
+priv fn lossy(quality: f32, frame_bytes: Option<u64>) -> Config needs { Library } fails { codec.Refused } {
+    let config = Config {
+        lossless: 0, quality: 0.0, method: 0, hint: 0, target_size: 0, target_quality: 0.0, segments: 0, noise: 0, filter_strength: 0
+        filter_sharpness: 0, filter_type: 0, auto_filter: 0, alpha_packing: 0, alpha_filter: 0, alpha_quality: 0, passes: 0
+        show_packed: 0, preprocessing: 0, partitions: 0, partition_limit: 0, like_jpeg: 0, threads: 0, low_memory: 0
+        near_lossless: 0, exact: 0, delta_palette: 0, sharp_yuv: 0, least_step: 0, most_step: 0
+    }
+    if Library.begin_config(mut config, 0, 75.0, ENCODER_VERSION) == 0 { fail codec.Refused { why: "InvalidEncodingConfig" } }
+    config = Config {
+        lossless: 0, quality, target_size: (frame_bytes ?? 0).to_i32(), target_quality: 0.0, segments: 1, noise: 50, filter_strength: 60
+        filter_sharpness: 0, filter_type: 1, auto_filter: 0, alpha_packing: 1, alpha_filter: 1, alpha_quality: 100
+        passes: if frame_bytes.is_some() { 6 } else { 1 }, show_packed: 0, preprocessing: 0, partitions: 0, partition_limit: 0
+        sharp_yuv: 0, ..config
+    }
+    if Library.check_config(config) == 0 { fail codec.Refused { why: "InvalidEncodingConfig" } }
+    config
+}
 
 /// Adds a picture that appears `at_ms` thousandths of a second after the start.
-pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) fails { codec.Refused } { sys.missing() }
+pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) needs { Library } fails { codec.Refused } {
+    if at_ms <= writer.last_ms { fail codec.Refused { why: "TimestampMustBeHigherThanPrevious($at_ms, ${writer.last_ms})" } }
+    let wanted = writer.picture.width.to_u64() * writer.picture.height.to_u64() * 4
+    if rgba.len() != wanted { fail codec.Refused { why: "BufferSizeFailed($wanted, ${rgba.len()})" } }
+    let stride = writer.picture.width * 4
+    if Library.import(mut writer.picture, rgba, stride) == 0 { fail codec.Refused { why: "PictureImportFailed" } }
+    let encoder = writer.encoder
+    let config = writer.config
+    if Library.add(encoder, mut writer.picture, at_ms, config) == 0 { fail codec.Refused { why: "EncoderAddFailed" } }
+    writer.last_ms = at_ms
+}
 
 /// The whole file; its last picture stays until `end_ms`.
-pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> fails { codec.Refused } { let Writer { .. } = move writer; sys.missing() }
+pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> needs { Library } fails { codec.Refused } {
+    let encoder = writer.encoder
+    let last_ms = writer.last_ms
+    defer writer.close()
+    if last_ms == -1 { fail codec.Refused { why: "NoFramesAdded" } }
+    if end_ms < last_ms { fail codec.Refused { why: "TimestampMustBeEqualOrHigherThanPrevious($end_ms, $last_ms)" } }
+    if Library.end(encoder, 0, end_ms, 0) == 0 { fail codec.Refused { why: "EncoderAddFailed" } }
+    let data = Data { at: 0, size: 0 }
+    let made = Library.assemble(encoder, mut data) != 0
+    let out: Vec<u8> = Vec.zeroed_u8(if made { data.size } else { 0 })
+    if made && data.size > 0 { let _ = Library.copy_out(mut out, data.at, data.size) }
+    Library.free(data.at)
+    if !made { fail codec.Refused { why: "EncoderAssmebleFailed" } }
+    out
+}
 
-pub fn Writer.close(move writer: Writer) { let Writer { .. } = move writer; sys.missing() }
+pub fn Writer.close(move writer: Writer) needs { Library } {
+    let Writer { encoder, picture, .. } = move writer
+    Library.free_encoder(encoder)
+    Library.free_picture(mut picture)
+}
