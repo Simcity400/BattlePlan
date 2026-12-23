@@ -57,7 +57,7 @@ priv fn push_source_name(raid: u64, mut sink: OperandSink) needs { engine.memory
     sink.push_flag(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_SHIP_RESOLVED, ship.is_some())
     let .Some(pointer) = ship else { return }
     tip_table(pointer, engine.ship.Ship.VTABLE_RVA)?
-    let member: u64 = tip(pointer, exe.sites.after_strength(engine.ship.Ship.NAME_MEMBER.offset))?
+    let member: u64 = tip(pointer, engine.ship.Ship.NAME_MEMBER.now().offset)?
     push_member(member, game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.SOURCE_NAME_GROUP, game.values.raids.operands.SOURCE_CUSTOM_NAME, .Some(game.values.raids.operands.SOURCE_CACHED_NAME), mut sink)?
 }
 

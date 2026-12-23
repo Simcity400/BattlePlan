@@ -196,7 +196,7 @@ priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>)
         let .Some(address) = next else { return }
         let node = the<DoctrineNode>(address)
         let selector = naval(node, DOCTRINE_SELECTOR)?
-        if before is .Some(last) && last >= selector { fail engine.memory.Refused { why: "naval doctrine order invalid" } }
+        if before.is_some() && (before ?? 0) >= selector { fail engine.memory.Refused { why: "naval doctrine order invalid" } }
         before = .Some(selector)
         let modifier = naval(node, DOCTRINE_MODIFIER)?
         let dynamic_keys = keys_of(mut keys, selector.to_u32())?

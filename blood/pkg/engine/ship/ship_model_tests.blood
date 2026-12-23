@@ -1,0 +1,243 @@
+namespace engine.ship
+
+priv const VESSEL: u64 = 0x1000
+priv const PARENT: u64 = 0x2000
+priv const DESIGNS: [u64; 2] = [0x3000, 0x3500]
+priv const KINDS: [u64; 2] = [0x4000, 0x4800]
+priv const BANK: u64 = 0x5000
+priv const VESSEL_ID: u64 = (42 << 32) | 51
+priv const PARENT_ID: u64 = (17 << 32) | 51
+priv const POOL_COUNT: u64 = VESSEL + Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset + 12
+
+/// A ship with two designs in its pool, and it owes some of both.
+priv fn vessel() -> MadeGame {
+    let made = MadeGame.new(0x7000)
+    made.put_u64(VESSEL, Ship.VTABLE_RVA.at)
+    made.put_u64(VESSEL + Ship.HANDLE.offset, VESSEL_ID)
+    made.put_u64(VESSEL + Ship.TASK_FORCE.original, PARENT)
+    made.put_u64(PARENT, TaskForce.VTABLE_RVA.at)
+    made.put_u64(PARENT + engine.army.Unit.HANDLE.offset, PARENT_ID)
+    made.put_u64(VESSEL + Ship.EQUIPMENT_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+    made.put_list(VESSEL + Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, BANK, 2)
+    made.put_text(VESSEL + Ship.FALLBACK_SPRITE.offset, "destroyer")
+    made.put_u64(VESSEL + Ship.FORMATION_FLAGS.original, std.u64.MAX)
+    made.put_i32(VESSEL + Ship.MODEL_NUMBER.original, std.i32.MIN)
+    for i in 0u64..2 {
+        made.put_u64(DESIGNS[i], engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+        made.put_u64(DESIGNS[i] + 8, ((i + 1) << 32) | 70)
+        made.put_u32(DESIGNS[i] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, i.to_u32() + 11)
+        made.put_u64(DESIGNS[i] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[i])
+        made.put_u64(KINDS[i], engine.equipment.EquipmentType.VTABLE_RVA.at)
+        made.put_u32(KINDS[i] + engine.equipment.EquipmentType.TOKEN.offset, i.to_u32() + 11)
+        made.put_text(KINDS[i] + engine.equipment.EquipmentType.HULL_SPRITE.offset, if i == 0 { "A" } else { "B" })
+        made.put_u64(BANK + i * 16, DESIGNS[i])
+        made.put_i64(BANK + i * 16 + 8, std.i64.MIN)
+    }
+    made
+}
+priv fn census_row() -> ShipRow { ShipRow { id: VESSEL_ID, task_force: PARENT_ID, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 0 } }
+priv fn model_with(made: MadeGame, at: u64, row: ShipRow, mut memo: ModelMemo) -> Result<(ModelRow, Option<SelectedModelVariant>), engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try Ship.read_model_with_selection(at, row, mut memo)
+    }
+}
+priv fn model(made: MadeGame) -> Result<ModelRow, engine.memory.Refused> {
+    let memo = ModelMemo.new()
+    match model_with(made, VESSEL, census_row(), mut memo) {
+        .Ok(read) => .Ok(read.0.clone())
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn whole(made: MadeGame) -> ModelRow {
+    let read = model(made)
+    assert read.is_ok()
+    let .Ok(row) = move read else { assert false; return whole(made) }
+    row
+}
+
+test "a ship looks like the first design that it has most of" {
+    let made = vessel()
+    let row = whole(made)
+    assert row.ship == VESSEL_ID && row.variant == (1 << 32) | 70 && row.hull_sprite == b"A"[..].to_vec() && row.fallback_sprite == b"destroyer"[..].to_vec()
+    assert row.model_number == std.i32.MIN && row.formation_flags == std.u64.MAX
+    made.put_i64(BANK + 8, -1)
+    made.put_i64(BANK + 24, 0)
+    put_name(mut made, KINDS[1] + engine.equipment.EquipmentType.HULL_SPRITE.offset, 0, b"\xff\x00X")
+    let second = whole(made)
+    assert second.variant == (2 << 32) | 70 && second.hull_sprite == b"\xff\x00X"[..].to_vec()
+    made.put_i64(BANK + 8, std.i64.MAX)
+    assert whole(made).variant == (1 << 32) | 70
+}
+
+test "a ship without equipment has no design, and one that owns a missing design is refused" {
+    let made = vessel()
+    made.put_u32(POOL_COUNT, 0)
+    made.put_u64(POOL_COUNT - 12, 0)
+    let row = whole(made)
+    assert row.variant == 0 && row.hull_sprite.len() == 0 && row.fallback_sprite == b"destroyer"[..].to_vec()
+    let owing = vessel()
+    owing.put_u64(BANK, 0)
+    owing.put_i64(BANK + 8, std.i64.MAX)
+    assert is_refused(model(owing), "positive ship equipment has null variant")
+    owing.put_i64(BANK + 8, 0)
+    assert whole(owing).variant == 0
+}
+
+test "the flags are those of all designs it has some of, and extremes stay what they are" {
+    let made = vessel()
+    let flags = engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset
+    let base: u64 = 0x6800
+    made.put_i64(BANK + 8, 5)
+    made.put_i64(BANK + 24, 1)
+    made.put_u64(DESIGNS[0] + flags, 1 << 6)
+    made.put_u64(DESIGNS[1] + flags, (1 << 37) | (1 << 63))
+    made.put_u8(VESSEL + Ship.DEFINITION_VALID.offset, 255)
+    made.put_i64(VESSEL + Ship.MAXIMUM_STRENGTH.offset, std.i64.MIN)
+    made.put_i64(VESSEL + Ship.ANTI_AIR_BASE.offset, std.i64.MIN)
+    made.put_u64(VESSEL + Ship.CARRIER_AIR_BASE.original, base)
+    made.put_u64(base, engine.parts.AirBase.VTABLE_RVA.at)
+    made.put_u64(base + 8, (7 << 32) | 65)
+    made.put_u64(base + 0x60, VESSEL_ID)
+    let row = whole(made)
+    assert row.variant == (1 << 32) | 70 && row.positive_equipment_flags == (1 << 6) | (1 << 37) | (1 << 63) && row.definition_valid == 255
+    assert row.maximum_strength == std.i64.MIN && row.anti_air_base == std.i64.MIN && row.carrier_air_base == (7 << 32) | 65
+    made.put_i64(BANK + 24, 0)
+    assert whole(made).positive_equipment_flags == 1 << 6
+    made.put_u64(base + 0x60, 0)
+    assert model(made).is_err()
+}
+
+test "whatever is not what it says it is refuses the model" {
+    for at in [
+        VESSEL, VESSEL + Ship.HANDLE.offset, VESSEL + Ship.TASK_FORCE.original, PARENT, PARENT + engine.army.Unit.HANDLE.offset, VESSEL + Ship.EQUIPMENT_POOL.offset
+        DESIGNS[0], DESIGNS[0] + 8, DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[0], KINDS[0] + engine.equipment.EquipmentType.TOKEN.offset
+    ] {
+        let made = vessel()
+        made.put_u8(at, made.bytes[at] ^ 1)
+        assert model(made).is_err()
+    }
+    let made = vessel()
+    for count in [3u32, std.u32.MAX] {
+        made.put_u32(POOL_COUNT, count)
+        assert model(made).is_err()
+    }
+}
+
+test "the name of a picture has any length, and a broken one refuses the model" {
+    let sprite = VESSEL + Ship.FALLBACK_SPRITE.offset
+    let made = vessel()
+    made.put_u64(sprite + 16, 16)
+    assert model(made).is_err()
+    for length in [128u64, 129, 5000] {
+        let named = vessel()
+        let text = Vec.filled(length, 88u8)
+        named.put_long_text(sprite, 0x7000, text)
+        assert whole(named).fallback_sprite == text
+        let open = named.clone()
+        open.put_u8(0x7000 + length, 1)
+        assert model(open).is_err()
+        let cut = named.clone()
+        cut.take_away(0x7000 + length, 1)
+        assert model(cut).is_err()
+        named.put_u64(sprite, 0)
+        assert model(named).is_err()
+    }
+}
+
+test "a pool may be as long as a mod makes it" {
+    for count in [5_000u64, 12_001] {
+        let made = vessel()
+        made.grow(0x7000 + count * 16)
+        made.put_list(POOL_COUNT - 12, 0x7000, count.to_u32())
+        for slot in 0..count {
+            made.put_u64(0x7000 + slot * 16, if slot + 1 == count { DESIGNS[1] } else { DESIGNS[0] })
+            made.put_u64(0x7000 + slot * 16 + 8, slot)
+        }
+        assert whole(made).variant == (2 << 32) | 70
+        made.take_away(0x7000, 16)
+        assert is_refused(model(made), "equipment model pool entries unreadable")
+    }
+}
+
+test "the number of a ship's kind keeps its sign, and is read of the kind that the census saw" {
+    for (token, valid, index) in [(0u32, 1u8, std.i32.MIN), (0, 1, -1), (0x165, 0, 0), (0, 1, 17), (std.u32.MAX, 255, std.i32.MAX)] {
+        let made = vessel()
+        made.put_u64(VESSEL + Ship.SUBUNIT_DEFINITION.offset, engine.army.SubUnitDefinition.VTABLE_RVA.at)
+        made.put_u32(VESSEL + Ship.CLASS_DATABASE_ID.offset, token)
+        made.put_u8(VESSEL + Ship.DEFINITION_VALID.offset, valid)
+        made.put_i32(VESSEL + Ship.SUBUNIT_INDEX.original, index)
+        let row = ShipRow { class_id: token.to_i32(), ..census_row() }
+        assert subunit(made, row) == .Ok(index) && whole(made).subunit_index.is_none()
+        for at in [VESSEL + Ship.SUBUNIT_DEFINITION.offset, VESSEL + Ship.CLASS_DATABASE_ID.offset] {
+            let other = made.clone()
+            other.put_u8(at, made.bytes[at] ^ 1)
+            assert is_refused(subunit(other, row), "ship subunit identity differs from census")
+        }
+    }
+}
+priv fn subunit(made: MadeGame, row: ShipRow) -> Result<i32, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try Ship.read_model_subunit_index(VESSEL, row)
+    }
+}
+
+test "what is kept of a hull never stands in for another ship or another kind" {
+    let made = vessel()
+    made.put_i64(BANK + 8, 5)
+    made.put_i64(BANK + 24, 1)
+    let memo = ModelMemo.new()
+    assert model_with(made, VESSEL, census_row(), mut memo).is_ok()
+    let other = made.clone()
+    other.grow(0x8000)
+    for i in 0u64..0x930 { other.put_u8(0x7000 + i, made.bytes[VESSEL + i]) }
+    other.put_u64(0x7000 + Ship.HANDLE.offset, VESSEL_ID + (1 << 32))
+    other.put_text(0x7000 + Ship.FALLBACK_SPRITE.offset, "different")
+    other.put_i32(0x7000 + Ship.MODEL_NUMBER.original, 71)
+    other.put_i64(BANK + 24, 6)
+    other.put_u32(DESIGNS[1] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 11)
+    other.put_u64(DESIGNS[1] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[0])
+    let row = ShipRow { id: VESSEL_ID + (1 << 32), roster_ordinal: 9, ..census_row() }
+    let warm = model_with(other, 0x7000, row, mut memo)
+    let fresh = ModelMemo.new()
+    assert warm == model_with(other, 0x7000, row, mut fresh)
+    if warm is .Ok(read) {
+        assert read.0.variant == (2 << 32) | 70 && read.0.fallback_sprite == b"different"[..].to_vec() && read.0.model_number == 71 && read.0.roster_ordinal == 9 && read.0.hull_sprite == b"A"[..].to_vec()
+        assert read.1 is .Some(selected) && selected.handle == read.0.variant && selected.definition == KINDS[0]
+    } else { assert false }
+    // The design names another kind now, but the kind does not.
+    made.put_u32(DESIGNS[0] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 99)
+    assert is_refused(model_with(made, VESSEL, census_row(), mut memo), "ship model equipment definition identity mismatch")
+    for (i, name) in [(0u64, "B"), (1, "C")] {
+        made.put_u64(DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[i])
+        made.put_u32(KINDS[i] + engine.equipment.EquipmentType.TOKEN.offset, 99)
+        made.put_text(KINDS[i] + engine.equipment.EquipmentType.HULL_SPRITE.offset, name)
+        let read = model_with(made, VESSEL, census_row(), mut memo)
+        assert read is .Ok(found) && found.0.hull_sprite == std.bytes.of_str(name)
+    }
+}
+
+/// A ship of the kind that stands for none.
+priv fn without_kind() -> MadeGame {
+    let made = vessel()
+    let none = game.values.fixed_tokens.FixedToken.NullDefinition.id()
+    made.put_program(NULL_DEFINITION_RVA, KINDS[0])
+    made.put_u64(KINDS[0], engine.equipment.EquipmentType.NULL_VTABLE_RVA.at)
+    made.put_u32(KINDS[0] + engine.equipment.EquipmentType.TOKEN.offset, none)
+    made.put_u32(DESIGNS[0] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, none)
+    made.put_text(KINDS[0] + engine.equipment.EquipmentType.HULL_SPRITE.offset, "")
+    made
+}
+test "a design of no kind keeps its reference and has an empty picture, and nothing else passes for it" {
+    let row = whole(without_kind())
+    assert row.variant == (1 << 32) | 70 && row.hull_sprite.len() == 0 && row.fallback_sprite == b"destroyer"[..].to_vec()
+    for change in 0u64..4 {
+        let made = without_kind()
+        match change {
+            0 => made.put_program(NULL_DEFINITION_RVA, KINDS[0] + 8)
+            1 => made.put_u8(KINDS[0] + engine.equipment.EquipmentType.ACTIVE.offset, 1)
+            2 => made.put_u32(KINDS[0] + engine.equipment.EquipmentType.TOKEN.offset, 0x166)
+            _ => made.put_u64(DESIGNS[0] + 8, 70)
+        }
+        assert model(made).is_err()
+    }
+}

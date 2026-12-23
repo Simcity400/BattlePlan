@@ -49,9 +49,9 @@ priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.mem
     let count: u64 = 0
     let walk = engine.ship.Fleet.walk_timed_with_names(state, mut fleets, mut tasks, mut ships, { _ => 0u64 }, { _, mut _row => count += 1 }, mut names).capture
     out.push("plain fleets")
-    walk.fleets.cells(mut out)
-    walk.task_forces.cells(mut out)
-    walk.ships.cells(mut out)
+    walk.fleets.ship_cells(mut out)
+    walk.task_forces.ship_cells(mut out)
+    walk.ships.ship_cells(mut out)
     out.push(" $count\n")
     for row in fleets { push_fleet(mut out, "plain fleet", row, names) }
     for row in tasks { push_task(mut out, "plain task", row) }
@@ -61,17 +61,17 @@ priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.mem
 }
 priv fn push_ends(mut out: str, tag: str, walk: engine.ship.FleetCapture) {
     out.push(tag)
-    walk.fleets.cells(mut out)
-    walk.task_forces.cells(mut out)
-    walk.ships.cells(mut out)
+    walk.fleets.ship_cells(mut out)
+    walk.task_forces.ship_cells(mut out)
+    walk.ships.ship_cells(mut out)
     out.push("\n")
 }
 
 priv fn push_fleet(mut out: str, tag: str, row: engine.ship.FleetRow, names: [u8]) {
     out.push("$tag ${row.id} ${row.owner} ${row.home_base}")
-    row.leader.cells(mut out)
+    row.leader.ship_cells(mut out)
     put_text(mut out, names[row.name_start..row.name_start + row.name_len])
-    row.name_known.cells(mut out)
+    row.name_known.ship_cells(mut out)
     out.push("\n")
 }
 priv fn push_task(mut out: str, tag: str, row: engine.ship.TaskForceRow) {
@@ -79,16 +79,16 @@ priv fn push_task(mut out: str, tag: str, row: engine.ship.TaskForceRow) {
 }
 priv fn push_ship(mut out: str, tag: str, row: engine.ship.ShipRow, names: [u8], overrides: [u8]) {
     out.push("$tag ${row.id} ${row.task_force} ${row.strength} ${row.organisation} ${row.experience} ${row.category} ${row.sunk_convoys} ${row.class_id}")
-    row.acquired_manpower.cells(mut out)
-    row.required_manpower.cells(mut out)
-    row.roster_ordinal.cells(mut out)
+    row.acquired_manpower.ship_cells(mut out)
+    row.required_manpower.ship_cells(mut out)
+    row.roster_ordinal.ship_cells(mut out)
     put_span(mut out, names, row.name)
     out.push("\n")
     let .Some(naming) = row.naming else { return }
     out.push("naming ${naming.kind} ${naming.order} ${naming.ordered}")
     put_span(mut out, overrides, .Some(naming.override_name))
-    naming.programmatic.cells(mut out)
-    naming.equipment.cells(mut out)
+    naming.programmatic.ship_cells(mut out)
+    naming.equipment.ship_cells(mut out)
     out.push("\n")
 }
 
@@ -122,8 +122,8 @@ priv fn push_models(seen: [(u64, engine.ship.ShipRow)], mut kept: Kept, mut out:
         if maximum.is_ok() {
             out.push("operands")
             if own is .Some(operands) { out.push(if operands.has_criticals() { " 1 ${operands.modifier_guard()}" } else { " 0 ${operands.modifier_guard()}" }) } else { out.push(" - -") }
-            organisation.country().cells(mut out)
-            if organisation.weather() is .Some(weather) { weather.task().cells(mut out) } else { out.push(" -") }
+            organisation.country().ship_cells(mut out)
+            if organisation.weather() is .Some(weather) { weather.task().ship_cells(mut out) } else { out.push(" -") }
             out.push("\n")
         }
         let task = plain.task_force_at(task_of(pointer))
@@ -150,11 +150,11 @@ priv fn push_model(pointer: u64, row: engine.ship.ShipRow, mut memo: engine.ship
     put_text(mut out, model.hull_sprite)
     put_text(mut out, model.fallback_sprite)
     out.push(" ${model.model_number} ${model.formation_flags} ${model.roster_ordinal} ${model.definition_valid} ${model.carrier_air_base} ${model.maximum_strength} ${model.anti_air_base} ${model.maximum_organisation}")
-    model.has_criticals.cells(mut out)
-    model.air_capacity_kind.cells(mut out)
-    model.positive_equipment_flags.cells(mut out)
-    model.subunit_index.cells(mut out)
-    model.hull_variant.cells(mut out)
+    model.has_criticals.ship_cells(mut out)
+    model.air_capacity_kind.ship_cells(mut out)
+    model.positive_equipment_flags.ship_cells(mut out)
+    model.subunit_index.ship_cells(mut out)
+    model.hull_variant.ship_cells(mut out)
     if model.naval_power is .Some(power) { all(mut out, power) } else { out.push(" -") }
     out.push("\n")
     say(mut out, "capacity", try engine.ship.ShipAirCapacity.air_capacity_kind(pointer, model.formation_flags))
@@ -179,8 +179,8 @@ priv fn push_terms(ship: u64, task: engine.ship.TaskForceFields, own: Option<eng
                 out.push(" $state $owner $country")
                 all(mut out, terms.pride())
                 all(mut out, terms.support())
-                terms.leader().cells(mut out)
-                if last is .Some(before) { terms.differences(before).cells(mut out) } else { out.push(" -") }
+                terms.leader().ship_cells(mut out)
+                if last is .Some(before) { terms.differences(before).ship_cells(mut out) } else { out.push(" -") }
                 out.push("\n")
                 if own is .Some(operands) {
                     say(mut out, "again", try engine.ship.Ship.read_maximum_organisation_from_terms(ship, operands, terms, mut memo))
@@ -193,20 +193,20 @@ priv fn push_terms(ship: u64, task: engine.ship.TaskForceFields, own: Option<eng
         }
     }
     out.push("memo")
-    memo.task_terms(task).is_some().cells(mut out)
+    memo.task_terms(task).is_some().ship_cells(mut out)
     if memo.doctrine(task.pointer) is .Some(values) { all(mut out, values) } else { out.push(" -") }
     if memo.country_terms() is .Some((country, values)) {
-        country.cells(mut out)
+        country.ship_cells(mut out)
         all(mut out, values)
     } else { out.push(" -") }
-    memo.location_source(task.location).cells(mut out)
+    memo.location_source(task.location).ship_cells(mut out)
     if memo.fleet_source(task.fleet) is .Some((leader, values)) {
-        leader.cells(mut out)
+        leader.ship_cells(mut out)
         all(mut out, values)
     } else { out.push(" -") }
     if memo.weather() is .Some(weather) {
         out.push(" ${weather.area()} ${weather.night_factor()}")
-        weather.province_weather_unchanged(memo).cells(mut out)
+        weather.province_weather_unchanged(memo).ship_cells(mut out)
     } else { out.push(" -") }
     if memo.read_pride(memo.country() ?? 0) is .Some(pride) { all(mut out, pride) } else { out.push(" -") }
     out.push("\n")
@@ -217,29 +217,29 @@ priv fn push_held(pointer: u64, row: engine.ship.ShipRow, mut fields: engine.shi
     plain.visit(pointer)
     let now = fields.held()
     out.push("held")
-    now.variants_complete().cells(mut out)
-    now.revalidation_complete().cells(mut out)
+    now.variants_complete().ship_cells(mut out)
+    now.revalidation_complete().ship_cells(mut out)
     out.push(" ${now.task_force()} ${now.carrier_air_base()} ${now.medal_store()}")
     if now.revalidation_complete() { all(mut out, now.accumulators()) } else { out.push(" -") }
-    fields.task_force().cells(mut out)
+    fields.task_force().ship_cells(mut out)
     out.push("\n")
     for design in now.variants() {
         if design.pointer() == 0 { continue }
         out.push("design ${design.pointer()}")
-        design.complete().cells(mut out)
-        fields.held_variant_unchanged(design).cells(mut out)
+        design.complete().ship_cells(mut out)
+        fields.held_variant_unchanged(design).ship_cells(mut out)
         out.push("\n")
     }
     if kept.ships.get_view(row.id) is .Some(before) {
         out.push("since")
-        now.same(before).cells(mut out)
-        before.same(now).cells(mut out)
-        now.same_model(before, row.class_id).cells(mut out)
-        now.same_model(before, row.class_id + 1).cells(mut out)
-        fields.same_variants(before).cells(mut out)
-        fields.held_variants_unchanged(before).cells(mut out)
-        plain.same_variants(before).cells(mut out)
-        plain.held_variants_unchanged(before).cells(mut out)
+        now.same(before).ship_cells(mut out)
+        before.same(now).ship_cells(mut out)
+        now.same_model(before, row.class_id).ship_cells(mut out)
+        now.same_model(before, row.class_id + 1).ship_cells(mut out)
+        fields.same_variants(before).ship_cells(mut out)
+        fields.held_variants_unchanged(before).ship_cells(mut out)
+        plain.same_variants(before).ship_cells(mut out)
+        plain.held_variants_unchanged(before).ship_cells(mut out)
         out.push("\n")
         fields.visit_held(before)
         push_visited(mut out, "visited held", fields, now, before)
@@ -253,9 +253,9 @@ priv fn push_held(pointer: u64, row: engine.ship.ShipRow, mut fields: engine.shi
 }
 priv fn push_visited(mut out: str, tag: str, fields: engine.ship.ShipFields, now: engine.ship.HeldShip, before: engine.ship.HeldShip) {
     out.push(tag)
-    fields.held().same(now).cells(mut out)
-    fields.same_variants(before).cells(mut out)
-    fields.task_force().cells(mut out)
+    fields.held().same(now).ship_cells(mut out)
+    fields.same_variants(before).ship_cells(mut out)
+    fields.task_force().ship_cells(mut out)
     out.push("\n")
 }
 
@@ -279,7 +279,7 @@ fn push_commander(mut out: str, row: engine.ship.NavalCommanderInputsRow, timed:
     out.push("commander ${row.commander} ${row.country} ${row.category} ${row.experience}")
     all(mut out, row.skills)
     all(mut out, row.skill_definitions)
-    row.next_skill.cells(mut out)
+    row.next_skill.ship_cells(mut out)
     put_text(mut out, row.name)
     put_text(mut out, row.description)
     out.push(" ${row.timed_traits[0] - timed} ${row.timed_traits[1]} ${row.learning_threshold} ${row.modifier_feature_flags} ${row.modifier_callback_kind}\n")
