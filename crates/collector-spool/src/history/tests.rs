@@ -1,32 +1,216 @@
 use super::*;
 use replay_capture_spool::spool::Record;
+use replay_data::rows::TableRows;
 use replay_recording::identity::{CaptureMode, SampleBoundary, Verification};
 use std::io::Read as _;
 
-fn both_ways(replay: &Recorded) -> Numbers {
-    let (mut changes, mut hours) = (Numbers::default(), Numbers::default());
-    for span in &replay.index {
-        for table in numbered() {
-            changes
-                .see_changes(replay, span, table)
-                .unwrap_or_else(|error| panic!("{table:?} is read hour by hour: {error}"));
-            hours
-                .see_hours(replay, span, table, span.first_hour..=span.last_hour)
-                .unwrap();
+fn see_every_hour(numbers: &mut Numbers, replay: &Recorded, span: &Span, table: TableId) {
+    for hour in span.first_hour..=span.last_hour {
+        let frame = replay.frame(span, hour, &[table]).unwrap();
+        let (TableView::Complete(rows) | TableView::Truncated { rows, .. }) =
+            &*frame.tables[table.index()]
+        else {
+            continue;
+        };
+        macro_rules! events {
+            ($table:ident) => {
+                rows.rows::<tables::$table>()
+                    .unwrap()
+                    .iter()
+                    .for_each(|row| numbers.see_event(table, row.key() as u64))
+            };
+        }
+        macro_rules! epochs {
+            ($table:ident) => {
+                for row in rows.rows::<tables::$table>().unwrap() {
+                    numbers.politics_epoch = numbers.politics_epoch.max(row.epoch);
+                }
+            };
+        }
+        match table {
+            TableId::OperationCompletions => events!(OperationCompletions),
+            TableId::NavalResultSources => events!(NavalResultSources),
+            TableId::AirLossEvents => events!(AirLossEvents),
+            TableId::BuildingBombingDamage => events!(BuildingBombingDamage),
+            TableId::NuclearStrikes => events!(NuclearStrikes),
+            TableId::MarketEvents => events!(MarketEvents),
+            TableId::CountryPowerDaily => epochs!(CountryPowerDaily),
+            TableId::CountryPowerChanges => epochs!(CountryPowerChanges),
+            TableId::CountryPowerDailyCosts => epochs!(CountryPowerDailyCosts),
+            TableId::GovernmentChanges => epochs!(GovernmentChanges),
+            TableId::PoliticsCaptureCoverage => epochs!(PoliticsCaptureCoverage),
+            TableId::MapEvents => {
+                for row in rows.rows::<tables::MapEvents>().unwrap() {
+                    let next = row.next_sequence.saturating_sub(1);
+                    let (epoch, last) = numbers.map_events;
+                    numbers.map_events = (epoch.max(row.epoch), last.max(next));
+                }
+            }
+            _ => unreachable!("the event feed is always read hour by hour"),
         }
     }
-    assert_eq!(changes, hours, "the changes and every hour give different numbers");
-    changes
+}
+
+fn both_ways(replay: &Recorded) -> Numbers {
+    let columns = Numbers::of(replay).unwrap();
+    let mut hours = Numbers::default();
+    for span in &replay.index {
+        for table in numbered() {
+            if table == TableId::EventFeedHistory {
+                hours.see(replay, span, table).unwrap();
+            } else {
+                see_every_hour(&mut hours, replay, span, table);
+            }
+        }
+    }
+    assert_eq!(columns, hours, "the columns and every hour give different numbers");
+    columns
+}
+
+#[test]
+fn a_damaged_recording_gives_its_true_numbers_or_its_campaign_starts_a_new_file() {
+    let name = "01234567-89ab-cdef-0123-456789abcdef";
+    let id = name.as_bytes();
+    let whole = loaded_back_in_time(id).bytes().to_vec();
+    let numbers = Numbers::of(&Recorded::from_bytes(whole.clone(), id.to_vec()).unwrap()).unwrap();
+    let (mut judged, mut refused) = (0, Vec::new());
+    for at in (0..400).map(|step| step * 149 % 400 * whole.len() / 400) {
+        if judged >= 24 && !refused.is_empty() {
+            break;
+        }
+        let mut damaged = whole.clone();
+        damaged[at] ^= 0x5a;
+        let Ok(opened) = Recorded::from_bytes(damaged.clone(), id.to_vec()) else { continue };
+        if !opened.warnings.is_empty() {
+            continue;
+        }
+        judged += 1;
+        match Numbers::of(&opened) {
+            Ok(read) => assert_eq!(read, numbers, "byte {at} of {}", whole.len()),
+            Err(error) => {
+                assert!(!read_failed(&error), "byte {at}: {error}");
+                refused.push(damaged);
+            }
+        }
+    }
+    let damaged = refused.pop().expect("no damaged byte reached the numbers, which proves nothing");
+    let root = std::env::temp_dir().join(format!("hoi4_history_damaged_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let beside = root.join(format!("{name} (2)"));
+    fs::create_dir_all(&beside).unwrap();
+    let recording = root.join("Germany 1936.battleplan");
+    fs::write(&recording, &damaged).unwrap();
+    let session = SessionStart { id: 9, ..session() };
+    let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
+    let error = prepared.take(name, &session).err().unwrap();
+    let refused = NotContinued::of(&error).unwrap();
+    assert_eq!((refused.campaign.as_str(), refused.new_file), (name, true));
+    assert!(refused.reason.contains("Germany 1936.battleplan"), "{refused}");
+    let mut anew = PreparedCampaigns::load(&beside, &session, |_| Ok(())).unwrap();
+    let (tracker, lease) = anew.take(name, &session).unwrap();
+    assert!(lease.is_none() && tracker.last_observation().is_none());
+    assert_eq!(fs::read(&recording).unwrap(), damaged);
+    drop(prepared);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn another_language_or_game_version_starts_a_new_file_and_says_why() {
+    let name = "01234567-89ab-cdef-0123-456789abcdef";
+    let root = std::env::temp_dir().join(format!("hoi4_history_unlike_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Germany 1936.battleplan"), loaded_back_in_time(name.as_bytes()).bytes()).unwrap();
+    let mut translated = SessionStart { id: 9, ..session() };
+    translated.identity.language = "l_german".into();
+    let mut updated = SessionStart { id: 9, ..session() };
+    updated.identity.game_version = "after an update".into();
+    for unlike in [translated, updated] {
+        let mut prepared = PreparedCampaigns::load(&root, &unlike, |_| Ok(())).unwrap();
+        let error = prepared.take(name, &unlike).err().unwrap();
+        let refused = NotContinued::of(&error).unwrap();
+        assert!(refused.new_file && refused.reason.contains("different content"), "{refused}");
+    }
+    let same = SessionStart { id: 9, ..session() };
+    PreparedCampaigns::load(&root, &same, |_| Ok(())).unwrap().take(name, &same).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+struct Drive {
+    file: Vec<u8>,
+    reads_left: std::sync::atomic::AtomicUsize,
+}
+
+impl recording_format::ReadAt for Drive {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.file.len() as u64)
+    }
+
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        const NETWORK_GONE: i32 = 64;
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.reads_left.try_update(Relaxed, Relaxed, |left| left.checked_sub(1)).is_err() {
+            return Err(io::Error::from_raw_os_error(NETWORK_GONE));
+        }
+        self.file.as_slice().read_at(at, out)
+    }
+}
+
+#[test]
+fn a_drive_that_fails_while_the_numbers_are_read_never_starts_a_new_file() {
+    let id = b"01234567-89ab-cdef-0123-456789abcdef";
+    let whole = loaded_back_in_time(id).bytes().to_vec();
+    let numbers = Numbers::of(&Recorded::from_bytes(whole.clone(), id.to_vec()).unwrap()).unwrap();
+    let mut failed = 0;
+    for reads in 0.. {
+        let drive = std::sync::Arc::new(Drive { file: whole.clone(), reads_left: reads.into() });
+        match Recorded::from_source(drive, id.to_vec()).and_then(|replay| Numbers::of(&replay)) {
+            Ok(read) => {
+                assert_eq!(read, numbers);
+                break;
+            }
+            Err(error) => {
+                assert!(read_failed(&error), "after {reads} reads: {error}");
+                failed += 1;
+            }
+        }
+    }
+    assert!(failed > 4, "the drive failed at {failed} reads only, which proves little");
+}
+
+#[test]
+fn a_file_nothing_can_be_read_in_belongs_to_no_campaign_and_stops_no_other() {
+    let name = "01234567-89ab-cdef-0123-456789abcdef";
+    let root = std::env::temp_dir().join(format!("hoi4_history_unread_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let garbage = root.join(format!("{name}.battleplan"));
+    fs::write(&garbage, b"these are not the bytes of a recording").unwrap();
+    let session = SessionStart { id: 9, ..session() };
+    let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
+    let (tracker, lease) = prepared.take(name, &session).unwrap();
+    assert!(lease.is_none() && tracker.last_observation().is_none(), "the campaign starts afresh");
+    assert_eq!(fs::read(&garbage).unwrap(), b"these are not the bytes of a recording");
+    drop(prepared);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
 fn numbers_come_from_every_run_of_a_campaign_loaded_back_in_time() {
+    let replay = loaded_back_in_time(b"01234567-89ab-cdef-0123-456789abcdef");
+    assert_eq!(replay.index.len(), 3);
+    let numbers = both_ways(&replay);
+    assert_eq!(numbers.politics_epoch, 9);
+    assert_eq!(numbers.map_events, (9, 899));
+    assert_eq!(numbers.event_ledger_sequences, [None; 4]);
+}
+
+fn loaded_back_in_time(id: &[u8]) -> replay_live::fixtures::Written {
     use replay_data::{
         politics::PoliticsCaptureCoverageRow, rows::CampaignRow, rows::MapEventsRow,
     };
     use replay_frame::{frame::DecodedFrame, frame::FrameEncoder, frame::Metrics};
     use replay_recording::branches::{BranchReason, BranchStart, Parentage};
-    let id = b"01234567-89ab-cdef-0123-456789abcdef";
     let mut records = vec![Record::SessionStart(session())];
     for (branch, first, last, epochs) in [
         (1, 100, 112, [4, 9]),
@@ -86,14 +270,7 @@ fn numbers_come_from_every_run_of_a_campaign_loaded_back_in_time() {
             records.push(Record::Frame(encoder.encode(frame, hour == first).unwrap()));
         }
     }
-    let replay =
-        replay_live::fixtures::written(recorder_derive::writers(), id.to_vec(), &[records])
-            .unwrap();
-    assert_eq!(replay.index.len(), 3);
-    let numbers = both_ways(&replay);
-    assert_eq!(numbers.politics_epoch, 9);
-    assert_eq!(numbers.map_events, (9, 899));
-    assert_eq!(numbers.event_ledger_sequences, [None; 4]);
+    replay_live::fixtures::written(recorder_derive::writers(), id.to_vec(), &[records]).unwrap()
 }
 
 fn event_feed(
@@ -289,7 +466,10 @@ fn a_campaigns_recording_is_found_by_its_header_whatever_its_name() {
     drop(prepared);
     fs::remove_file(root.join("Germany 1936 - Copy.battleplan")).unwrap();
     fs::write(root.join("Damaged.battleplan"), b"junk").unwrap();
-    assert!(PreparedCampaigns::load(&root, &session, |_| Ok(())).is_err());
+    let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
+    assert!(prepared.take(id, &session).unwrap().1.is_some());
+    assert_eq!(fs::read(root.join("Damaged.battleplan")).unwrap(), b"junk");
+    drop(prepared);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -998,12 +1178,10 @@ fn the_history_load_leaves_no_thread_it_started_running() {
 
     let before = census();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
-    let refused = Recorded::open_newest_with(&unsaved, Threads::Inline).unwrap();
-    for span in &refused.index {
+    let opened = Recorded::open_newest_with(&unsaved, Threads::Inline).unwrap();
+    for span in &opened.index {
         let table = TableId::PoliticsCaptureCoverage;
-        Numbers::default()
-            .see_hours(&refused, span, table, span.first_hour..=span.last_hour)
-            .unwrap();
+        see_every_hour(&mut Numbers::default(), &opened, span, table);
     }
     let left: Vec<_> = census()
         .into_iter()
