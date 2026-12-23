@@ -1,0 +1,197 @@
+/// How the files of equipment, modules and upgrades are read.
+namespace content.names.equipment
+
+@derive(Copy)
+enum Node {
+    Top
+    Table
+    Equipment
+    Entries
+    Slots
+    Slot
+    Limit
+    ModifierStat
+    Override
+    Upgrades
+    Upgrade
+    LevelTriggers
+    LevelPools
+    Cost
+    Stats
+    Modules
+    Module
+    Conversion
+    CategoryMasks
+    SlotCategories
+    MissionStats
+    Filter
+    Duplicates
+    Duplicate
+    Pairs
+    ForEach
+    StatStatement
+    VariantStatement
+}
+
+/// Whether a slot that is defined twice is read or skipped depends on slots of a parent, which nobody knows while
+/// reading. The reader assumes that they are new, and says where it did; `decided` holds what turned out to be wrong.
+struct Reading {
+    names: Vec<content.parser.Token>
+    maybe: Vec<content.parser.Token>
+    inherited: bool
+    undecided: Option<str>
+    slot_fields: u64
+    decided: std.BTreeSet<u64>
+    assumed: Vec<u64>
+}
+fn Reading.new(move decided: std.BTreeSet<u64>) -> Reading { Reading { names: [], maybe: [], inherited: false, undecided: .None, slot_fields: 0, decided, assumed: [] } }
+
+priv fn Reading.slot(mut reading: Reading, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let index = reading.slot_fields
+    reading.slot_fields += 1
+    let name = content.parser.Token.c_str(field.key.text)
+    let known = reading.names.contains(name)
+    let unknown = !known && (reading.inherited || reading.maybe.contains(name))
+    if unknown && field.fresh && field.opens() {
+        if reading.decided.contains(index) { known = true } else { reading.assumed.push(index) }
+        unknown = false
+    }
+    if unknown && field.skips_block() && reading.undecided is .None {
+        reading.undecided = .Some("line ${field.key.line}: module slot ${content.script.native.lossy(field.key.text)} has a block value where the parent's slots decide whether it is already defined; the slot reader skips an existing slot and reads it otherwise, and the parent's slots are not read here")
+    }
+    if known { return .Skip }
+    if field.opens() {
+        reading.names.push(name)
+        return .Object(Node.Slot)
+    }
+    if field.value.is_keyword("inherit") {
+        reading.maybe.push(name)
+        return .One
+    }
+    let source = content.parser.Token.register(content.parser.c_string(field.value.text))
+    if source.is_rejected() { return .One }
+    if reading.names.contains(source) { reading.names.push(name) } else if reading.inherited || reading.maybe.contains(source) { reading.maybe.push(name) }
+    .One
+}
+
+priv fn is_level(field: content.script.native.Field) -> bool {
+    let level = content.parser.decimal_i32(field.key.text)
+    field.key.is_number() && level >= 1 && level <= 255
+}
+priv fn is_stat(words: content.script.Vocabulary, key: str) -> bool { stat_of(words, key) is .Some(_) }
+
+fn shape(words: content.script.Vocabulary, node: Node, field: content.script.native.Field, mut reading: Reading) -> content.script.native.Shape<Node> {
+    let key = field.word()
+    let opens = field.opens()
+    match node {
+        .Top => match key {
+            "equipments" => .Object(Node.Table)
+            "upgrades" => .Object(Node.Upgrades)
+            "equipment_modules" => .Object(Node.Modules)
+            "search_filters" => .Object(Node.Filter)
+            "duplicate_archetypes" => if opens { .Object(Node.Duplicates) } else { .Skip }
+            _ => .Skip
+        }
+        .Table => {
+            reading.names.clear()
+            reading.maybe.clear()
+            reading.inherited = false
+            .Object(Node.Equipment)
+        }
+        .Equipment => equipment_field(words, field, key, mut reading)
+        .Entries | .Override | .Pairs => .One
+        .Slots => reading.slot(field)
+        .Slot => match key { "gfx" | "required" => .One, "allowed_module_categories" => .ListIfOpen, _ => .Skip }
+        .Limit => if key is "category" | "module" | "title" | "count" { .One } else { .Skip }
+        .ModifierStat => if key is "type" | "value" | "modifier" { .One } else { .Skip }
+        .Upgrades => .Object(Node.Upgrade)
+        .Upgrade => match key {
+            "level_requirements" => if opens { .Object(Node.LevelTriggers) } else { .Skip }
+            "resource_cost_thresholds" => if opens { .Object(Node.LevelPools) } else { .Skip }
+            "linear_cost" => .Object(Node.Cost)
+            "cost" => if field.value_word() is "land" | "naval" | "air" { .One } else { .Skip }
+            "abbreviation" | "max_level" => .One
+            "add_stats" | "add_average_stats" | "multiply_stats" => .Object(Node.Stats)
+            _ => if is_stat(words, key) { .One } else if key == "attrition" { .Object(Node.Entries) } else { .Skip }
+        }
+        .LevelTriggers => if is_level(field) { .Trigger } else { .Skip }
+        .LevelPools => if is_level(field) { .Object(Node.Entries) } else { .Skip }
+        .Cost => if key is "cost_by_level" | "cost_by_level_for_licensed_equipment" { .One } else { .Skip }
+        .Stats => if is_stat(words, key) { .One } else { .Skip }
+        .Modules => if key == "limit" { .Trigger } else { .Object(Node.Module) }
+        .Module => module_field(key, opens)
+        .Conversion => match key { "convert_cost_ic" | "module_category" | "module" => .One, "convert_cost_resources" => .Object(Node.Entries), _ => .Skip }
+        .CategoryMasks => .ListIfOpen
+        .SlotCategories => if opens { .List } else { .Skip }
+        .MissionStats => match key { "limit" => .ListIfOpen, "add_stats" | "add_average_stats" | "multiply_stats" => .Object(Node.Stats), _ => .Skip }
+        .Filter => if key == "values" { .List } else { .One }
+        .Duplicates => .Object(Node.Duplicate)
+        .Duplicate => match key {
+            "ai_type" | "archetype" | "substitute" | "sprite" | "picture" | "only_duplicate_archetype" | "default_carrier_composition_weight" | "interface_overview_category_index" | "air_map_icon_frame" => .One
+            "type" | "forbid_mission_type" => .ListIfOpen
+            "module_slots" => if opens { .SkipIfOpen } else if field.value.is_keyword("none") { .One } else { .Skip }
+            "variant_name" => if opens { .Object(Node.Pairs) } else { .Skip }
+            "for_each" => if opens { .Object(Node.ForEach) } else { .Skip }
+            _ => .Skip
+        }
+        .ForEach => if key == "variant_name" { .Pair(Node.VariantStatement) } else if is_stat(words, key) { .Pair(Node.StatStatement) } else { .Skip }
+        .StatStatement => if key is "set" | "multiply" | "add" { .One } else { .Skip }
+        .VariantStatement => if key == "find_and_replace" { .Strings } else { .Skip }
+    }
+}
+
+priv fn equipment_field(words: content.script.Vocabulary, field: content.script.native.Field, key: str, mut reading: Reading) -> content.script.native.Shape<Node> {
+    match key {
+        "can_convert_from" | "upgrades" => .List
+        "type" | "allow_mission_type" | "forbid_mission_type" | "allowed_types" | "alias" => .ListIfOpen
+        "attrition" | "resources" | "default_modules" => .Object(Node.Entries)
+        "module_slots" => {
+            if field.value.is_keyword("inherit") {
+                reading.names.clear()
+                reading.maybe.clear()
+                reading.inherited = true
+            }
+            .ObjectIfOpen(Node.Slots)
+        }
+        "modifier_stat" => .Object(Node.ModifierStat)
+        "upgrade_window_override" => .Object(Node.Override)
+        "module_count_limit" => .Object(Node.Limit)
+        "module_add_stats_multiplier" | "module_multiply_stats_multiplier" | "scaled_by_reliability" => .Object(Node.Stats)
+        "can_be_produced" | "can_be_lend_leased" => .Trigger
+        "abbreviation" | "active" | "ai_type" | "air_map_icon_frame" | "archetype" | "can_license" | "carrier_capable" | "default_carrier_composition_weight" | "derived_variant_name" | "family" | "group_by" | "interface_category" | "interface_overview_category_index" => .One
+        "is_archetype" | "is_buildable" | "is_convertable" | "is_frame" | "lend_lease_cost" | "manpower" | "max_dockyard_factories" | "max_military_factories" | "model" | "naval_dominance_factor" | "offensive_weapons" | "one_use_only" | "parent" | "picture" | "priority" => .One
+        "sprite" | "substitute" | "supply_truck" | "type_override" | "variant_name" | "visual_level" | "visual_tech_level_addition" | "year" => .One
+        _ => if is_stat(words, key) { .One } else { .Skip }
+    }
+}
+
+priv fn module_field(key: str, opens: bool) -> content.script.native.Shape<Node> {
+    match key {
+        "can_convert_from" => .Object(Node.Conversion)
+        "forbid_equipment_type_exact_match_for_category" => if opens { .Object(Node.CategoryMasks) } else { .Skip }
+        "allowed_module_categories" => if opens { .Object(Node.SlotCategories) } else { .Skip }
+        "manpower" | "parent" | "category" | "mega_carrier" | "abbreviation" | "gfx" | "sfx" | "dismantle_cost_ic" | "xp_cost" => .One
+        "forbid_equipment_type_exact_match" | "allow_mission_type" | "forbid_module_categories" | "gui_category" | "add_equipment_type" | "allow_equipment_type" | "forbid_equipment_type" => .ListIfOpen
+        "mission_type_stats" => .Object(Node.MissionStats)
+        "allowed" => .Trigger
+        "critical_parts" => .List
+        "build_cost_resources" | "dismantle_cost_resources" => .Object(Node.Entries)
+        "add_stats" | "add_average_stats" | "multiply_stats" => .Object(Node.Stats)
+        _ => .Skip
+    }
+}
+
+fn ModuleSlot.read(fields: [content.parser.Item]) -> ModuleSlot {
+    let result = ModuleSlot.default()
+    for field in fields {
+        if field.keyword_is("required") {
+            if field.value.scalar() is .Some(text) && content.parser.read_bool(text) is .Some(said) { result.required = said }
+        } else if field.keyword_is("gfx") {
+            if field.value.scalar() is .Some(text) { result.gfx = content.parser.c_string(text).to_vec() }
+        } else if field.keyword_is("allowed_module_categories") {
+            if field.value.items() is .Some(categories) { for category in categories { result.categories.push(folded_value(category)) } } else { result.categories.push(folded_value(field)) }
+        }
+    }
+    result
+}
+priv fn folded_value(item: content.parser.Item) -> Vec<u8> { if item.value.scalar() is .Some(text) { content.parser.lower(content.parser.c_string(text)) } else { [] } }

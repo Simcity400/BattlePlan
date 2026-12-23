@@ -1,17 +1,80 @@
+/// Which country has which tag, and the file that describes it.
 namespace content.names.country_tags
 
 @derive(Eq, Default)
 pub struct TagIndex {
+    /// The country's file by its tag; the first declaration counts.
     pub files: std.BTreeMap<str, str>
+    /// Keys that are no tags.
     pub skipped: Vec<str>
 }
-
 @derive(Eq)
 pub struct CountryTag {
     pub file: str
+    /// One of the tags that the game gives to countries it makes up.
     pub dynamic: bool
 }
 
-pub fn country_tag_index(layers: content.layers.Layers) -> TagIndex needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_definitions(layers: content.layers.Layers) -> std.BTreeMap<str, CountryTag> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn TagIndex.warning(tag_index: TagIndex) -> Option<str> { sys.missing() }
+pub const FOLDER: str = "common/country_tags/"
+
+pub fn TagIndex.warning(index: TagIndex) -> Option<str> {
+    if index.skipped.len() == 0 { return .None }
+    .Some("${index.skipped.len()} common/country_tags keys are not three bytes, so the game declares no tag for them: ${std.text.join(index.skipped, "; ")}")
+}
+
+priv fn parsed(path: str, bytes: [u8]) -> content.parser.Document fails { content.Failure } {
+    content.parser.parse(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+}
+
+pub fn country_tag_index(layers: content.layers.Layers) -> TagIndex needs { content.Reading } fails { content.Failure } {
+    let index = TagIndex.default()
+    for file in content.layers.script_files(layers, FOLDER, ".txt")? {
+        let path = std.text.from_utf8_lossy(file)
+        for item in parsed(path, layers.read(file)?)?.items {
+            let .Some(key) = item.key else { continue }
+            if item.keyword_is("dynamic_tags") { continue }
+            let tag = content.script.native.lossy(key)
+            if key.len() != 3 {
+                index.skipped.push("$path: $tag")
+                continue
+            }
+            let .Some(own) = item.value.scalar_str() else { fail content.Failure.content("$path: country tag $tag names its file with an unsupported block") }
+            if !index.files.contains(tag) { index.files.insert(tag, "common/${without_quotes(own)}") }
+        }
+    }
+    index
+}
+priv fn without_quotes(text: str) -> str {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && text.byte(from) == '"' { from += 1 }
+    while to > from && text.byte(to - 1) == '"' { to -= 1 }
+    "${text[from..to]}"
+}
+
+pub fn read_definitions(layers: content.layers.Layers) -> std.BTreeMap<str, CountryTag> needs { content.Reading } fails { content.Failure } {
+    let tags: std.BTreeMap<str, CountryTag> = std.BTreeMap.new()
+    let dynamic = false
+    for file in content.layers.script_files(layers, FOLDER, ".txt")? {
+        let path = std.text.from_utf8_lossy(file)
+        for item in parsed(path, layers.read(file)?)?.items {
+            if item.keyword_is("dynamic_tags") {
+                // Only the tags after the last such line are for countries that the game makes up.
+                let settled: std.BTreeMap<str, CountryTag> = std.BTreeMap.new()
+                tags.for_each { tag, own => settled.insert(tag.clone(), CountryTag { file: own.file.clone(), dynamic: false }) }
+                tags = settled
+                dynamic = true
+                continue
+            }
+            let tag = item.key_str() catch { refused => fail content.Failure.content("$path: country tag: ${refused.why()}") }
+            if tag.is_empty() { fail content.Failure.content("$path: empty country tag") }
+            let own = item.value.read_str() catch { refused => {
+                let shown = ""
+                content.push_quoted(mut shown, tag)
+                fail content.Failure.content("$path: country tag $shown has an unsupported country file: ${refused.why()}")
+            } }
+            if !tags.contains(tag) { tags.insert(tag, CountryTag { file: "common/$own", dynamic }) }
+        }
+    }
+    tags
+}

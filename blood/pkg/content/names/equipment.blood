@@ -1,8 +1,11 @@
+/// Equipment: weapons, vehicles, ships and planes with all their figures.
 namespace content.names.equipment
 
 @derive(Eq)
 pub struct Equipment {
     pub name: Vec<u8>
+    /// Other names, in small letters.
+    aliases: Vec<Vec<u8>>
     pub is_archetype: bool
     pub supply_truck: bool
     pub archetype: Option<u64>
@@ -43,13 +46,6 @@ pub struct Equipment {
     pub duplicate: bool
 }
 
-@derive(Eq)
-pub struct Database {
-    pub equipment: Vec<Equipment>
-    pub misreads: Vec<str>
-    pub lost: Option<str>
-}
-
 @derive(Eq, Default)
 pub struct ModuleSlot {
     pub required: bool
@@ -69,29 +65,211 @@ pub struct ModuleConditions {
     pub allowed: Vec<content.parser.Item>
 }
 
-pub const DIRECTORY: str = "common/units/equipment/"
+/// All equipment, modules and upgrades of a recording's content.
+@derive(Eq)
+pub struct Database {
+    pub equipment: Vec<Equipment>
+    /// By the number of the equipment.
+    priv rework: Vec<content.names.equipment.rework.Sources>
+    /// From names and aliases in small letters.
+    priv by_name: std.BTreeMap<Vec<u8>, u64>
+    priv upgrades: std.BTreeMap<Vec<u8>, Upgrade>
+    /// Sorted by the name in small letters.
+    priv modules: Vec<Module>
+    pub misreads: Vec<str>
+    /// Where the reading had to stop. Nothing is sure then.
+    pub lost: Option<str>
+    /// For each module slot of the file read last: whether the equipment had it already.
+    priv slot_trace: Vec<bool>
+}
+@derive(Eq)
+struct Upgrade { stats: content.names.equipment.design.StatGroup, design: content.names.equipment.design.UpgradeDesign }
+@derive(Eq)
+struct Module {
+    folded: Vec<u8>
+    spelling: Vec<u8>
+    /// Its place among the declarations.
+    number: u64
+    /// The categories it adds.
+    mask: u64
+    design: content.names.equipment.design.ModuleDesign
+    stats: content.names.equipment.design.StatGroup
+    conditions: ModuleConditions
+}
+/// A module with its name in small letters.
+@derive(Copy)
+pub struct NamedModule { pub name: view Vec<u8>, pub design: view content.names.equipment.design.ModuleDesign, pub stats: view content.names.equipment.design.StatGroup }
 
-pub fn files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn equipment_pool_roster(database: Database) -> std.BTreeSet<Vec<u8>> { sys.missing() }
-pub fn mission_mask(name: [u8]) -> u32 fails { content.Refused } { sys.missing() }
-pub fn normalize_category(mask: u64) -> u64 { sys.missing() }
-pub fn Equipment.unread_multipliers_for(equipment: Equipment, group: content.names.equipment.design.StatGroup) -> Vec<(u64, view str)> from { equipment, group } { sys.missing() }
-pub fn Equipment.name_str(equipment: Equipment) -> view str from { equipment } fails { content.parser.NotText } { sys.missing() }
-pub fn Database.upgrade_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.UpgradeDesign> from { database } { sys.missing() }
-pub fn Database.module_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.ModuleDesign> from { database } { sys.missing() }
-pub fn Database.module_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { sys.missing() }
-pub fn Database.all_module_designs(database: Database) -> Vec<([u8], view content.names.equipment.design.ModuleDesign, Option<view content.names.equipment.design.StatGroup>)> from { database } { sys.missing() }
-pub fn Database.upgrade_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { sys.missing() }
-pub fn Database.module_conditions(database: Database, name: [u8]) -> Option<view ModuleConditions> from { database } { sys.missing() }
-pub fn Database.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn Database.for_aircraft_catalogue(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn Database.load_complete(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn Database.get(database: Database, name: [u8]) -> Option<u64> { sys.missing() }
-pub fn Database.named(database: Database, name: [u8]) -> Option<view Equipment> from { database } { sys.missing() }
-pub fn Database.technology_child(database: Database, name: str, feature_21: Result<bool, str>) -> Option<view Equipment> from { database, name } fails { content.Refused } { sys.missing() }
-pub fn Database.category(database: Database, equipment: Equipment) -> u64 { sys.missing() }
-pub fn Database.primary_category(database: Database, equipment: Equipment) -> u64 { sys.missing() }
-pub fn Database.modules_add(database: Database, bits: u64) -> bool { sys.missing() }
-pub fn Database.module(database: Database, name: [u8]) -> Option<[u8]> from { database } { sys.missing() }
-pub fn Database.module_category(database: Database, name: [u8]) -> Option<u64> { sys.missing() }
-pub fn Database.group_admits(database: Database, members: [Vec<u8>], at: u64) -> bool { sys.missing() }
+pub const DIRECTORY: str = "common/units/equipment/"
+priv const MINIMUM_BUILD_COST: i64 = 10_000
+
+pub fn Database.new() -> Database { Database { equipment: [], rework: [], by_name: std.BTreeMap.new(), upgrades: std.BTreeMap.new(), modules: [], misreads: [], lost: .None, slot_trace: [] } }
+
+/// The files of upgrades, of modules and of equipment.
+pub fn files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let files: Vec<Vec<u8>> = []
+    for folder in ["${DIRECTORY}upgrades/", "${DIRECTORY}modules/", DIRECTORY] { for path in move content.layers.script_files(layers, folder, ".txt")? { files.push(path) } }
+    files
+}
+
+pub fn stat_of(words: content.script.Vocabulary, word: str) -> Option<u64> { if word.is_empty() { .None } else { content.script.equipment_stats.stat_index(words, word) ?? .None } }
+fn token_category(words: content.script.Vocabulary, text: [u8], quoted: bool) -> u64 { if quoted { 0 } else { (content.script.equipment_stats.category_mask(words, text) ?? .None) ?? 0 } }
+/// The number at the start of a text as the C library reads it (`strtoull`).
+priv fn unsigned_decimal(text: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < text.len() && (text[at] == ' ' || text[at] >= 9 && text[at] <= 13) { at += 1 }
+    let negative = at < text.len() && text[at] == '-'
+    if at < text.len() && text[at] is '-' | '+' { at += 1 }
+    let value: u64 = 0
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+        let digit = (text[at] - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return std.u64.MAX }
+        value = value * 10 + digit
+        at += 1
+    }
+    if negative { 0u64.wrapping_sub(value) } else { value }
+}
+priv fn one_category(words: content.script.Vocabulary, text: [u8], quoted: bool) -> u64 {
+    let mask = token_category(words, text, quoted)
+    if mask == 0 { unsigned_decimal(text) } else { mask }
+}
+/// The categories that a field names, by word or by number.
+pub fn category_list(words: content.script.Vocabulary, field: content.parser.Item) -> u64 {
+    if field.value.scalar() is .Some(text) { return one_category(words, text, field.quoted()) }
+    let mask: u64 = 0
+    if field.value.items() is .Some(items) { for item in items { if item.value.scalar() is .Some(text) { mask = mask | one_category(words, text, item.quoted()) } } }
+    mask
+}
+
+/// The names under which equipment can be asked for, as the game's words.
+pub fn equipment_pool_roster(database: Database) -> std.BTreeSet<Vec<u8>> {
+    let roster: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    database.by_name.for_each { name, _ => if content.parser.Token.c_str(name) is .Name(word) { let _ = roster.insert(word.clone()) } }
+    roster
+}
+/// The names of the upgrades, in small letters.
+pub fn Database.upgrade_names(database: Database) -> std.BTreeSet<Vec<u8>> {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    database.upgrades.for_each { name, _ => let _ = names.insert(name.clone()) }
+    names
+}
+/// The bit of an air mission.
+pub fn mission_mask(words: content.script.Vocabulary, name: [u8]) -> u32 fails { content.Refused } {
+    let name = content.parser.c_string(name)
+    let missions = match words.auxiliary.equipment_missions { .Ok(missions) => missions, .Err(withheld) => fail content.Refused { why: "The game's air missions are not known: $withheld" } }
+    for mission in missions { if content.parser.same_word(mission.0, name) { return mission.1 } }
+    fail content.Refused { why: "${content.script.native.lossy(name)} is not an air mission of this game build" }
+}
+/// Of the kinds of ships only the greatest counts.
+pub fn normalize_category(mask: u64) -> u64 {
+    if mask & 0x40 != 0 { mask & ~0x181u64 } else if mask & 0x80 != 0 { mask & ~0x101u64 } else if mask & 0x100 != 0 { mask & ~0x1u64 } else { mask }
+}
+
+/// The equipment's own factors for the group's terms that could not be read.
+pub fn Equipment.unread_multipliers_for(equipment: Equipment, group: content.names.equipment.design.StatGroup) -> Vec<(u64, str)> {
+    let found: Vec<(u64, str)> = []
+    for unread in equipment.unread_multipliers {
+        let touched = if unread.0 == .Add { has_term(group.add, unread.1) || has_term(group.average, unread.1) } else { has_term(group.multiply, unread.1) }
+        if touched { found.push((unread.1, unread.2.clone())) }
+    }
+    found
+}
+priv fn has_term(terms: [content.names.equipment.design.StatValue], index: u64) -> bool {
+    for term in terms { if term.index == index { return true } }
+    false
+}
+pub fn Equipment.name_str(equipment: Equipment) -> str fails { content.parser.NotText } { content.parser.text(equipment.name)? }
+fn Equipment.floor_build_cost(mut equipment: Equipment) {
+    let index = content.script.equipment_stats.BUILD_COST_IC_STAT
+    if equipment.stats[index] < MINIMUM_BUILD_COST { equipment.stats[index] = MINIMUM_BUILD_COST }
+}
+fn Equipment.new(move name: Vec<u8>, at: u64) -> Equipment {
+    Equipment {
+        name, aliases: [], is_archetype: false, supply_truck: false, archetype: .None, parent: at, family: at, category: 0, module_category: 0, allowed_types: 0
+        type_override: [], default_modules: [], module_slots: [], module_slot_rules: [], module_count_limits: [], upgrades: [], can_convert_from: [], is_buildable: true
+        interface_category: [], sprite: [], model: [], variant_name: [], derived_variant_name: [], visual_level: 0, air_map_icon_frame: 0, carrier_capable: false
+        visual_tech_level_addition: 1, model_priority: 1, depth: 0, stats: [0; 78], module_add_stats_multiplier: [], module_multiply_stats_multiplier: []
+        scaled_by_reliability: [], unread_terms: [], unread_multipliers: [], manpower: .None, naval_dominance_factor: .None, resources: [], off_sheet: [], duplicate: false
+    }
+}
+
+priv fn Database.upgrade(database: Database, name: [u8]) -> Option<view Upgrade> from { database } { if content.parser.Token.c_str(name) is .Name(word) { database.upgrades.get_view(word) } else { .None } }
+pub fn Database.upgrade_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.UpgradeDesign> from { database } { if database.upgrade(name) is .Some(upgrade) { .Some(upgrade.design) } else { .None } }
+pub fn Database.upgrade_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { if database.upgrade(name) is .Some(upgrade) { .Some(upgrade.stats) } else { .None } }
+
+/// The place of the module, or where it would go.
+fn Database.module_place(database: Database, folded: Vec<u8>) -> (u64, bool) {
+    let at = std.slice.partition_point(database.modules, { module => std.bytes.cmp(module.folded, folded) == .Less })
+    (at, at < database.modules.len() && database.modules[at].folded == folded)
+}
+/// A word that is no name stands for the first module whose name is none either.
+priv fn Database.find_module(database: Database, name: [u8]) -> Option<u64> {
+    if content.parser.Token.c_str(name) is .Name(word) {
+        let (at, known) = database.module_place(word)
+        return if known { .Some(at) } else { .None }
+    }
+    let first: Option<u64> = .None
+    for at in 0..database.modules.len() {
+        if content.parser.Token.register(database.modules[at].spelling).is_rejected() && !(first is .Some(best) && database.modules[best].number < database.modules[at].number) { first = .Some(at) }
+    }
+    first
+}
+pub fn Database.module_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.ModuleDesign> from { database } { if database.find_module(name) is .Some(at) { .Some(database.modules[at].design) } else { .None } }
+pub fn Database.module_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { if database.find_module(name) is .Some(at) { .Some(database.modules[at].stats) } else { .None } }
+pub fn Database.module_conditions(database: Database, name: [u8]) -> Option<view ModuleConditions> from { database } { if database.find_module(name) is .Some(at) { .Some(database.modules[at].conditions) } else { .None } }
+/// The module's name as it is written first.
+pub fn Database.module(database: Database, name: [u8]) -> Option<[u8]> from { database } { if database.find_module(name) is .Some(at) { .Some(database.modules[at].spelling) } else { .None } }
+pub fn Database.module_category(database: Database, name: [u8]) -> Option<u64> { if database.find_module(name) is .Some(at) { .Some(database.modules[at].mask) } else { .None } }
+/// Every module, sorted by its name.
+pub fn Database.all_module_designs(database: Database) -> Vec<NamedModule> from { database } {
+    let all: Vec<NamedModule> = []
+    for at in 0..database.modules.len() { all.push(NamedModule { name: database.modules[at].folded, design: database.modules[at].design, stats: database.modules[at].stats }) }
+    all
+}
+/// Whether any module adds one of the categories.
+pub fn Database.modules_add(database: Database, bits: u64) -> bool {
+    for module in database.modules { if module.mask & bits != 0 { return true } }
+    false
+}
+
+/// The number of the equipment with this name or alias.
+pub fn Database.get(database: Database, name: [u8]) -> Option<u64> { database.by_name.get_cloned(content.parser.lower(content.parser.c_string(name))) }
+pub fn Database.named(database: Database, name: [u8]) -> Option<view Equipment> from { database } { if database.get(name) is .Some(at) { .Some(database.equipment[at]) } else { .None } }
+/// The equipment that a technology brings; `feature_21` says whether railway guns exist.
+pub fn Database.technology_child(database: Database, name: str, feature_21: Result<bool, str>) -> Option<view Equipment> from { database } fails { content.Refused } {
+    if database.lost is .Some(lost) { fail content.Refused { why: "equipment $name: database unavailable past $lost" } }
+    let .Some(at) = database.get(name) else { return .None }
+    if database.category(database.equipment[at]) & 0x200 != 0 {
+        match feature_21 { .Ok(known) => { if !known { return .None } }, .Err(why) => fail content.Refused { why: why.clone() } }
+    }
+    .Some(database.equipment[at])
+}
+/// The categories of the equipment with those of its modules.
+pub fn Database.category(database: Database, equipment: Equipment) -> u64 { normalize_category(database.primary_category(equipment) | equipment.module_category) }
+pub fn Database.primary_category(database: Database, equipment: Equipment) -> u64 {
+    if equipment.category != 0 { return equipment.category }
+    if equipment.archetype is .Some(archetype) { database.equipment[archetype].category } else { 0 }
+}
+/// Whether a list of names and categories holds the equipment.
+pub fn Database.group_admits(database: Database, words: content.script.Vocabulary, members: [Vec<u8>], at: u64) -> bool {
+    let equipment: view Equipment = database.equipment[at]
+    let archetype: Vec<u8> = []
+    let family: Vec<u8> = []
+    if equipment.archetype is .Some(own) {
+        archetype = database.equipment[own].name.clone()
+        family = database.equipment[database.equipment[own].family].name.clone()
+    }
+    for member in members { if content.parser.same_word(member, equipment.name) || content.parser.same_word(member, archetype) || content.parser.same_word(member, family) { return true } }
+    let mask = database.category(equipment)
+    for member in members { if token_category(words, member, false) & mask != 0 { return true } }
+    false
+}
+/// The parent, or the archetype of equipment without one.
+pub fn Database.next(database: Database, at: u64) -> Option<u64> {
+    if database.equipment[at].parent != at { return .Some(database.equipment[at].parent) }
+    if database.equipment[at].archetype is .Some(archetype) && archetype != at { .Some(archetype) } else { .None }
+}
+pub fn Database.rework_of(database: Database, at: u64) -> content.names.equipment.rework.Sources { if at < database.rework.len() { database.rework[at].clone() } else { content.names.equipment.rework.Sources.default() } }
+
+/// The whole database, or why it can't be followed to its end.
+pub fn Database.complete(database: Database) fails { content.Failure } { if database.lost is .Some(lost) { fail content.Failure.content("the equipment database cannot be followed past $lost") } }
