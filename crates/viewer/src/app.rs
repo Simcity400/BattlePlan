@@ -2873,7 +2873,7 @@ impl Viewer {
     }
 
     pub(crate) fn undrawn_parts(&self) -> Vec<String> {
-        self.scene_part_refusals.clone()
+        self.scene_part_refusals.iter().chain(self.scene.iter().flat_map(|scene| scene.shader_refusals().keys())).cloned().collect()
     }
 
     pub(crate) fn visual_mod_notes(&self) -> Option<Vec<String>> {
@@ -3035,6 +3035,10 @@ impl Viewer {
         if let Some(view) = self.last_view.as_mut().or(self.opening_view.as_mut()) {
             view.camera = placement.on(MapSize::of(&document.map), defines);
         }
+    }
+
+    pub(crate) fn waiting_draw(&self) -> Option<String> {
+        self.scene.as_ref().and_then(Scene::waiting_draw)
     }
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {

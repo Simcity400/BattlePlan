@@ -801,6 +801,14 @@ impl Building {
     }
 }
 
+std::thread_local! {
+    static WAITS_FOR_BUILDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn wait_for_builds(wait: bool) {
+    WAITS_FOR_BUILDS.set(wait);
+}
+
 pub fn builds_under_way() -> usize {
     *BUILDING.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -1679,7 +1687,7 @@ impl Cache {
                             Ok(Arc::new(core))
                         })
                     },
-                    !crate::gpu::stats::on_window_thread(),
+                    WAITS_FOR_BUILDS.get() || !crate::gpu::stats::on_window_thread(),
                 );
                 diagnostics.credit();
                 let result = match made {

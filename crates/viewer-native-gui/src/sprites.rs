@@ -2248,7 +2248,10 @@ impl SpritePass {
                         }
                     }
                 }
-                Err(_) if self.take_waiting() => self.waited = true,
+                Err(_) if self.take_waiting() => {
+                    self.waited = true;
+                    arena.draw_waited(|| gui_refusal(native));
+                }
                 Err(reason) => {
                     if self.logged.insert(reason.clone()) {
                         eprintln!("{reason}");
