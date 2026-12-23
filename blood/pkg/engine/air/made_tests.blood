@@ -1,0 +1,39 @@
+/// Memory that a test makes up, byte by byte. What was not written cannot be read.
+namespace engine.air
+
+struct Made { bytes: std.OrderedMap<u64, u8> }
+
+priv const BASE: u64 = 0x1_4000_0000
+
+fn Made.new() -> Made { Made { bytes: std.OrderedMap.new() } }
+fn Made.put(mut made: Made, address: u64, bytes: [u8]) { for i in 0..bytes.len() { made.bytes.insert(address + i, bytes[i]) } }
+fn Made.zeros(mut made: Made, address: u64, length: u64) { for i in 0..length { made.bytes.insert(address + i, 0) } }
+fn Made.word(mut made: Made, address: u64, value: u64, width: u64) { for i in 0..width { made.bytes.insert(address + i, (value >> (i * 8)).to_u8()) } }
+fn Made.u8(mut made: Made, address: u64, value: u8) { made.word(address, value.to_u64(), 1) }
+fn Made.u32(mut made: Made, address: u64, value: u32) { made.word(address, value.to_u64(), 4) }
+fn Made.i32(mut made: Made, address: u64, value: i32) { made.word(address, value.to_u32().to_u64(), 4) }
+fn Made.u64(mut made: Made, address: u64, value: u64) { made.word(address, value, 8) }
+fn Made.i64(mut made: Made, address: u64, value: i64) { made.word(address, value.to_u64(), 8) }
+/// The method table of an object.
+fn Made.table(mut made: Made, address: u64, table: exe.Rva) { made.u64(address, BASE + table.at) }
+fn Made.list(mut made: Made, address: u64, data: u64, count: u32) {
+    made.u64(address, data)
+    made.u32(address + 8, count)
+    made.u32(address + 12, count)
+}
+/// Takes one byte away, so that a read across it fails.
+fn Made.forget(mut made: Made, address: u64) { let _ = made.bytes.remove(address) }
+
+fn Made.image(made: Made) -> engine.memory.Image {
+    let all = made.bytes.clone().into_entries()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches: Vec<engine.memory.Stretch> = []
+    for (address, byte) in all {
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].address + stretches[last - 1].bytes.len() == address { stretches[last - 1].bytes.push(byte) }
+        else { stretches.push(engine.memory.Stretch { address, bytes: [byte] }) }
+    }
+    engine.memory.Image.new(move stretches)
+}
+fn synthetic() -> exe.sites.Synthetic { exe.sites.Synthetic { base: BASE } }
+fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }

@@ -1,23 +1,251 @@
+/// What the numbers for naval strikes and carrier sorties come from: the task forces in a sea battle, and the last
+/// days of every country's air war in every region.
 namespace engine.air
 
 @derive(Copy)
 pub struct AirKamikaze {}
 
+/// The sums of a day that are read, by their number in the game. The first two are needed for every day; one of the
+/// others may be missing.
+pub const AirKamikaze.CHANNELS: [u64; 9] = [43, 3, 10, 17, 51, 58, 44, 24, 65]
+priv const AirKamikaze.NEEDED: u64 = 2
+/// Why a sum behind the first two is missing.
 pub const AirKamikaze.SCENARIO_REFUSALS: [str; 7] = ["air history scenario channel 10 unreadable", "air history scenario channel 17 unreadable", "air history scenario channel 51 unreadable", "air history scenario channel 58 unreadable", "air history scenario channel 44 unreadable", "air history scenario channel 24 unreadable", "air history scenario channel 65 unreadable"]
 
 @derive(Copy, Eq)
 pub struct TaskForceCombat { pub province: u32, pub area: u32 }
 
-pub struct WindowScratch {}
+priv const AirKamikaze.FLEET: engine.memory.Shape<engine.ship.Fleet> = engine.memory.Shape.new([TABLE, part(engine.ship.Fleet.TASK_FORCES, 16)])
+priv const AirKamikaze.TASK_FORCE: engine.memory.Shape<engine.ship.TaskForce> = engine.memory.Shape.new([
+    TABLE
+    part(engine.ship.TaskForce.SECONDARY_BASE, 8)
+    part(AirKamikaze.COMBATS, 16)
+])
+/// The battles of a task force. It has them as a `Unit`.
+priv const AirKamikaze.COMBATS: engine.memory.Field<engine.ship.TaskForce, engine.memory.List> = engine.memory.Field { offset: engine.army.Unit.COMBAT_REFERENCE_DATA.offset }
 
+/// The objects of a list, a page at a time. None of them may be missing.
+priv fn patrol_page(list: engine.memory.List, first: u32) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let page = pointers_at(list, first, std.num.min(list.count - first, PAGE), "naval-patrol vector unreadable")?
+    for pointer in page { if pointer == 0 { return refused("naval-patrol vector holds a null entry")? } }
+    page
+}
+
+/// Where each of a country's task forces fights at sea, in the order of its fleets.
+pub fn AirKamikaze.task_force_combats(country: engine.memory.Country, emit: (TaskForceCombat) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let overflow = "module address overflow"
+    let fleet_table = site(engine.ship.Fleet.VTABLE_RVA, overflow)?
+    let task_table = site(engine.ship.TaskForce.VTABLE_RVA, overflow)?
+    let second_table = site(engine.ship.TaskForce.SECONDARY_VTABLE_RVA, overflow)?
+    let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let fleets = list_of(owner, engine.country.Country.FLEETS, 8, "naval-patrol fleet vector unreadable or invalid")?
+    let first_fleet: u32 = 0
+    while first_fleet < fleets.count {
+        let page = patrol_page(fleets, first_fleet)?
+        first_fleet += page.len().to_u32()
+        let rows = gather_all(page, AirKamikaze.FLEET, "naval-patrol fleet unreadable")?
+        for fleet in 0..rows.len() {
+            if table_of(rows, fleet) != .Some(fleet_table) { return refused("naval-patrol fleet vtable mismatch")? }
+            let tasks = need(list_in(rows, fleet, engine.ship.Fleet.TASK_FORCES, 8), PATROL_HEADER)?
+            let first_task: u32 = 0
+            while first_task < tasks.count {
+                let page = patrol_page(tasks, first_task)?
+                first_task += page.len().to_u32()
+                let forces = gather_all(page, AirKamikaze.TASK_FORCE, "naval-patrol task force unreadable")?
+                for task in 0..forces.len() {
+                    if table_of(forces, task) != .Some(task_table) || forces.get(task, engine.ship.TaskForce.SECONDARY_BASE) != .Some(second_table) {
+                        return refused("naval-patrol task force vtable mismatch")?
+                    }
+                    let combats = need(list_in(forces, task, AirKamikaze.COMBATS, 8), PATROL_HEADER)?
+                    if combats.count == 0 { continue }
+                    if first_naval_combat(combats)? is .Some(combat) { emit(combat)? }
+                }
+            }
+        }
+    }
+}
+priv const PATROL_HEADER: str = "naval-patrol vector header invalid"
+
+/// Where the first battle of a task force is, unless it is a battle on land.
+priv fn first_naval_combat(combats: engine.memory.List) -> Option<TaskForceCombat> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "naval-patrol combat unreadable"
+    let overflow = "module address overflow"
+    let combat: engine.memory.Object<engine.ship.NavalCombat> = need(engine.memory.read(combats.data), unreadable)?
+    if combat.address == 0 { return refused(unreadable)? }
+    if need(engine.memory.read<u64>(combat.address), unreadable)? != site(engine.ship.NavalCombat.VTABLE_RVA, overflow)? { return .None }
+    let province: engine.memory.Object<engine.world.Province> = field(combat, engine.ship.NavalCombat.PROVINCE, unreadable)?
+    let no_province = "naval-patrol combat province unreadable"
+    let table = need(engine.memory.read<u64>(province.address), no_province)?
+    let id = province.expect(engine.world.Province.ID, no_province)?
+    let area: engine.memory.Object<engine.world.StrategicRegion> = field(province, engine.world.Province.STRATEGIC_REGION, no_province)?
+    if table != site(engine.world.Province.VTABLE_RVA, overflow)? { return refused("naval-patrol combat province vtable mismatch")? }
+    if area.address == 0 { return .Some(TaskForceCombat { province: id, area: 0 }) }
+    let no_area = "naval-patrol combat region unreadable"
+    let area_table = need(engine.memory.read<u64>(area.address), no_area)?
+    let area_id = area.expect(engine.world.StrategicRegion.ID, no_area)?
+    if area_table != site(engine.world.StrategicRegion.VTABLE_RVA, overflow)? { return refused("naval-patrol combat region vtable mismatch")? }
+    .Some(TaskForceCombat { province: id, area: area_id })
+}
+
+/// The days that the game keeps of a history: a list that goes round, `current` being the day at hand.
 @derive(Copy, Eq)
 pub struct WindowState { pub history: u64, pub capacity: u32, pub current: u32, pub wrapped: bool }
 
-pub fn AirKamikaze.authenticate_roots(countries: engine.country.CountryReader, roots: [u64], slot: (u64) -> u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirKamikaze.country_air_roots(game_state: u64, first: u64, step: u64, mut output: Vec<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirKamikaze.history_windows(histories: [u64], mut scratch: WindowScratch, each: (u64, WindowState, [[i64; 9]], [Option<str>]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn AirKamikaze.region_slots(roots: [u64], each: (u64, u32, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn AirKamikaze.task_force_combats(country: engine.memory.Country, emit: (TaskForceCombat) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn WindowScratch.new() -> WindowScratch { sys.missing() }
-pub fn WindowScratch.allocated_bytes(scratch: WindowScratch) -> u64 { sys.missing() }
-pub fn WindowState.order(state: WindowState) -> Vec<(u32, u64)> { sys.missing() }
+/// The finished days from the oldest on: their number in that order, and their place in the list.
+pub fn WindowState.order(state: WindowState) -> Vec<(u32, u64)> {
+    let filled = if state.wrapped { state.capacity } else { state.current }
+    let start = if state.wrapped { state.current } else { 0u32 }
+    [(i, ((start + i) % state.capacity).to_u64()) for i in 0..filled]
+}
+
+/// Calls `each` with the place of a country in `roots`, the region and the history, for every history there is.
+pub fn AirKamikaze.region_slots(roots: [u64], each: (u64, u32, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
+    while first < roots.len() {
+        let end = std.num.min(first + PAGE.to_u64(), roots.len())
+        let rows = gather_all(roots[first..end], AirKamikaze.HISTORIES, "air history table unreadable")?
+        for i in 0..rows.len() {
+            let table = need(list_in(rows, i, engine.world.StrategicAir.HISTORY_TABLE, 8), PATROL_HEADER)?
+            let start: u32 = 0
+            while start < table.count {
+                let slots = pointers_at(table, start, std.num.min(table.count - start, 512), "air history slot unreadable")?
+                for slot in 0..slots.len() { if slots[slot] != 0 { each(first + i, start + slot.to_u32(), slots[slot])? } }
+                start += slots.len().to_u32()
+            }
+        }
+        first = end
+    }
+}
+priv const AirKamikaze.HISTORIES: engine.memory.Shape<engine.world.StrategicAir> = engine.memory.Shape.new([part(engine.world.StrategicAir.HISTORY_TABLE, 16)])
+
+/// The lists of a batch, kept for the next one.
+pub struct WindowScratch { priv days: Vec<[i64; 9]>, priv missing: Vec<Option<str>> }
+pub fn WindowScratch.new() -> WindowScratch { WindowScratch { days: [], missing: [] } }
+
+/// Histories that are read together.
+priv const AirKamikaze.BATCH: u64 = 16
+priv const AirKamikaze.HISTORY: engine.memory.Shape<engine.parts.LoopHistory> = engine.memory.Shape.new([
+    TABLE
+    part(engine.parts.LoopHistory.FIELD_COUNT, 4)
+    part(engine.parts.LoopHistory.DAILY_WINDOW, 8)
+])
+priv const AirKamikaze.WINDOW: engine.memory.Shape<engine.parts.LoopHistoryWindow> = engine.memory.Shape.new([
+    TABLE
+    part(engine.parts.LoopHistoryWindow.RECORDS, 16)
+    part(engine.parts.LoopHistoryWindow.CAPACITY, 9)
+])
+priv const AirKamikaze.NEEDED_SUMS: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([part(sum_at(0), 8), part(sum_at(1), 8)])
+priv const AirKamikaze.OTHER_SUMS: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([part(sum_at(2), 8), part(sum_at(3), 8), part(sum_at(4), 8), part(sum_at(5), 8), part(sum_at(6), 8), part(sum_at(7), 8), part(sum_at(8), 8)])
+/// Where a day's sums hold the channel.
+priv fn sum_at(channel: u64) -> engine.memory.Field<engine.memory.Place, i64> {
+    engine.memory.Field { offset: AirKamikaze.CHANNELS[channel] * engine.parts.LoopHistoryRecordFields.VALUE_STRIDE }
+}
+
+/// Reads the days of every history. `each` gets the history's place in the list, its window, and for each place in the
+/// window the sums and why those behind the first two are missing.
+pub fn AirKamikaze.history_windows(histories: [u64], mut scratch: WindowScratch, each: (u64, WindowState, [[i64; 9]], [Option<str>]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
+    while first < histories.len() {
+        let batch = histories[first..std.num.min(first + AirKamikaze.BATCH, histories.len())]
+        let (states, days) = window_states(batch)?
+        let records: Vec<u64> = []
+        for i in 0..states.len() { records.append_move(pointers_at(days[i], 0, states[i].capacity, "air history records unreadable")?) }
+        read_days(records, mut scratch)?
+        let from: u64 = 0
+        for i in 0..states.len() {
+            let end = from + states[i].capacity.to_u64()
+            each(first + i, states[i], scratch.days[from..end], scratch.missing[from..end])?
+            from = end
+        }
+        first += batch.len()
+    }
+}
+
+/// The daily window of each history, with the list of its days.
+priv fn window_states(histories: [u64]) -> (Vec<WindowState>, Vec<engine.memory.List>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overflow = "module address overflow"
+    let history_table = site(engine.parts.LoopHistory.VTABLE_RVA, overflow)?
+    let window_table = site(engine.parts.LoopHistoryWindow.VTABLE_RVA, overflow)?
+    let heads = gather_all(histories, AirKamikaze.HISTORY, "air history unreadable")?
+    let windows: Vec<u64> = []
+    for i in 0..heads.len() {
+        if table_of(heads, i) != .Some(history_table) || heads.get(i, engine.parts.LoopHistory.FIELD_COUNT) != .Some(game.values.native.air_history.FIELD_COUNT) {
+            return refused("air history vtable or field count mismatch")?
+        }
+        let window = heads.get(i, engine.memory.Field<engine.parts.LoopHistory, u64> { offset: engine.parts.LoopHistory.DAILY_WINDOW.offset }) ?? 0
+        if window == 0 { return refused("air history window is null")? }
+        windows.push(window)
+    }
+    let rows = gather_all(windows, AirKamikaze.WINDOW, "air history window unreadable")?
+    let states: Vec<WindowState> = []
+    let days: Vec<engine.memory.List> = []
+    for i in 0..rows.len() {
+        if table_of(rows, i) != .Some(window_table) { return refused("air history window vtable mismatch")? }
+        let records = need(list_in(rows, i, engine.parts.LoopHistoryWindow.RECORDS, 8), PATROL_HEADER)?
+        let capacity = rows.get(i, engine.parts.LoopHistoryWindow.CAPACITY) ?? 0
+        let current = rows.get(i, engine.parts.LoopHistoryWindow.CURRENT_SLOT) ?? 0
+        if capacity.to_i32() <= 0 || capacity > records.count || current >= capacity { return refused("air history window invalid")? }
+        states.push(WindowState { history: histories[i], capacity, current, wrapped: rows.get(i, engine.parts.LoopHistoryWindow.WRAPPED) != .Some(0) })
+        days.push(records)
+    }
+    (states, days)
+}
+
+/// Fills the scratch with the sums of these records.
+priv fn read_days(records: [u64], mut scratch: WindowScratch) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointers = gather_all(records, POINTER_SHAPE, "air history record unreadable")?
+    let sums = [pointers.get(i, POINTER) ?? 0 for i in 0..pointers.len()]
+    let needed = gather_all(sums, AirKamikaze.NEEDED_SUMS, "air history channel unreadable")?
+    let others = engine.memory.gather(sums.clone(), AirKamikaze.OTHER_SUMS)
+    scratch.days.clear()
+    scratch.missing.clear()
+    for i in 0..sums.len() {
+        let day: [i64; 9] = [0; 9]
+        for channel in 0..AirKamikaze.NEEDED { day[channel] = needed.get(i, sum_at(channel)) ?? 0 }
+        let missing: Option<str> = .None
+        if others.is_whole(i) {
+            for channel in AirKamikaze.NEEDED..day.len() { day[channel] = others.get(i, sum_at(channel)) ?? 0 }
+        } else {
+            for channel in AirKamikaze.NEEDED..day.len() {
+                if others.object(i).read(sum_at(channel)).is_some() { continue }
+                missing = .Some(AirKamikaze.SCENARIO_REFUSALS[channel - AirKamikaze.NEEDED].clone())
+                break
+            }
+        }
+        scratch.days.push(day)
+        scratch.missing.push(move missing)
+    }
+}
+
+/// Every `step`th country's air war from slot `first` on, 0 where a country has none. Answers how many slots there are.
+pub fn AirKamikaze.country_air_roots(game_state: u64, first: u64, step: u64, mut output: Vec<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let unreadable = "strategic air manager unreadable"
+    let manager: engine.memory.Object<engine.parts.StrategicAirManager> = field(state, engine.world.GameState.STRATEGIC_AIR_MANAGER, unreadable)?
+    if manager.address == 0 { return refused(unreadable)? }
+    let table = need(engine.memory.read<u64>(manager.address), unreadable)?
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(manager.address_of(engine.parts.StrategicAirManager.COUNTRY_AIR), mut header) { return refused(unreadable)? }
+    if table != site(engine.parts.StrategicAirManager.VTABLE_RVA, "module address overflow")? { return refused("strategic air manager vtable mismatch")? }
+    let slots = need(engine.memory.List.from_header(header, 8), PATROL_HEADER)?
+    output.clear()
+    let slot = first
+    while slot < slots.count.to_u64() {
+        output.push(need(engine.memory.read<u64>(slots.data + slot * 8), "country air slots unreadable")?)
+        slot += step
+    }
+    slots.count.to_u64()
+}
+
+/// Checks that each of these is the air war of the country in `slot(place)`.
+pub fn AirKamikaze.authenticate_roots(countries: engine.country.CountryReader, roots: [u64], slot: (u64) -> u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.world.StrategicAir.VTABLE_RVA, "module address overflow")?
+    let mismatch = "strategic air country vtable or owner mismatch"
+    let rows = engine.memory.gather(roots.to_vec(), AirKamikaze.ROOT)
+    for i in 0..rows.len() {
+        let .Some(country) = rows.get(i, engine.world.StrategicAir.COUNTRY) else { return refused("strategic air country unreadable")? }
+        if table_of(rows, i) != .Some(table) { return refused(mismatch)? }
+        if countries.resolve(country)?.canonical_slot != slot(i) { return refused(mismatch)? }
+    }
+}
+priv const AirKamikaze.ROOT: engine.memory.Shape<engine.world.StrategicAir> = engine.memory.Shape.new([TABLE, part(engine.world.StrategicAir.COUNTRY, 4)])
