@@ -26,7 +26,7 @@ priv fn vessel() -> MadeGame {
         made.put_u64(DESIGNS[i], engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
         made.put_u64(DESIGNS[i] + 8, ((i + 1) << 32) | 70)
         made.put_u32(DESIGNS[i] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, i.to_u32() + 11)
-        made.put_u64(DESIGNS[i] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[i])
+        made.put_u64(DESIGNS[i] + engine.equipment.EquipmentVariant.DEFINITION.original, KINDS[i])
         made.put_u64(KINDS[i], engine.equipment.EquipmentType.VTABLE_RVA.at)
         made.put_u32(KINDS[i] + engine.equipment.EquipmentType.TOKEN.offset, i.to_u32() + 11)
         made.put_text(KINDS[i] + engine.equipment.EquipmentType.HULL_SPRITE.offset, if i == 0 { "A" } else { "B" })
@@ -85,7 +85,7 @@ test "a ship without equipment has no design, and one that owns a missing design
 
 test "the flags are those of all designs it has some of, and extremes stay what they are" {
     let made = vessel()
-    let flags = engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset
+    let flags = engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original
     let base: u64 = 0x6800
     made.put_i64(BANK + 8, 5)
     made.put_i64(BANK + 24, 1)
@@ -110,7 +110,7 @@ test "the flags are those of all designs it has some of, and extremes stay what 
 test "whatever is not what it says it is refuses the model" {
     for at in [
         VESSEL, VESSEL + Ship.HANDLE.offset, VESSEL + Ship.TASK_FORCE.original, PARENT, PARENT + engine.army.Unit.HANDLE.offset, VESSEL + Ship.EQUIPMENT_POOL.offset
-        DESIGNS[0], DESIGNS[0] + 8, DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[0], KINDS[0] + engine.equipment.EquipmentType.TOKEN.offset
+        DESIGNS[0], DESIGNS[0] + 8, DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.original, KINDS[0], KINDS[0] + engine.equipment.EquipmentType.TOKEN.offset
     ] {
         let made = vessel()
         made.put_u8(at, made.bytes[at] ^ 1)
@@ -195,7 +195,7 @@ test "what is kept of a hull never stands in for another ship or another kind" {
     other.put_i32(0x7000 + Ship.MODEL_NUMBER.original, 71)
     other.put_i64(BANK + 24, 6)
     other.put_u32(DESIGNS[1] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 11)
-    other.put_u64(DESIGNS[1] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[0])
+    other.put_u64(DESIGNS[1] + engine.equipment.EquipmentVariant.DEFINITION.original, KINDS[0])
     let row = ShipRow { id: VESSEL_ID + (1 << 32), roster_ordinal: 9, ..census_row() }
     let warm = model_with(other, 0x7000, row, mut memo)
     let fresh = ModelMemo.new()
@@ -208,7 +208,7 @@ test "what is kept of a hull never stands in for another ship or another kind" {
     made.put_u32(DESIGNS[0] + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 99)
     assert is_refused(model_with(made, VESSEL, census_row(), mut memo), "ship model equipment definition identity mismatch")
     for (i, name) in [(0u64, "B"), (1, "C")] {
-        made.put_u64(DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.offset, KINDS[i])
+        made.put_u64(DESIGNS[0] + engine.equipment.EquipmentVariant.DEFINITION.original, KINDS[i])
         made.put_u32(KINDS[i] + engine.equipment.EquipmentType.TOKEN.offset, 99)
         made.put_text(KINDS[i] + engine.equipment.EquipmentType.HULL_SPRITE.offset, name)
         let read = model_with(made, VESSEL, census_row(), mut memo)

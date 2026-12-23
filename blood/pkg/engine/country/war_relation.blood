@@ -52,8 +52,8 @@ pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, 
     let is_war = exe.sites.fixed(.WarRelation)
     let paired: Set<u64> = Set.new()
     let has_country = false
-    for slot in 1..countries.count() {
-        let .Some(owner) = countries.at(slot)? else { continue }
+    let slot: u32 = 1
+    while slot < countries.count() { for owner in next_countries(countries, mut slot)? {
         has_country = true
         let diplomacy = object<engine.parts.DiplomacyStatus>(ends_diplomacy(mut ends, owner, WAR_WORDS.diplomacy)?)
         let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused("owned relations unreadable or invalid")? }
@@ -69,7 +69,7 @@ pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, 
                 wars.push(war.address)
             }
         }
-    }
+    } }
     if !has_country { return refused(NO_COUNTRIES)? }
 }
 

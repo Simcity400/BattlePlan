@@ -306,12 +306,9 @@ test "a region is told by its number, and the null pointer by nothing" {
         assert StrategicRegion.id(0x1000)? == .Some(41)
         assert why_of(try StrategicRegion.id(0x1008)) == "strategic region vtable mismatch"
         assert why_of(try StrategicRegion.id(0x9000)) == "strategic region identity or id unreadable"
-        assert StrategicRegion.postern_offset(0x68) == 0x68
+        assert StrategicRegion.ROUTE_WEIGHT.now().offset == 0xe0
     }
-    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } {
-        assert StrategicRegion.postern_offset(0x60) == 0x60
-        assert StrategicRegion.postern_offset(0x68) == 0x70
-    }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert StrategicRegion.ROUTE_WEIGHT.now().offset == 0xe8 }
 }
 
 test "the attack of each terrain comes in the order of its number" {

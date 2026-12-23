@@ -341,6 +341,8 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
             line!(out, tag, outcome);
             for r in &rows[..count_of(outcome)] { line!(out, tag, r) }
         }
+        let counted = match designs::pool::count_divisions(memory, base, &sources) { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
+        line!(out, "equipment count", counted);
         for source in sources.iter().take(200) {
             let pool = source.pointer + engine_native::carmy::EQUIPMENT_POOL;
             line!(out, "pool", designs::pool::entries(memory, base, pool), designs::pool::allocation_entries(memory, base, pool), designs::pool::model_selection(memory, base, pool));
@@ -392,6 +394,15 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     line!(out, "characters", ccharacter::demand(memory, base, state));
     line!(out, "advisors", cadvisor::definitions_demand(memory, base, state));
     line!(out, "advice", cadvisor::modifier_demand(memory, base, state));
+    if let Ok(roster) = ccharacter::manager::Roster::read(memory, base, state) {
+        for index in (0..roster.count()).step_by(301).chain([roster.count()]) { line!(out, "one character", index, roster.view(memory, index, [false; 4]).map(|view| view.reference())) }
+        let (mut cursor, mut pointers) = (roster.cursor(), roster.cursor());
+        loop {
+            let (view, pointer) = (cursor.next(memory, [false; 4]), pointers.next_occurrence(memory));
+            line!(out, "next character", view.as_ref().map(|view| view.as_ref().map(|view| view.reference())).map_err(|why| *why), pointer);
+            if !matches!(view, Ok(Some(_))) { break }
+        }
+    }
     let mut entries = Vec::new();
     let visited = ccharacter::manager::visit(memory, base, state, |entry| { entries.push(entry); Ok(()) });
     line!(out, "roster", done(visited), entries.len());
@@ -480,6 +491,9 @@ fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, o
     if same == Ok(true) { for r in &after { line!(out, "value", r) } }
     let mut names = Vec::new();
     let walk = cvariables::walk_head_buffer(memory, base, heads[0], Buffer::Growing(&mut kept.entries), Buffer::Growing(&mut names));
+    let (mut rows, mut own_names) = (Vec::new(), Vec::new());
+    let stored = cvariables::read_store_carried(memory, base, cvariables::Scope::Global, global, Buffer::Growing(&mut rows), Buffer::Growing(&mut own_names), &mut cvariables::Fresh);
+    line!(out, "store", stored.map(|(walk, seed)| (count_of(walk.outcome), walk.bytes_len, seed)));
     line!(out, "globals", walk.outcome, whole(walk.outcome, walk.bytes_len));
     kept.entries.truncate(count_of(walk.outcome));
 }
