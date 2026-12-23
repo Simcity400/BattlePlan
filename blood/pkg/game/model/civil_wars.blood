@@ -9,9 +9,48 @@ pub struct SideSpan { pub holder: u32, pub first: i32, pub last: i32 }
 
 pub fn is_at_war(a_owned_states: Option<i64>, b_owned_states: Option<i64>) -> bool { (a_owned_states ?? 0) > 0 || (b_owned_states ?? 0) > 0 }
 /// Listings that share a country and touch in time are one war.
-pub fn group_episodes(move listings: Vec<Listing>) -> Vec<Vec<Listing>> { sys.missing() }
+pub fn group_episodes(move listings: Vec<Listing>) -> Vec<Vec<Listing>> {
+    listings.sort_by { a, b => by_start(a, b) }
+    let groups: Vec<Vec<Listing>> = []
+    for listing in listings {
+        let joined: Vec<Vec<Listing>> = []
+        let apart: Vec<Vec<Listing>> = []
+        for group in groups { if group.any({ other => touches(other, listing) }) { joined.push(group.clone()) } else { apart.push(group.clone()) } }
+        // The latest group comes first, so that listings which start alike keep the order of the Rust app.
+        let merged: Vec<Listing> = [listing]
+        joined.reverse()
+        for group in joined { merged.append_copy(group) }
+        apart.push(move merged)
+        groups = apart
+    }
+    for group in mut groups { group.sort_by { a, b => by_start(a, b) } }
+    groups
+}
+priv fn by_start(a: Listing, b: Listing) -> Ordering { a.first.cmp(b.first).then(a.a.cmp(b.a)).then(a.b.cmp(b.b)) }
+priv fn touches(other: Listing, listing: Listing) -> bool {
+    let shared = other.a == listing.a || other.a == listing.b || other.b == listing.a || other.b == listing.b
+    shared && other.first <= listing.last.saturating_add(1) && listing.first <= other.last.saturating_add(1)
+}
 /// Every country of the war and its hours in it, sorted by country.
-pub fn side_spans(group: [Listing]) -> Vec<SideSpan> { sys.missing() }
+pub fn side_spans(group: [Listing]) -> Vec<SideSpan> {
+    let spans: Vec<SideSpan> = []
+    for listing in group {
+        spans.push(SideSpan { holder: listing.a, first: listing.first, last: listing.last })
+        spans.push(SideSpan { holder: listing.b, first: listing.first, last: listing.last })
+    }
+    spans.sort_by { a, b => a.holder.cmp(b.holder) }
+    let out: Vec<SideSpan> = []
+    for span in spans {
+        let last = out.len()
+        if last > 0 && out[last - 1].holder == span.holder {
+            out[last - 1].first = std.num.min(out[last - 1].first, span.first)
+            out[last - 1].last = std.num.max(out[last - 1].last, span.last)
+        } else {
+            out.push(span)
+        }
+    }
+    out
+}
 /// The countries by the hour they joined.
 pub fn side_order(spans: [SideSpan]) -> Vec<u32> {
     let sorted = spans.to_vec()
