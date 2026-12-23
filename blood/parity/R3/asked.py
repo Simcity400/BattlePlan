@@ -89,11 +89,16 @@ class Asked:
 
     def cells(self, name, *more):
         what = f"{name}: every table at its hours{', from kept sections' if more else ''}"
-        answer = self.ours(f"{name}{''.join(more)}.cells", "hours", self.file(name), self.hours_of(name, 300), *more)
+        like = ["--like", self.file(STANDS_IN[name])] if name in STANDS_IN else []
+        answer = self.ours(f"{name}{''.join(more)}.cells", "hours", self.file(name), self.hours_of(name, 300), *more, *like)
         if name != "spain1":
             return self.equal(what, answer, self.expected / f"{name}.cells")
-        # Format 1 has six tables and fifteen columns less and the recorder's own columns more, so whole tables can't be compared.
-        self.say(what, answer is not None and answer.stat().st_size > 1_000_000, "our side gives no answer")
+        ours = answer.read_text(encoding="utf-8").splitlines() if answer else []
+        copy = [line for line in (self.expected / f"{STANDS_IN[name]}.cells").read_text(encoding="utf-8").splitlines() if " recorded " in line]
+        # Format 1 lacks six tables and fifteen columns of others, and a table without values is not read.
+        apart = [f"{a!r} is not {b!r}" for a, b in zip(ours, copy) if a != b and not a.endswith((" is not here", " has other columns here", " has no values then"))]
+        same = sum(a == b for a, b in zip(ours, copy))
+        self.say(f"{what}, against the copy: {same} of {len(copy)} lines the same, the others about what the original lacks", same > 0.9 * len(copy) and not apart and len(ours) == len(copy), f"{len(apart)} differ, {len(ours)} lines; {apart[:2]}")
 
     def digests(self, name):
         self.equal(f"{name}: every change of every cell", self.ours(f"{name}.digests", "digests", self.file(name)), self.expected / f"{name}.digests")

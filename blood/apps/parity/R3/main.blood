@@ -6,7 +6,7 @@ struct Failed { message: str }
 const USAGE: str = "cells FILE [RUN]\n    a digest of each column's cells at three hours of each epoch
 digests FILE [--as-written] [--own-zstd] [--run N] [--spoil RUN TABLE COLUMN CHANGE]\n    a digest of everything the file holds, at every hour
 incomplete FILE\n    the tables that are not whole, and why
-hours FILE HOURS [--kept]\n    a digest of each table at each `RUN HOUR` of the file HOURS
+hours FILE HOURS [--kept] [--like COPY]\n    a digest of each table at each `RUN HOUR` of the file HOURS
 lines FILE\n    the histories of the recording and the run that answers for each hour
 tables FILE HOURS\n    how every recorded table stands at each `RUN HOUR` of the file HOURS, and the rows of the logs
 walk FILE SEED WINDOWS HOURS\n    steps from hour to hour and compares with a read of each, WINDOWS times over HOURS at most
@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             }
         }
     }
-    if folder_in(options) is .Some(folder) && status == 0 {
+    if word_behind(options, "--out") is .Some(folder) && status == 0 {
         // `tools/blood.py compare` asks for files with the names that the reference gives its own.
         let name = if args[0] == "hours" { "cells" } else { args[0].clone() }
         std.sys.Fs.create_dir(folder) catch { std.sys.IoError { .. } => return 1 }
@@ -50,9 +50,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     status
 }
 
-/// The folder behind `--out`.
-priv fn folder_in(options: Vec<str>) -> Option<str> {
-    let .Some(at) = options.find_index({ word => word == "--out" }) else { return .None }
+/// What stands behind an option.
+priv fn word_behind(options: Vec<str>, name: str) -> Option<str> {
+    let .Some(at) = options.find_index({ word => word == name }) else { return .None }
     options.get_cloned(at + 1)
 }
 
@@ -69,7 +69,7 @@ priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs
         "incomplete" => incomplete(path) catch { refused => fail told(refused) }
         "hours" => {
             if options.is_empty() { fail usage() }
-            tell_hours(path, options[0], options.contains("--kept"))?
+            tell_hours(path, options[0], options.contains("--kept"), word_behind(options, "--like"))?
         }
         "lines" => tell_histories(path) catch { refused => fail told(refused) }
         "tables" => {

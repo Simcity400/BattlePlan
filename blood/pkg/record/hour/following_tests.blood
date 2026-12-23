@@ -224,6 +224,7 @@ test "a recording that was written anew is told by name and opened again" {
         std.sys.Fs.write("r", file)?
         let on = record.file.Recording.open("r", mut unpacker)?
         defer on.close()
+        on.hold_epochs()
         assert on.container.still_holds()
         // In the same file, as the recorder does it.
         let again = std.sys.Fs.open("r", .Truncate)?

@@ -8,8 +8,16 @@ struct AskedRun {
     words: Words
 }
 
-/// `kept` says whether the sections of every column are unpacked first. The answers must be the same.
-pub fn tell_hours(path: str, hours: str, kept: bool) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+/// The columns that one table of a run has.
+struct TableColumns {
+    run: u32
+    table: record.file.TableId
+    fields: Vec<record.file.Field>
+}
+
+/// `kept` says whether the sections of every column are unpacked first. The answers must be the same. `like` names a copy of the
+/// recording in another format: then its tables are told in its order, by the columns that it has.
+pub fn tell_hours(path: str, hours: str, kept: bool, like: Option<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let asked = read_hours_file(hours)?
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -20,12 +28,22 @@ pub fn tell_hours(path: str, hours: str, kept: bool) -> std.bytes.Bytes needs { 
         recording.hold_epochs()
         shelf.keep(recording, every_column(recording))
     }
+    let copied: Vec<TableColumns> = []
+    if like is .Some(copy) {
+        let other = open_runs(copy, mut unpacker) catch { refused => fail told(refused) }
+        defer other.close()
+        for run in other.runs {
+            for table in run.directory.tables {
+                if table.table is .Recorded(_) { copied.push(TableColumns { run: run.directory.run, table: table.table, fields: [column.field for column in table.columns] }) }
+            }
+        }
+    }
     let out = std.bytes.Bytes.new()
     let words: Vec<AskedRun> = [AskedRun { run: run.directory.run, words: Words.of(run.words) } for run in recording.runs]
     for at in asked {
         let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
         let .Some(place) = words.find_index({ held => held.run == at.run }) else { continue }
-        push_hour(mut out, recording, shelf, run, words[place].words, at, mut unpacker)
+        if like is .None { push_hour(mut out, recording, shelf, run, words[place].words, at, mut unpacker) } else { push_like(mut out, recording, run, words[place].words, at, copied, mut unpacker) }
     }
     out
 }
@@ -58,14 +76,41 @@ priv fn push_hour(mut out: std.bytes.Bytes, recording: record.file.Recording, ke
             next += 1
             digest_state(recording, kept, words, table, planes[next - 1], mut unpacker)
         }
-        match counted {
-            .Ok(counted) => {
-                let standing = if at.hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(at.hour)) }
-                let digest: u64 = 0
-                for column in counted.columns { digest = chained(digest, column) }
-                out.push_str("$head standing ${hex(standing)} cells ${counted.cells} digest ${hex(digest)}\n")
-            }
-            .Err(why) => out.push_str("$head refused: $why\n")
+        push_counted(mut out, head, words, table, at.hour, counted)
+    }
+}
+
+priv fn push_counted(mut out: std.bytes.Bytes, head: str, words: Words, table: record.file.TableDirectory, hour: i32, counted: Result<TableDigest, str>) {
+    match counted {
+        .Ok(counted) => {
+            let standing = if hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(hour)) }
+            let digest: u64 = 0
+            for column in counted.columns { digest = chained(digest, column) }
+            out.push_str("$head standing ${hex(standing)} cells ${counted.cells} digest ${hex(digest)}\n")
+        }
+        .Err(why) => out.push_str("$head refused: $why\n")
+    }
+}
+
+/// The tables of the copy, each by the columns that the copy has. One that has others here is only named.
+priv fn push_like(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, words: Words, at: record.file.RunHour, copied: [TableColumns], mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } {
+    let nothing = record.hour.Kept.nothing()
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: held.table, fields: held.fields.clone(), rows: .All } for held in copied if held.run == at.run]
+    let planes = record.hour.read(recording, nothing, wishes, [at])
+    for i in 0..wishes.len() {
+        let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, wishes[i].table)}"
+        let .Some(table) = run.directory.table(wishes[i].table) else {
+            out.push_str("$head is not here\n")
+            continue
+        }
+        if wishes[i].fields.any({ field => table.column(field) is .None }) {
+            out.push_str("$head has other columns here\n")
+        } else if table.shape == .Log {
+            push_counted(mut out, head, words, table, at.hour, digest_log(recording, words, table, at.hour, mut unpacker))
+        } else if !planes[i].standing.has_values() {
+            out.push_str("$head has no values then\n")
+        } else {
+            push_counted(mut out, head, words, table, at.hour, digest_state(recording, nothing, words, table, planes[i], mut unpacker))
         }
     }
 }
