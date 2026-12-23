@@ -4,7 +4,7 @@
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
 //! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
 //! With SHORT 1 a line stands for 32 rows and holds a sum of them.
-//! Standard error names every read that the trace cannot answer.
+//! Standard error names every read that the trace cannot answer: in which hour from 0, where, and how many bytes.
 //! `mod pages` and `mod trace` are those of the crate trace-replay.
 mod pages;
 mod trace;
@@ -15,7 +15,7 @@ use engine_native::{
     cstrategic_resource_pool, cterrain_database, ctheatre, cweather_manager, cworld_threat, dynamic_modifier_entry, modifier_accumulator as accumulator,
     modifier_definition as definition, raid_database,
 };
-use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, modifier_cache::Value, read, walk::{Buffer, Outcome}};
+use engine_native_memory::{Memory, memory::{RecordLayout, RecordSources}, country_identity::Country, cpdx_array::Array, modifier_cache::Value, read, walk::{Buffer, Outcome}};
 use engine_native_parts::{cair_group, cair_theatre, ccontroller_area, cstatic_modifier, ctheater_group};
 use engine_trace::format::Kind;
 use std::{collections::HashMap, error::Error, io::Write as _};
@@ -95,6 +95,38 @@ impl Memory for Damaged<'_> {
         true
     }
     fn prefetch(&self, _address: usize, _len: usize) {}
+
+    /// As the readers of the game do it. When a field is missing, the undamaged trace is also asked for the rows behind it, because
+    /// the Blood readers go on with those: what the trace lacks there has to be known as well.
+    fn copy_records(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, to: &mut [u8]) -> usize {
+        let Some(count) = layout.count(sources, to.len()) else { return 0 };
+        if count == 0 { return 0 }
+        let place = |row, offset| sources.pointer(row).filter(|&at| at != 0).and_then(|at| at.checked_add(offset));
+        let mut done = 0;
+        for row in 0..sources.len() {
+            for field in layout.fields() {
+                let start = row * layout.stride() + field.destination_offset;
+                if field.len != 0 && !place(row, field.source_offset).is_some_and(|at| self.copy(at, &mut to[start..start + field.len])) {
+                    if self.seed == 0 { self.ask(sources, layout, row) }
+                    return done;
+                }
+                done += 1;
+            }
+        }
+        done
+    }
+}
+
+impl Damaged<'_> {
+    fn ask(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, from: usize) {
+        let rows: Vec<usize> = match sources {
+            RecordSources::Strided { base, stride, count } => (from..count.max(from + 1_024)).filter_map(|row| row.checked_mul(stride)?.checked_add(base)).collect(),
+            _ => (from..sources.len()).filter_map(|row| sources.pointer(row)).collect(),
+        };
+        for at in rows {
+            for field in layout.fields() { if at != 0 && let Some(at) = at.checked_add(field.source_offset) { self.inner.copy(at, &mut vec![0; field.len]); } }
+        }
+    }
 }
 
 // ---- what is kept between hours ----
@@ -963,7 +995,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut text = String::new();
         hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, &mut kept, &mut text);
         write(format!("hour {}\n", step.hour), text)?;
-        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert(hole); }
+        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, hole)); }
         done += 1;
         if done == captures {
             for seed in 1..=seeds {
@@ -981,6 +1013,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     tally.sort();
     println!("rows: {}", tally.iter().map(|(_, count)| count).sum::<u64>());
     println!("{}", tally.iter().map(|(tag, count)| format!("{tag}:{count}")).collect::<Vec<_>>().join(", "));
-    for (address, len) in &holes { eprintln!("{address} {len}") }
+    for (hour, (address, len)) in &holes { eprintln!("{hour} {address} {len}") }
     Ok(())
 }

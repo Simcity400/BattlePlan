@@ -1,0 +1,274 @@
+namespace engine.equipment
+
+const PRODUCTION: u64 = 0x5_0000
+const FIRST_LINE: u64 = 0x7_0000
+const SECOND_LINE: u64 = 0x7_0200
+const LINE_VARIANT: u64 = 0x8_0000
+const LINE_TYPE: u64 = 0x8_8000
+const LICENSE_AT: u64 = 0x6_4000
+const LINE_VARIANT_HANDLE: u64 = 0xfedc_ba98_0000_0046
+const Q15: i64 = 32_768
+
+/// Country 2, to which both slots lead, with two lines, two licences and one licence with its record.
+priv fn production_made() -> Made {
+    let world = MadeWorld.new(2)
+    let made = move world.made
+    made.word(MADE_STATE + 0x3000 + 16, country_at(1))
+    made.half(MADE_STATE + 0x3800 + 8, 1)
+    made.half(country_at(1) + engine.country.Country.ID.offset, 2)
+    made.production(1, PRODUCTION)
+    made.links(PRODUCTION + ProductionStatus.LINES.offset, 0x6_0000, [FIRST_LINE, SECOND_LINE])
+    made.links(PRODUCTION + ProductionStatus.LICENSES.offset, 0x6_1000, [LINE_VARIANT, LINE_VARIANT])
+    made.links(PRODUCTION + ProductionStatus.LICENSE_RECORDS.offset, 0x6_2000, [LICENSE_AT])
+    made.room(LICENSE_AT, 0x60)
+    made.word(LICENSE_AT, LICENSE_VTABLE_RVA.at)
+    made.half(LICENSE_AT + ProductionStatusEquipmentLicense.OWNER.offset, 2)
+    made.amount(LICENSE_AT + LICENSE_OPERAND, 100_000)
+    made.number(LICENSE_AT + LICENSE_LENDED_CIC, std.i32.MIN)
+    made.number(LICENSE_AT + LICENSE_REQUIRED_CIC, std.i32.MAX)
+    made.number(LICENSE_AT + LICENSE_GIVER, -1)
+    made.number(LICENSE_AT + LICENSE_START_DATE, std.i32.MIN)
+    made.word(LICENSE_AT + LICENSE_PARENT, LINE_VARIANT)
+    made.links(LICENSE_AT + LICENSE_EQUIPMENT, 0x6_3000, [LINE_VARIANT, LINE_VARIANT])
+    made.room(LINE_VARIANT, 0x500)
+    made.identity(LINE_VARIANT, LINE_VARIANT_HANDLE)
+    made.word(LINE_VARIANT + EquipmentVariant.DEFINITION.offset, LINE_TYPE)
+    made.room(LINE_TYPE, 0x800)
+    made.word(LINE_TYPE, EquipmentType.VTABLE_RVA.at)
+    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.offset, LINE_TYPE)
+    for (offset, most) in [(EquipmentType.MAX_MIL_FACTORIES.offset, 150i32), (EquipmentType.MAX_NAV_FACTORIES.offset, 15)] {
+        made.number(LINE_TYPE + offset, most)
+        made.byte(LINE_TYPE + offset + 4, 1)
+    }
+    for (at, table, handle, efficiencies) in [(FIRST_LINE, engine.parts.MilitaryProductionLine.VTABLE_RVA, 0x8000_1234_0000_0038u64, 0x7_1000u64), (SECOND_LINE, engine.parts.NavalProductionLine.VTABLE_RVA, 0x1234_0000_0039, 0x7_2000)] {
+        made.room(at, 0x100)
+        made.word(at, table.at)
+        made.word(at + LINE_HANDLE.offset, handle)
+        made.word(at + LINE_STATUS.offset, PRODUCTION)
+        made.amount(at + LINE_COST.offset, 9_876_543_210)
+        made.amount(at + LINE_SPEED.offset, -4_294_967_297)
+        made.amount(at + LINE_PRODUCED.offset, 5_123_456_789)
+        made.word(at + ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, LINE_VARIANT)
+        made.word(at + ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.offset, 0x1234_5678_0000_0095)
+        made.number(at + LINE_ACTIVE.offset, 12)
+        made.number(at + LINE_PRIORITY.offset, 17)
+        made.number(at + LINE_AMOUNT.offset, -1)
+        made.number(at + ProductionStatusEquipmentLine.REQUESTED_FACTORIES.offset, 14)
+        let values: Vec<u64> = [((if i < 10 { 53i64 } else { 10 }) * Q15).to_u64() for i in 0..20u64]
+        made.links(at + ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, efficiencies, values)
+    }
+    made
+}
+fn Made.line_defines(mut made: Made) {
+    let values = [150i32, 5, 3, 10, 2, 1]
+    for i in 0..6u64 {
+        made.room(LIMIT_RVAS[i].at, 4)
+        made.number(LIMIT_RVAS[i].at, values[i])
+    }
+}
+priv fn lines_from(made: Made, is_postern: bool) -> Result<Vec<ProductionStatusEquipmentLineRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } {
+        let rows: Vec<ProductionStatusEquipmentLineRow> = []
+        let read = try ProductionStatus.walk_lines_buffer(MADE_STATE, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+priv fn lines_of(made: Made) -> Result<Vec<ProductionStatusEquipmentLineRow>, engine.memory.Refused> { lines_from(made, false) }
+/// The most factories of the first line, and its efficiency.
+priv fn first_line(made: Made) -> (i32, i64) {
+    let .Ok(rows) = lines_of(made) else { return (-1, -1) }
+    (rows[0].max_factories, rows[0].efficiency_raw)
+}
+
+test "lines keep their widths, their handles and their order" {
+    let made = production_made()
+    let .Ok(rows) = lines_of(made) else { assert false; return }
+    assert rows.len() == 2 && rows[0] == ProductionStatusEquipmentLineRow {
+        handle: 0x8000_1234_0000_0038
+        country: 2
+        kind: game.values.native.production_line.KIND_MILITARY
+        variant: LINE_VARIANT_HANDLE
+        mio: 0x1234_5678_0000_0095
+        active_factories: 12
+        requested_factories: 14
+        cost_raw: 9_876_543_210
+        speed_raw: -4_294_967_297
+        produced_raw: 5_123_456_789
+        priority: 17
+        amount: -1
+        max_factories: 150
+        efficiency_raw: 550 * Q15 / 12
+    }
+    assert rows[1].kind == game.values.native.production_line.KIND_NAVAL
+}
+
+test "a country without lines is not one whose lines are broken" {
+    let none = production_made()
+    none.list(PRODUCTION + ProductionStatus.LINES.offset, 0, 0)
+    let .Ok(rows) = lines_of(none) else { assert false; return }
+    assert rows.is_empty()
+    for at in [
+        country_at(1) + engine.country.Country.PRODUCTION_STATUS.offset, PRODUCTION, PRODUCTION + ProductionStatus.COUNTRY.offset, PRODUCTION + ProductionStatus.LINES.offset, 0x6_0008, SECOND_LINE
+        SECOND_LINE + LINE_STATUS.offset, SECOND_LINE + ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, LINE_VARIANT
+    ] {
+        let broken = production_made()
+        broken.word(at, 0)
+        assert lines_of(broken).is_err()
+    }
+}
+
+test "the efficiency is the mean over the factories that a line may have" {
+    let made = production_made()
+    assert first_line(made) == (150i32, 550 * Q15 / 12)
+    made.number(FIRST_LINE + LINE_ACTIVE.offset, 200)
+    assert is_refused(lines_of(made), "production line efficiency array shorter than its factories")
+    made.number(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.offset, 20)
+    assert first_line(made) == (20i32, (10 * 53 + 10 * 10) * Q15 / 20)
+    for active in [0i32, -3] {
+        made.number(FIRST_LINE + LINE_ACTIVE.offset, active)
+        made.word(FIRST_LINE + ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, 0)
+        assert first_line(made).1 == 0
+    }
+}
+
+test "how many factories a line may have comes from the equipment, its archetype or the defines" {
+    let made = production_made()
+    let archetype: u64 = 0x9_0000
+    made.room(archetype, 0x800)
+    made.word(LINE_TYPE + EquipmentType.ARCHETYPE.offset, archetype)
+    made.word(archetype, EquipmentType.VTABLE_RVA.at)
+    made.number(archetype + EquipmentType.MAX_MIL_FACTORIES.offset, 99)
+    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 1)
+    assert first_line(made).0 == 150
+    made.byte(LINE_TYPE + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 0)
+    assert first_line(made).0 == 99
+
+    let updated = Made { rooms: made.rooms.clone() }
+    updated.insert(LINE_VARIANT + EquipmentVariant.DEFINITION.offset, LINE_VARIANT + 0x500, 0)
+    updated.insert(LINE_TYPE + EquipmentType.ARCHETYPE.offset, LINE_TYPE + 0x800, 0)
+    updated.number(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 8, 67)
+    updated.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 12, 1)
+    let .Ok(rows) = lines_from(updated, true) else { assert false; return }
+    assert rows[0].max_factories == 67
+
+    made.byte(archetype + EquipmentType.MAX_MIL_FACTORIES.offset + 4, 0)
+    assert is_refused(lines_of(made), "production line factory defines unreadable")
+    made.line_defines()
+    assert first_line(made).0 == 150
+    made.word(FIRST_LINE, engine.parts.RailwayGunProductionLine.VTABLE_RVA.at)
+    assert first_line(made) == (1i32, 53 * Q15)
+    for table in [engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA] {
+        made.word(FIRST_LINE, table.at)
+        assert first_line(made).0 == 15
+        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.offset + 4, 0)
+        for (flags, most) in [
+            (0u64, 10i32)
+            (EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK, 2)
+            (EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK | EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK, 3)
+            (EquipmentVariant.CONVOY_CLASSIFIER_MASK | EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK, 5)
+        ] {
+            made.word(LINE_VARIANT + EquipmentVariant.CLASSIFIER_FLAGS.offset, flags)
+            assert first_line(made).0 == most
+        }
+        made.byte(LINE_TYPE + EquipmentType.MAX_NAV_FACTORIES.offset + 4, 1)
+    }
+}
+
+test "efficiencies and kinds that are broken withhold every line" {
+    let list = FIRST_LINE + ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset
+    for (at, value, why) in [
+        (list + 12, 21u32, "production line efficiency array invalid")
+        (list + 12, 11, "production line efficiency array shorter than its factories")
+        (LINE_VARIANT + EquipmentVariant.DEFINITION.offset, 0, "production line equipment type unreadable or null")
+        (LINE_TYPE, 0x1234, "production line equipment type vtable mismatch")
+        (list, 0x8_fff8, "production line efficiency entries unreadable")
+    ] {
+        let made = production_made()
+        made.half(at, value)
+        assert is_refused(lines_of(made), why)
+    }
+    provide { engine.memory.Memory.Holed(production_made(), list, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<ProductionStatusEquipmentLineRow> = []
+        assert is_refused(try ProductionStatus.walk_lines_buffer(MADE_STATE, mut rows), "production line efficiency header unreadable")
+    }
+}
+
+test "the three rosters of equipment come one behind the other" {
+    let made = production_made()
+    made.list(PRODUCTION + ProductionStatus.AVAILABLE_EQUIPMENT.offset, 0x6_1000, 2)
+    made.list(PRODUCTION + ProductionStatus.FOREIGN_EQUIPMENT.offset, 0x6_1000, 1)
+    made.list(PRODUCTION + ProductionStatus.BEST_VARIANT_CANDIDATES.offset, 0x6_1008, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<AvailableEquipmentRow> = []
+        ProductionStatus.walk_available_equipment(MADE_STATE, mut rows)?
+        let expected = [(0u8, 0u32), (0, 1), (1, 0), (2, 0)]
+        assert rows.len() == 4 && ProductionStatus.count_available_equipment(MADE_STATE)? == 4
+        for i in 0..4u64 { assert rows[i] == AvailableEquipmentRow { country: 2, roster_kind: expected[i].0, ordinal: expected[i].1, variant: LINE_VARIANT_HANDLE } }
+    }
+}
+
+priv fn licences_of(made: Made) -> Result<Vec<LicenseRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<LicenseRow> = []
+        let read = try ProductionStatus.walk_licenses_buffer(MADE_STATE, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+priv struct Records { rows: Vec<ProductionStatusEquipmentLicenseRow>, handles: Vec<u64> }
+priv fn records_of(made: Made) -> Result<Records, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<ProductionStatusEquipmentLicenseRow> = []
+        let handles: Vec<u64> = []
+        let read = try ProductionStatus.walk_license_records_buffer(MADE_STATE, mut rows, mut handles)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(Records { rows: move rows, handles: move handles }) }
+    }
+}
+
+test "licences keep their order, and a design may stand among them twice" {
+    let made = production_made()
+    let .Ok(rows) = licences_of(made) else { assert false; return }
+    assert rows == [LicenseRow { country: 2, ordinal: 0, variant: LINE_VARIANT_HANDLE }, LicenseRow { country: 2, ordinal: 1, variant: LINE_VARIANT_HANDLE }]
+    made.list(PRODUCTION + ProductionStatus.LICENSES.offset, 0, 0)
+    let .Ok(none) = licences_of(made) else { assert false; return }
+    assert none.is_empty()
+    for (at, why) in [(0x6_1000u64, "production licence pointer unreadable or null"), (LINE_VARIANT, "variant vtable or reference type mismatch")] {
+        let broken = production_made()
+        broken.word(at, 0)
+        assert is_refused(licences_of(broken), why)
+    }
+    let long = production_made()
+    long.half(PRODUCTION + ProductionStatus.LICENSES.offset + 12, 9)
+    assert is_refused(licences_of(long), "production licence array unreadable or invalid")
+}
+
+test "a licence keeps both countries, its signed numbers and its designs" {
+    let made = production_made()
+    let .Ok(records) = records_of(made) else { assert false; return }
+    assert records.rows == [ProductionStatusEquipmentLicenseRow {
+        owner: 2, ordinal: 0, giver: std.u32.MAX, lended_cic: std.i32.MIN, required_cic: std.i32.MAX, start_date: std.i32.MIN, parent: LINE_VARIANT_HANDLE, operand_raw: 100_000, equipment_start: 0, equipment_len: 2
+    }]
+    assert records.handles == [LINE_VARIANT_HANDLE, LINE_VARIANT_HANDLE]
+    made.list(PRODUCTION + ProductionStatus.LICENSE_RECORDS.offset, 0, 0)
+    let .Ok(none) = records_of(made) else { assert false; return }
+    assert none.rows.is_empty()
+    for (at, why) in [
+        (0x6_2000u64, "production licence record pointer unreadable or null")
+        (LICENSE_AT, "production licence vtable mismatch")
+        (LICENSE_AT + ProductionStatusEquipmentLicense.OWNER.offset, "production licence owner differs from its roster country")
+        (LICENSE_AT + LICENSE_PARENT, "production licence parent pointer unreadable or null")
+        (0x6_3008, "production licence equipment pointer unreadable or null")
+    ] {
+        let broken = production_made()
+        broken.word(at, 0)
+        assert is_refused(records_of(broken), why)
+    }
+    let long = production_made()
+    long.half(PRODUCTION + ProductionStatus.LICENSE_RECORDS.offset + 12, 9)
+    assert is_refused(records_of(long), "production licence record array unreadable or invalid")
+    let designs = production_made()
+    designs.half(LICENSE_AT + LICENSE_EQUIPMENT + 12, 9)
+    assert is_refused(records_of(designs), "production licence equipment array invalid")
+    let torn = production_made()
+    torn.cut(LICENSE_AT + 8)
+    assert is_refused(records_of(torn), "production licence record fields unreadable")
+}

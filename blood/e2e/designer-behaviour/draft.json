@@ -1,0 +1,21 @@
+{
+ "about": "A tank design duplicated, a module changed, the draft reset, and two windows one above the other",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "equipment-designs/default"],
+  ["app", "widget", "Equipment Designs", "--option", "country=GER"],
+  ["app", "widget", "Equipment Designs", "--expand"],
+  {"row": "Improved Heavy Tank", "in": "Equipment Designs"},
+  {"click": "Duplicate", "in": "Equipment Designer"},
+  {"keep": "draft"},
+  {"click": "Module Slot: Main Armament", "in": "Equipment Designer"},
+  {"click": "Small Armaments", "in": "Equipment Designer"},
+  {"keep": "changed"},
+  {"click": "Reset", "in": "Equipment Designer"},
+  {"keep": "reset"}
+ ]
+}

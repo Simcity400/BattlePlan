@@ -130,7 +130,7 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
     engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
     let object = the<engine.army.FexMember>(pointer)
     let member = member_row(pointer, group, combat, side)?
-    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES.offset, DAMAGE_ENTRY, "naval detail nested array invalid")?
+    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES, DAMAGE_ENTRY, "naval detail nested array invalid")?
     let air = [
         detail_list(pointer, MEMBER_AIR_HITS[0], 8, "naval detail nested array invalid")?
         detail_list(pointer, MEMBER_AIR_HITS[1], 8, "naval detail nested array invalid")?
