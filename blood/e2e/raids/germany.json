@@ -1,0 +1,20 @@
+{
+ "about": "The raid mode of a country that can launch raids: offers and their targets",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.9.1", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "click", "Header Country: Nationalist Spain (SPR)"],
+  ["app", "type", "German Reich"],
+  ["app", "key", "Enter"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "map", "--mode", "raids", "--timeout", "120"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "wait", "--seconds", "5"],
+  {"keep": "offers"}
+ ]
+}
