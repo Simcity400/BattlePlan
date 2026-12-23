@@ -12,6 +12,7 @@ import sys
 
 import fetch
 import proxies
+import wanted as source
 
 HERE = Path(__file__).resolve().parent
 PYTHON = [sys.executable]
@@ -24,6 +25,7 @@ ALLOWED = [
     ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
     ("fetch", "a detour above the root", "the Rust library gives up; ours goes to the root, as the standard says and libcurl does"),
     ("reader", "class name, password as dots, a combo box that can be opened", "SDL's window class and the newer AccessKit of its C library"),
+    ("reader", "how many a set has", "the Rust app writes it at each entry, where AccessKit does not look, so a reader hears -1; ours writes it at what holds them"),
 ]
 
 
@@ -75,6 +77,21 @@ def reader(lines):
     return out
 
 
+def counted(lines):
+    """The Rust lines with the size of each set, which the app writes where no reader finds it."""
+    sizes = {}
+    for line in (HERE / "tree.txt").read_text(encoding="utf-8").splitlines():
+        part = line.split("\t")
+        if len(part) > 12 and "/" in part[12]:
+            sizes[part[4]] = part[12].split("/")[1]
+    out = []
+    for line in lines:
+        label = re.search(r"'([^']*)'", line)
+        size = label and sizes.get(label[1])
+        out.append(re.sub(r"(place \d+ of) -1\b", rf"\1 {size}", line) if size else line)
+    return reader(out)
+
+
 def names(lines):
     return sorted(lines, key=lambda line: int(line.split()[0]))
 
@@ -113,7 +130,8 @@ def cases(work):
         yield f"pick, {given[0]}, {Path(answer).name}", [*PYTHON, str(HERE / "pick.py"), answer], ["pick", *given], ["pick", *given], None
     # The only button of a message box has the number of "Cancel", so that Escape closes it too.
     yield "alert", [*PYTHON, str(HERE / "pick.py"), "cancel"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], None
-    yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], reader
+    yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], (counted, reader)
+    yield "place", [*PYTHON, str(HERE / "place.py")], ["anywhere"], ["keys"], None
 
 
 def beside_c(work, _, blood):
@@ -131,6 +149,18 @@ def into_a_file(work, _, blood):
     return wanted, [line for line in printed([blood, "sound", str(work / "noise.raw")]) if " | " not in line]
 
 
+def held(work, _, blood):
+    """A held pointer at the speed of a real mouse. The Rust program is not asked: it would hold the pointer of whoever sits at
+    the computer, because Windows has only one for all desktops. In ours a stand-in takes the call."""
+    pulled = "pulled {:.1f} {:.1f}".format(*source.BY)
+    kept = "kept in 640x400, 0 devices report by themselves"
+    return ["ready", "held true", "## swift moves", *[pulled] * source.SWIFT, kept], printed([*PYTHON, str(HERE / "drive.py"), str(HERE / "hold.txt"), blood, "hold"])
+
+
+def methods(work, _, blood):
+    return source.METHODS, printed([*PYTHON, str(HERE / "apart.py"), blood, "methods"])
+
+
 def fetched(_, rust, blood):
     """Downloads from a server on this computer, and what a proxy on it is asked."""
     return fetch.WANTED, printed([*PYTHON, str(HERE / "fetch.py"), blood, rust])
@@ -143,13 +173,14 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), *cases(work)]:
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
         sides = runner(work, rust, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
         for side, lines in zip(("rust", "blood"), sides):
             (work / f"{re.sub(r'[^a-z0-9]+', '-', name.lower())}.{side}.txt").write_text("\n".join(lines), encoding="utf-8")
-        left, right = (even(lines) if even else lines for lines in sides)
+        evens = even if isinstance(even, tuple) else (even, even)
+        left, right = (change(lines) if change else lines for change, lines in zip(evens, sides))
         wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
         # A side that says nothing would agree with another that says nothing.
         if not any(left):

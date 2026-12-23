@@ -106,10 +106,8 @@ priv fn made(node: Node) -> u64 needs { Kit } {
         if range.most is .Some(most) { Kit.set_most(out, most) }
         if range.step is .Some(step) { Kit.set_step(out, step) }
     }
-    if node.position is .Some((position, count)) {
-        Kit.set_position(out, position)
-        Kit.set_count(out, count)
-    }
+    if node.position is .Some(position) { Kit.set_position(out, position) }
+    if node.entries is .Some(count) { Kit.set_count(out, count) }
     match node.live { .Off => {}, .Polite => Kit.set_live(out, 1), .Assertive => Kit.set_live(out, 2) }
     if node.disabled { Kit.set_disabled(out) }
     if node.hidden { Kit.set_hidden(out) }

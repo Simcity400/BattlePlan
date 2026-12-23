@@ -16,7 +16,14 @@ pub shareable extern service Callbacks {
     @c_symbol("window_on_wayland") fn on_wayland() -> std.ffi.CFn<u64>
     @c_symbol("window_wayland_global") fn wayland_global() -> std.ffi.CFn<u64>
     @c_symbol("window_wayland_seat") fn wayland_seat() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_enter") fn wayland_enter() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_leave") fn wayland_leave() -> std.ffi.CFn<u64>
     @c_symbol("window_wayland_button") fn wayland_button() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_axis") fn wayland_axis() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_axis_alone") fn wayland_axis_alone() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_frame") fn wayland_frame() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_axis_more") fn wayland_axis_more() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_axis_discrete") fn wayland_axis_discrete() -> std.ffi.CFn<u64>
     @c_symbol("window_wayland_nothing") fn wayland_nothing() -> std.ffi.CFn<u64>
     @c_symbol("window_pasted") fn pasted() -> std.ffi.CFn<u64>
     @c_symbol("window_copied_over") fn copied_over() -> std.ffi.CFn<u64>

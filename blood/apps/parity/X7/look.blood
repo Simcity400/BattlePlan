@@ -10,6 +10,12 @@ pub shareable extern service Look {
     fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
     /// Fills a surface of Wayland with grey, so that the compositor shows it.
     fn paint(display: u64, surface: u64, width: i32, height: i32) = "parity_x7_paint"
+    /// Whether an input method may write in the window with this title; -1 when there is none.
+    fn method(title: std.ffi.CStr) -> i32 = "parity_x7_method"
+    /// What stands in for ClipCursor (0) and GetClipCursor (1).
+    fn stand_in(which: i32) -> u64 = "parity_x7_stand_in"
+    /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
+    fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"
     fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
     fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
     fn zoomed(window: u64) -> i32 = "IsZoomed"
@@ -52,22 +58,34 @@ priv fn hex(number: u32) -> str {
 
 /// On a desktop that is not shown no window is the foreground window, and SDL gives the keyboard to none. For the test SDL
 /// asks which window of its own thread is active instead: its import of `GetForegroundWindow` becomes `GetActiveWindow`.
-pub fn focus_within_the_thread() needs { Look, std.Unsafe } {
-    let base = Look.module(.Some(window.win32.wide("SDL3.dll")))
+/// `ClipCursor` reaches the pointer of the person at the computer from any desktop, so functions of ours stand in for it.
+/// The answer is how many of the three were found.
+pub fn away_from_the_person() -> u32 needs { Look, std.Unsafe } {
     let user = Look.module(.Some(window.win32.wide("user32.dll")))
-    let (asked, instead) = (Look.find(user, c"GetForegroundWindow"), Look.find(user, c"GetActiveWindow"))
-    if base == 0 || asked == 0 || instead == 0 { return }
+    instead_of(Look.find(user, c"GetForegroundWindow"), Look.find(user, c"GetActiveWindow"))
+        + instead_of(Look.find(user, c"ClipCursor"), Look.stand_in(0)) + instead_of(Look.find(user, c"GetClipCursor"), Look.stand_in(1))
+}
+
+/// 1 when SDL imports `asked` and now calls `instead`.
+priv fn instead_of(asked: u64, instead: u64) -> u32 needs { Look, std.Unsafe } {
+    let base = Look.module(.Some(window.win32.wide("SDL3.dll")))
+    if base == 0 || asked == 0 || instead == 0 { return 0 }
     // The table of addresses is directory 12 of the optional header, which begins 24 bytes into the NT header.
     let header = base + number_at(base + 0x3c).to_u64() + 24
     let table = base + number_at(header + 112 + 12 * 8).to_u64()
     let bytes = number_at(header + 112 + 12 * 8 + 4).to_u64()
     let before: u32 = 0
-    if Look.protect(table, bytes, 4, mut before) == 0 { return }
+    if Look.protect(table, bytes, 4, mut before) == 0 { return 0 }
+    let found: u32 = 0
     for i in 0..bytes / 8 {
         let slot = std.ffi.MutPtr.from_raw<u64>(table + i * 8)
-        if slot.read() == asked { slot.write(instead) }
+        if slot.read() == asked {
+            slot.write(instead)
+            found = 1
+        }
     }
     let _ = Look.protect(table, bytes, before, mut before)
+    found
 }
 
 priv fn number_at(address: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(address).read() }

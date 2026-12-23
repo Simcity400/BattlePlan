@@ -5,7 +5,9 @@
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
 ///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
-///   x7 hold              keeps the pointer in the window and prints how far it is pulled
+///   x7 hold              keeps the pointer in the window and prints how far it is pulled, on Windows at last where it is kept
+///   x7 anywhere          opens a window without saying where, until it is closed
+///   x7 methods           says which windows an input method may write in, while text fields ask and the keyboard moves
 ///   x7 overlay           lays the controls over a full screen and paints them
 ///   x7 fetch ADDRESS ..  fetches each and prints a sum of what came; `fetch.py` is the server
 ///   x7 proxies FILE      reads settings as they stand in the environment and says which proxy counts
@@ -32,7 +34,9 @@ pub fn main() -> u8 {
         if what == "proxies" { return proxies(given[1]) }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
-        if std.os.target() is .Windows { provide { std.Unsafe } { focus_within_the_thread() } }
+        if std.os.target() is .Windows {
+            provide { std.Unsafe } { if away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 } }
+        }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
         let code: u8 = 1
@@ -70,6 +74,8 @@ priv fn work_of(
         "drag" => drag(asks, told, bell)
         "grab" => grab(asks, told, bell)
         "hold" => hold(asks, told, bell)
+        "anywhere" => anywhere(asks, told, bell)
+        "methods" => methods(asks, told, bell)
         "overlay" => overlay(asks, told, bell)
         "tray" => tray(given[1], asks, told, bell)
         "pick" => pick(given, asks, told, bell)
@@ -226,6 +232,7 @@ priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
                 if below is .Some((display, surface)) { Look.paint(display, surface, shape.size.width.to_i32(), shape.size.height.to_i32()) }
             }
             .Input { event: .Moved(at), .. } => say("at ${at.x} ${at.y}")
+            .Input { event: .Wheel { by, unit, .. }, .. } => say("wheel ${if unit is .Lines { "Line" } else { "Point" }} ${by.x} ${by.y}")
             .Input { event: .Button { at, button: .Primary, pressed: true, .. }, .. } =>
                 bell.ask(asks, if at.x > 500.0 && at.y > 300.0 { .DragEdge { window: MAIN, edge: .SouthEast } } else { .Drag(MAIN) })
             .Refused { ask, why } => say("refused $ask: $why")
@@ -235,7 +242,7 @@ priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
     }
 }
 
-priv fn hold(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+priv fn hold(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
     bell.ask(asks, .Show(MAIN))
@@ -247,11 +254,58 @@ priv fn hold(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
                 say("held true")
             }
             .Input { event: .Pulled(by), .. } => say("pulled ${by.x} ${by.y}")
+            .CloseAsked(_) => {
+                if std.os.target() is .Windows {
+                    let area = window.win32.Rect {}
+                    let devices = Look.kept(mut area)
+                    say("kept in ${area.right - area.left}x${area.bottom - area.top}, $devices devices report by themselves")
+                }
+                return
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn anywhere(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 } } })
+    bell.ask(asks, .Show(MAIN))
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Opened { .. } => say("ready")
             .CloseAsked(_) => { return }
             _ => {}
         }
     }
 }
+
+priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let other = window.Id { number: 2 }
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    let caret = window.Area { x: 10, y: 10, width: 2, height: 20 }
+    let steps: Vec<(str, window.Ask)> = [
+        ("a window opens", window.Ask.Open { window: MAIN, wish: wish.clone() })
+        ("it is shown", window.Ask.Show(MAIN))
+        ("a text field asks", window.Ask.Write { window: MAIN, at: .Some(caret) })
+        ("its caret moves", window.Ask.Write { window: MAIN, at: .Some(window.Area { x: 50, ..caret }) })
+        ("it lets go", window.Ask.Write { window: MAIN, at: .None })
+        ("another window opens", window.Ask.Open { window: other, wish: window.Wish { title: "X7 too", ..wish } })
+        ("and is shown", window.Ask.Show(other))
+        ("a text field in it asks", window.Ask.Write { window: other, at: .Some(caret) })
+        ("the first one comes to the front", window.Ask.ToFront(MAIN))
+        ("a text field in it asks too", window.Ask.Write { window: MAIN, at: .Some(caret) })
+        ("the other lets go", window.Ask.Write { window: other, at: .None })
+        ("the other is closed", window.Ask.Close(other))
+        ("the first lets go", window.Ask.Write { window: MAIN, at: .None })
+    ]
+    for (what, ask) in move steps {
+        bell.ask(asks, move ask)
+        settle(asks, told, bell, false)
+        say("$what: ${may_write(c"X7")} ${may_write(c"X7 too")}")
+    }
+}
+
+priv fn may_write(title: std.ffi.CStr) -> str needs { Look } { match Look.method(title) { 0 => "no", 1 => "yes", _ => "-" } }
 
 const CONTROLS: window.Id = window.Id { number: 2 }
 

@@ -43,8 +43,10 @@ pub struct Node {
     pub selected: Option<bool> = .None
     pub expanded: Option<bool> = .None
     pub range: Option<Range> = .None
-    /// Its place among its like, from 0, and how many there are.
-    pub position: Option<(u64, u64)> = .None
+    /// Its place among its like, from 0. How many there are stands on what holds them: a reader looks for it there.
+    pub position: Option<u64> = .None
+    /// On a list, a bar of tabs, a group of choices: how many it has, also those that are not shown.
+    pub entries: Option<u64> = .None
     pub live: Live = .Off
     pub disabled: bool = false
     pub hidden: bool = false

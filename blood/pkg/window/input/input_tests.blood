@@ -19,6 +19,18 @@ test "a key without a Latin letter goes by its place" {
     assert out == [Event.Key { key: .C, physical: .Some(.C), pad: false, pressed: true, repeat: false, mods: Mods {} }]
 }
 
+test "a wheel turns by lines and a touchpad by points" {
+    let reader = Reader.new(false)
+    let out: Vec<Event> = []
+    reader.scrolled(Scroll { any: true, down: 15 * 256, notches_down: 1 }, mut out)
+    reader.scrolled(Scroll { any: true, right: 128, down: -10 * 256 }, mut out)
+    reader.scrolled(Scroll {}, mut out)
+    assert out == [
+        Event.Wheel { by: Point { x: 0.0, y: -1.0 }, unit: .Lines, mods: Mods {} }
+        Event.Wheel { by: Point { x: -0.5, y: 10.0 }, unit: .Points, mods: Mods {} }
+    ]
+}
+
 test "clipboard commands" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []

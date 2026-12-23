@@ -3,6 +3,7 @@ namespace parity_x7
 /// The nodes of `tree.txt`, whose first line says what each column is.
 priv fn tree_of(text: str) -> window.access.Tree {
     let nodes: Vec<window.access.Node> = []
+    let counts: Vec<(window.access.NodeId, u64)> = []
     for line in text.lines() {
         if line.is_empty() || line.starts_with("#") { continue }
         let part = line.split("\t")
@@ -23,11 +24,16 @@ priv fn tree_of(text: str) -> window.access.Tree {
         }
         if part[12] != "-" {
             let numbers = part[12].split("/")
-            node.position = .Some((std.num.parse_u64(numbers[0]) ?? 0, std.num.parse_u64(numbers[1]) ?? 0))
+            node.position = .Some(std.num.parse_u64(numbers[0]) ?? 0)
+            counts.push((node.id, std.num.parse_u64(numbers[1]) ?? 0))
         }
         match part[13] { "Polite" => { node.live = .Polite }, "Assertive" => { node.live = .Assertive }, _ => {} }
         match part[14] { "disabled" => { node.disabled = true }, "hidden" => { node.hidden = true }, "modal" => { node.modal = true }, _ => {} }
         nodes.push(move node)
+    }
+    // The file has the count at the entry, as the Rust app gives it. It belongs to what holds the entry.
+    for (entry, count) in counts {
+        for node in mut nodes { for child in node.children { if child == entry { node.entries = .Some(count) } } }
     }
     window.access.Tree { root: window.access.NodeId { number: 1 }, focus: window.access.NodeId { number: 1 }, nodes: move nodes }
 }

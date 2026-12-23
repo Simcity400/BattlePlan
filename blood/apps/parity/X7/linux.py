@@ -3,9 +3,11 @@
 Starts an X server and a window manager (openbox) that nobody sees, sends both programs the same input through XTEST with
 xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
 `grab` how a press on our own title bar or corner moves and resizes it,
-`hold` how far a held pointer was pulled, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
+`place` where a window opens that names no place, `hold` how far a held pointer was pulled, `methods` when an input method may write,
+`copy` what another program is given when it pastes a file. `wayland` drags the window and turns the wheel under weston, `scroll`
+strokes a touchpad under sway.
 `proxies` and `fetch` are the downloads, as in compare.py.
-Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip and weston.
+Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip, weston and sway.
 """
 import difflib
 import os
@@ -18,9 +20,15 @@ import time
 
 import fetch
 import proxies
+import swipe
+import wanted as source
 
 DISPLAY = ":77"
-MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440"]
+MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440", *source.TURNED]
+WITHOUT_RUST = {
+    "wayland": MOVED, "methods": source.METHODS,
+    "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED)],
+}
 KEYS = """
 say pointer
 mousemove 150 150
@@ -53,6 +61,11 @@ key semicolon
 key apostrophe
 key grave
 key space
+say dead keys
+key dead_acute
+key e
+key dead_circumflex
+key x
 say commands
 key ctrl+c
 key ctrl+x
@@ -192,6 +205,21 @@ def shapes(program):
     return out
 
 
+def place(program):
+    process, lines, ready, listener = begin([program, "keys" if "oracle" in program else "anywhere"])
+    ready.wait(20)
+    time.sleep(0.8)
+    at = window()
+    out = [held(at) if at else "no window"]
+    process.kill()
+    listener.join(5)
+    return out
+
+
+def methods(program):
+    return run(program, "methods").splitlines()
+
+
 def grab(program):
     """Moves the window by its inside and resizes it by its corner, and says where window and pointer are afterwards."""
     process, lines, ready, listener = begin([program, "grab"])
@@ -238,6 +266,12 @@ def hold(program):
         pulled = [tuple(map(float, line.split()[1:])) for line in lines[before:] if line.startswith("pulled")]
         place = re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))
         out = [f"held {'held true' in lines}", *[f"pulled {x} {y}" for x, y in pulled], f"pointer at {place}"]
+        before = len(lines)
+        swift = ["mousemove_relative", "--", *map(str, source.BY), "sleep", "0.012"]
+        run("xdotool", *swift * source.SWIFT)
+        time.sleep(0.5)
+        pulled = [tuple(map(float, line.split()[1:])) for line in lines[before:] if line.startswith("pulled")]
+        out.append(f"swift moves pulled {sum(x for x, _ in pulled)} {sum(y for _, y in pulled)}")
     process.kill()
     listener.join(5)
     return out
@@ -301,7 +335,11 @@ def wayland(program):
         time.sleep(0.3)
         drag(50, 40)
         out.append([line for line in lines if line.startswith("size ")][-1])
-        out += [line for line in lines if line.startswith("refused")]
+        by(-100, -100)
+        for button in "4567":
+            run("xdotool", "click", button)
+            time.sleep(0.1)
+        out += [line for line in lines if line.startswith(("refused", "wheel "))]
         if out != MOVED:
             print("  what the program said:", *lines[-14:], sep="\n    ")
     except IndexError:
@@ -309,6 +347,52 @@ def wayland(program):
     process.kill()
     server.kill()
     listener.join(5)
+    return out
+
+
+def scroll(program):
+    """The Rust test program has no window under Wayland, as above."""
+    out, folder = [], Path(os.environ["XDG_RUNTIME_DIR"])
+    for scale in (1, 2):
+        config = folder / "x7-sway"
+        config.write_text(f"output * resolution 1400x900 scale {scale}\nxwayland disable\nfocus_follows_mouse no\n")
+        there = set(folder.glob("wayland-*"))
+        held_before = dict(os.environ)
+        os.environ.update(WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
+        with open(folder / "x7-sway.log", "w") as log:
+            server = subprocess.Popen(["sway", "-c", str(config)], stderr=log, stdout=log)
+        path, until = None, time.monotonic() + 30
+        while not path and time.monotonic() < until and server.poll() is None:
+            path = next((one for one in folder.glob("wayland-*") if one not in there and one.suffix != ".lock"), None)
+            time.sleep(0.05)
+        if not path:
+            os.environ.clear()
+            os.environ.update(held_before)
+            server.kill()
+            return ["sway did not start: " + (folder / "x7-sway.log").read_text()[-600:]]
+        pointer = swipe.Pointer(path)
+        os.environ.update(WAYLAND_DISPLAY=path.name, SDL_VIDEO_DRIVER="wayland")
+        process, lines, ready, listener = begin([program, "grab"])
+        os.environ.clear()
+        os.environ.update(held_before)
+        ready.wait(20)
+        time.sleep(1)
+        for step in range(5):
+            pointer.go(100 + step, 100, 1400, 900)
+        time.sleep(0.3)
+        before = len(lines)
+        pointer.stroke(down=12.5)
+        pointer.stroke(down=-7, right=3.25)
+        pointer.lift()
+        pointer.turn(swipe.DOWN, 1)
+        pointer.turn(swipe.DOWN, -2)
+        pointer.turn(swipe.RIGHT, -1)
+        time.sleep(0.5)
+        out += [f"at a scale of {scale}, pointer inside: {any(line.startswith('at ') for line in lines[:before])}", *[line for line in lines[before:] if not line.startswith("at ")]]
+        process.kill()
+        server.kill()
+        server.wait()
+        listener.join(5)
     return out
 
 
@@ -330,14 +414,14 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("hold", hold), ("copy", copy), ("wayland", wayland), ("proxies", settings), ("fetch", None)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("proxies", settings), ("fetch", None)]:
             if wanted and name not in wanted:
                 continue
             if name == "fetch":
                 left = fetch.WANTED
                 right = subprocess.run([sys.executable, str(Path(fetch.__file__)), blood, rust], capture_output=True, text=True).stdout.splitlines()
             else:
-                left, right = case(rust) if case is not wayland else list(MOVED), case(blood)
+                left, right = list(WITHOUT_RUST[name]) if name in WITHOUT_RUST else case(rust), case(blood)
             for side, lines in (("rust", left), ("blood", right)):
                 (work / f"{name}.{side}.txt").write_text("\n".join(lines))
             wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]

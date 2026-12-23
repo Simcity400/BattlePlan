@@ -1,0 +1,21 @@
+namespace window.win32
+
+/// As `sizeof` says in the headers of the Windows SDK.
+test "records are as large as Windows'" {
+    assert std.mem.size_of<Class>() == 80
+    assert std.mem.size_of<MonitorInfo>() == 40
+    assert std.mem.size_of<Placement>() == 44
+    assert std.mem.size_of<IconData>() == 976
+    assert std.mem.size_of<IconPlace>() == 40
+    assert std.mem.size_of<IconParts>() == 32
+    assert std.mem.size_of<Bitmap>() == 44
+    assert std.mem.size_of<MenuInfo>() == 40
+    assert std.mem.size_of<LayeredUpdate>() == 80
+    assert std.mem.size_of<DropFiles>() == 20
+    assert std.mem.size_of<KeyInput>() == 40
+}
+
+test "texts go to Windows and back" {
+    for text in ["", "a", "Österreich 日本 \u{1f600}"] { assert narrow(wide(text)) == text }
+    assert narrow([0x61, 0xd800, 0x62, 0]) == "a\u{fffd}b"
+}

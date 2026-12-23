@@ -125,8 +125,6 @@ pub shareable extern service Win32 {
     fn monitor_of(mut area: Rect, otherwise: u32) -> u64 = "MonitorFromRect"
     fn monitor(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
     fn pointer(mut point: Point) -> i32 = "GetCursorPos"
-    fn set_pointer(x: i32, y: i32) -> i32 = "SetCursorPos"
-    fn clip_pointer(@ptr area: Option<[Rect]>) -> i32 = "ClipCursor"
     fn release_capture() -> i32 = "ReleaseCapture"
     fn set_affinity(window: u64, affinity: u32) -> i32 = "SetWindowDisplayAffinity"
     fn update_layered(window: u64, mut update: LayeredUpdate) -> i32 = "UpdateLayeredWindowIndirect"
