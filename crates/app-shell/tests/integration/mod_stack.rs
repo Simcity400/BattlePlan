@@ -736,7 +736,8 @@ fn saved_hashes_are_taken_only_from_this_version_and_no_program_waits_for_anothe
     std::fs::write(root.0.join("game/common/ideas/new.txt"), "ideas = { }").unwrap();
     assert!(read() > 0, "a new file is hashed");
     let kept = saved().unwrap();
-    assert!(names(&kept, b"new.txt") && !names(&kept, b"zz_ideas.txt"), "and what is no longer installed is forgotten");
+    assert!(names(&kept, b"new.txt"), "and its hash is saved at once");
+    assert!(!names(&kept, b"zz_ideas.txt"), "while what is no longer installed is forgotten");
 }
 
 #[test]

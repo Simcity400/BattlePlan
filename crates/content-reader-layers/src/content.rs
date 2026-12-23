@@ -8350,5 +8350,6 @@ fn publish_hash_cache(path: &Path, cache: HashCache, present: [&Path; 2]) -> io:
             let _ = fs::remove_file(path.with_file_name(earlier));
         }
     }
+    let _ = turn.unlock();
     written
 }
