@@ -59,14 +59,18 @@ def toolchain():
 
 
 def environment(**more):
-    """What every program of ours starts with. The three folders keep today's app, which a scenario starts, away from the
-    user's own data."""
-    home, user = toolchain(), WORK / "user"
-    user.mkdir(parents=True, exist_ok=True)
+    home = toolchain()
     llvm = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "LLVM" / "bin"
     return {**os.environ, "PATH": os.pathsep.join([str(home), str(llvm), os.environ["PATH"]]), "BLOOD_STD_STORE": str(home / "std-store"),
-            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12",
-            "LOCALAPPDATA": str(user), "APPDATA": str(user), "BATTLEPLAN_CACHE": str(user / "cache"), **more}
+            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", **more}
+
+
+def apart(**more):
+    """What the test's game starts with. The three folders keep today's app, which a scenario starts, away from the user's own
+    data. The compiler must not get them: it has its packages there."""
+    user = WORK / "user"
+    user.mkdir(parents=True, exist_ok=True)
+    return environment(LOCALAPPDATA=str(user), APPDATA=str(user), BATTLEPLAN_CACHE=str(user / "cache"), **more)
 
 
 def edit(path, *pairs):
@@ -188,7 +192,7 @@ def play(dll, folder, scenario, patience=300, **env):
     log.unlink(missing_ok=True)
     # Blood writes to the error output on its own; kept apart, so that it can't run into a line of ours.
     with open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
-        started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=environment(**env), creationflags=IDLE)
+        started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=apart(**env), creationflags=IDLE)
         try:
             code = started.wait(patience + 60)
         except subprocess.TimeoutExpired:
@@ -206,7 +210,7 @@ def judged(variant, scenario):
         # It ends its own process on purpose, and the next one goes on behind it.
         lines.append("PASS the game quits with the hooks in place, with its own exit code" if code == 7 else f"FAIL the game quit with {code}")
         with open(folder.with_suffix(".log"), "wb") as out:
-            done = subprocess.run([str(WORK / "host.exe"), str(WORK / build / "collector.dll"), str(folder), "after-quit"], stdout=out, stderr=subprocess.DEVNULL, env=environment(**env), timeout=400)
+            done = subprocess.run([str(WORK / "host.exe"), str(WORK / build / "collector.dll"), str(folder), "after-quit"], stdout=out, stderr=subprocess.DEVNULL, env=apart(**env), timeout=400)
         lines += folder.with_suffix(".log").read_text(encoding="utf-8", errors="replace").replace("\r", "").splitlines()
         code = done.returncode
     # A process that died may still answer 0, so the scenario has to say that it reached its end.

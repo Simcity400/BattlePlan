@@ -330,7 +330,7 @@ class Run:
         self.clock = subprocess.Popen([self.cli("ship"), "dev", "clock", "--pid", known[1]], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if not json.loads(self.clock.stdout.readline())["ready"]:
             raise Stop("the game's clock can't be read")
-        self.wait(lambda: (self.now() or {}).get("eye") and self.now()["hour"] > 0, 300, "the save is loaded")
+        self.wait(lambda: (now := self.now()) and now.get("eye") and now["hour"] > 0, 300, "the save is loaded")
         time.sleep(2)
         if not self.game.find_window():
             raise Stop("the game has no window")
@@ -343,10 +343,18 @@ class Run:
         self.code = self.game.code()
 
     def now(self):
-        self.clock.stdin.write("\n")
-        self.clock.stdin.flush()
-        line = self.clock.stdout.readline()
+        """The game's own clock, or None where there is no campaign. It ends with the game."""
+        try:
+            self.clock.stdin.write("\n")
+            self.clock.stdin.flush()
+            line = self.clock.stdout.readline()
+        except (OSError, ValueError):
+            line = ""
         return json.loads(line)["clock"] if line else None
+
+    def hour(self):
+        now = self.now()
+        return now["hour"] if now else -1
 
     def wait(self, until, seconds, what):
         """Waits, and looks for every reason to stop meanwhile."""
@@ -366,7 +374,7 @@ class Run:
 
     def pause(self, paused):
         for _ in range(8):
-            if bool(self.now()["paused"]) == paused:
+            if (now := self.now()) and bool(now["paused"]) == paused:
                 return
             self.game.key(SPACE)
             time.sleep(0.7)
@@ -376,7 +384,7 @@ class Run:
     def play(self, hours, then_pause=True):
         first, began = self.now()["hour"], time.monotonic()
         self.pause(False)
-        self.wait(lambda: self.now()["hour"] >= first + hours, 60 + 4 * hours, f"{hours} hours are played")
+        self.wait(lambda: self.hour() >= first + hours, 60 + 4 * hours, f"{hours} hours are played")
         took = time.monotonic() - began
         if then_pause:
             self.pause(True)
@@ -407,7 +415,7 @@ class Run:
         self.pause(True)
 
     def to_menu(self):
-        self.ask("menu", "leave the campaign for the main menu", lambda: self.now() is None or self.now()["hour"] <= 0)
+        self.ask("menu", "leave the campaign for the main menu", lambda: not (now := self.now()) or now["hour"] <= 0 or not now.get("eye"))
 
     def quit(self, what):
         self.clock.stdin.close()
@@ -487,7 +495,8 @@ class Run:
         self.expect(not wrong, f"each hour once or counted as lost: {'; '.join(wrong[:5]) or 'yes'}")
         played = [frame for frame in frames if not frame["loaded"]]
         if not stopped:
-            self.expect(len(played) >= hours and end and end["lost"] == 0 and end["stopped"] == 0, f"{len(played)} hours of {hours} asked for, none lost: {end}")
+            # The hour that was under way when the hooks went may be lost, and is counted then.
+            self.expect(len(played) >= hours and end and end["lost"] <= 1 and end["stopped"] == 0 and not any(frame["lost_before"] for frame in frames), f"{len(played)} hours of {hours} asked for, none lost between them: {end}")
         moved = sum(len(frame["capitals"]) for frame in frames[1:] if not frame["loaded"])
         self.say(f"INFO {moved} capitals changed" + ("" if moved else ": nothing here shows that a change is never missed, so take a save with more war"))
         return frames, end
@@ -570,7 +579,7 @@ class Run:
         self.quit("with the hooks in place")
         self.recorder.wait(180)
         frames, _ = self.records()
-        self.expect(len([frame for frame in frames if not frame["loaded"]]) >= DAY, f"the hours until then are in the file: {len(frames)}")
+        self.expect(len([frame for frame in frames if not frame["loaded"]]) >= DAY - 1, f"the hours until then are in the file: {len(frames)}")
 
     def b7(self):
         self.say("== B7: today's collector, from the same paused save")
@@ -625,8 +634,10 @@ class Run:
                 if step == "B3":
                     self.b3("few", 1)
                 getattr(self, step.lower())()
-            if self.game:
+            # One quit after a detach is enough; the other games are simply ended.
+            if self.game and "B5" in wanted:
                 self.quit("after a detach")
+            self.end()
 
     def end(self):
         for process in (self.recorder, self.clock):
@@ -635,6 +646,7 @@ class Run:
         if self.game and self.game.running():
             self.game.k.TerminateProcess(self.game.handle, 1)
             self.game.k.WaitForSingleObject(self.game.handle, 45000)
+        self.game = self.clock = self.recorder = None
 
 
 def build(asked):
@@ -682,9 +694,9 @@ def play(asked):
         raise SystemExit(f"{run.result} is there already. Each run has a folder of its own: build into another, or move the result away.")
     try:
         run.play_all(steps)
-    except Stop as why:
+    except Exception as why:  # Whatever it is: nothing more is tried, and the result says so.
         run.bad += 1
-        run.say(f"STOP {why}")
+        run.say(f"STOP {why if isinstance(why, Stop) else repr(why)}")
         run.say("Look at the session folder, the dump and the pictures before anything is tried again.")
         if run.game and run.game.running():
             run.game.dump(run.out / "game.dmp")

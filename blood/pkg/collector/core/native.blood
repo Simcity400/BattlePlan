@@ -6,8 +6,6 @@ namespace collector.core
 @derive(Copy)
 pub struct Entry {
     entry: u64
-    stub: u64
-    stub_end: u64
     /// Where the site table has it: a position in the reference build, and above it the bytes that count, if not 16.
     pub site: u64
     pub family: u32
@@ -15,7 +13,7 @@ pub struct Entry {
     pub duty: u32
     pub kind: u32
 }
-priv const NO_ENTRY: Entry = Entry { entry: 0, stub: 0, stub_end: 0, site: 0, family: 0, marks: 0, duty: 0, kind: 0 }
+priv const NO_ENTRY: Entry = Entry { entry: 0, site: 0, family: 0, marks: 0, duty: 0, kind: 0 }
 pub const WRITES: u32 = 1
 pub const BATCH: u32 = 3
 pub const VOIDS: u32 = 17

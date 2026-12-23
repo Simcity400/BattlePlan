@@ -26,6 +26,6 @@ test "a record that was cut off is the end, and a damaged one is refused" {
     }
     // Windows may leave zeros behind what was written.
     let longer = file.clone()
-    longer.resize(file.len() + 100, 0)
+    for _ in 0..100u64 { longer.push(0) }
     assert record_at(longer, file.len())? is .None
 }

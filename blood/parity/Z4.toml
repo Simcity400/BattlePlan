@@ -1,0 +1,47 @@
+# What unit Z4 shows. There is no Rust answer to compare with: the collector's core is held against a game of the test's own,
+# whose every value and call the test knows, and each mechanism is broken once to see that a scenario notices.
+#     python blood/parity/Z4/run.py        all of it; HOI4_EXE names the game's file, RUST_CLI today's command line
+unit = "Z4"
+folders = ["pkg/collector", "apps/collector"]
+covers = ["pkg/collector/core", "pkg/collector/hook", "pkg/collector/world", "pkg/collector/politics", "pkg/collector/capture", "apps/collector"]
+blood = "python blood/parity/Z4/run.py"
+
+[[case]]
+kind = "scenarios"
+what = "71 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale and lost values, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+
+[[case]]
+kind = "controls"
+what = "67 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+
+[[case]]
+kind = "hooks"
+what = "every kind of hook alone: 17 kinds of place called, thrown through 1,000 times, unwound from every step, published 500 times under load, made to fail in each step; the bytes of a tap beside those of the Rust collector's own generator for 600,000 random places and every 61st byte of the game's code"
+
+[[case]]
+kind = "ship"
+what = "the DLL as it ships: its exports, no place that fails on purpose, no instruction an old processor lacks but those that keep the game's own registers"
+
+[[case]]
+kind = "sites"
+inputs = "hoi4.exe, HOI4_EXE"
+what = "every hook of ours has its place in the game's own file, and what lies there can take it"
+
+[[case]]
+kind = "today's app"
+inputs = "battleplan-cli of the reference commit, RUST_CLI"
+what = "`dev finalize` reads a session of ours that was called off, and one that ran out of memory; all it misses is the campaign journal, which K19 writes"
+
+[[case]]
+kind = "game"
+what = "blood/parity/Z4/game.py, B1 to B8. Not run: the first game run is the lead's decision"
+
+[[allowed]]
+where = "status.json, `state` of a DLL that must stay"
+why = "It says `pinned` where Rust says `detach_refused`: here the recording is always finished first. Today's recorder decides by the events and `drain_complete`."
+approved = false
+
+[[allowed]]
+where = "collector.json, `alloc_fault`"
+why = "The build that ships can't fail on purpose and refuses the wish by name. The test's build has it."
+approved = false

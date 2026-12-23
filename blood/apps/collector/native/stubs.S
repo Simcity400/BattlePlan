@@ -113,8 +113,6 @@ BEGIN core_pass_\name
     pop rbp
     jmp qword ptr [rip + original_\name]
     .seh_endproc
-    .globl core_passed_\name
-core_passed_\name:
 .endm
 
 /* The site was a six-byte call through the table in RAX, and ours is five bytes long. The C shell learns the target from
@@ -129,8 +127,6 @@ core_pass_\name:
     mov r11, [r11 + 8 * rax]
     mov [r11 + core_target@SECREL32], r10
     jmp enter_\name
-    .globl core_passed_\name
-core_passed_\name:
 .endm
 
 #define COUNTED(name, ...) PASSING name, HOOK_##name;

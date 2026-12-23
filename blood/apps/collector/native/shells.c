@@ -6,7 +6,7 @@
 /* What a line says, for C and Blood. */
 typedef struct Rules {
     const char *name;
-    void *entry, *stub_end;     /* the assembly in front of the shell, up to `stub_end`, or NULL */
+    void *entry;                /* the shell, or the assembly in front of it */
     void **original;
     void *before, *after;       /* the Blood callbacks; of a line that sees no end, `before` gets a Notice */
     u32 family, marks, duty, kind;
@@ -171,14 +171,14 @@ __declspec(thread) u64 core_target;
 /* As `collector.hook.Kind`. */
 enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 6 };
 
-#define SHELL(name, family, marks, duty, asks, kind, entry, stub_end, site, type, count, types, find, caller_is) \
+#define SHELL(name, family, marks, duty, asks, kind, entry, site, type, count, types, find, caller_is) \
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || ((duty) & WRITES), "a function that changes rows waits at the gate"); \
     _Static_assert((duty) != INSIDE, "a function whose end is seen is a writer itself"); \
     SAYS_##asks(name) \
     typedef type (*Type_##name)(TYPES_##count types); \
     void *original_##name; \
     type enter_##name(TYPES_##count types); \
-    static const Rules rules_##name = {#name, (void *)entry, (void *)stub_end, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site}; \
+    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site}; \
     type enter_##name(TYPES_##count types) { \
         const Rules *rules = &rules_##name; \
         Type_##name original = (Type_##name)(find); \
@@ -201,26 +201,26 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
         count_out(&call, FAMILY_##family); \
         return value; \
     }
-#define HOOK(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, INLINE, enter_##name, NULL, site, type, count, types, original_##name, 0)
-#define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, NULL, site, type, count, types, original_##name, 0)
+#define HOOK(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, INLINE, enter_##name, site, type, count, types, original_##name, 0)
+#define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, site, type, count, types, original_##name, 0)
 #define INDIRECT(name, family, marks, duty, asks, site, slot, type, count, types) \
-    extern char core_pass_##name[], core_passed_##name[]; \
-    SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, core_passed_##name, site, type, count, types, core_target, 1)
+    extern char core_pass_##name[]; \
+    SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, site, type, count, types, core_target, 1)
 /* The lines that see no end. A write they tell of is over when nobody tells us, so it has to lie INSIDE a hooked writer. */
-#define NOTICED(name, family, marks, duty, asks, kind, entry, stub_end, site) \
+#define NOTICED(name, family, marks, duty, asks, kind, entry, site) \
     _Static_assert((duty) == LOOKS || (duty) == INSIDE || (duty) == VOIDS, "this kind of line doesn't see the function's end"); \
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || (duty) == INSIDE, "a line that marks and sees no end is INSIDE a writer"); \
     SAYS_##asks(name) \
     void *original_##name; \
-    static const Rules rules_##name = {#name, (void *)entry, (void *)stub_end, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site};
+    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site};
 #define PASSES(name, family, marks, duty, asks, kind, site) \
-    extern char core_pass_##name[], core_passed_##name[]; \
-    NOTICED(name, family, marks, duty, asks, kind, core_pass_##name, core_passed_##name, site)
+    extern char core_pass_##name[]; \
+    NOTICED(name, family, marks, duty, asks, kind, core_pass_##name, site)
 #define COUNTED(name, family, marks, duty, asks, site) PASSES(name, family, marks, duty, asks, INLINE, site)
 #define COUNTED_CALL(name, family, marks, duty, asks, site) PASSES(name, family, marks, duty, asks, OVER_CALL, site)
 #define PUSH_FRAME(name, family, marks, duty, asks, site) PASSES(name, family, marks, duty, asks, PUSHES_FRAME, site)
 extern void core_keep_wide(const u64 *registers, u64 hook);
-#define TAP(name, family, marks, duty, asks, site) NOTICED(name, family, marks, duty, asks, MIDDLE, core_keep_wide, NULL, site)
+#define TAP(name, family, marks, duty, asks, site) NOTICED(name, family, marks, duty, asks, MIDDLE, core_keep_wide, site)
 #include "lines.h"
 
 #define ROW(name, ...) &rules_##name,
@@ -239,12 +239,11 @@ static const Rules *rules_of(u32 hook) { return all[hook]; }
 _Static_assert(HOOK_batch == HOOKS - 2 && HOOK_hourly == HOOKS - 1, "the batch and then the hourly update stand last");
 
 /* As in `native.blood`. */
-typedef struct Entry { u64 entry, stub, stub_end, site; u32 family, marks, duty, kind; } Entry;
+typedef struct Entry { u64 entry, site; u32 family, marks, duty, kind; } Entry;
 u32 core_hooks(void) { return HOOKS; }
 const char *core_hook(u32 hook, Entry *entry) {
     const Rules *rules = all[hook];
-    u64 at = (u64)rules->entry, end = (u64)rules->stub_end;
-    *entry = (Entry){at, end ? at : 0, end, rules->site, rules->family, rules->marks, rules->duty, rules->kind};
+    *entry = (Entry){(u64)rules->entry, rules->site, rules->family, rules->marks, rules->duty, rules->kind};
     return rules->name;
 }
 void core_bind(u32 hook, u64 original) { *all[hook]->original = (void *)original; }
