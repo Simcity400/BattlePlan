@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
-pub(crate) const QUEUED: usize = 2;
+pub(crate) const QUEUED: usize = 1;
 
 type Work<T, R> = dyn Fn(T) -> io::Result<R> + Send + Sync;
 

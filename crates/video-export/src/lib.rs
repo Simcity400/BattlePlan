@@ -350,11 +350,6 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-pub fn likely(request: &EncodeRequest) -> Option<Selection> {
-    let first = candidates(request.video.backend).into_iter().next()?;
-    (first == Backend::MediaFoundation && request.worker.is_some()).then(|| Selection::bare(first))
-}
-
 pub fn probe_encoders(request: &EncodeRequest, probe_stage: &Path, control: &EncoderControl) -> Result<Selection, Refusal> {
     let refuse = |backend, error: io::Error| Refusal { tried: vec![(backend, error.to_string())] };
     request.video.validate().map_err(|error| refuse(Backend::Ffmpeg, error))?;

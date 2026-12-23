@@ -83,7 +83,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let quality = export_plan::quality(config.quality);
     let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
     let gif = Encoding::Gif { colours: size_plan::palette(quality) };
-    let (loop_slots, lanes) = admission::loop_share(&ask(&recipe), |lanes| webp.held_bytes(size, lanes) + gif.held_bytes(size, lanes));
+    let (loop_slots, threads) = admission::loop_share(&ask(&recipe), |threads| webp.held_bytes(size, threads) + gif.held_bytes(size, threads));
     let slots = (0..if looped { loop_slots } else { admission::admit(&ask(&recipe)).map_or(1, |admitted| admitted.frames_in_flight) }).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
     let pixels = f64::from(size[0]) * f64::from(size[1]);
@@ -106,7 +106,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             let (webp, gif) = match &mut loop_sample {
                 Some(writers) => writers,
                 None => {
-                    let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding, lanes).map_err(fail);
+                    let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding, threads).map_err(fail);
                     loop_sample.insert((open(webp)?, open(gif)?))
                 }
             };

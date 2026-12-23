@@ -1291,10 +1291,6 @@ pub(crate) fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
     u64::try_from(u128::from(bytes_4k) * pixels / uhd).unwrap_or(u64::MAX)
 }
 
-pub fn estimate_export(size: [u32; 2], media: ExportMedia, scene_renderers: u64, map_bytes: u64) -> AdmissionEstimate {
-    estimate_holding(size, media, (scene_renderers, map_bytes), FRAMES_IN_FLIGHT)
-}
-
 pub fn estimate_holding(size: [u32; 2], media: ExportMedia, (scene_renderers, map_bytes): (u64, u64), frames_in_flight: u64) -> AdmissionEstimate {
     let more = if media == ExportMedia::Picture { 0 } else { frames_in_flight.saturating_sub(1) };
     let (base_gpu, frames) = estimate_export_base_bytes(size, media.output())

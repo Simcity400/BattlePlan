@@ -662,7 +662,6 @@ impl Watch for Told {
 pub struct Control {
     stop: Arc<AtomicBool>,
     encoder: EncoderControl,
-    test_encoders: Arc<Mutex<Vec<EncoderControl>>>,
     started: Arc<Mutex<Option<Started>>>,
     spent: Arc<Spent>,
     reading: Arc<Mutex<Option<Generation>>>,
@@ -671,24 +670,10 @@ pub struct Control {
 impl Control {
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
-        self.close_encoders();
+        self.encoder.terminate();
         if let Some(generation) = self.reading.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             generation.move_to(u64::MAX);
         }
-    }
-
-    fn close_encoders(&self) {
-        self.encoder.terminate();
-        self.test_encoders.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(EncoderControl::terminate);
-    }
-
-    fn test_encoder(&self) -> EncoderControl {
-        let encoder = EncoderControl::new();
-        self.test_encoders.lock().unwrap_or_else(PoisonError::into_inner).push(encoder.clone());
-        if self.cancelled() || self.encoder.is_terminated() {
-            encoder.terminate();
-        }
-        encoder
     }
 
     pub fn cancelled(&self) -> bool {
@@ -914,7 +899,7 @@ impl Painter {
 
     fn frames_ahead(&self) -> usize {
         match &self.subject {
-            Subject::Page(_) | Subject::Map(_, Some(_)) => ahead::frames(),
+            Subject::Page(_) | Subject::Map(_, Some(_)) => ahead::FRAMES,
             Subject::Map(_, None) => 0,
         }
     }
@@ -1544,7 +1529,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
         (Some(started), Some(_)) => Some(started),
         (_, Some(config)) => {
             let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-            Some(start_encoder(run.recipe, &admitted, config, stage, run.worker.as_ref(), true, run.control)?)
+            Some(start_encoder(&admitted, config, stage, run.worker.as_ref(), run.control)?)
         }
         (_, None) => None,
     };
@@ -1581,7 +1566,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let stage = MediaStage::create(run.published, destination).map_err(Stopped::failed)?;
     let scratch = (seam == Seam::PingPong || limit.is_some()).then(|| MediaStage::create(run.published, destination)).transpose().map_err(Stopped::failed)?;
     let mut source = scratch.as_ref().map(|stage| OpenOptions::new().read(true).write(true).open(stage.path())).transpose().map_err(fail)?;
-    let share = |size, encoding: LoopEncoding| admission::loop_share(&ask(run.recipe), |lanes| encoding.held_bytes(size, lanes));
+    let share = |size, encoding: LoopEncoding| admission::loop_share(&ask(run.recipe), |threads| encoding.held_bytes(size, threads));
     let open = |size, encoding| {
         let output = BufWriter::new(File::create(stage.path())?);
         job_priority::below_normal(|| Encoder::new(output, size, fps, encoding, share(size, encoding).1))
@@ -1609,9 +1594,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
                 spent.time(Part::Unpack, || unpack_rgba8(bytes, padded, format, &mut rgba)).map_err(|error| Stopped::failed(format!("{error:?}")))
             })?;
             let pixels = Arc::new(rgba);
-            if matches!(encoding, LoopEncoding::Gif { .. }) {
-                buffers.push(Arc::clone(&pixels));
-            }
+            buffers.push(Arc::clone(&pixels));
             watch.accepted(&frame.key, &pixels);
             run.control.check()?;
             if let Some(source) = &mut source {
@@ -1721,10 +1704,9 @@ struct Started {
     stage: MediaStage,
 }
 
-fn start_encoder(recipe: &Recipe, admitted: &admission::Admitted, config: &VideoConfig, stage: MediaStage, worker: Option<&WorkerCommand>, early: bool, control: &Control) -> Result<Started, Stopped> {
+fn start_encoder(admitted: &admission::Admitted, config: &VideoConfig, stage: MediaStage, worker: Option<&WorkerCommand>, control: &Control) -> Result<Started, Stopped> {
     let request = EncodeRequest { video: config.clone(), audio: None, worker: worker.cloned() };
-    let together = early && admission::fits_two_encoders(&ask(recipe));
-    let opening = job_priority::below_normal(|| opening::Opening::begin(request, admitted.withheld.clone(), &stage, together, control))?;
+    let opening = job_priority::below_normal(|| opening::Opening::begin(request, admitted.withheld.clone(), &stage, control))?;
     Ok(Started { opening, stage })
 }
 
@@ -1737,11 +1719,6 @@ fn video_config(recipe: &Recipe, admitted: &admission::Admitted) -> Option<Video
     Some(config)
 }
 
-enum Attempt {
-    Encoded(Encoded),
-    Unproven { stage: MediaStage, why: String },
-}
-
 struct Encoded {
     stage: MediaStage,
     accepted: u64,
@@ -1749,13 +1726,12 @@ struct Encoded {
     selection: video_export::Selection,
 }
 
-fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, frames_in_flight): (u32, u64), started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Attempt, Stopped> {
+fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, frames_in_flight): (u32, u64), started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
     let size = run.recipe.size;
     let spent = &run.control.spent;
     let Started { opening, stage } = started;
     let mut opening = Some(opening);
     let mut encoder: Option<opening::Opened> = None;
-    let mut unproven = None;
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let device = &run.device.device;
     let slots = (0..frames_in_flight).map(|_| ReadbackSlot::for_nv12(device, size, wake())).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
@@ -1773,11 +1749,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, fr
             if let Some(opening) = opening.take() {
                 encoder = Some(opening.wait()?);
             }
-            let Some(opening::Opened { sink, proof, .. }) = &mut encoder else { return Err(Stopped::failed(EMPTY)) };
-            if let Some(why) = proof.as_mut().and_then(opening::Proof::refused) {
-                unproven = Some(why.clone());
-                return Err(run.control.faulted(Fault::Encoder, why));
-            }
+            let Some(opening::Opened { sink, .. }) = &mut encoder else { return Err(Stopped::failed(EMPTY)) };
             pipeline::read(slot, device, run.control, frame.key, |planes| {
                 watch.accepted(&frame.key, planes);
                 watch.at(Stage::Encode, frame.key.frame_index);
@@ -1791,16 +1763,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, fr
         },
     );
     drop(opening);
-    let Some(opening::Opened { selection, sink, proof }) = encoder else { return Err(encoded.err().unwrap_or_else(|| Stopped::failed(EMPTY))) };
-    let by_encoder = matches!(encoded, Ok(()) | Err(Stopped::Failed { fault: Fault::Encoder, .. }));
-    let refused = if run.control.cancelled() { None } else { unproven.or_else(|| spent.time(Part::EncoderWait, || proof.and_then(opening::Proof::settled))) };
-    if let Some(why) = refused.filter(|_| !run.control.cancelled()) {
-        sink.abort();
-        return match encoded {
-            Err(Stopped::Failed { why, fault, .. }) if !by_encoder => Err(run.control.faulted(fault, why)),
-            _ => Ok(Attempt::Unproven { stage, why }),
-        };
-    }
+    let Some(opening::Opened { selection, sink }) = encoder else { return Err(encoded.err().unwrap_or_else(|| Stopped::failed(EMPTY))) };
     match encoded {
         Ok(()) => {}
         Err(Stopped::Cancelled) => {
@@ -1819,7 +1782,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, fr
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
     let finished = spent.time(Part::Finish, || sink.finish_cancellable(&run.control.stop)).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
-    Ok(Attempt::Encoded(Encoded { stage, accepted, backend: finished.backend, selection }))
+    Ok(Encoded { stage, accepted, backend: finished.backend, selection })
 }
 
 fn draw_nv12(painter: &mut Painter, device: &Device, converter: &Nv12Converter, key: FrameKey, slot: &mut ReadbackSlot) -> Result<(), String> {
@@ -1858,24 +1821,10 @@ fn file_bytes(path: &Path) -> Result<f64, Stopped> {
     std::fs::metadata(path).map(|meta| meta.len() as f64).map_err(|error| Stopped::failed(format!("{} could not be read: {error}", path.display())))
 }
 
-fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, cap, admitted): (VideoConfig, Option<limit::Cap>, admission::Admitted), mut started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, cap, admitted): (VideoConfig, Option<limit::Cap>, admission::Admitted), started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let size = run.recipe.size;
     let fps = config.fps;
-    let mut unproven = Vec::new();
-    let mut choice = config.backend;
-    let mut encoded = loop {
-        match encode_video(run, plan, painter, (fps, admitted.frames_in_flight), started, frames, watch)? {
-            Attempt::Encoded(encoded) => break encoded,
-            Attempt::Unproven { why, .. } if choice != BackendChoice::Auto => return Err(run.control.faulted(Fault::Encoder, why)),
-            Attempt::Unproven { stage, why } => {
-                unproven.push((video_export::Backend::MediaFoundation, why));
-                choice = BackendChoice::Ffmpeg;
-                let withheld = admission::Admitted { withheld: unproven.clone(), ..admitted.clone() };
-                started = start_encoder(run.recipe, &withheld, &VideoConfig { backend: choice, ..config.clone() }, stage, run.worker.as_ref(), true, run.control)?;
-            }
-        }
-    };
-    encoded.selection.skipped.splice(0..0, unproven);
+    let mut encoded = encode_video(run, plan, painter, (fps, admitted.frames_in_flight), started, frames, watch)?;
     let mut retried = None;
     if let Some(cap) = cap {
         let first = file_bytes(encoded.stage.path())?;
@@ -1887,11 +1836,8 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, ca
             watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
             config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
             config.software = true;
-            let again = start_encoder(run.recipe, &admitted, &config, encoded.stage, run.worker.as_ref(), false, run.control)?;
-            encoded = match encode_video(run, plan, painter, (fps, admitted.frames_in_flight), again, frames, watch)? {
-                Attempt::Encoded(encoded) => encoded,
-                Attempt::Unproven { why, .. } => return Err(run.control.faulted(Fault::Encoder, why)),
-            };
+            let again = start_encoder(&admitted, &config, encoded.stage, run.worker.as_ref(), run.control)?;
+            encoded = encode_video(run, plan, painter, (fps, admitted.frames_in_flight), again, frames, watch)?;
             if file_bytes(encoded.stage.path())? > cap.limit * video_export::size_plan::MB {
                 return Err(run.control.stopped(limit::video_over(cap.limit, size)));
             }
@@ -2294,7 +2240,7 @@ fn run_export_with_profile(
         let admitted = admission::admit(&ask(&recipe))?;
         if let Some(config) = video_config(&recipe, &admitted) {
             let stage = MediaStage::create(&published, &recipe.inputs.destination)?;
-            let started = start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), true, control)?;
+            let started = start_encoder(&admitted, &config, stage, worker.as_ref(), control)?;
             *control.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
         }
     }

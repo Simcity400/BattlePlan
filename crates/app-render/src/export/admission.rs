@@ -1,6 +1,6 @@
-use app_capture::capture::{check_admission_with_fallback, estimate_export, estimate_holding, AdmissionDecision, ExportMedia, EXPORT_HEADROOM_BYTES, EXPORT_MEMORY_BUDGET_BYTES, FRAMES_IN_FLIGHT};
+use app_capture::capture::{check_admission_with_fallback, estimate_holding, AdmissionDecision, ExportMedia, EXPORT_HEADROOM_BYTES, EXPORT_MEMORY_BUDGET_BYTES, FRAMES_IN_FLIGHT};
 use dashboard_core::protocol::MapGraphics;
-use video_export::loops::Lanes;
+use video_export::loops::GIF_THREADS;
 use video_export::{Backend, BackendChoice};
 
 pub(crate) const SMALLER_SHORT_SIDES: [u32; 3] = [1440, 1080, 720];
@@ -86,18 +86,12 @@ pub fn over(size: [u32; 2], media: ExportMedia, decision: &AdmissionDecision) ->
     ))
 }
 
-pub fn fits_two_encoders(ask: &Ask) -> bool {
-    ask.media().into_iter().next().is_some_and(|media| {
-        let two = estimate_export(ask.size, media, ask.renderers, ask.map_bytes(ask.size)).phases.iter().map(|phase| phase.simultaneous_total().saturating_add(phase.children_private_bytes).saturating_add(phase.host_scratch_bytes)).max();
-        two.is_some_and(|bytes| bytes.saturating_add(EXPORT_HEADROOM_BYTES) <= EXPORT_MEMORY_BUDGET_BYTES)
-    })
-}
-
-pub fn loop_share(ask: &Ask, held: impl Fn(Lanes) -> u64) -> (u64, Lanes) {
+pub fn loop_share(ask: &Ask, held: impl Fn(usize) -> u64) -> (u64, usize) {
     let drawing = |frames| estimate_holding(ask.size, ExportMedia::Loop, (ask.renderers, ask.map_bytes(ask.size)), frames).limiting().map_or(0, |(_, bytes)| bytes);
-    let slots = [FRAMES_IN_FLIGHT, 1].map(|frames| (frames, EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(drawing(frames))));
-    let fitting = |lanes: Vec<Lanes>| slots.into_iter().find_map(|(frames, spare)| lanes.iter().find(|&&lanes| held(lanes) <= spare).map(|&lanes| (frames, lanes)));
-    fitting(Lanes::apart(job_priority::usable_processors()).collect()).or_else(|| fitting(Lanes::in_place().collect())).unwrap_or((1, Lanes::SMALLEST))
+    let spare = |frames| EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(drawing(frames));
+    let most = GIF_THREADS.min(job_priority::usable_processors());
+    let fitting = |frames| (0..=most).rev().find(|&threads| held(threads) <= spare(frames)).map(|threads| (frames, threads));
+    [FRAMES_IN_FLIGHT, 1].into_iter().find_map(fitting).unwrap_or((1, 0))
 }
 
 pub fn admit(ask: &Ask) -> Result<Admitted, String> {

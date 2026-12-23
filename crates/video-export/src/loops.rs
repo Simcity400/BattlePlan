@@ -13,30 +13,16 @@ pub enum Encoding {
     Webp { quality: f32, frame_bytes: Option<usize> },
 }
 
+pub const GIF_THREADS: usize = 4;
+const WEBP_BYTES_A_PIXEL: usize = 28;
+
 impl Encoding {
-    pub fn held_bytes(self, size: [u32; 2], lanes: Lanes) -> u64 {
-        match self {
-            Encoding::Gif { .. } => crate::gif_loop::held_bytes(size, lanes),
-            Encoding::Webp { .. } => crate::webp_loop::held_bytes(size, lanes),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Lanes {
-    pub(crate) lanes: usize,
-    pub(crate) run: usize,
-}
-
-impl Lanes {
-    pub const SMALLEST: Self = Self { lanes: 0, run: 1 };
-
-    pub fn apart(processors: usize) -> impl Iterator<Item = Self> {
-        (1..=processors.max(1)).rev().map(|lanes| Self { lanes, run: crate::webp_loop::RUN })
-    }
-
-    pub fn in_place() -> impl Iterator<Item = Self> {
-        (1..=crate::webp_loop::RUN).rev().map(|run| Self { lanes: 0, run })
+    pub fn held_bytes(self, size: [u32; 2], threads: usize) -> u64 {
+        let bytes_a_pixel = match self {
+            Encoding::Gif { .. } => crate::gif_loop::bytes_a_pixel(threads),
+            Encoding::Webp { .. } => WEBP_BYTES_A_PIXEL,
+        };
+        u64::from(size[0]) * u64::from(size[1]) * bytes_a_pixel as u64
     }
 }
 
@@ -68,11 +54,11 @@ pub struct Encoder<W: Write> {
 }
 
 impl<W: Write> Encoder<W> {
-    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding, lanes: Lanes) -> io::Result<Self> {
+    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding, threads: usize) -> io::Result<Self> {
         let output = Counted { output, bytes: 0 };
         let writer = match encoding {
-            Encoding::Gif { colours } => Writer::Gif(GifLoop::new(output, size, fps, colours, colours > crate::size_plan::SMALLEST_PALETTE, lanes)?),
-            Encoding::Webp { quality, frame_bytes } => Writer::Webp(Box::new(WebpLoop::new(size, fps, quality, frame_bytes, lanes)?), output),
+            Encoding::Gif { colours } => Writer::Gif(GifLoop::new(output, size, fps, colours, colours > crate::size_plan::SMALLEST_PALETTE, threads)?),
+            Encoding::Webp { quality, frame_bytes } => Writer::Webp(Box::new(WebpLoop::new(size, fps, quality, frame_bytes)?), output),
         };
         Ok(Self { writer, size })
     }
@@ -83,7 +69,7 @@ impl<W: Write> Encoder<W> {
         }
         match &mut self.writer {
             Writer::Gif(gif) => gif.push_rgba(pixels),
-            Writer::Webp(webp, _) => webp.push_rgba(pixels),
+            Writer::Webp(webp, _) => webp.push_rgba(&pixels),
         }
     }
 

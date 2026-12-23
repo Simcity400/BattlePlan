@@ -18,7 +18,6 @@ use video_export::{FrameKey, Work, WorkerCommand};
 
 const ROLE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_ROLE";
 const PEAK: &str = "BATTLEPLAN_EXPORT_JOB_TEST_PEAK";
-const GATE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_GATE";
 const REQUIRE: &str = "BATTLEPLAN_REQUIRE_ENCODERS";
 const SIZE: [u32; 2] = [320, 180];
 const ALPHA: &str = "alpha";
@@ -34,24 +33,19 @@ fn child_role_entry() {
         std::process::exit(code);
     }
     if std::env::var_os(ROLE).is_some_and(|role| role == "mf-worker-that-fails-its-test") {
-        std::process::exit(serve_all_but_the_test());
+        std::process::exit(end_once_opened());
     }
 }
 
-fn serve_all_but_the_test() -> i32 {
+fn end_once_opened() -> i32 {
     use std::io::Read;
 
     let mut input = std::io::stdin().lock();
-    let mut open = vec![0; 5];
-    input.read_exact(&mut open).unwrap();
-    let length = u32::from_le_bytes(open[1..5].try_into().unwrap()) as usize;
-    open.resize(5 + length, 0);
-    input.read_exact(&mut open[5..]).unwrap();
-    if String::from_utf8_lossy(&open).contains(".probe.mp4") {
-        std::fs::File::open(std::env::var_os(GATE).unwrap()).unwrap().lock().unwrap();
-        return 1;
-    }
-    i32::from(video_export::mf_worker::serve(std::io::Cursor::new(open).chain(input), std::io::stdout().lock()).is_err())
+    let mut kind_and_length = [0; 5];
+    input.read_exact(&mut kind_and_length).unwrap();
+    let length = u32::from_le_bytes(kind_and_length[1..].try_into().unwrap());
+    std::io::copy(&mut input.take(u64::from(length)), &mut std::io::sink()).unwrap();
+    1
 }
 
 fn worker() -> WorkerCommand {
@@ -641,7 +635,7 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
 
 #[test]
 fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts() {
-    use app_capture::capture::{ExportMedia, estimate_export, query_allocator_commitment};
+    use app_capture::capture::{ExportMedia, FRAMES_IN_FLIGHT, estimate_holding, query_allocator_commitment};
 
     struct Peaks {
         device: wgpu::Device,
@@ -680,7 +674,7 @@ fn a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_c
     let done = app_shell::export::run(&run, &mut peaks).unwrap_or_else(|stopped| panic!("{}", stopped.why()));
     assert_eq!((done.size, done.frames, done.samples), ([3840, 2160], 10, Some(10)), "the 2160p page encodes its 10 frames");
     let encoder: u64 = std::fs::read_to_string(&peak).unwrap().parse().unwrap();
-    let counted = estimate_export([3840, 2160], ExportMedia::Video(video_export::Backend::MediaFoundation), 2, 0).phases[0];
+    let counted = estimate_holding([3840, 2160], ExportMedia::Video(video_export::Backend::MediaFoundation), (2, 0), FRAMES_IN_FLIGHT).phases[0];
     println!("4K_PAGE_JOB backend={:?} encoder_peak_private={encoder} gpu_allocated_before={before:?} gpu_allocated_peak={} counted={counted:?}", done.backend, peaks.gpu);
     assert!(encoder <= counted.children_private_bytes, "the encoder's peak of {encoder} bytes is over the {} admission counts", counted.children_private_bytes);
     if let Some(before) = before {
@@ -862,16 +856,7 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
 }
 
 #[test]
-fn a_video_whose_encoder_fails_its_test_while_frames_already_flow_or_at_the_last_one_ends_with_the_encoder_s_reason_and_leaves_nothing() {
-    struct FailOnceFramesFlow(Option<std::fs::File>);
-    impl Watch for FailOnceFramesFlow {
-        fn at(&mut self, stage: Stage, frame: u64) {
-            if (stage, frame) == (Stage::Encode, 1) {
-                self.0.take().unwrap().unlock().unwrap();
-            }
-        }
-    }
-
+fn a_video_whose_encoder_fails_its_test_ends_with_the_encoder_s_reason_and_leaves_the_file_that_was_there() {
     #[cfg(windows)]
     let media_foundation = video_export::mf::probe().map(drop);
     #[cfg(not(windows))]
@@ -881,35 +866,29 @@ fn a_video_whose_encoder_fails_its_test_while_frames_already_flow_or_at_the_last
         return;
     }
     let _serial = common::recording_readers();
-    for (name, film) in [("test-refused", ExportConfig { hours_per_second: 0.25, ..video(10, 39) }), ("test-refused-at-the-end", video(10, 11))] {
-        let dir = Scratch::new(name);
-        let path = dir.recording();
-        let out = dir.0.join("clip.mp4");
-        std::fs::write(&out, b"existing export bytes").unwrap();
-        let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
-        let (recording, reader) = admit(&path);
-        let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), film, &out), &document(), &recording, &reader).unwrap();
-        recipe.inputs.backend = video_export::BackendChoice::MediaFoundation;
-        let gates = Scratch::new(&format!("{name}-gate"));
-        let gate_path = gates.0.join("gate");
-        let gate = std::fs::File::create(&gate_path).unwrap();
-        gate.lock().unwrap();
-        let mut worker = worker();
-        worker.env = vec![(ROLE.into(), "mf-worker-that-fails-its-test".into()), (GATE.into(), gate_path.into_os_string())];
-        let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
-        let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker), control: &control, work: Work { job: 60, generation: 1 } };
-        let mut watch = FailOnceFramesFlow(Some(gate));
-        match app_shell::export::run(&run, &mut watch) {
-            Err(Stopped::Failed { why, fault, partial }) => {
-                assert!(why.contains("the encoder worker exited before it started"), "{why}");
-                assert_eq!(fault, app_shell::export::Fault::Encoder);
-                assert!(partial.is_none(), "an encoder that cannot finish a file offers no partial one");
-            }
-            Err(Stopped::Cancelled) => panic!("{name}: nobody cancelled the export"),
-            Ok(done) => panic!("the export trusted an encoder that failed its test: {}", done.path.display()),
+    let dir = Scratch::new("test-refused");
+    let path = dir.recording();
+    let out = dir.0.join("clip.mp4");
+    std::fs::write(&out, b"existing export bytes").unwrap();
+    let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let (recording, reader) = admit(&path);
+    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), video(10, 39), &out), &document(), &recording, &reader).unwrap();
+    recipe.inputs.backend = video_export::BackendChoice::MediaFoundation;
+    let mut worker = worker();
+    worker.env = vec![(ROLE.into(), "mf-worker-that-fails-its-test".into())];
+    let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
+    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker), control: &control, work: Work { job: 60, generation: 1 } };
+    let mut stages = Stages::default();
+    match app_shell::export::run(&run, &mut stages) {
+        Err(Stopped::Failed { why, fault, partial }) => {
+            assert!(why.contains("the encoder worker exited before it started"), "{why}");
+            assert_eq!(fault, app_shell::export::Fault::Encoder);
+            assert!(partial.is_none(), "an encoder that cannot finish a file offers no partial one");
         }
-        assert!(watch.0.is_none(), "{name}: the encoder already took frames when its test failed");
-        assert_eq!(std::fs::read(&out).unwrap(), b"existing export bytes", "{name}: the file that was there stays");
-        assert_eq!(dir.names(), ["campaign.battleplan", "clip.mp4"], "{name}: no staged file, test file or sidecar is left");
+        Err(Stopped::Cancelled) => panic!("nobody cancelled the export"),
+        Ok(done) => panic!("the export trusted an encoder that failed its test: {}", done.path.display()),
     }
+    assert!(stages.reached.iter().all(|(stage, _)| *stage != Stage::Encode), "no frame went to an encoder that failed its test: {:?}", stages.reached);
+    assert_eq!(std::fs::read(&out).unwrap(), b"existing export bytes", "the file that was there stays");
+    assert_eq!(dir.names(), ["campaign.battleplan", "clip.mp4"], "no staged file, test file or sidecar is left");
 }

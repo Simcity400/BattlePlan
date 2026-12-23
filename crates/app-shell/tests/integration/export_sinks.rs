@@ -395,7 +395,7 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
 
 #[test]
 fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one_repeats_its_first_frame() {
-    use video_export::loops::{Encoder, Encoding, Lanes};
+    use video_export::loops::{Encoder, Encoding};
 
     const SIZE: [u32; 2] = [100, 60];
     const FRAMES: u32 = 40;
@@ -413,7 +413,7 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
     };
     let film = |frames: &[Vec<u8>], quality: f32| -> Vec<Vec<u8>> {
         let (mut file, stop) = (Vec::new(), AtomicBool::new(false));
-        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }, Lanes::apart(3).next().unwrap()).unwrap();
+        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }, 0).unwrap();
         for frame in frames {
             encoder.push_rgba(Arc::new(frame.clone()), &stop).unwrap();
         }
@@ -445,29 +445,26 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
     }
 }
 
-fn moving(size: [u32; 2], at: u32, nudge: u8) -> Vec<u8> {
+fn moving(size: [u32; 2], at: u32) -> Vec<u8> {
     let [width, height] = size;
     (0..height)
         .flat_map(|y| (0..width).map(move |x| (x, y)))
         .flat_map(|(x, y)| {
             let inside = (at * 5..at * 5 + 14).contains(&x) && (8..24).contains(&y);
             let [r, g, b] = if inside { [220, 40, 60] } else { [(x * 3) as u8, (y * 4) as u8, 90] };
-            [r.saturating_add(nudge), g, b, 255]
+            [r, g, b, 255]
         })
         .collect()
 }
 
 #[test]
-fn a_webp_loop_encoded_in_runs_is_the_file_libwebp_writes_in_one_piece_and_a_loop_is_the_same_on_every_number_of_lanes() {
-    use video_export::loops::{Encoder, Encoding, Lanes, milliseconds};
-    use webp_animation::{EncoderOptions, EncodingConfig, EncodingType, LossyEncodingConfig};
+fn a_gif_is_the_same_file_on_every_number_of_threads() {
+    use video_export::loops::{Encoder, Encoding, GIF_THREADS};
 
     const SIZE: [u32; 2] = [64, 48];
-    const FPS: u32 = 15;
-    const NEAR: &str = "near repeats across runs";
-    let written = |frames: &[Vec<u8>], encoding, lanes| {
+    let written = |frames: &[Vec<u8>], colours, threads| {
         let mut file = Vec::new();
-        let (stop, mut encoder) = (AtomicBool::new(false), Encoder::new(&mut file, SIZE, FPS, encoding, lanes).unwrap());
+        let (stop, mut encoder) = (AtomicBool::new(false), Encoder::new(&mut file, SIZE, 15, Encoding::Gif { colours }, threads).unwrap());
         for frame in frames {
             encoder.push_rgba(Arc::new(frame.clone()), &stop).unwrap();
         }
@@ -475,41 +472,12 @@ fn a_webp_loop_encoded_in_runs_is_the_file_libwebp_writes_in_one_piece_and_a_loo
         assert_eq!(bytes, file.len() as u64);
         file
     };
-    let one_piece = |frames: &[Vec<u8>], quality| {
-        let real = EncodingConfig { encoding_type: EncodingType::Lossy(LossyEncodingConfig { pass: 1, ..LossyEncodingConfig::default() }), quality, method: 4 };
-        let mut encoder = webp_animation::Encoder::new_with_options((SIZE[0], SIZE[1]), EncoderOptions { encoding_config: Some(real), ..EncoderOptions::default() }).unwrap();
-        let mut at = 0;
-        for (index, frame) in frames.iter().enumerate() {
-            encoder.add_frame(frame, at).unwrap();
-            at += milliseconds(index as u32, FPS) as i32;
-        }
-        encoder.finalize(at).unwrap().to_vec()
-    };
-    let one_lane = Lanes::apart(1).next().unwrap();
-    let ways = || Lanes::apart(5).take(1).chain(Lanes::in_place());
-    let of = |shown: &[(u32, u8)]| shown.iter().map(|&(at, nudge)| moving(SIZE, at, nudge)).collect::<Vec<_>>();
-    let cases = [
-        ("one frame", of(&[(0, 0)])),
-        ("nothing moves", of(&[(1, 0), (1, 0), (1, 0)])),
-        ("two frames", of(&[(0, 0), (1, 0)])),
-        ("exactly one run", of(&[(0, 0), (1, 0), (2, 0), (3, 0)])),
-        ("one frame past a run", of(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)])),
-        ("repeats across runs", of(&[(0, 0), (0, 0), (1, 0), (2, 0), (3, 0), (3, 0), (4, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (8, 0)])),
-        (NEAR, of(&[(0, 0), (0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 9), (4, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (8, 3), (8, 6), (8, 6)])),
-    ];
-    for (name, frames) in &cases {
-        for quality in [60.0, 75.0, 90.0] {
-            let of_lanes = |lanes| written(frames, Encoding::Webp { quality, frame_bytes: None }, lanes);
-            let alone = of_lanes(one_lane);
-            for lanes in ways() {
-                assert!(of_lanes(lanes) == alone, "{name}: a WebP of quality {quality} is another file with {lanes:?}");
-            }
-            assert!(*name == NEAR || alone == one_piece(frames, quality), "{name}: quality {quality} is not the file libwebp writes in one piece");
-        }
+    for shown in [&[0][..], &[0, 1], &[0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8, 8]] {
+        let frames: Vec<Vec<u8>> = shown.iter().map(|&at| moving(SIZE, at)).collect();
         for colours in [256, 64] {
-            let alone = written(frames, Encoding::Gif { colours }, one_lane);
-            for lanes in ways() {
-                assert!(written(frames, Encoding::Gif { colours }, lanes) == alone, "{name}: a GIF of {colours} colours is another file with {lanes:?}");
+            let alone = written(&frames, colours, 0);
+            for threads in 1..=GIF_THREADS {
+                assert!(written(&frames, colours, threads) == alone, "{} frames in {colours} colours are another file on {threads} threads", frames.len());
             }
         }
     }

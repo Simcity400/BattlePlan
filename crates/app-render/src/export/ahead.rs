@@ -8,7 +8,8 @@ use video_plan::frame_plan::{EffectiveTimeMode, ParticipantState, PlacementKey, 
 
 use super::{Control, Stopped};
 
-const FRAMES_A_LANE: usize = 2;
+pub(super) const FRAMES: usize = 8;
+const HOURS: usize = 2;
 
 enum Job {
     Ask { questions: Vec<Question>, answers: mpsc::Sender<Vec<Reply>>, wanted: Weak<()> },
@@ -36,9 +37,7 @@ pub(super) struct Ahead {
     live: Arc<Live>,
     generation: Generation,
     control: Control,
-    tables: Vec<Lane>,
-    windows: Vec<Lane>,
-    next: usize,
+    lanes: Option<[Lane; 2]>,
     known: Vec<(Question, Vec<PlacementKey>)>,
     asked: VecDeque<Hour>,
 }
@@ -51,22 +50,13 @@ fn hours(planned: &PlannedParticipant) -> impl Iterator<Item = At> {
     }.into_iter().flatten()
 }
 
-pub(super) fn frames() -> usize {
-    lanes() * FRAMES_A_LANE
-}
-
-fn lanes() -> usize {
-    (job_priority::usable_processors() / 4).max(1)
-}
-
 impl Lane {
-    fn start(name: String, live: &Arc<Live>, generation: &Generation, control: &Control) -> std::io::Result<Self> {
+    fn start(name: &str, live: &Arc<Live>, generation: &Generation, control: &Control) -> std::io::Result<Self> {
         let (jobs, waiting) = mpsc::channel::<Job>();
         let (live, generation, control) = (Arc::clone(live), generation.clone(), control.clone());
         let (game, user) = content_reader_layers::content::install_dirs();
-        let thread = std::thread::Builder::new().name(name).stack_size(app_base::pool::FRAME_STACK).spawn(job_priority::as_caller(move || {
+        let thread = std::thread::Builder::new().name(name.to_owned()).stack_size(app_base::pool::FRAME_STACK).spawn(job_priority::as_caller(move || {
             content_reader_layers::with_install_dirs(game, user, || {
-                let live = live.apart();
                 for job in waiting {
                     match job {
                         Job::Ask { questions, answers, wanted } => {
@@ -93,9 +83,18 @@ impl Lane {
     }
 }
 
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Ahead {
     pub(super) fn new(live: Arc<Live>, generation: u64, control: &Control) -> Self {
-        Self { live, generation: Generation::new(generation), control: control.clone(), tables: Vec::new(), windows: Vec::new(), next: 0, known: Vec::new(), asked: VecDeque::new() }
+        Self { live, generation: Generation::new(generation), control: control.clone(), lanes: None, known: Vec::new(), asked: VecDeque::new() }
     }
 
     pub(super) fn answered(&mut self, questions: Vec<Question>, control: &Control) -> Result<(Vec<(Question, Reply)>, Vec<Question>), Stopped> {
@@ -141,9 +140,12 @@ impl Ahead {
         let (kept, passed) = std::mem::take(&mut self.asked).into_iter().partition(|hour| now.contains(&hour.at) || wanted.iter().any(|(at, _)| *at == hour.at));
         self.asked = kept;
         self.free(passed);
-        if self.known.is_empty() || wanted.is_empty() || !self.start() {
+        wanted.truncate(HOURS);
+        if self.known.is_empty() || wanted.is_empty() {
             return;
         }
+        self.start();
+        let Some(lanes) = &self.lanes else { return };
         for (at, by) in wanted {
             if self.asked.iter().any(|hour| hour.at == at) {
                 continue;
@@ -158,38 +160,23 @@ impl Ahead {
                     question
                 })
                 .partition(|question| question.request.window.is_some());
-            let mut parts = Vec::new();
-            if !tables.is_empty() {
-                parts.extend(self.tables[self.next % self.tables.len()].ask(tables));
-                self.next += 1;
-            }
-            let mut shares = vec![Vec::new(); self.windows.len()];
-            for (index, question) in windows.into_iter().enumerate() {
-                shares[index % self.windows.len()].push(question);
-            }
-            for (lane, share) in self.windows.iter().zip(shares) {
-                if !share.is_empty() {
-                    parts.extend(lane.ask(share));
-                }
-            }
+            let parts = lanes.iter().zip([tables, windows]).filter(|(_, questions)| !questions.is_empty()).filter_map(|(lane, questions)| lane.ask(questions)).collect();
             self.asked.push_back(Hour { at, parts });
         }
     }
 
-    fn free(&mut self, passed: VecDeque<Hour>) {
+    fn free(&self, passed: VecDeque<Hour>) {
+        let Some([tables, _]) = &self.lanes else { return };
         for replies in passed.into_iter().flat_map(|hour| hour.parts).filter_map(|part| part.replies) {
-            if let Some(lane) = self.tables.get(self.next % self.tables.len().max(1)) {
-                lane.send(Job::Free(replies));
-            }
+            tables.send(Job::Free(replies));
         }
     }
 
-    fn start(&mut self) -> bool {
-        if self.tables.is_empty() || self.windows.is_empty() {
-            let started = |kind: &str| (0..lanes()).filter_map(|lane| Lane::start(format!("export {kind} ahead {lane}"), &self.live, &self.generation, &self.control).ok()).collect::<Vec<_>>();
-            (self.tables, self.windows) = (started("tables"), started("windows"));
+    fn start(&mut self) {
+        if self.lanes.is_none() {
+            let lane = |name| Lane::start(name, &self.live, &self.generation, &self.control).ok();
+            self.lanes = lane("export tables ahead").zip(lane("export windows ahead")).map(|(tables, windows)| [tables, windows]);
         }
-        !self.tables.is_empty() && !self.windows.is_empty()
     }
 }
 
@@ -197,12 +184,6 @@ impl Drop for Ahead {
     fn drop(&mut self) {
         self.generation.move_to(u64::MAX);
         self.asked.clear();
-        let mut lanes: Vec<Lane> = self.tables.drain(..).chain(self.windows.drain(..)).collect();
-        for lane in &mut lanes {
-            lane.jobs.take();
-        }
-        for thread in lanes.into_iter().filter_map(|mut lane| lane.thread.take()) {
-            let _ = thread.join();
-        }
+        self.lanes = None;
     }
 }
