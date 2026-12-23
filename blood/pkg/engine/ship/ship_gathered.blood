@@ -77,13 +77,13 @@ priv fn ship_parts() -> [engine.memory.Part; 17] needs { engine.memory.Game } {
         Ship.WEATHER_FACTOR.part()
         Ship.BASE_ORGANISATION.part()
         Ship.MAXIMUM_STRENGTH.part()
-        behind_strength(Ship.SUBUNIT_INDEX).part()
-        behind_strength(Ship.FORMATION_FLAGS).part()
-        engine.memory.Part { from: behind_strength(Ship.TASK_FORCE).offset, length: 16 }
-        engine.memory.Part { from: behind_strength(Ship.MODIFIER).offset + ACCUMULATOR, length: 16 }
-        behind_strength(Ship.MODEL_NUMBER).part()
-        behind_strength(Ship.EXPERIENCE_OBJECT).part()
-        engine.memory.Part { from: behind_strength(Ship.CRITICALS).offset, length: engine.memory.List.HEADER }
+        Ship.SUBUNIT_INDEX.now().part()
+        Ship.FORMATION_FLAGS.now().part()
+        engine.memory.Part { from: Ship.TASK_FORCE.now().offset, length: 16 }
+        engine.memory.Part { from: Ship.MODIFIER.now().offset + ACCUMULATOR, length: 16 }
+        Ship.MODEL_NUMBER.now().part()
+        Ship.EXPERIENCE_OBJECT.now().part()
+        engine.memory.Part { from: Ship.CRITICALS.now().offset, length: engine.memory.List.HEADER }
     ]
 }
 
@@ -157,9 +157,9 @@ priv fn variant_parts() -> [engine.memory.Part; 8] needs { engine.memory.Game } 
         HULL_MODULE_COUNT.part()
         behind_strength(engine.equipment.EquipmentVariant.DEFINITION).part()
         behind_strength(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS).part()
-        engine.memory.Part { from: behind_strength(HULL_UPGRADE_LEVELS).offset, length: 8 }
+        engine.memory.Part { from: HULL_UPGRADE_LEVELS.now().offset, length: 8 }
         behind_strength(engine.equipment.EquipmentVariant.VERSION).part()
-        behind_strength(HULL_ORGANISATION).part()
+        HULL_ORGANISATION.now().part()
     ]
 }
 
@@ -219,7 +219,7 @@ pub fn HeldShip.medal_store(held: HeldShip) -> u64 { held.ship.word(COPIED_EXPER
 /// Where the ship's own modifiers lie and those of its medals. 0 when it has none.
 pub fn HeldShip.accumulators(held: HeldShip) -> [u64; 2] needs { engine.memory.Game } {
     let store = held.medal_store()
-    [held.ship.pointer.saturating_add(behind_strength(Ship.MODIFIER).offset + ACCUMULATOR), if store == 0 { 0 } else { store.saturating_add(MEDALS_MODIFIER + ACCUMULATOR) }]
+    [held.ship.pointer.saturating_add(Ship.MODIFIER.now().offset + ACCUMULATOR), if store == 0 { 0 } else { store.saturating_add(MEDALS_MODIFIER + ACCUMULATOR) }]
 }
 /// Whether the ship itself is the same, whatever became of its designs.
 pub fn HeldShip.same(held: HeldShip, other: HeldShip) -> bool { held.revalidation_complete() && other.revalidation_complete() && held.ship == other.ship }

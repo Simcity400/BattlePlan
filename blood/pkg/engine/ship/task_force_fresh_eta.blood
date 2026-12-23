@@ -331,7 +331,7 @@ priv fn place_of(location: u64, mut memo: EtaMemo) -> (u32, u64) needs { engine.
     (id, terrain)
 }
 
-priv fn roster_shape() -> engine.memory.Shape<Ship> needs { engine.memory.Game } { engine.memory.Shape.new([SHIP_TABLE.part(), behind_strength(Ship.TASK_FORCE).part(), Ship.CLASS_DATABASE_ID.part()]) }
+priv fn roster_shape() -> engine.memory.Shape<Ship> needs { engine.memory.Game } { engine.memory.Shape.new([SHIP_TABLE.part(), Ship.TASK_FORCE.now().part(), Ship.CLASS_DATABASE_ID.part()]) }
 
 /// The mean of what the terrain does to each ship. Ships of one class mostly stand together, so each run of them is
 /// counted at once.
@@ -348,7 +348,7 @@ priv fn add_terrain(task: u64, terrain: u64, mut total: Terms, mut memo: EtaMemo
             let unreadable = "fresh task-force operand unreadable"
             let .Some(table) = rows.read(row, SHIP_TABLE) else { fail engine.memory.Refused { why: unreadable } }
             if table != expected { fail engine.memory.Refused { why: ETA.mismatch } }
-            let .Some(parent) = rows.read(row, behind_strength(Ship.TASK_FORCE)) else { fail engine.memory.Refused { why: unreadable } }
+            let .Some(parent) = rows.read(row, Ship.TASK_FORCE.now()) else { fail engine.memory.Refused { why: unreadable } }
             if parent != task { fail engine.memory.Refused { why: "fresh task-force ship parent mismatch" } }
             let .Some(of_ship) = rows.read(row, Ship.CLASS_DATABASE_ID) else { fail engine.memory.Refused { why: unreadable } }
             if count > 0 && of_ship != class {

@@ -45,9 +45,9 @@ pub fn Ship.read_model_with_selection(pointer: u64, source: ShipRow, mut memo: M
     let unreadable = "ship model fields unreadable"
     let table = ship.expect(SHIP_TABLE, unreadable)?
     let id = ship.expect(Ship.HANDLE, unreadable)?
-    let task = ship.expect(behind_strength(Ship.TASK_FORCE), unreadable)?
-    let formation_flags = ship.expect(behind_strength(Ship.FORMATION_FLAGS), unreadable)?
-    let model_number = ship.expect(behind_strength(Ship.MODEL_NUMBER), unreadable)?
+    let task = ship.expect(Ship.TASK_FORCE.now(), unreadable)?
+    let formation_flags = ship.expect(Ship.FORMATION_FLAGS.now(), unreadable)?
+    let model_number = ship.expect(Ship.MODEL_NUMBER.now(), unreadable)?
     if table != site(Ship.VTABLE_RVA, "ship model module overflow")? || id != source.id || id.to_u32() != Ship.HANDLE_TYPE { fail engine.memory.Refused { why: "ship model identity differs from census" } }
     if task == 0 { fail engine.memory.Refused { why: "ship model task force pointer invalid" } }
     let task_table = the<engine.army.Unit>(task).expect(TASK_TABLE, "ship model task force identity unreadable")?
@@ -63,7 +63,7 @@ pub fn Ship.read_model_with_selection(pointer: u64, source: ShipRow, mut memo: M
         maximum_strength: ship.expect(Ship.MAXIMUM_STRENGTH, "ship maximum strength unreadable")?
         anti_air_base: 0
     }
-    let carried = ship.expect(behind_strength(Ship.CARRIER_AIR_BASE), "ship carrier air base unreadable")?
+    let carried = ship.expect(Ship.CARRIER_AIR_BASE.now(), "ship carrier air base unreadable")?
     row.anti_air_base = ship.expect(Ship.ANTI_AIR_BASE, "ship anti-air base unreadable")?
     row.carrier_air_base = carrier_base(id, carried)?
     let selection: Option<SelectedModelVariant> = .None
@@ -128,5 +128,5 @@ pub fn Ship.read_model_subunit_index(pointer: u64, source: ShipRow) -> i32 needs
     if std.bytes.load_u64_le(header, 0) != site(engine.army.SubUnitDefinition.VTABLE_RVA, "ship subunit module overflow")? || std.bytes.load_i32_le(header, 8) != source.class_id {
         fail engine.memory.Refused { why: "ship subunit identity differs from census" }
     }
-    ship.expect(behind_strength(Ship.SUBUNIT_INDEX), "ship subunit index unreadable")?.to_i32()
+    ship.expect(Ship.SUBUNIT_INDEX.now(), "ship subunit index unreadable")?.to_i32()
 }

@@ -348,7 +348,7 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
     let start = to.sources.len()
     check_table(ship, Ship.VTABLE_RVA, WEAPON)?
     let vessel = the<Ship>(ship)
-    let task = naval(vessel, behind_strength(Ship.TASK_FORCE))?
+    let task = naval(vessel, Ship.TASK_FORCE.now())?
     check_table(task, TaskForce.VTABLE_RVA, WEAPON)?
     let force = the<TaskForce>(task)
     let unit = the<engine.army.Unit>(task)
@@ -368,8 +368,8 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
         let root = naval(weapon_global(PRIDE_ROOT)?, FIRST_WORD)?
         push_source(modifier_source(1, naval(the<PrideRoot>(root), PRIDE_MODIFIER)?)?, mut to, mut memo.terms)?
     }
-    push_source(modifier_source(2, weapon_part(ship, behind_strength(Ship.MODIFIER).offset)?)?, mut to, mut memo.terms)?
-    let experience = naval(vessel, behind_strength(Ship.EXPERIENCE_OBJECT))?
+    push_source(modifier_source(2, weapon_part(ship, Ship.MODIFIER.now().offset)?)?, mut to, mut memo.terms)?
+    let experience = naval(vessel, Ship.EXPERIENCE_OBJECT.now())?
     push_source(modifier_source(3, weapon_part(experience, MEDALS_MODIFIER)?)?, mut to, mut memo.terms)?
     if !memo.task_doctrines.contains(task) {
         let sources: Vec<Source> = []
@@ -382,7 +382,7 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
     if location != 0 { terrain = .Some(push_location(game, task, location, mut row, mut to, mut memo)?) }
     if leader != 0 { push_admiral(leader, terrain, row.subunit, mut to, mut memo)? }
     if fleet_leader != 0 { push_fleet_admiral(fleet_leader, row.subunit, mut to, mut memo)? }
-    let criticals = naval_list(vessel, behind_strength(Ship.CRITICALS), CRITICAL_STRIDE, NO_LIST)?
+    let criticals = naval_list(vessel, Ship.CRITICALS.now(), CRITICAL_STRIDE, NO_LIST)?
     for index in 0..criticals.count {
         let hit = the<CriticalHit>(element_or(criticals, index, CRITICAL_STRIDE, NO_ELEMENT)?)
         let definition = naval(hit, CRITICAL_DEFINITION)?
@@ -423,10 +423,10 @@ priv fn leader_of(fleet: u64, mut memo: SourceMemo) -> u64 needs { engine.memory
 /// The numbers of the ship itself.
 priv fn read_vessel(vessel: engine.memory.Object<Ship>, force: engine.memory.Object<TaskForce>, mut row: ContextRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
     row.ship_class = naval(vessel, Ship.CLASS_DATABASE_ID)?
-    row.subunit = naval(vessel, behind_strength(Ship.SUBUNIT_INDEX))?
+    row.subunit = naval(vessel, Ship.SUBUNIT_INDEX.now())?
     row.weather_factor = naval(vessel, Ship.WEATHER_FACTOR)?
     row.fuel = [naval(force, TaskForce.FUEL)?, naval(force, TaskForce.CURRENT_FUEL_USAGE)?]
-    row.formation_flags = naval(vessel, behind_strength(Ship.FORMATION_FLAGS))?
+    row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
     row.detection_base = naval(vessel, Ship.DETECTION_BASE)?
     row.air_detection_base = naval(vessel, Ship.AIR_DETECTION_BASE)?
     let bases = [0x1e8u64, 0x1f8, 0x210, 0x208, exe.sites.after_strength(0x318)]
@@ -434,7 +434,7 @@ priv fn read_vessel(vessel: engine.memory.Object<Ship>, force: engine.memory.Obj
         let field: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: bases[lane] }
         row.weapon_bases[lane] = naval(vessel, field)?
     }
-    let carried = naval(vessel, behind_strength(Ship.CARRIER_AIR_BASE))?
+    let carried = naval(vessel, Ship.CARRIER_AIR_BASE.now())?
     if carried == 0 { return }
     check_table(carried, engine.parts.AirBase.VTABLE_RVA, WEAPON)?
     let base = the<engine.parts.AirBase>(carried)
