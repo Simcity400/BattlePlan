@@ -44,9 +44,14 @@ test "long work stays on its cores until it is done" {
         assert current() == .Some(own)
         assert Native.level() == level
 
+        // The last core also counts all cores when the thread is on half of them.
+        let half = enter_half()
+        let halved = current()
         let last = enter_last_core()
-        assert current() == .Some(Processors { mask: last_core(cores) ?? own.mask, group: own.group })
+        assert current() == (if last_core(cores_of(Native.process_processors())) is .Some(mask) { Option.Some(Processors { mask, group: own.group }) } else { halved })
         leave(move last)
+        assert current() == halved
+        leave(move half)
         assert current() == .Some(own)
         assert Native.level() == level
 
