@@ -8316,6 +8316,7 @@ dependencies = [
  "rayon",
  "recorder",
  "recorder-oracle",
+ "recorder-platform",
  "replay",
  "replay-country-names",
  "replay-data",

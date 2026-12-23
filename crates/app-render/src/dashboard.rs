@@ -949,6 +949,9 @@ impl Dashboard {
                 page.drop_old(index);
             } else if content.waiting.contains(&widget.placement) {
                 page.stand(index);
+                if let Some(presentation) = content.presentations.get(&widget.placement) {
+                    page.set_presentation(index, presentation.clone());
+                }
             }
         }
     }
@@ -1598,7 +1601,7 @@ impl Dashboard {
     }
 
     pub fn drilled(&self, at: usize) -> Option<(Vec<String>, String)> {
-        self.hosted(at)?.view().drilled()
+        self.hosted(at).filter(|_| self.showing(at).is_some_and(|showing| showing.answered))?.view().drilled()
     }
 
     pub fn drilled_preview(&self, catalogue: &app_state::layout::Catalogue, preview: &app_base::ui_types::Preview) -> Option<Placement> {
@@ -1666,7 +1669,8 @@ impl Dashboard {
     }
 
     pub fn table_menu(&self, at: usize) -> Option<widget_models::table::Menu> {
-        self.hosted(at).and_then(|h| controls().table_menu(h.panel()))
+        let (hosted, showing) = (self.hosted(at)?, self.showing(at)?);
+        controls().table_menu(hosted.panel()).filter(|_| std::ptr::eq(hosted.placement().view, showing.placement.view))
     }
 
     pub fn column_resize_cursor(&self) -> bool {
