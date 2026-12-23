@@ -952,6 +952,7 @@ fn first_scene(
             prebuilt,
         )?
     };
+    scene.work_behind(document.late_work());
     let has_map_frame = scene.has_map_frame();
     let has_borders = scene.has_borders();
     let has_political = scene.has_political();
@@ -2740,7 +2741,7 @@ impl Viewer {
 
     fn finish_first_picture(&mut self, playback: &mut viewer_playback::playback::Playback, railway_cutoff: f32, art_busy: bool, overlay_fresh: bool) -> bool {
         let loaded = self.load_complete(art_busy, overlay_fresh);
-        if self.dashboard_map || self.tile_map || loaded {
+        if self.dashboard_map || self.tile_map && (self.capture.is_some() || self.for_export()) || loaded {
             self.complete_first_picture(playback, railway_cutoff);
         }
         loaded && (self.dashboard_map || self.shown_whole)
@@ -4699,7 +4700,8 @@ impl Viewer {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
         let whole = self.options.window_dump || self.for_export() || self.capture.as_ref().is_some_and(|capture| !capture.paced);
-        let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
+        let loads_itself = whole || !initial_load || self.capture.is_some();
+        let _art = (whole || initial_load && loads_itself).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
         let apply = |scene: &mut Scene, input: SceneInput<'_>| scene.apply(&state.device, &state.queue, input).map_err(|error| error.to_string());
@@ -6483,6 +6485,8 @@ impl Viewer {
                             let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.settle"));
                             if self.capture.as_ref().is_some_and(|capture| !capture.paced) {
                                 document.icons.lazy.settle();
+                            } else if !loads_itself {
+                                break;
                             } else {
                                 document.icons.lazy.settle_on_frame();
                                 if !prepared.is_stale(&held) && (document.icons.counters.gui.loading_window_art() || document.icons.combat.gui.loading_window_art()) {
@@ -7047,7 +7051,8 @@ impl Viewer {
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }
-        let sync_scenery = pinned.is_some() || self.export_projection.is_some() || self.exported.is_some();
+        let sync_scenery = pinned.is_some() || self.for_export();
+        let lit_sea_floor = self.for_export() || self.options.window_dump;
         if !sync_scenery {
             self.prepare_live_trees(ctx, &document.content, &state.device, &state.queue,
                 self.camera_mode != CameraMode::Map || camera.height <= defines.tree_fade[1] * 1.5);
@@ -7057,26 +7062,11 @@ impl Viewer {
             && !saved_frame
             && pinned.is_none()
             && !self.for_export()
-            && let Some((textures, pages)) = self.scene.as_ref().and_then(Scene::cold_static_sprite_pages)
+            && let Some(scene) = self.scene.as_ref()
         {
-            if self.worker_pool().is_ok_and(|pool| {
-                pool.try_submit(
-                    Box::new(move || {
-                        for chunk in pages.chunks(4) {
-                            let Some(textures) = textures.upgrade() else {
-                                break;
-                            };
-                            if textures.failure().is_some() {
-                                break;
-                            }
-                            textures.warm_pages(chunk);
-                        }
-                    }),
-                    || {},
-                )
-            }) {
-                self.static_sprites_warmed = true;
-            }
+            let windows = !self.dashboard_map;
+            let rows = self.overlay_frame.clone().filter(|_| windows);
+            self.static_sprites_warmed = crate::document::Content::load_ahead(&document.content, scene.cold_static_sprite_pages(), windows, rows);
         }
         let scene = self.scene.as_mut().unwrap();
         scene.suspend_map_buildings(suspend_buildings);
@@ -7292,6 +7282,7 @@ impl Viewer {
                             transition_time: Some(animation_time),
                             postfx: self.postfx,
                             no_water: false,
+                            lit_sea_floor,
                             no_shadows: false,
                             overlay: Overlay {
                                 names: self.placements.as_deref(),
@@ -7407,7 +7398,7 @@ impl Viewer {
                 }
                 self.scene_target.bound = Some(scene.generation());
             }
-            self.full_rendered = Some(FullRenderedKey { scene_generation: scene.generation(), ..full_key });
+            self.full_rendered = (!scene.black_sea()).then(|| FullRenderedKey { scene_generation: scene.generation(), ..full_key });
             laps_render
         };
         if !reuse_full {

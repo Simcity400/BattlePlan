@@ -6,7 +6,7 @@ use app_state::Machine;
 use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
 use dashboard_engine::live::{Ask, Generation};
-use replay_data::rows::facility_operand as kind;
+use replay_data::rows::{TableId, facility_operand as kind};
 use widget_core::date::format_day;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -88,12 +88,15 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let (handle, facts, links) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let handle = handle.expect("a new-format recording gives the window its own handle");
     assert_eq!(handle.counts().batches, 1, "the project's dataset row is one batch of the reader");
-    assert_eq!(handle.row_batches(), 2, "the project's recorded rows at the hour are one batch; its iterations' own hours and the scientists' daily read, asked because a template has conditions, a second");
+    let read = handle.row_counts();
+    let hours = 4;
+    assert!(read.tables < hours * TableId::ALL.len() / 10, "the window reads its hour, its iterations' two hours and the scientists' daily read, asked because a template has conditions, and at each only the tables it looks at: {read:?}");
+    assert!(read.batches > 3, "and goes back for the completed focuses, which only the second option's effect asks for: {read:?}, {:#?}", facts.rows);
     assert!(reader.interest_held().len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(links.is_empty(), "this project's effects name no technology");
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, Some(Arc::clone(&handle)), links));
     assert!(readers.follow(&details).is_empty(), "the same hour asks the reader nothing again");
-    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 2));
+    assert_eq!((handle.counts().batches, handle.row_counts()), (1, read));
 
     let whole = Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1);
     let other = Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1);
@@ -105,6 +108,14 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert!(!Arc::ptr_eq(&text, &app_shell::details::game_text::of(handle.facts()).unwrap()));
     let (_, owned, _) = reader::run(&reader::Job { handle: Some(Arc::clone(&handle)), owner: Some(Arc::clone(&owner)), ..jobs[0].clone() }, || Err(String::new()));
     assert_eq!(format!("{owned:?}"), format!("{facts:?}"), "and the window reads the same");
+    let (_, anew, _) = {
+        let _told = whole.unheld.enter();
+        let _within = widget_core::missing::within("Special Project");
+        reader::run(&reader::Job { handle: None, owner: Some(Arc::clone(&owner)), ..jobs[0].clone() }, || Ok(Arc::clone(&shared)))
+    };
+    assert_eq!(format!("{anew:?}"), format!("{facts:?}"));
+    let told = whole.unheld.groups();
+    assert!(!told.is_empty() && told.iter().all(|group| !group.reason.contains(replay_frame::frame::NOT_DECLARED)), "the recording's missing data names what the window shows as missing, not what it went back for: {told:?}");
     assert!(!Arc::ptr_eq(&owner, &texts.of(&other)), "another open campaign has its own");
     texts.keep([&whole, &other].into_iter());
     assert!(Arc::ptr_eq(&text, &texts.of(&whole).text(handle.facts()).unwrap()), "and coming back to the first finds what was kept");
@@ -196,7 +207,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(jobs[0].id, child);
     let (child_handle, technology, _) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let child_handle = child_handle.expect("the child reads through its own handle on the same reader");
-    assert_eq!((child_handle.counts().batches, child_handle.row_batches()), (0, 1), "the technology's hour rows are one batch");
+    let read = child_handle.row_counts();
+    assert!(child_handle.counts().batches == 0 && read.batches > 0 && read.tables < TableId::ALL.len() / 10, "the technology's hour is read as far as its effects look: {read:?}");
     assert_eq!(technology.title, "Optic Relay", "the technology is named from the recording's localisation");
     assert!(technology.rows.iter().any(|row| row.label == projects::EFFECTS && row.strong));
     assert!(technology.rows.iter().all(|row| !matches!(row.value, TipValue::Pending)));

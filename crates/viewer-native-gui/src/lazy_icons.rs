@@ -90,8 +90,6 @@ impl LazyTextures {
                 cells: Default::default(),
             },
         );
-        drop(registry);
-        self.bump();
         id
     }
 
@@ -106,16 +104,12 @@ impl LazyTextures {
             entry.revision += 1;
             Arc::make_mut(&mut entry.cells).insert(cell, entry.revision);
         }
-        drop(registry);
-        self.bump();
     }
 
     fn remove(&self, id: usize) {
         let mut registry = lock(&self.registry);
         registry.entries.remove(&id);
         registry.drawn.remove(&id);
-        drop(registry);
-        self.bump();
     }
 
     pub fn frame(&self) -> u64 {
@@ -138,12 +132,8 @@ impl LazyTextures {
         lock(&self.registry).drawn.get(&id).copied()
     }
 
-    pub fn snapshot(&self) -> Vec<(usize, Resident)> {
-        lock(&self.registry)
-            .entries
-            .iter()
-            .map(|(id, entry)| (*id, entry.clone()))
-            .collect()
+    pub(crate) fn resident(&self, id: usize) -> Option<Resident> {
+        lock(&self.registry).entries.get(&id).cloned()
     }
 
     pub fn resident_bytes(&self) -> usize {
@@ -208,6 +198,16 @@ impl LazyTextures {
         }
     }
 
+    fn settle_until_quiet(&self) {
+        loop {
+            self.settle_all();
+            self.running.store(false, Ordering::Release);
+            if !self.has_pending() || self.running.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
+    }
+
     pub fn set_background(&self, on: bool) {
         self.background.store(on, Ordering::Release);
     }
@@ -221,20 +221,14 @@ impl LazyTextures {
             .name("lazy icon loader".into())
             .spawn_carried(move || {
                 viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
-                loop {
-                    textures.settle_all();
-                    textures.running.store(false, Ordering::Release);
-                    if !textures.has_pending() || textures.running.swap(true, Ordering::AcqRel) {
-                        break;
-                    }
-                }
+                textures.settle_until_quiet();
                 let wake = lock(&textures.wake).clone();
                 if let Some(wake) = wake {
                     wake();
                 }
             });
         if spawned.is_err() {
-            this.running.store(false, Ordering::Release);
+            this.settle_until_quiet();
         }
     }
 }
@@ -256,7 +250,7 @@ fn folded_cmp(folded: &str, key: &str) -> std::cmp::Ordering {
 #[derive(Default)]
 struct FlagState {
     cells: HashMap<String, Option<u32>>,
-    decoded: HashMap<String, Option<Rgba8Image>>,
+    decoded: HashMap<String, Rgba8Image>,
     keys: Vec<String>,
     pending: BTreeSet<String>,
     pages: Vec<usize>,
@@ -408,7 +402,7 @@ impl LazyFlags {
                 .into_iter()
                 .collect()
         };
-        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok());
+        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok().flatten());
         let mut state = lock(&self.state);
         for (key, image) in keys.into_iter().zip(images) {
             if let Some(image) = image.filter(|_| !state.cells.contains_key(&key)) {
@@ -468,7 +462,7 @@ impl PendingLoad for LazyFlags {
                     continue;
                 }
                 if let Some(image) = state.decoded.remove(&key) {
-                    images.insert(key, Ok(image));
+                    images.insert(key, Ok(Some(image)));
                 } else {
                     keys.push(key);
                 }

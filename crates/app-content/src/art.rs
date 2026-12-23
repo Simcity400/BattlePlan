@@ -358,6 +358,10 @@ impl ArtAtlas for Art {
         held.map(|held| held.id).or(self.refused.as_ref().filter(|_| stored_name(handle).is_none()).map(|(id, _)| *id))
     }
 
+    fn settled(&self, handle: &str, size: ArtSize) -> bool {
+        self.holds(handle, size) || self.refused.is_some() && stored_name(handle).is_none()
+    }
+
     fn shown(&self, handle: &str) -> bool {
         !self.missing.contains_key(handle) && self.sprites.contains_key(handle)
     }
@@ -551,18 +555,14 @@ impl Art {
             || self.crowded.get(handle).is_some_and(|list| list.iter().any(|crowded| crowded.size == size && !crowded.retry))
     }
 
-    pub fn wanted(&mut self, wants: Vec<(Arc<str>, ArtSize)>) -> Vec<(Arc<str>, ArtSize)> {
+    pub fn wanted(&mut self, mut wants: Vec<(Arc<str>, ArtSize)>) -> Vec<(Arc<str>, ArtSize)> {
         self.pass += 1;
-        let mut fresh: Vec<(Arc<str>, ArtSize)> = Vec::new();
-        for want in wants {
-            if !self.holds(&want.0, want.1) && !self.asked.contains(&want) && !fresh.contains(&want) {
-                fresh.push(want);
-            }
+        let mut seen: HashSet<(Arc<str>, ArtSize)> = HashSet::new();
+        wants.retain(|want| !self.holds(&want.0, want.1) && !self.asked.contains(want) && seen.insert(want.clone()));
+        if wants.is_empty() {
+            return wants;
         }
-        if fresh.is_empty() {
-            return fresh;
-        }
-        let (mut own, fresh): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(handle, _)| stored_name(handle).is_some());
+        let (mut own, fresh): (Vec<_>, Vec<_>) = wants.into_iter().partition(|(handle, _)| stored_name(handle).is_some());
         self.asked.extend(own.iter().cloned());
         if let Some((_, why)) = self.refused.clone() {
             for (handle, _) in fresh {

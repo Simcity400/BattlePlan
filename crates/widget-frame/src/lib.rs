@@ -85,16 +85,15 @@ fn lights(content: &FrameContent, l: &FrameLayout, lights: Lights, cx: &Ctx<'_>,
         let edge = RectStyle::fill(Color::TRANSPARENT).radius(cx.radius(f.panel_radius)).stroke(cx.hairline(), cx.ink(f.panel_lit_edge));
         out.b.rect(key, Rect::new(0.0, 0.0, l.width, l.height), &edge);
     }
-    let rect = lights.hover.and_then(|control| match control {
-        FrameControl::Grip => l.grip,
-        _ => l.measure.iter().chain(&l.controls).find(|placed| placed.control == control).map(|placed| placed.rect),
-    });
-    if let (Some(control), Some(rect)) = (lights.hover, rect) {
+    let controls = || l.measure.iter().chain(&l.controls).map(|placed| (placed.control, placed.rect));
+    let used = controls().filter(|(control, _)| changing(content, l, *control).is_some()).map(|(control, rect)| (control, rect, true));
+    let pointed = l.grip.map(|rect| (FrameControl::Grip, rect)).into_iter().chain(controls()).filter(|(control, _)| lights.hover == Some(*control) && changing(content, l, *control).is_none()).map(|(control, rect)| (control, rect, lights.pressed));
+    for (control, rect, pressed) in used.chain(pointed) {
         let still = control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
         if !still {
             let key = Key::of(("frame", "lit", control));
             hover_still(out, key, cx);
-            let band = match (control, lights.pressed) {
+            let band = match (control, pressed) {
                 (_, true) => f.menu_press_band,
                 (FrameControl::Grip, false) => f.grip_hover_band,
                 _ => f.menu_hover_band,
@@ -105,8 +104,24 @@ fn lights(content: &FrameContent, l: &FrameLayout, lights: Lights, cx: &Ctx<'_>,
     out.b.set_slot(scene_marks::SlotId::NONE);
 }
 
-fn chip_chevron<T: Hash + Clone>(out: &mut Out<T>, cx: &Ctx<'_>, m: &scene_controls::chip::Metrics, key: Key, left: f32, centre_y: f32) {
+fn changing<'a>(content: &'a FrameContent, l: &FrameLayout, control: FrameControl) -> Option<&'a str> {
+    let placed = |control: FrameControl| l.measure.iter().chain(&l.controls).any(|placed| placed.control == control);
+    content.changing.iter().find(|changing| changing.control == control || control == FrameControl::Menu && !placed(changing.control)).map(|changing| &*changing.text)
+}
+
+fn turning_mark<T: Hash + Clone>(out: &mut Out<T>, cx: &Ctx<'_>, key: Key, within: Rect, reduced: bool) {
+    let f = &cx.styles.frame;
+    let outer = f32::midpoint(f.spinner_size.min(within.height()), 0.0);
+    let turn = if reduced { 0.0 } else { widget_core::pose::seconds(f.spinner_turn_ms) };
+    out.b.turning_arc(key.child("spinner"), within.centre(), (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, turn, cx.ink(f.spinner_mark));
+}
+
+fn chip_chevron<T: Hash + Clone>(out: &mut Out<T>, cx: &Ctx<'_>, m: &scene_controls::chip::Metrics, key: Key, (left, centre_y): (f32, f32), turning: Option<bool>) {
     let rect = Rect::from_size(left, (centre_y - f32::midpoint(m.chevron, 0.0)).round(), m.chevron, m.chevron);
+    if let Some(reduced) = turning {
+        turning_mark(out, cx, key, rect, reduced);
+        return;
+    }
     icons::draw(out, key.child("chevron"), rect, Icon::ChevronDown, cx.ink(m.chevron_ink));
 }
 
@@ -375,7 +390,7 @@ fn stage(content: &FrameContent, width: f32, show_summary: bool, title_w: f32, f
     let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
     let country_w = |form: Form| content.country.as_ref().map_or(0.0, |c| m.country(c, country_form(c, form)));
     let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
-    let time_w = |form: Form| content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), time_form(content, form), content.busy));
+    let time_w = |form: Form| content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), time_form(content, form), content.time_busy()));
     let expand = expand_of(content);
     let expand_w = if expand.is_some() { f.menu_width } else { 0.0 };
     let fits = |s: &Stage| {
@@ -429,7 +444,7 @@ fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: 
 
     let country_item = content.country.as_ref().map(|c| (FrameControl::Country, m.country(c, country_form(c, st.country))));
     let view_item = content.views.as_ref().filter(|_| has_views).map(|v| (FrameControl::ViewMenu, m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), st.view)));
-    let time_item = content.time.as_ref().map(|t| (FrameControl::Time, m.time(t, content.window.as_deref(), time_form(content, st.time), content.busy)));
+    let time_item = content.time.as_ref().map(|t| (FrameControl::Time, m.time(t, content.window.as_deref(), time_form(content, st.time), content.time_busy())));
     let ordered = match f.controls_order {
         scene_style::FrameControlsOrder::CountryViewTime => [country_item, view_item, time_item],
         scene_style::FrameControlsOrder::ViewCountryTime => [view_item, country_item, time_item],
@@ -582,7 +597,8 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let t = content.time.expect("time chip");
             let form = time_form(content, st.time);
             let label = time_text(&t, content.window.as_deref(), form);
-            let size = mark_slot(&t, content.busy, form, f);
+            let busy = content.time_busy();
+            let size = mark_slot(&t, busy, form, f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {
                 let x = if label.is_empty() {
@@ -592,13 +608,13 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 } else {
                     rect.x0 + f.time_pad_left
                 };
-                let tall = if t.mark_in(content.busy, form) == Mark::LiveClock { f.time_icon_size } else { size };
+                let tall = if t.mark_in(busy, form) == Mark::LiveClock { f.time_icon_size } else { size };
                 centred_box(x, size, tall)
             });
             let dated = time_date(&t, form);
             let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
             let date = dated.map(|(_, hour)| states::slotted_date(hour, true, f.time_font, cx, None));
-            let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
+            let name = if busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
             Placed { control, rect, hit, name, look: Look::Chip { chevron: !is_static && text.is_some(), text, flag: None, mark, glyph: None, date }, label: None }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu, label: None },
@@ -686,7 +702,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         && let Look::Chip { text, glyph, flag, .. } = &p.look
     {
         let key = Key::of(("frame", p.control));
-        let hovered = hover == Some(p.control);
+        let changing = changing(content, l, p.control);
+        let hovered = hover == Some(p.control) || changing.is_some();
+        let turning = (content.busy && changing.is_some()).then_some(reduced);
         let ink = cx.ink(if hovered { f.title_ink } else { f.summary_ink });
         let mut x = p.rect.x0 + f.measure_pad_x;
         if let (Some(rect), Some(art)) = (flag, &content.measure_flag) {
@@ -699,16 +717,19 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 t.width
             }
             (None, Some((r, icon))) => {
-                icons::draw(out, key.child("glyph"), *r, *icon, ink);
+                match turning {
+                    Some(reduced) => turning_mark(out, cx, key, *r, reduced),
+                    None => icons::draw(out, key.child("glyph"), *r, *icon, ink),
+                }
                 r.width()
             }
             (None, None) => 0.0,
         };
         if text.is_some() {
-            chip_chevron(out, cx, &chip_slot, key, x + shown + f.measure_gap, p.rect.centre().y);
+            chip_chevron(out, cx, &chip_slot, key, (x + shown + f.measure_gap, p.rect.centre().y), turning);
         }
         out.hit_frame(p.control, p.hit);
-        let label = content.measure.clone().unwrap_or_default();
+        let label = changing.map_or_else(|| content.measure.clone().unwrap_or_default(), str::to_owned);
         out.node(Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone()).value(label.clone(), label));
     }
     if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
@@ -717,7 +738,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     }
     for p in &l.controls {
         let key = Key::of(("frame", p.control));
-        let hovered = hover == Some(p.control);
+        let changing = changing(content, l, p.control);
+        let hovered = hover == Some(p.control) || changing.is_some();
+        let turning = (p.control != FrameControl::Time && content.busy && changing.is_some()).then_some(reduced);
         match &p.look {
             Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
@@ -745,7 +768,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 if let (Some(r), Some(c)) = (flag, &content.country)
                     && let Some(a) = &c.art
                 {
-                    if let Some(icon) = Icon::from_handle(&a.handle) {
+                    if let (Some(reduced), None) = (turning, text) {
+                        turning_mark(out, cx, key, *r, reduced);
+                    } else if let Some(icon) = Icon::from_handle(&a.handle) {
                         icons::draw(out, key.child("icon"), *r, icon, cx.ink(f.time_mark));
                     } else if text.is_some() {
                         art::flag(out, key.child("flag"), *r, a, cx);
@@ -756,12 +781,15 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
                 if let Some((r, icon)) = glyph {
                     let ink = if p.control == FrameControl::ViewMenu { scene_controls::chip::label_ink(&chip_slot, lifted, held) } else { f.time_mark };
-                    icons::draw(out, key.child("glyph"), *r, *icon, cx.ink(ink));
+                    match (turning, text) {
+                        (Some(reduced), None) => turning_mark(out, cx, key, *r, reduced),
+                        _ => icons::draw(out, key.child("glyph"), *r, *icon, cx.ink(ink)),
+                    }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some(r) = mark {
                     let form = if text.is_none() { Form::Icon } else { Form::Full };
-                    let mark = content.time.map(|t| t.mark_in(content.busy, form));
+                    let mark = content.time.map(|t| t.mark_in(content.time_busy(), form));
                     if mark == Some(Mark::LiveClock) {
                         icons::draw(out, key.child("mark"), Rect::from_size(r.x0, r.y0, f.time_icon_size, f.time_icon_size), Icon::Clock, cx.ink(f.time_mark));
                     }
@@ -794,12 +822,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         Some(Mark::Glyph(icon)) => {
                             icons::draw(out, key.child("mark"), *r, icon, cx.ink(f.time_mark));
                         }
-                        Some(Mark::Spinner) => {
-                            let c = r.centre();
-                            let outer = f32::midpoint(f.spinner_size, 0.0);
-                            let turn = if reduced { 0.0 } else { widget_core::pose::seconds(f.spinner_turn_ms) };
-                            out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, turn, cx.ink(f.spinner_mark));
-                        }
+                        Some(Mark::Spinner) => turning_mark(out, cx, key, *r, reduced),
                         _ => {}
                     }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
@@ -820,7 +843,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     x += chevron_gap;
                 }
                 if *chevron {
-                    chip_chevron(out, cx, &chip_slot, key, x, p.rect.centre().y);
+                    chip_chevron(out, cx, &chip_slot, key, (x, p.rect.centre().y), turning);
                 }
             }
             Look::Menu => {
@@ -833,7 +856,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     (FrameControl::Expand, Some(expand)) => expand.icon(),
                     _ => Icon::Sliders,
                 };
-                icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink));
+                let rect = p.rect.centred(f.icon_size, f.icon_size);
+                match turning {
+                    Some(reduced) => turning_mark(out, cx, key, rect, reduced),
+                    None => icons::draw(out, key, rect, glyph, cx.ink(ink)),
+                }
             }
         }
         let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
@@ -847,6 +874,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             if let Some(label) = &p.label {
                 node = node.label(label.clone());
+            }
+            if let Some(changing) = changing {
+                node = node.value(changing.to_owned(), changing.to_owned());
             }
             out.node(node);
         }

@@ -9,6 +9,8 @@ scene: each loads the recording once and saves a few whole hours as the window d
 frames `--dump` writes. A scene's hours are shares of the history between `--first-hour` and `--last-hour`
 (the harness names a history's coverage when a run asks past it), so any recording serves. `<dir>/golden.json` lists every frame's SHA-256. `compare` fails on any frame that differs or is
 missing, and with `--viewer` writes each differing pair's diff image beside the candidate's frame.
+The `sea-` scenes are there for land drawn unlit under opaque water. `capture` counts those tiles in every
+frame, and `compare` fails on a candidate's sea scene that drew none: equal frames prove nothing about it.
 A change to the map's data flow, threading or frame loop leaves every frame identical; a change that is meant
 to move pixels says which scenes moved and why.
 """
@@ -22,6 +24,7 @@ import sys
 from pathlib import Path
 
 FRAMES = 3
+COVERED = "sea-"
 SCENES = (
     ("world", 0.60, 240, []),
     ("world-early", 0.05, 24, []),
@@ -33,6 +36,11 @@ SCENES = (
     ("air", 0.60, 240, ["--map-mode", "strategic_air", "--camera", "3100,1450,500"]),
     ("resistance", 0.90, 240, ["--map-mode", "resistance", "--camera", "3200,1500,400"]),
     ("no-fog", 0.60, 240, ["--fog", "off", "--camera", "3200,1500,200"]),
+    ("sea-strait", 0.60, 240, ["--camera", "2740,1250,400"]),
+    ("sea-fjords", 0.60, 240, ["--camera", "2900,1760,400"]),
+    ("sea-lakes", 0.60, 240, ["--camera", "1450,1530,400"]),
+    ("sea-seam", 0.60, 240, ["--camera", "10,1000,400"]),
+    ("sea-shoals", 0.60, 240, ["--camera", "5400,820,1000"]),
 )
 SIZE = ("--width", "1280", "--height", "720")
 
@@ -53,6 +61,11 @@ def run(viewer, arguments, captures, seed=None):
                           text=True, errors="replace")
 
 
+def covered(scene):
+    lines = (scene / "frames.jsonl").read_text(encoding="utf-8").splitlines()
+    return [((json.loads(line).get("view") or {}).get("map scene") or {}).get("terrain_covered", 0) for line in lines]
+
+
 def remove(folder):
     if folder.is_dir():
         for path in sorted(folder.rglob("*"), reverse=True):
@@ -70,7 +83,7 @@ def capture(args):
     identity = {"name": recording.name, "bytes": recording.stat().st_size}
     listing = out / "golden.json"
     held = json.loads(listing.read_text(encoding="utf-8")) if listing.is_file() else {}
-    frames = dict(held.get("frames", {})) if held.get("recording") == identity else {}
+    frames, tiles = (dict(held.get(part, {})) if held.get("recording") == identity else {} for part in ("frames", "covered"))
     failed = []
     for name, share, step, extra in SCENES:
         if wanted and name not in wanted:
@@ -85,6 +98,7 @@ def capture(args):
         done = run(viewer, command, out, seed)
         made = sorted(scene.glob("frame-*.png"))
         frames = {frame: digest for frame, digest in frames.items() if frame.split("/")[0] != name}
+        tiles.pop(name, None)
         if done.returncode != 0 or len(made) != FRAMES:
             last_line = (done.stdout.strip().splitlines() or ["no output"])[-1][:300]
             print(f"{name}: the viewer failed ({done.returncode}): {last_line}", file=sys.stderr)
@@ -93,8 +107,12 @@ def capture(args):
         seed = seed or (scene / "cache")
         for frame in made:
             frames[f"{name}/{frame.name}"] = sha256(frame)
-        print(f"{name}: {len(made)} frames from hour {start}, every {step}")
-    listing.write_text(json.dumps({"recording": identity, "frames": frames}, indent=1), encoding="utf-8")
+        line = f"{name}: {len(made)} frames from hour {start}, every {step}"
+        if name.startswith(COVERED):
+            tiles[name] = covered(scene)
+            line += f"; covered tiles {', '.join(map(str, tiles[name]))}"
+        print(line)
+    listing.write_text(json.dumps({"recording": identity, "frames": frames, "covered": tiles}, indent=1), encoding="utf-8")
     if failed:
         print(f"Not captured: {', '.join(failed)}", file=sys.stderr)
     return 1 if failed else 0
@@ -127,7 +145,11 @@ def compare(args):
             line += f" ({diff}" + (f"; {summary[0].strip()}" if summary else "") + ")"
         print(line)
     scenes = sorted({frame.split("/")[0] for frame in made["frames"]})
-    print(f"{len(made['frames'])} frames of {len(scenes)} scenes compared; {failed} differ")
+    for name in scenes:
+        if name.startswith(COVERED) and not any(made.get("covered", {}).get(name, [])):
+            failed += 1
+            print(f"PROVES NOTHING {name}: no covered tile was drawn in any frame")
+    print(f"{len(made['frames'])} frames of {len(scenes)} scenes compared; {failed} failed")
     return 1 if failed else 0
 
 

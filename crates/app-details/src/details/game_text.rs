@@ -7,7 +7,6 @@ use dashboard_base::products::game_text::{GameRun, runs};
 use dashboard_effects::ScriptedEffects;
 use dashboard_effects::effect_description::{Context, Description, IterationScopes, project_iteration_description, project_output_description, technology_description};
 use dashboard_text::triggers::{Eval, Evaluator, Scope, Scopes};
-use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
 
 use crate::io::Reader;
@@ -122,24 +121,6 @@ fn build(stack: &recording_facts::RecordedStack) -> Result<Arc<Text>, String> {
         let projects = content_reader_military::special_projects::Catalog::cached(&stack.content.layers);
         Ok(Arc::new(Text { catalogue: Arc::new(catalogue), projects, tables: stack.tables, templates: Mutex::default() }))
     })
-}
-
-pub(crate) fn technology_tables() -> Vec<TableId> {
-    let mut tables: Vec<TableId> = dashboard_effects::effect_description::recorded_tables()
-        .chain([
-            TableId::TechnologyDefinitions,
-            TableId::ResearchTechnologies,
-            TableId::SimulationFeatures,
-            TableId::CountryAppearance,
-            TableId::LexicalTokens,
-            TableId::CountryLinks,
-            TableId::RaidFacilities,
-            TableId::Provinces,
-        ])
-        .collect();
-    tables.sort_unstable();
-    tables.dedup();
-    tables
 }
 
 pub fn scoped<T>(text: &Text, run: impl FnOnce() -> T) -> T {

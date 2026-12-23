@@ -125,7 +125,7 @@ pub fn scroll_drift_eps() -> f32 {
     0.5
 }
 
-pub fn first_step(dt: f32) -> f32 {
+pub fn first_step(dt: f64) -> f64 {
     if dt > 0.05 { 1.0 / 120.0 } else { dt }
 }
 
@@ -134,7 +134,7 @@ pub fn glide_step(current: f32, target: f32, dt: f32, tau: f32, eps: f32, launch
     if diff == 0.0 || diff.abs() <= eps {
         return target;
     }
-    let step_dt = if launching { first_step(dt).max(0.0) } else { dt.clamp(0.0, 0.05) };
+    let step_dt = if launching { first_step(f64::from(dt)).max(0.0) as f32 } else { dt.clamp(0.0, 0.05) };
     if step_dt <= 0.0 {
         return current;
     }

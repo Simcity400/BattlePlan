@@ -286,6 +286,9 @@ pub struct Scene {
     secondary: Bound,
     province_colors: Option<viewer_map_modes::political_gpu::ProvinceColors>,
     compiled_terrain: viewer_terrain::terrain_shader::Terrain,
+    tint: Option<crate::map_assets::TintReader>,
+    work: Option<crate::late_work::LateWork>,
+    black_sea: bool,
     terrain_null: Arc<Bound>,
     water: WaterPass,
     arrow_effect: Arc<shader_pipeline::library::Effect>,
@@ -393,6 +396,7 @@ pub struct Request<'a> {
     pub transition_time: Option<f32>,
     pub postfx: bool,
     pub no_water: bool,
+    pub lit_sea_floor: bool,
     pub no_shadows: bool,
     pub overlay: Overlay<'a>,
     pub no_trees: bool,
@@ -449,6 +453,7 @@ pub struct SceneTextures {
     terrain_ids: Arc<Bound>,
     hatch_heights: Option<Arc<Bound>>,
     terrain_null: Arc<Bound>,
+    tint: Option<crate::map_assets::TintReader>,
     icon_textures: Arc<IconTextures>,
     warnings: Vec<String>,
 }
@@ -548,6 +553,7 @@ impl SceneTextures {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &[0; 4],
             )?),
+            tint: sources.padded_heights.is_none().then(|| crate::map_assets::TintReader::new(reader, sources.tint_of_visual_mods)),
             fow_noise: sources.fow_noise,
             height_normal: sources.height_normal,
             heightmap,
@@ -1362,6 +1368,7 @@ impl Scene {
             terrain_ids,
             hatch_heights,
             terrain_null,
+            tint,
             icon_textures,
             warnings: _,
         } = SceneTextures::clone(&textures);
@@ -1482,6 +1489,9 @@ impl Scene {
             secondary,
             province_colors: None,
             compiled_terrain,
+            tint,
+            work: None,
+            black_sea: false,
             terrain_null,
             water: pre_water.unwrap_or_else(|| {
                 WaterPass::new(
@@ -3483,6 +3493,10 @@ impl Scene {
         motion.end();
     }
 
+    pub fn work_behind(&mut self, work: crate::late_work::LateWork) {
+        self.work = Some(work);
+    }
+
     fn render_frame(
         &mut self,
         device: &wgpu::Device,
@@ -3501,6 +3515,7 @@ impl Scene {
             transition_time,
             postfx,
             no_water,
+            lit_sea_floor,
             no_shadows,
             overlay,
             no_trees,
@@ -3560,6 +3575,7 @@ impl Scene {
         let [shadow_casters, shadow_receivers] = viewer_gpu::shadow::stages(&camera, !no_shadows);
         let shadow_screen = self.shadow_screen_wanted(device);
         let mut passes = passes::Frame::new(&mut self.pass_diagnostics);
+        self.water.begin_frame();
         let reset = viewer_gpu::profiling::thread_span("scene_arena_reset");
         self.arena.reset();
         reset.finish();
@@ -4233,6 +4249,7 @@ impl Scene {
                         frames: &native_frame_bytes,
                         offsets: &offsets,
                         cover: &self.cover,
+                        sea: false,
                         matrix: [[0.; 4]; 4],
                         light_grid: globals.light_grid,
                         textures: bound.map(|sampled| sampled.view),
@@ -4480,6 +4497,7 @@ impl Scene {
                             frames: &native_frame_bytes,
                             offsets: &offsets,
                             cover: &self.cover,
+                            sea: false,
                             matrix: shadow_prepared.texture_matrix,
                             light_grid: globals.light_grid,
                             textures: [
@@ -4523,7 +4541,7 @@ impl Scene {
             _ => self.shadow.clear_stand_in(&mut encoder),
         }
         mark(&mut encoder, "shadow");
-        let mut scene_cleared = false;
+        let (mut scene_cleared, mut covered) = (false, false);
         let retained_scene = &self.retained_scene;
         let _native_frame = ShaderFrame::new(retained_scene);
         macro_rules! draw_world {
@@ -4595,36 +4613,48 @@ impl Scene {
             let view_frames = &native_frame_bytes[view..view + 1];
             let view_offsets = &offsets[view..view + 1];
             let mode = viewer_terrain::terrain_shader::Mode::Lit(self.graphics.high_gfx_shaders);
-            let prepared = draw_world!(Terrain => self.compiled_terrain.prepare(
-                    arena,
-                    mode,
-                    viewer_terrain::terrain_shader::Inputs {
-                        retained: Some(retained_scene),
-                        frames: view_frames,
-                        offsets: view_offsets,
-                        cover: &self.cover,
-                        matrix: [[0.; 4]; 4],
-                        light_grid: globals.light_grid,
-                        textures: [
-                            &self.atlas.view,
-                            &self.height_normal.view,
-                            &self.colormap.view,
-                            &self.snow.view,
-                            &self.atlas_normal.view,
-                            &self.terrain_ids.view,
-                            &self.secondary.view,
-                            &self.snow_mud.view,
-                            &self.city_lights.view,
-                            &self.mud_normal.view,
-                            &self.point_light_maps.indices.view,
-                            &self.point_light_maps.data.view,
-                            self.shadow.lit_texture(),
-                            &self.mud_diffuse.view,
-                            &self.gradient1.view,
-                            &self.gradient2.view,
-                        ],
-                    },
-            ));
+            let land = viewer_terrain::terrain_shader::Inputs {
+                retained: Some(retained_scene),
+                frames: view_frames,
+                offsets: view_offsets,
+                cover: &self.cover,
+                sea: false,
+                matrix: [[0.; 4]; 4],
+                light_grid: globals.light_grid,
+                textures: [
+                    &self.atlas.view,
+                    &self.height_normal.view,
+                    &self.colormap.view,
+                    &self.snow.view,
+                    &self.atlas_normal.view,
+                    &self.terrain_ids.view,
+                    &self.secondary.view,
+                    &self.snow_mud.view,
+                    &self.city_lights.view,
+                    &self.mud_normal.view,
+                    &self.point_light_maps.indices.view,
+                    &self.point_light_maps.data.view,
+                    self.shadow.lit_texture(),
+                    &self.mud_diffuse.view,
+                    &self.gradient1.view,
+                    &self.gradient2.view,
+                ],
+            };
+            let seen_over = (self.trees.is_some() && !no_trees && camera.height <= camera.defines.tree_fade[1])
+                || (self.railways.is_some() && rail_alpha > 0.0);
+            let water = (self.graphics.high_gfx_shaders && self.graphics.water && !no_water && !lit_sea_floor && passes.unhindered(passes::Pass::Water))
+                .then(|| self.water.drawn(true, self.graphics.water_reflections))
+                .flatten();
+            if let (Some(water), Some(tint), Some(work)) = (&water, &self.tint, &self.work) {
+                self.compiled_terrain.under(device, water, &|name, job| work.refine(name, job), || {
+                    let tint = tint.clone();
+                    Box::new(move || tint.read())
+                });
+            }
+            let hidden = !seen_over
+                && water.is_some_and(|water| self.compiled_terrain.hidden_by(&water, &native_frames[view].inv_view_projection, targets.world_size()));
+            covered |= hidden;
+            let prepared = draw_world!(Terrain => self.compiled_terrain.prepare_land(arena, self.graphics.high_gfx_shaders, hidden, land));
             if let Some(prepared) = prepared {
                 let animated = self.compiled_terrain.motion(mode, fog, pulses);
                 let clear = !scene_cleared;
@@ -4636,7 +4666,7 @@ impl Scene {
                     animated,
                     clear,
                 );
-                self.compiled_terrain.draw(&mut pass, &prepared);
+                self.compiled_terrain.draw_land(&mut pass, &prepared);
             } else if !scene_cleared {
                 scene_cleared = true;
                 drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
@@ -4912,6 +4942,10 @@ impl Scene {
                 ));
             }
             mark(&mut encoder, "straits");
+        }
+        self.black_sea = !self.water.end_frame(offsets.len()) && covered;
+        if self.black_sea {
+            arena.request_frame();
         }
         if !scene_cleared {
             drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
@@ -5545,6 +5579,10 @@ impl Scene {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn black_sea(&self) -> bool {
+        self.black_sea
     }
 
     pub fn targets(&self) -> Option<&Targets> {
