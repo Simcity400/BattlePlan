@@ -1,9 +1,3 @@
-//! Made-up games with sea battles, for what no recorded run holds.
-//!
-//! The battles are those of `naval_details_fixtures.rs` in the crate collector-naval-details. Added are admirals with their
-//! characters, fleets, officers attached to task forces, hits, shot down planes, damaged ships, custom seas and names.
-//! Then every number that is no pointer and no count gets a value of its own: a place counts as a number when the readers
-//! read the same places whatever it holds.
 use crate::naval_details_fixtures::*;
 use engine_native::{ccharacter, cfleet, cnaval_combat, cnaval_combatant, creference_registry as registry, cunit, cunit_leader, modifier_definition as md, naval_commander_inputs as commander};
 use engine_native_memory::{Memory, memory::SliceMemory};
@@ -13,20 +7,21 @@ use std::cell::RefCell;
 const COMBATS: usize = 3;
 const DEFINITIONS: usize = 0x4000_0000;
 
-pub struct Random(u64);
+pub struct Random(pub u64);
 impl Random {
     pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
     pub fn below(&mut self, n: u64) -> u64 { (self.next() >> 20) % n }
+    pub fn one_in(&mut self, n: u64) -> bool { self.below(n) == 0 }
+    pub fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len() as u64) as usize] }
+    pub fn raw(&mut self) -> i64 { let value = self.next() as i64; if self.one_in(12) { value } else { value % 60_000 } }
 }
 
-/// Stretches of memory, the largest first.
 #[derive(Clone)]
 pub struct Made {
     pub stretches: Vec<(usize, Vec<u8>)>,
-    /// Objects of one kind lie at these places and have so many bytes.
     pub kinds: Vec<(Vec<usize>, usize)>,
     pub asked: RefCell<Vec<(usize, usize)>>,
     pub learns: bool,
@@ -35,7 +30,6 @@ impl Memory for Made {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if self.learns { self.asked.borrow_mut().push((address, to.len())) }
         if self.stretches.iter().any(|(base, bytes)| SliceMemory { base: *base, bytes }.copy(address, to)) { return true }
-        // While it learns, the program's own numbers that nobody has set are 0.
         let is_program = self.learns && (IMAGE..IMAGE + 0x0400_0000).contains(&address);
         if is_program { to.fill(0) }
         is_program
@@ -83,7 +77,6 @@ impl Builder {
             return handle;
         }
     }
-    /// A list of modifiers in rising order of their keys.
     fn terms(&mut self, at: usize) {
         let count = self.r.below(4) as usize;
         let data = self.f.allocate(count.max(1) * 16);
@@ -96,7 +89,6 @@ impl Builder {
             self.f.u64(data + entry * 16 + 8, value as u64);
         }
     }
-    /// A definition of a trait or a skill with its modifiers.
     fn tips(&mut self, at: usize) {
         let capacity = 1 + self.r.below(4) as usize;
         let overflow = 1 + self.r.below(2) as usize;
@@ -142,7 +134,6 @@ impl Builder {
         self.f.put(at + 0xa74, &[self.r.below(2) as u8]);
         at
     }
-    /// An admiral and what the readers find behind him.
     fn admiral(&mut self, traits: &[usize]) -> (usize, u64) {
         let leader = self.f.allocate(0x1100);
         self.leaders.push(leader);
@@ -170,7 +161,6 @@ impl Builder {
                 if stride == 16 { let value = self.r.below(4000); self.f.u64(data + i * 16 + 8, value) }
             }
         }
-        // What he adds to ships by their class, by terrain and to all.
         self.terms(leader + 0x408 + 0x10);
         for offset in [0x248, 0x260] {
             let data = self.f.allocate(3 * 0x28);
@@ -199,7 +189,6 @@ impl Builder {
         if self.r.below(4) != 0 { self.f.u64(leader + cunit_leader::CHARACTER_TYPE, if self.r.below(5) == 0 { reference + (77 << 32) } else { reference }) }
         (leader, reference)
     }
-    /// A list of pointers to objects of `bytes` bytes with `table`.
     fn objects(&mut self, at: usize, rva: engine_sites::Rva, bytes: usize) -> Vec<usize> {
         let count = self.r.below(4) as usize;
         let data = self.f.allocate((count + 1) * 8);
@@ -230,16 +219,13 @@ impl Builder {
     }
 }
 
-/// The game before its numbers get values.
 pub fn game(seed: u64) -> Made {
     let mut f = live_shape().0.with_doctrines(5 + (seed % 4) as usize * 9).with_locations();
-    // From here on every object begins at a multiple of 16.
     let rest = f.0.len() % 16;
     f.allocate(16 - rest);
     let used = |f: &Fixture, slot: usize| f.0[SHIP_BUCKETS + slot * reference_bucket::STRIDE + reference_bucket::DISTANCE - STATE] != 0;
     let occupied = (0..=SHIP_MASK).map(|slot| used(&f, slot)).collect();
     let mut b = Builder { f, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), next: 500_000, occupied, skills: Vec::new(), leaders: Vec::new(), characters: Vec::new() };
-    // The provinces of the battles, 1 to 3, in the game's own list and in the weather's.
     let provinces = b.f.allocate(4 * 8);
     b.f.array(STATE + engine_native::cgame_state::PROVINCES, provinces, 4);
     for combat in 0..COMBATS { b.f.u64(provinces + (combat + 1) * 8, (BODIES_AT + combat * STRIDE + 0xb00) as u64) }
@@ -247,7 +233,6 @@ pub fn game(seed: u64) -> Made {
     b.f.array(WEATHER + 0x370, weather, 4);
     let traits: Vec<usize> = (0..6).map(|_| b.trait_of()).collect();
     let admirals: Vec<(usize, u64)> = (0..7).map(|_| b.admiral(&traits)).collect();
-    // The skills by category and level.
     let skills = b.f.allocate(0x180);
     for category in 0..4 {
         let data = b.f.allocate(8 * 8);
@@ -262,7 +247,6 @@ pub fn game(seed: u64) -> Made {
         let pick = b.r.below(admirals.len() as u64 + 2) as usize;
         if let Some(&(leader, _)) = admirals.get(pick) { let handle = b.f.pointer(leader + 8) as u64; b.f.u64(fleet + cfleet::LEADER, handle) }
         if b.r.below(5) != 0 { b.f.u64(task + engine_native::ctask_force::FLEET, fleet as u64) }
-        // Officers: a wrapper leads to the influence, which names the character.
         let count = b.r.below(4) as usize;
         let data = b.f.allocate((count + 1) * 8);
         b.f.array(task + 0x728, data, count);
@@ -273,7 +257,6 @@ pub fn game(seed: u64) -> Made {
             let reference = admirals[b.r.below(admirals.len() as u64) as usize].1;
             b.f.u64(influence + 8, reference);
         }
-        // Critical hits, a flagship and a class of modifiers for each ship are below, by battle.
     }
     for combat in 0..COMBATS {
         let body = BODIES_AT + combat * STRIDE;
@@ -290,7 +273,6 @@ pub fn game(seed: u64) -> Made {
             let member = body + 0x3000 + ordinal * 0x300;
             let ship = body + 0xc000 + ordinal * 0xa00;
             for (offset, stem) in [(0x48, "ship"), (0x68, "type"), (0x88, "sprite"), (0xa8, "sunk")] { let text = b.word(stem); b.text(member + offset, &text) }
-            // Entries of damage lie in the list itself.
             let count = b.r.below(4) as usize;
             let data = b.f.allocate((count + 1) * engine_native::cfex_damage_entry::STRIDE);
             b.f.array(member + 0x108, data, count);
@@ -312,7 +294,6 @@ pub fn game(seed: u64) -> Made {
                 b.f.u64(data + i * 16, definition as u64);
                 b.f.u32(data + i * 16 + 8, b.r.below(5) as u32);
             }
-            // A pool with the variant of the convoys, for ships that have one.
             if b.r.below(2) == 0 {
                 let data = b.f.allocate(32);
                 b.f.array(ship + engine_native::cship::EQUIPMENT_POOL + engine_native::cequipment_variant::pool::ITEMS, data, 1);
@@ -320,7 +301,6 @@ pub fn game(seed: u64) -> Made {
                 b.f.u64(data + 8, 100_000);
             }
         }
-        // A custom sea: how many values the template says, and the weather's list of them.
         let template = body + 0xd00;
         let count = b.r.below(12) as usize;
         b.f.u32(template + 0x140, count as u32 + 1);
@@ -329,14 +309,12 @@ pub fn game(seed: u64) -> Made {
     let sea = b.f.allocate(32);
     for i in 0..4 { let value = b.r.next(); b.f.u64(sea + i * 8, value) }
     b.f.u64(WEATHER_AT + 0x30, sea as u64);
-    // Planes that a wing shot down, by kind.
     for combat in 0..COMBATS {
         for plane in 0..4 {
             let at = BODIES_AT + combat * STRIDE + 0xa000 + plane * 0x300;
             let handle = b.f.pointer(b.f.pointer(at + 0x40)) as u64;
             let slot = SHIP_BUCKETS + Fixture::bucket(handle) * reference_bucket::STRIDE + reference_bucket::OBJECT;
             let wing = b.f.pointer(slot) - engine_native_parts::cair_wing_layout::SECONDARY;
-            // The block of a wing ends before 0x9f8, so it moves to one of its own.
             let moved = b.f.allocate(0xb00);
             let old = b.f.0[wing - STATE..wing - STATE + 0x100].to_vec();
             b.f.put(moved, &old);
@@ -392,13 +370,11 @@ pub fn game(seed: u64) -> Made {
     stretches.extend(globals);
     Made { stretches, kinds: all, asked: RefCell::default(), learns: false }
 }
-/// Private numbers of the fixture.
 const BODIES_AT: usize = 0x10_0000;
 const REFERENCE_TABLE_AT: usize = 0xf000;
 const WEATHER_AT: usize = 0xd000;
 const LEXER_AT: usize = 0xe_8000;
 
-/// The objects whose places the fixture gives.
 fn kinds() -> Vec<(Vec<usize>, usize)> {
     let battles = || (0..COMBATS).map(|i| BODIES_AT + i * STRIDE);
     vec![
@@ -415,7 +391,6 @@ fn kinds() -> Vec<(Vec<usize>, usize)> {
     ]
 }
 
-/// A number for eight bytes: a small one, two of four bytes, a large one or a negative one.
 fn number(r: &mut Random) -> u64 {
     match r.below(5) {
         0 => r.below(9),
@@ -426,7 +401,6 @@ fn number(r: &mut Random) -> u64 {
     }
 }
 
-/// The game with numbers in it. `read` runs the readers.
 pub fn filled(base: &Made, seed: u64, read: impl Fn(&Made)) -> Made {
     let places = |made: &Made| { read(made); made.asked.take() };
     let mut r = Random(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1);
@@ -437,7 +411,6 @@ pub fn filled(base: &Made, seed: u64, read: impl Fn(&Made)) -> Made {
     for (objects, bytes) in base.kinds.clone() {
         for offset in (0..bytes).step_by(8) {
             if !objects.iter().any(|at| asked.contains(&(at + offset))) { continue }
-            // Four bytes of a word can be a number beside four that are not.
             for keep in [0, 0xffff_ffff, !0xffff_ffff] {
                 let before: Vec<u64> = objects.iter().map(|at| whole.word(at + offset)).collect();
                 for (&at, old) in objects.iter().zip(&before) { whole.put(at + offset, old & keep | number(&mut r) & !keep) }
@@ -450,7 +423,6 @@ pub fn filled(base: &Made, seed: u64, read: impl Fn(&Made)) -> Made {
     whole
 }
 
-/// What of the program itself the readers asked for, although nobody had set it: 0 from now on.
 pub fn settled(mut made: Made) -> Made {
     let words: std::collections::BTreeSet<usize> = made.asked.borrow().iter().filter(|&&(at, len)| (IMAGE..IMAGE + 0x0400_0000).contains(&at) && len <= 8).map(|&(at, _)| at / 8 * 8).collect();
     for word in words {
@@ -461,7 +433,6 @@ pub fn settled(mut made: Made) -> Made {
     made
 }
 
-/// How many stretches there are, then for each its address, its length and its bytes.
 pub fn write(made: &Made, out: &mut Vec<u8>) {
     out.extend_from_slice(&(made.stretches.len() as u64).to_le_bytes());
     for (base, bytes) in &made.stretches {
