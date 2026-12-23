@@ -10,6 +10,7 @@ test "numbers and texts as Rust writes and reads them" {
     assert game.number.total_cmp(-0.0, 0.0) is .Less && std.Ord.cmp(-0.0f64, 0.0f64) is .Equal
     assert game.text.trim("\u{a0}a ") == "a" && std.text.trim("\u{a0}a ") == "\u{a0}a"
     assert game.text.upper("Straße") == "STRASSE" && std.text.upper("Straße") == "STRAßE"
+    assert std.text.ascii_lower_str("ÀB") == "Àb" && std.text.eq_ignore_ascii_case("éA", "éa") && !std.text.eq_ignore_ascii_case("é", "É")
     assert game.text.lines("a\r") == ["a\r"] && std.text.lines("a\r") == ["a"]
     assert game.text.quoted("a\u{1b}") == "\"a\\u{1b}\"" && std.text.fmt_quoted("a\u{1b}") == "\"a\\x1b\""
 }
