@@ -281,6 +281,7 @@ impl Overlay {
             radius: Some(RadiusRole::Panel),
             material: scene_style::FloatingSurface::Menu,
             elevation: None,
+            kept: None,
         };
         let floating = kit.floating().compact();
         let scope = PopoverScope::opened(false, kit_ui::keyboard_led(ctx));
