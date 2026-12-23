@@ -466,7 +466,7 @@ impl Draw<'_> {
                     ui.add(egui::Label::new(self.kit.text(hint, TypeRole::Label, ColourRole::TextSecondary)).wrap());
                 }
             });
-            if snapshot.phase == Phase::NotRecording {
+            if snapshot.trying || snapshot.phase == Phase::NotRecording {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if snapshot.trying {
                         self.stop_trying(ui);
@@ -984,6 +984,7 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
     if let Some(problem) = &snapshot.problem {
         let fix = match problem.fix {
             None | Some(Fix::ShowFiles) if problem.failure() => snapshot.session.as_ref().map(|_| Fix::ShowFiles),
+            Some(Fix::Again) if matches!(snapshot.phase, Phase::Connecting | Phase::WaitingForCampaign) => None,
             other => other,
         };
         let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);

@@ -714,8 +714,9 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
     let campaign = recorder::Campaign::new(&root.0);
     let mut game = a_process_named_as_the_game(&root);
     let process = recorder_platform::windows::Process::open(game.0.id(), false).unwrap();
-    let earlier = campaign.spool_in(&output, 0..HOURS, true, (process.pid, process.start_time));
+    let earlier = campaign.spool_in(&output, 0..HOURS, true, Some((process.pid, process.start_time)));
     std::fs::write(earlier.join("bin").join("collector.dll"), b"no longer in the game").unwrap();
+    recorder_replay::replay_io::begin_admissions(&earlier, &output, false).unwrap_or_else(|why| panic!("{why}"));
 
     let (mut recorder, mut said) = a_recorder_whose_collector_cannot_load(&root, COLLECTOR);
     said_until(&mut said, "Verifying game");
@@ -725,7 +726,7 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
         let _serial = common::recording_readers();
         Recorded::open_newest(&saved).expect("the earlier try's recording opens").hour_span()
     };
-    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept");
+    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept, though it failed before anyone decided on its campaign");
 
     for (tried, wait) in ["in 5 s", "in 10 s", "in 20 s"].into_iter().enumerate() {
         let line = said_until(&mut said, "Trying again");
@@ -750,7 +751,7 @@ fn a_second_copy_of_a_module_is_never_taken_for_the_one_in_use() {
         System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW, LoadLibraryW},
     };
     const NAME: &str = "bp-mapped-twice.dll";
-    let root = Folder::new("mapped-twice");
+    let root = Folder::new("loaded-twice");
     let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows names its folder")).join("System32");
     let copy = |folder: &str| {
         let folder = root.0.join(folder);
@@ -758,19 +759,24 @@ fn a_second_copy_of_a_module_is_never_taken_for_the_one_in_use() {
         std::fs::copy(system.join("version.dll"), folder.join(NAME)).unwrap();
         folder.join(NAME).to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<_>>()
     };
-    let (used, resource) = (copy("used"), copy("resource"));
+    let (used, resource, another) = (copy("used"), copy("resource"), copy("another"));
     let this = recorder_platform::windows::Process::open(std::process::id(), false).unwrap();
-    assert!(this.module_as_here(NAME, 0).is_err(), "nothing of that name is loaded yet");
+    let mapped = || this.images().unwrap().modules.iter().filter(|image| image.path.file_name().is_some_and(|name| name == NAME)).count();
+    assert!(this.module_in_use(NAME, 0).is_err(), "nothing of that name is loaded yet");
+    let resource = unsafe { LoadLibraryExW(resource.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
+    assert!(!resource.is_null() && mapped() == 1);
+    assert!(this.module_in_use(NAME, 0).is_err(), "a copy that is only mapped is not in use");
     let used = unsafe { LoadLibraryW(used.as_ptr()) };
     let here = used as usize;
-    assert_eq!(this.module_as_here(NAME, 0), Ok(here), "the only one of that name is the one in use");
-    let resource = unsafe { LoadLibraryExW(resource.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
-    assert!(!used.is_null() && !resource.is_null());
-    assert_eq!(this.images().unwrap().iter().filter(|image| image.path.file_name().is_some_and(|name| name == NAME)).count(), 2, "both copies are mapped");
-    assert_eq!(this.module_as_here(NAME, here), Ok(here));
-    assert!(this.module_as_here(NAME, here ^ 0x10000).is_err(), "with two of them and neither where it is known to be, none is taken");
-    unsafe { FreeLibrary(resource) };
-    unsafe { FreeLibrary(used) };
+    assert!(here != 0 && mapped() == 2);
+    assert_eq!(this.module_in_use(NAME, 0), Ok(here), "the only one that is loaded is the one in use");
+    let another = unsafe { LoadLibraryW(another.as_ptr()) };
+    assert!(!another.is_null() && another != used && mapped() == 3);
+    assert_eq!(this.module_in_use(NAME, here), Ok(here), "of two that are loaded, the one where it is known to be");
+    assert!(this.module_in_use(NAME, 0).is_err(), "with two that are loaded and neither where it is known to be, none is taken");
+    for module in [another, used, resource] {
+        unsafe { FreeLibrary(module) };
+    }
 }
 
 #[test]
@@ -812,7 +818,7 @@ fn the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_
     for asked in 0..500 {
         assert_eq!(process.has_module(&executable), Ok(true), "after {asked} answers");
         assert_eq!(process.has_module(&absent), Ok(false), "after {asked} answers");
-        let images = process.images().unwrap();
+        let images = process.images().unwrap().modules;
         assert!(images.iter().any(|image| image.base == base && image.path.file_name() == executable.file_name()), "after {asked} answers");
         counts.insert(images.len());
     }

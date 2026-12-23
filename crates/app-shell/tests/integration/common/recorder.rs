@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 
 use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
+use replay_recording::control::ControlRecord;
 use replay_recording::identity::{Identity, Verification};
 use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource, EventWindows};
 use replay_data::rows::{CampaignRow, LocalPlayerRow, Recorded, TableId, TableRows};
@@ -170,23 +171,24 @@ impl Campaign {
 
     #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
-        self.spool_in(output, hours, finished, (1, 1))
+        self.spool_in(output, hours, finished, None)
     }
 
     #[cfg(windows)]
-    pub fn spool_in(&self, output: &Path, hours: Range<i32>, finished: bool, (process, started): (u32, u64)) -> std::path::PathBuf {
+    pub fn spool_in(&self, output: &Path, hours: Range<i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
         let session = output.join("sessions").join("session-1");
+        let first = hours.start;
         let mut records = self.records(hours);
-        let Record::SessionStart(own) = &mut records[0] else {
-            unreachable!("a capture's records start with its session")
-        };
-        (own.process_id, own.process_start_time) = (process, started);
+        let mut start = dashboard_base::test_fixtures::session(1);
+        start.identity = self.identity.clone();
+        if let Some(game) = game {
+            (start.process_id, start.process_start_time) = game;
+            records[0] = Record::SessionStart(start.clone());
+            records.insert(2, Record::Control(ControlRecord::ClockWitness { session: start.id, qpc: 1, hour: first, load_signal: Some(1) }));
+        }
         replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[records], finished).expect("the collector's journal is written");
         let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
         std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
-        let mut start = dashboard_base::test_fixtures::session(1);
-        start.identity = self.identity.clone();
-        (start.process_id, start.process_start_time) = (process, started);
         let mut encoded = Vec::new();
         replay_recording::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
         std::fs::create_dir_all(session.join("bin")).unwrap();

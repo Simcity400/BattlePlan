@@ -1443,6 +1443,7 @@ fn watch_chosen(
     Ok(())
 }
 
+const STILL_LOADING: &str = "the game is still loading the collector of an earlier try; nothing more is loaded into it before that has ended";
 const ORPHAN_ELSEWHERE: &str = "collector.dll is loaded from a session in another capture folder; record into that folder to take it over";
 const ORPHAN_PINNED: &str = "the collector left by a recorder that stopped did not unload after its detach; quit the game before recording again";
 
@@ -1642,8 +1643,9 @@ fn recorder_alive(pid: u32, start_time: u64) -> bool {
 }
 
 fn loaded_collectors(process: &Process) -> Result<Vec<PathBuf>, String> {
-    Ok(process
-        .images()?
+    let images = process.images()?;
+    let found: Vec<PathBuf> = images
+        .modules
         .into_iter()
         .filter(|image| {
             image
@@ -1652,7 +1654,11 @@ fn loaded_collectors(process: &Process) -> Result<Vec<PathBuf>, String> {
                 .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("collector.dll"))
         })
         .map(|image| image.path.canonicalize().unwrap_or(image.path))
-        .collect())
+        .collect();
+    match images.unnamed {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 fn names_session(active: &Value, directory: &Path) -> bool {
@@ -1846,7 +1852,10 @@ fn record(options: Options) -> Result<(), String> {
         };
         several_named = None;
         let this = (game.pid, game.start_time);
-        if failed.take_if(|(tried, _)| *tried != this).is_some() {
+        if let Some((_, error)) = failed.take_if(|(tried, _)| *tried != this) {
+            if options.once {
+                return Err(error);
+            }
             attempts.rest();
         }
         let process = match Process::open_selected(&game, true) {
@@ -1911,6 +1920,7 @@ pub(crate) struct CaptureOptions<'a> {
     pub nothing_recorded_is_ok: bool,
     pub live_status: bool,
     pub admit: Option<&'a AdmitLoad<'a>>,
+    pub first_asked_for: bool,
     pub loaded: Option<&'a dyn Fn() -> Option<(String, i64)>>,
     pub opening: Option<(&'a str, i64)>,
     pub auto_save: Option<&'a dyn Fn() -> bool>,
@@ -2033,6 +2043,7 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         nothing_recorded_is_ok: false,
         live_status: false,
         admit: None,
+        first_asked_for: false,
         loaded: None,
         opening: None,
         auto_save: None,
@@ -2199,6 +2210,7 @@ pub(crate) fn capture(
         nothing_recorded_is_ok,
         live_status,
         admit,
+        first_asked_for,
         loaded,
         opening,
         auto_save,
@@ -2232,6 +2244,9 @@ pub(crate) fn capture(
         std::process::id(),
         Process::open(std::process::id(), false)?.start_time,
     );
+    if windows::collector_still_loading(pid, process.start_time) {
+        return Err(STILL_LOADING.into());
+    }
     let (_attachment, inherited) = claim_game(
         output,
         pid,
@@ -2470,7 +2485,7 @@ pub(crate) fn capture(
     let admit_staged = admit;
     if admit.is_some() {
         if replay_io::session_admissions(&directory)?.is_none() {
-            replay_io::begin_admissions(&directory, target)?;
+            replay_io::begin_admissions(&directory, target, first_asked_for)?;
         }
         if let Some((campaign, load)) = opening {
             admission.admit_opening(campaign, load)?;
@@ -5170,8 +5185,37 @@ fn end_session(
     if let Some(witness) = &terminal.witness {
         publish_failure_status(directory, witness)?;
     }
+    let mut live = replay_io::Live::new(recorder_derive::writers);
+    let mut admission = Admission::resume(directory, &target)?;
+    if replay_io::session_admissions(directory)?.is_some() {
+        let settings = RecorderSettings::load_from(&RecorderSettings::path())
+            .map_err(|error| format!("the recorder's settings could not be read, and they decide which loads are kept: {error}"))?;
+        let first_asked_for = replay_io::first_asked_for(directory);
+        admission.check_journaled(&mut live, &|campaign, _| {
+            let asked_for = first_asked_for
+                && replay_io::first_loaded_campaign(directory).as_deref() == Some(campaign);
+            let refusal = if !asked_for && !settings.records_campaign(campaign) {
+                Refusal::Off
+            } else if !replay_settings::recorder_settings::same_path(&settings.campaign_folder(output, campaign), &target) {
+                Refusal::Elsewhere
+            } else {
+                return Ok(());
+            };
+            println!("{}: the hours of campaign {campaign} stay in the session's folder and in no recording ({}).", directory.display(), refusal.as_str());
+            Err(refusal)
+        })?;
+    }
     let spooled = replay_io::written_campaigns(directory)?;
     let admissions = replay_io::session_admissions(directory)?;
+    let undecided = |campaign: &&String| {
+        admissions.as_ref().is_some_and(|admissions| {
+            !admissions.loads.contains_key(*campaign)
+                && !admissions.refused.keys().any(|(refused, _)| refused == *campaign)
+        })
+    };
+    if let Some(campaign) = spooled.iter().find(undecided) {
+        return Err(failure_text(directory, format!("whether the hours of campaign {campaign} are kept could not be decided yet")));
+    }
     let noted = replay_io::noted_discards(directory)?;
     let expected: BTreeSet<_> = spooled
         .iter()
@@ -5215,7 +5259,7 @@ fn end_session(
             directory,
             &target,
             &|| Ok(()),
-            replay_io::Live::new(recorder_derive::writers),
+            live,
             replay_io::Naming {
                 localisation: None,
                 settings: &settings,
@@ -5268,6 +5312,9 @@ fn collector_gone(
 ) -> Result<Option<CollectorPresence>, String> {
     if !game_alive(session)? {
         return Ok(Some(CollectorPresence::exited()));
+    }
+    if windows::collector_still_loading(session.process_id, session.process_start_time) {
+        return Ok(None);
     }
     let Ok(process) = Process::open(session.process_id, false) else {
         return Ok(None);

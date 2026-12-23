@@ -292,7 +292,7 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
     let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
         Phase::NoGame | Phase::WaitingForCampaign => return None,
-        Phase::Connecting => (Dot::Spin, "Connecting", None, None),
+        Phase::Connecting => (Dot::Spin, "Connecting", None, snapshot.trying.then_some(CardAction::StopTrying)),
         Phase::NotRecording if snapshot.trying => (Dot::Spin, NOT_YET, game_clock_text(snapshot.hour), Some(CardAction::StopTrying)),
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
         Phase::Recording => match answering {

@@ -981,6 +981,7 @@ impl Recorder {
         let mut abandoned_retry = Backoff::up_to(Duration::from_secs(300));
         let mut attach = Backoff::attaching();
         let mut attach_pressed: Option<Option<String>> = None;
+        let mut stopped: Option<Option<(String, i64)>> = None;
         let mut present = Present::default();
         let mut tightening = Tightening::default();
         loop {
@@ -1007,7 +1008,11 @@ impl Recorder {
             if self.lock().snapshot.folders_unread != shelves.unread {
                 self.update(app, |inner| inner.snapshot.folders_unread.clone_from(&shelves.unread));
             }
-            let manual = std::mem::take(&mut self.lock().record_requested);
+            let manual = {
+                let mut inner = self.lock();
+                stopped = inner.stop_asked.take().or(stopped);
+                std::mem::take(&mut inner.record_requested)
+            };
             let listed = controller::game_processes().map(|found| {
                 let choice = controller::choose_game(&found);
                 let followed = game.as_ref().map(|game| (game.pid, game.start));
@@ -1036,6 +1041,7 @@ impl Recorder {
                     handover = None;
                     game = None;
                     attach.rest();
+                    stopped = None;
                     self.update(app, |inner| {
                         inner.stop_asked = None;
                         if std::mem::take(&mut inner.trying)
@@ -1073,7 +1079,7 @@ impl Recorder {
                 ),
                 Ok(Discovery::One(selected)) => {
                     let start = selected.start_time;
-                    if let Some(stopped) = self.lock().stop_asked.take() {
+                    if let Some(stopped) = stopped.take() {
                         attach.rest();
                         held = Some(Held { start, stopped: Some(stopped) });
                     }
@@ -1104,6 +1110,9 @@ impl Recorder {
                     let loaded = probe.and_then(Probe::loaded);
                     if handover.as_ref().is_some_and(|(game, _)| *game != start) {
                         handover = None;
+                    }
+                    if let (Some(first @ None), Some(loaded)) = (&mut attach_pressed, &loaded) {
+                        *first = Some(loaded.campaign.clone());
                     }
                     let pressed = attach_pressed.as_ref().is_some_and(|pressed| {
                         pressed.is_none() || pressed.as_ref() == loaded.as_ref().map(|loaded| &loaded.campaign)
@@ -1207,7 +1216,7 @@ impl Recorder {
     ) {
         let named = loaded.and_then(|loaded| {
             let root = save_root(shelves).ok()?;
-            let folder = targets::current_folder(&shelves.settings, &root, &loaded.campaign);
+            let folder = shelves.settings.campaign_folder(&root, &loaded.campaign);
             let recording = self.recordings().idle.get(&folder, &loaded.campaign);
             let bytes = recording.as_ref().and_then(|recording| fs::metadata(recording).ok()).map(|metadata| metadata.len());
             Some((loaded.clone(), recording, bytes))
@@ -1399,6 +1408,7 @@ impl Recorder {
                 phase: if opening.is_some() { Phase::Connecting } else { Phase::WaitingForCampaign },
                 game_running: true,
                 problem: inner.sticky.clone(),
+                trying: inner.trying,
                 automatic,
                 ..Snapshot::default()
             };
@@ -1489,6 +1499,7 @@ impl Recorder {
                     let mut inner = self.lock();
                     inner.sticky = None;
                     inner.trying = false;
+                    inner.snapshot.trying = false;
                 }
                 let target = writes_into.borrow();
                 if session_dir.borrow().is_none() {
@@ -1516,6 +1527,7 @@ impl Recorder {
             target: &target,
             user: &user,
             admit: &admit,
+            first_asked_for: manual && loaded.is_none(),
             loaded: &current,
             opening: loaded
                 .as_ref()

@@ -268,6 +268,33 @@ pub struct Module {
     pub base: usize,
     pub path: PathBuf,
 }
+
+#[derive(Default)]
+pub struct Images {
+    pub modules: Vec<Module>,
+    pub unnamed: Option<String>,
+}
+
+struct Loading {
+    pid: u32,
+    start_time: u64,
+    thread: Handle,
+}
+// SAFETY: a thread handle may be waited on and closed from any thread.
+unsafe impl Send for Loading {}
+
+static LOADING: std::sync::Mutex<Vec<Loading>> = std::sync::Mutex::new(Vec::new());
+
+fn still_loading() -> std::sync::MutexGuard<'static, Vec<Loading>> {
+    let mut loading = LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    loading.retain(|left| !left.thread.signaled().unwrap_or(false));
+    loading
+}
+
+pub fn collector_still_loading(pid: u32, start_time: u64) -> bool {
+    still_loading().iter().any(|left| (left.pid, left.start_time) == (pid, start_time))
+}
+
 pub struct Process {
     pub handle: Handle,
     pub pid: u32,
@@ -324,8 +351,7 @@ impl Process {
         }
     }
 
-    pub fn image_base(&self) -> Result<usize, String> {
-        const IMAGE_BASE_ADDRESS: usize = 0x10;
+    fn process_block(&self) -> Result<usize, String> {
         // SAFETY: the structure holds integers and pointers, for which zero is a value.
         let mut information: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the handle is open, and the call writes at most the size passed into the local.
@@ -339,19 +365,22 @@ impl Process {
             )
         };
         if status != 0 {
-            return Err(format!("the game's own module could not be located (status {status:#x})"));
+            return Err(format!("the game's process block could not be located (status {status:#x})"));
         }
-        let block = information.PebBaseAddress as usize;
-        if block == 0 {
-            return Err("the game has no process block yet".into());
+        match information.PebBaseAddress as usize {
+            0 => Err("the game has no process block yet".into()),
+            block => Ok(block),
         }
-        let (mut base, mut read) = (0_usize, 0);
+    }
+
+    fn pointer(&self, at: usize) -> Result<usize, String> {
+        let (mut value, mut read) = (0_usize, 0);
         // SAFETY: the address is only read in the other process, where the call checks it; it writes at most one usize into the local.
         if unsafe {
             ReadProcessMemory(
                 self.handle.0,
-                block.wrapping_add(IMAGE_BASE_ADDRESS) as *const c_void,
-                ptr::from_mut(&mut base).cast(),
+                at as *const c_void,
+                ptr::from_mut(&mut value).cast(),
                 size_of::<usize>(),
                 &raw mut read,
             )
@@ -360,11 +389,37 @@ impl Process {
         {
             return Err(io::Error::last_os_error().to_string());
         }
+        Ok(value)
+    }
+
+    pub fn image_base(&self) -> Result<usize, String> {
+        const IMAGE_BASE_ADDRESS: usize = 0x10;
+        let base = self.pointer(self.process_block()?.wrapping_add(IMAGE_BASE_ADDRESS))?;
         if self.image_at(base)? {
             Ok(base)
         } else {
             Err("the game's process block names no module of the game".into())
         }
+    }
+
+    fn loaded_bases(&self) -> Result<Vec<usize>, String> {
+        const LOADER_DATA: usize = 0x18;
+        const IN_LOAD_ORDER: usize = 0x10;
+        const MODULE_BASE: usize = 0x30;
+        const MOST: usize = 1 << 16;
+        let head = self
+            .pointer(self.process_block()?.wrapping_add(LOADER_DATA))?
+            .wrapping_add(IN_LOAD_ORDER);
+        let mut bases = Vec::new();
+        let mut entry = self.pointer(head)?;
+        while entry != head {
+            if entry == 0 || bases.len() == MOST {
+                return Err("the game's list of loaded modules could not be read to its end".into());
+            }
+            bases.push(self.pointer(entry.wrapping_add(MODULE_BASE))?);
+            entry = self.pointer(entry)?;
+        }
+        Ok(bases)
     }
 
     fn region(&self, address: usize) -> Result<Option<MEMORY_BASIC_INFORMATION>, String> {
@@ -414,18 +469,19 @@ impl Process {
             .is_some_and(|region| region.Type == MEM_IMAGE && region.AllocationBase as usize == base))
     }
 
-    pub fn images(&self) -> Result<Vec<Module>, String> {
-        let mut found: Vec<Module> = Vec::new();
-        let mut address = 0;
+    pub fn images(&self) -> Result<Images, String> {
+        const LOOKS: u32 = 20;
+        const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
+        let mut found = Images::default();
+        let mut unnamed = Vec::new();
+        let (mut address, mut last) = (0, None);
         while let Some(region) = self.region(address)? {
             let base = region.AllocationBase as usize;
-            if region.Type == MEM_IMAGE && found.last().is_none_or(|image| image.base != base) {
+            if region.Type == MEM_IMAGE && last != Some(base) {
+                last = Some(base);
                 match self.mapped_file(base) {
-                    Ok(path) => found.push(Module { base, path }),
-                    Err(error) if self.image_at(base)? => {
-                        return Err(format!("the module at {base:#x} in the game can't be named: {error}"));
-                    }
-                    Err(_) => {}
+                    Ok(path) => found.modules.push(Module { base, path }),
+                    Err(_) => unnamed.push(base),
                 }
             }
             address = (region.BaseAddress as usize)
@@ -433,19 +489,41 @@ impl Process {
                 .filter(|next| *next > address)
                 .ok_or("the game's address space could not be read to its end")?;
         }
+        for look in 0..LOOKS {
+            found.unnamed = None;
+            let mut left = Vec::new();
+            for base in std::mem::take(&mut unnamed) {
+                match self.mapped_file(base) {
+                    Ok(path) => found.modules.push(Module { base, path }),
+                    Err(error) if self.image_at(base)? => {
+                        found.unnamed = Some(format!("a module at {base:#x} in the game can't be named: {error}"));
+                        left.push(base);
+                    }
+                    Err(_) => {}
+                }
+            }
+            unnamed = left;
+            if unnamed.is_empty() || look + 1 == LOOKS {
+                break;
+            }
+            std::thread::sleep(BETWEEN_LOOKS);
+        }
         Ok(found)
     }
 
-    pub fn module_as_here(&self, name: &str, here: usize) -> Result<usize, String> {
-        let named = |image: &Module| {
-            image.path.file_name().is_some_and(|mapped| mapped.to_string_lossy().eq_ignore_ascii_case(name))
+    pub fn module_in_use(&self, name: &str, here: usize) -> Result<usize, String> {
+        let loaded = self.loaded_bases()?;
+        let named = |image: &&Module| {
+            loaded.contains(&image.base)
+                && image.path.file_name().is_some_and(|mapped| mapped.to_string_lossy().eq_ignore_ascii_case(name))
         };
-        let bases: Vec<usize> = self.images()?.iter().filter(|image| named(image)).map(|image| image.base).collect();
+        let images = self.images()?;
+        let bases: Vec<usize> = images.modules.iter().filter(named).map(|image| image.base).collect();
         match bases.as_slice() {
-            [] => Err(format!("{name} is not mapped in the game")),
+            [] => Err(images.unnamed.unwrap_or_else(|| format!("{name} is not loaded in the game"))),
             [base] => Ok(*base),
             several if several.contains(&here) => Ok(here),
-            several => Err(format!("{name} is mapped {} times in the game, and it is unclear which one is in use", several.len())),
+            several => Err(format!("{name} is loaded {} times in the game, and it is unclear which one is in use", several.len())),
         }
     }
 
@@ -455,13 +533,19 @@ impl Process {
             left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy())
         };
         let name = expected.file_name().ok_or("the module's path names no file")?;
-        Ok(self.images()?.iter().any(|image| {
-            image.path.file_name().is_some_and(|mapped| same(mapped, name))
-                && image
+        let images = self.images()?;
+        for image in &images.modules {
+            if image.path.file_name().is_some_and(|mapped| same(mapped, name)) {
+                let mapped = image
                     .path
                     .canonicalize()
-                    .is_ok_and(|mapped| same(mapped.as_os_str(), expected.as_os_str()))
-        }))
+                    .map_err(|error| format!("{}: {error}", image.path.display()))?;
+                if same(mapped.as_os_str(), expected.as_os_str()) {
+                    return Ok(true);
+                }
+            }
+        }
+        images.unnamed.map_or(Ok(false), Err)
     }
 
     pub fn inject(&self, dll: &Path, cancelled: impl Fn() -> bool) -> Result<(), String> {
@@ -522,7 +606,7 @@ impl Process {
                 .ok_or("loader owner has no name")?
                 .to_string_lossy();
             let remote_loader = self
-                .module_as_here(&owner_name, owner as usize)?
+                .module_in_use(&owner_name, owner as usize)?
                 .checked_add(
                     (loader as usize)
                         .checked_sub(owner as usize)
@@ -544,17 +628,26 @@ impl Process {
             })?;
             may_free = false;
             let deadline = Instant::now() + Duration::from_secs(120);
-            while !thread.signaled()? {
+            let left = loop {
+                match thread.signaled() {
+                    Ok(true) => break None,
+                    Ok(false) => {}
+                    Err(error) => break Some(error),
+                }
                 if cancelled() {
-                    return Err("injection cancelled; delayed collector will see the cancellation marker; remote argument retained until process exit".into());
+                    break Some("injection cancelled; delayed collector will see the cancellation marker; remote argument retained until process exit".into());
                 }
                 if Instant::now() >= deadline {
-                    return Err("LoadLibraryW timed out; its remote argument remains allocated until process exit".into());
+                    break Some("LoadLibraryW timed out; its remote argument remains allocated until process exit".into());
                 }
-                if self.handle.signaled()? {
-                    return Err("game exited during injection".into());
+                if self.handle.signaled().unwrap_or(false) {
+                    break Some("game exited during injection".into());
                 }
                 std::thread::sleep(Duration::from_millis(50));
+            };
+            if let Some(error) = left {
+                still_loading().push(Loading { pid: self.pid, start_time: self.start_time, thread });
+                return Err(error);
             }
             may_free = true;
             if !self.has_module(&dll)? {
