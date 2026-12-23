@@ -1,0 +1,34 @@
+/// Memory held longer than its block, a failure hidden by a cancel, clean-up that a trap skips.
+namespace late
+
+struct Boom {}
+struct Bad { n: u64 }
+priv fn ok(n: u64) -> u8 fails { Boom } { if n == 99 { fail Boom {} }; 1 }
+priv fn mib() -> u64 { (std.perf.rss_bytes() ?? 0) / 1048576 }
+priv fn in_try(mut out: str) {
+    for i in 0..3u64 {
+        let b: u8 = try { let v: Vec<u8> = Vec.filled(67108864, 42u8); let k = ok(i)?; v[0] + k } catch { _ => 0u8 }
+        out.push("after try in a loop, turn $i: ${mib()} MiB in use ($b)\n")
+    }
+}
+priv fn in_block(mut out: str) {
+    for i in 0..3u64 {
+        let b: u8 = { let v: Vec<u8> = Vec.filled(67108864, 42u8); v[0] + 1 }
+        out.push("after plain block in a loop, turn $i: ${mib()} MiB in use ($b)\n")
+    }
+}
+priv fn slow() -> u64 needs { std.tasks.Tasks } fails { std.tasks.Cancelled } { std.tasks.sleep(std.time.seconds(2))?; 1 }
+priv fn broken() -> u64 needs { std.tasks.Tasks } fails { Bad, std.tasks.Cancelled } { std.tasks.sleep(std.time.millis(20))?; fail Bad { n: 5 } }
+priv fn both() -> str needs { std.tasks.Tasks } { try { let (a, b) = all { slow()?, broken()? }; "${a + b}" } catch { Bad { n } => "Bad $n", std.tasks.Cancelled {} => "Cancelled" } }
+priv fn both_other() -> str needs { std.tasks.Tasks } { try { let (a, b) = all { broken()?, slow()? }; "${a + b}" } catch { Bad { n } => "Bad $n", std.tasks.Cancelled {} => "Cancelled" } }
+priv fn leave(k: u64) needs { std.sys.Stdio, std.sys.Process } { defer std.sys.Stdio.eprintln("the defer ran"); if k == 1 { std.sys.Process.exit(0) }; let v: Vec<u64> = [1]; if k == 2 && v[k] == 1 { return } }
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let out = ""
+    if std.os.args().len() > 0 { leave(std.num.parse_u64(std.os.args()[0]) ?? 0); return 0 }
+    in_try(mut out)
+    out.push("after the function: ${mib()} MiB\n")
+    in_block(mut out)
+    provide { std.tasks.PoolTasks } { out.push("slow arm first: ${both()}\nfailing arm first: ${both_other()}\n") }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}

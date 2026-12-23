@@ -1,0 +1,447 @@
+"""Tickets across processes and crashes, and what tools/blood.py runs and refuses: python tools/blood_test.py"""
+import contextlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import blood
+import accept
+import machine
+import tickets
+
+HERE = Path(__file__).resolve()
+ROOM = {"heavy": 1, "card": 2, "game": 1}
+state, held, dead, gate = machine.game_lock, machine.GameLock, tickets.dead, tickets.gate
+
+
+def until(ready):
+    deadline = time.monotonic() + 120
+    while not ready():
+        if time.monotonic() >= deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.02)
+
+
+def deleted(path):
+    """Whether a file could be deleted, which Windows refuses while a program has it open."""
+    with contextlib.suppress(PermissionError):
+        path.unlink()
+        return True
+
+
+def take(folder, kinds, name):
+    return tickets.ticket(folder, kinds, name, f"job of {name}", ROOM, folder / "QUIET")
+
+
+def hold(folder, name, kinds):
+    """Another process: holds a ticket until NAME.done exists, or as `wrapper` runs a command that does."""
+    with take(folder, kinds.split(","), name):
+        if name == "wrapper":
+            return tickets.run([sys.executable, str(HERE), "child", str(folder)], dict(os.environ))
+        (folder / f"{name}.active").touch()
+        until((folder / f"{name}.done").exists)
+    return 0
+
+
+def child(folder):
+    (folder / "child.active").touch()
+    until((folder / "child.done").exists)
+    return 0
+
+
+class Shared(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name).resolve()
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop(tickets.HELD, None)
+
+
+class Tickets(Shared):
+    def launch(self, name, kinds="heavy"):
+        with (self.folder / f"{name}.log").open("w") as log:
+            process = subprocess.Popen([sys.executable, str(HERE), "hold", str(self.folder), name, kinds], stderr=log)
+        self.addCleanup(process.wait, 30)
+        self.addCleanup(process.kill)
+        return process
+
+    def holds(self, name):
+        until((self.folder / f"{name}.active").exists)
+
+    def waits(self, name, *reasons):
+        until(lambda: all(reason in self.said(name) for reason in reasons))
+        self.assertFalse((self.folder / f"{name}.active").exists())
+
+    def said(self, name):
+        return (self.folder / f"{name}.log").read_text()
+
+    def done(self, name, process):
+        (self.folder / f"{name}.done").touch()
+        self.assertEqual(process.wait(30), 0)
+
+    def test_the_queue_is_fair_and_outlives_a_dead_waiter_and_a_dead_holder(self):
+        first = self.launch("first")
+        self.holds("first")
+        stale = self.launch("stale")
+        self.waits("stale", "first holds heavy since", "`job of first`", f"pid {first.pid}")
+        second = self.launch("second")
+        self.waits("second", "stale waits for heavy")
+        third = self.launch("third")
+        self.waits("third", "second waits for heavy")
+        for process in (stale, first):
+            process.kill()
+            process.wait(30)
+        self.holds("second")
+        self.assertFalse((self.folder / "third.active").exists())
+        self.done("second", second)
+        self.holds("third")
+        self.done("third", third)
+        self.assertEqual(list(self.folder.glob("*.ticket")), [])
+
+    def test_a_command_keeps_the_ticket_when_the_tool_is_killed(self):
+        wrapper = self.launch("wrapper")
+        self.holds("child")
+        wrapper.kill()
+        wrapper.wait(30)
+        after = self.launch("after")
+        self.waits("after", "wrapper holds heavy")
+        (self.folder / "child.done").touch()
+        self.holds("after")
+        self.done("after", after)
+
+    def test_timing_has_the_computer_to_itself_and_the_next_come_after_it(self):
+        light = self.launch("light", "light")
+        self.holds("light")
+        timing = self.launch("timing", "timing")
+        self.waits("timing", "light holds light")
+        late = self.launch("late", "light")
+        self.waits("late", "timing waits for timing")
+        self.assertFalse((self.folder / "QUIET").exists())
+        self.done("light", light)
+        self.holds("timing")
+        self.assertIn("timing ticket of timing for `job of timing`", (self.folder / "QUIET").read_text())
+        self.assertFalse((self.folder / "late.active").exists())
+        self.done("timing", timing)
+        self.holds("late")
+        self.assertFalse((self.folder / "QUIET").exists())
+        self.done("late", late)
+
+    def test_a_quiet_file_a_dead_timing_ticket_left_is_removed(self):
+        timing = self.launch("timing", "timing")
+        self.holds("timing")
+        timing.kill()
+        timing.wait(30)
+        self.assertTrue((self.folder / "QUIET").exists())
+        with take(self.folder, ["light"], "next"):
+            self.assertFalse((self.folder / "QUIET").exists())
+
+    def test_a_quiet_file_made_by_hand_stops_everybody_and_stays(self):
+        (self.folder / "QUIET").write_text("the lead times the drag")
+        waiting = {}
+        for kind in ("light", "timing"):
+            waiting[kind] = self.launch(kind, kind)
+            self.waits(kind, "QUIET exists (the lead times the drag)")
+        self.assertTrue((self.folder / "QUIET").exists())
+        (self.folder / "QUIET").unlink()
+        for kind, process in waiting.items():
+            self.holds(kind)
+            self.done(kind, process)
+
+    def test_a_finished_ticket_is_gone_before_anybody_else_looks(self):
+        left = []
+
+        @contextlib.contextmanager
+        def watched(folder):
+            with gate(folder):
+                yield
+                left.append(len(list(folder.glob("*.ticket"))))
+
+        with mock.patch.object(tickets, "gate", watched), take(self.folder, ["light"], "K7"):
+            self.assertEqual(left[-1], 1)
+        self.assertEqual(left[-1], 0)
+
+    def test_a_ticket_that_goes_while_it_is_read_is_finished(self):
+        def goes(path):
+            path.unlink()
+            tickets.dead = dead
+            return False
+
+        (self.folder / "7.ticket").write_text("deleted outside the gate by an older copy of the tool")
+        with mock.patch.object(tickets, "dead", goes):
+            self.assertEqual(tickets.requests(self.folder), {})
+
+    def test_a_long_wait_is_told_again(self):
+        said = io.StringIO()
+        with mock.patch.object(tickets.time, "monotonic", side_effect=[0, 0, 30, 61, 90, 125]), contextlib.redirect_stderr(said):
+            waiting = tickets.Waiting("a card ticket")
+            for _ in range(5):
+                waiting.say(["K7 holds card"])
+        self.assertEqual(said.getvalue().splitlines(), ["Waiting for a card ticket: K7 holds card", "Waiting for a card ticket (1 min so far): K7 holds card",
+                                                        "Waiting for a card ticket (2 min so far): K7 holds card"])
+
+    def test_kinds_have_their_own_room(self):
+        def request(state, *kinds):
+            return {"kinds": kinds, "state": state}
+
+        def blocked(number, kinds, others):
+            return list(tickets.in_the_way(number, kinds, others, ROOM))
+
+        self.assertEqual(blocked(3, ["card"], {1: request("holds", "heavy"), 2: request("holds", "card")}), [])
+        self.assertEqual(blocked(3, ["card"], {1: request("holds", "card"), 2: request("holds", "card")}), [1, 2])
+        self.assertEqual(blocked(3, ["card", "heavy"], {1: request("holds", "heavy"), 2: request("holds", "card")}), [1])
+        self.assertEqual(blocked(2, ["card"], {1: request("waits", "card", "heavy"), 3: request("waits", "card")}), [1])
+        self.assertEqual(blocked(2, ["light"], {1: request("holds", "light"), 3: request("waits", "timing")}), [])
+
+    def test_a_ticket_covers_what_runs_inside_and_refuses_a_second_one(self):
+        with take(self.folder, ["card"], "outer"):
+            with take(self.folder, ["light"], "inner"), take(self.folder, ["card"], "inner"):
+                self.assertEqual(len(list(self.folder.glob("*.ticket"))), 1)
+            with self.assertRaisesRegex(tickets.Refused, "ticket card,heavy --"), take(self.folder, ["heavy"], "inner"):
+                pass
+        self.assertEqual(tickets.held(), set())
+        with take(self.folder, ["timing"], "outer"), take(self.folder, ["heavy", "card"], "inner"):
+            self.assertTrue((self.folder / "QUIET").exists())
+            (self.folder / "QUIET").write_text("the lead goes on timing")
+        self.assertTrue((self.folder / "QUIET").exists(), "somebody else's file is not the ticket's to remove")
+
+    def test_a_long_job_pauses_between_its_steps_while_a_quiet_file_made_by_hand_is_there(self):
+        quiet = self.folder / "QUIET"
+        with take(self.folder, ["heavy"], "ci"):
+            quiet.write_text("the lead times the drag")
+            with mock.patch.object(tickets.time, "sleep", side_effect=lambda _: quiet.unlink()) as slept, contextlib.redirect_stderr(io.StringIO()) as said:
+                with take(self.folder, ["light"], "step"):
+                    slept.assert_called_once()
+        self.assertIn("Waiting for the quiet to end: ", said.getvalue())
+
+
+class Tool(Shared):
+    def setUp(self):
+        super().setUp()
+        self.tree = self.folder / "checkout" / "blood"
+        (self.tree / "toolchain").mkdir(parents=True)
+        for name in ("shared", "ROOT", "TREE"):
+            value = {"shared": lambda: self.folder / "shared", "ROOT": self.tree.parent, "TREE": self.tree}[name]
+            self.enterContext(mock.patch.object(blood, name, value))
+        for name in [name for name in os.environ if name.startswith(("BATTLEPLAN_BLOOD_", "BLOOD_"))]:
+            del os.environ[name]
+
+    def write(self, path, text=""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def pin(self):
+        """A made-up toolchain, pinned."""
+        source = self.folder / "made"
+        for name in (f"blood{blood.EXE}", f"bdev{blood.EXE}", "std-store/std.pack", "stages/old"):
+            self.write(source / name, name)
+        self.write(self.tree / "toolchain" / "pin.toml", f'[{sys.platform}]\ntoolchain = "{blood.fingerprint(source)}"\n'
+                                                         f'compiler = "{blood.sha256(source / f"blood{blood.EXE}")}"\n')
+        return source
+
+    def refusal(self, *command):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(blood.main(list(command)), 2)
+        return said.getvalue()
+
+    def test_only_the_pinned_toolchain_is_installed_and_run(self):
+        source = self.pin()
+        self.assertIn("is not installed: python tools/blood.py setup", self.refusal("check"))
+        self.write(source / "std-store" / "std.pack", "another library")
+        with self.assertRaisesRegex(blood.Refused, f"holds toolchain {blood.fingerprint(source)} with compiler .*, but .* names {blood.pinned()[0]['toolchain']}"):
+            blood.install(source)
+        self.write(source / "std-store" / "std.pack", "std-store/std.pack")
+        installed = blood.install(source)
+        self.assertEqual(blood.toolchain(), installed)
+        self.assertEqual(sorted(path.name for path in installed.iterdir()), sorted([f"bdev{blood.EXE}", f"blood{blood.EXE}", "std-store"]))
+        self.assertEqual(blood.install(None), installed, "a second checkout needs no source")
+        self.write(installed / f"blood{blood.EXE}", "another compiler")
+        self.assertIn("is not the pinned compiler", self.refusal("check"))
+
+    def test_the_compiler_runs_in_the_tree_inside_its_limits_and_its_answer_is_passed_on(self):
+        installed = blood.install(self.pin())
+        self.write(self.tree / "pkg" / "game" / "number.blood")
+        with mock.patch.object(tickets, "run", return_value=0xC0000005) as run, contextlib.chdir(self.tree.parent):
+            self.assertEqual(blood.main(["test", "blood/pkg/game", "-k", "sums"]), 0xC0000005 - 2 ** 32)
+        (command, env), options = run.call_args
+        self.assertEqual(command, [str(installed / f"blood{blood.EXE}"), "test", "pkg/game", "-k", "sums"])
+        self.assertEqual(options, {"cwd": self.tree})
+        self.assertEqual({name: env[name] for name in ("BLOOD_JOBS", "BLOOD_THREADS", "BLOOD_JOBSERVER_SLOTS", "BLOOD_CACHE_MAX_GB")},
+                         {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "40"})
+        self.assertEqual(env["BLOOD_STD_STORE"], str(installed / "std-store"))
+        self.assertTrue(env["PATH"].startswith(str(installed) + os.pathsep))
+        with mock.patch.dict(os.environ, {"BLOOD_JOBS": "2", tickets.HELD: "timing"}):
+            env = blood.environment(installed)
+            self.assertEqual((env["BLOOD_JOBS"], "BLOOD_THREADS" in env), ("2", False), "a timed run has no limits but the caller's")
+
+    def test_what_fills_the_computer_needs_a_heavy_ticket(self):
+        self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")
+        (self.tree / ".blood").mkdir()
+        for command, *arguments in (["check"], ["test", "--guard"], ["lint"], ["build", "k7.main"], ["test", "pkg/game", "--release"]):
+            self.assertEqual(blood.kind(command, arguments), "heavy", command)
+        for command, *arguments in (["check", "pkg/game"], ["test", "pkg/game"], ["build", "--dev", "k7.main"], ["map"], ["run", "k7.main"]):
+            self.assertEqual(blood.kind(command, arguments), "light", command)
+
+    def test_a_command_is_found_before_it_waits_also_without_its_ending(self):
+        program = self.write(self.folder / f"program{blood.EXE}")
+        program.chmod(0o755)
+        with mock.patch.object(tickets, "run", return_value=0) as run:
+            self.assertEqual(blood.main(["ticket", "light", "--", str(self.folder / "program"), "-v"]), 0)
+            self.assertEqual(run.call_args.args[0], [str(program), "-v"])
+            self.assertIn("There is no program no-such-program", self.refusal("ticket", "light", "--", "no-such-program"))
+            run.assert_called_once()
+
+    def game(self, *command):
+        """The exit code of a command under a game ticket and whether the game lock, one of this test's own, is left."""
+        lock = self.folder / "lock" / "game"
+        with mock.patch.object(machine, "game_lock", lambda path=lock: state(path=path)), mock.patch.object(machine, "GameLock", lambda: held(path=lock)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                return blood.main(["ticket", "game", "--", *command]), lock.exists()
+            except KeyboardInterrupt:
+                return "stopped", lock.exists()
+
+    def leaves(self, code):
+        """A command that ends while a program it started runs on."""
+        started = self.folder / "started"
+        return [sys.executable, "-c", f"import pathlib, subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {code!r}])\n"
+                                      f"while not pathlib.Path({str(started)!r}).exists(): time.sleep(0.02)\nsys.exit(9)"]
+
+    @unittest.skipUnless(os.name == "nt", "the game runs on Windows")
+    def test_the_game_lock_is_held_until_everything_the_command_started_has_ended(self):
+        ended = self.folder / "ended"
+        late = (f"import pathlib, time; pathlib.Path({str(self.folder / 'started')!r}).touch(); time.sleep(1); "
+                f"pathlib.Path({str(ended)!r}).write_text(str(pathlib.Path({str(self.folder / 'lock' / 'game')!r}).is_dir()))")
+        self.assertEqual(self.game(*self.leaves(late)), (9, False))
+        self.assertEqual(ended.read_text(), "True")
+
+    @unittest.skipUnless(os.name == "nt", "the game runs on Windows")
+    def test_the_game_lock_is_left_only_when_something_runs_on(self):
+        self.assertEqual(self.game("no-such-program"), (2, False))
+        self.assertEqual(self.game(str(self.write(self.folder / "script.ps1"))), (2, False))
+        runs_on = self.leaves(f"import time; open({str(self.folder / 'started')!r}, 'w'); kept = open({str(self.folder / 'started')!r}); time.sleep(600)")
+        with mock.patch.object(tickets.Waiting, "say", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.game(*runs_on), ("stopped", False))
+            until(lambda: deleted(self.folder / "started"))
+            with mock.patch.object(machine.OwnedJob, "wait_empty", return_value=False):
+                self.assertEqual(self.game(*runs_on), ("stopped", True))
+
+    def test_letters_outside_the_code_page_are_written(self):
+        blood.shared().mkdir()
+        blood.quiet_file().write_bytes("the lead times \u017babka\r\n".encode("utf-16"))
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="cp1252")) as said:
+            self.assertEqual(blood.main(["ticket"]), 0)
+        said.flush()
+        self.assertIn("QUIET exists (the lead times \u017babka)", said.buffer.getvalue().decode("utf-8"))
+        blood.quiet_file().unlink()
+        blood.install(self.pin())
+        self.write(self.tree.parent / "tools" / "blood" / "encoding.py", "import sys; sys.exit(sys.stdout.encoding != 'utf-8')")
+        os.environ["PYTHONIOENCODING"] = "cp1252"
+        self.assertEqual(blood.main(["encoding"]), 0)
+
+    def test_a_new_checkout_starts_from_a_copied_store_only_if_the_compiler_opens_it(self):
+        self.assertIn("names no worktree with a store", blood.warm())
+        donor = self.folder / "donor"
+        self.write(donor / "blood" / ".blood" / "store-main" / "k2" / "journal")
+        blood.write_json(blood.shared() / "settings.json", {"warm": str(donor)})
+        with mock.patch.object(blood, "compiler", return_value=2):
+            self.assertIn("did not open the copied store", blood.warm())
+        self.assertFalse((self.tree / ".blood").exists())
+        with mock.patch.object(blood, "compiler", return_value=1):
+            self.assertIn("starts warm", blood.warm())
+        self.assertTrue((self.tree / ".blood" / "store-main" / "k2" / "journal").is_file())
+
+    def test_a_program_is_built_for_an_old_processor_and_searched_for_avx(self):
+        self.assertIn("blood/apps/cli is not written yet", self.refusal("build", "cli"))
+        self.write(self.tree / "apps" / "collector" / "package.blood", '/// The library in the game.\nPackage {\n    name: "collector_app"\n    deps: [Dep { name: "collector" }]\n}\n')
+        with mock.patch.object(blood, "compiler", return_value=0) as compiler, mock.patch.object(blood, "wide_instructions", return_value=1):
+            self.assertEqual(blood.main(["build", "collector", "--dev"]), 1)
+        out = str(self.tree / "build" / "dev" / f"collector{blood.LIBRARY}")
+        compiler.assert_called_once_with("build", ["collector_app", "--emit", "cdylib", "--dev", "-o", out], BLOOD_CPU="generic")
+        wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",
+                                  b"b:      \taddps\t%xmm1, %xmm2", b"e:      \tverr\t%ax") if blood.WIDE.search(line)]
+        self.assertEqual(len(wide), 3)
+
+    def test_ci_goes_from_cheap_to_dear_and_stops_at_the_first_failure(self):
+        self.write(self.tree / "pkg" / "game" / "package.blood")
+        self.write(self.tree / "pkg" / "game" / "number" / "sum_tests.blood")
+        self.write(self.tree / "pkg" / "shade" / "package.blood")
+        steps = []
+
+        def compiler(command, arguments, **more):
+            steps.append(" ".join([command, *arguments]))
+            return 1 if command == "test" else 0
+
+        def ci():
+            with mock.patch.object(blood, "compiler", compiler), mock.patch.object(tickets, "run", return_value=0), \
+                    mock.patch.object(blood, "hook", return_value=0) as hook, contextlib.redirect_stdout(io.StringIO()) as said:
+                return blood.main(["ci"]), said.getvalue(), hook.call_args_list
+
+        self.pin()
+        code, said, _ = ci()
+        self.assertEqual((code, steps), (1, ["check", "lint pkg/game", "lint pkg/shade", "test pkg/game"]))
+        self.assertIn("not run: accept", said)
+        (self.tree / "pkg" / "game" / "number" / "sum_tests.blood").unlink()
+        code, _, hooks = ci()
+        self.assertEqual((code, hooks), (0, [mock.call("accept", [])]))
+        self.write(blood.accepted())
+        self.assertEqual(ci()[2], [], "the same compiler and the same test: the answer is kept")
+        self.write(self.tree / "toolchain" / "faults" / "order" / "want.txt")
+        self.assertEqual(ci()[2], [mock.call("accept", [])])
+
+    def test_every_step_of_ci_takes_its_own_ticket_and_waits_for_the_quiet(self):
+        blood.install(self.pin())
+        self.write(blood.accepted())
+        quiet, ran = blood.quiet_file(), []
+
+        def run(command, env, **options):
+            ran.append((Path(command[1]).name, tickets.held(), quiet.exists()))
+            if len(ran) == 1:
+                quiet.write_text("the lead times the drag")
+            return 0
+
+        with mock.patch.object(tickets, "run", run), mock.patch.object(tickets.time, "sleep", side_effect=lambda _: quiet.unlink()), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(blood.main(["ci"]), 0)
+        self.assertEqual(ran, [(name, {"heavy"}, False) for name in ("ci.py", "test-python.py", "check")])
+        self.assertRegex(said.getvalue(), r"^Waiting for a heavy ticket: .*QUIET exists \(the lead times the drag\)\n$")
+
+    def test_a_unit_marked_done_has_no_stub(self):
+        self.write(self.tree / "parity" / "K7.done")
+        table = self.write(self.tree / "parity" / "K7.toml", "")
+        with self.assertRaisesRegex(blood.Refused, "K7.toml names no folders"):
+            blood.stubs()
+        table.write_text('folders = ["pkg/collector/air"]\n')
+        source = self.write(self.tree / "pkg" / "collector" / "air" / "air.blood", "pub fn wings() -> u64 { sys.missing() }\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(blood.stubs(), 1)
+        self.assertIn("K7: blood/pkg/collector/air/air.blood", said.getvalue())
+        source.write_text("pub fn wings() -> u64 { 2 }\n")
+        self.assertEqual(blood.stubs(), 0)
+
+    def test_a_command_of_another_part_of_the_tool_is_a_file_beside_it(self):
+        self.assertIn("there is no tools/blood/compare.py", self.refusal("compare", "K7"))
+
+
+class Accept(unittest.TestCase):
+    def test_a_refused_case_is_taken_out_whole(self):
+        lines = ["namespace lines", "pub fn one() -> u64 { 1 }", "pub fn two() -> u64 {", "    2", "}", "priv fn three() {}"]
+        self.assertEqual(accept.functions(lines), [(5, 6, "three"), (2, 5, "two"), (1, 2, "one")])
+        said = "[access] rejected call_aliases: call borrows `h` (borrowed at expr 6) (order:order.g) at src/order.blood:122:54 (expr 2)\n   --> src/order.blood:122:54\n"
+        self.assertEqual(accept.REFUSAL.findall(said), [("call_aliases", "order.blood", "122")])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["hold"]:
+        sys.exit(hold(Path(sys.argv[2]), sys.argv[3], sys.argv[4]))
+    if sys.argv[1:2] == ["child"]:
+        sys.exit(child(Path(sys.argv[2])))
+    unittest.main()
