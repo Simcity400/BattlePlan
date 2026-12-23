@@ -450,7 +450,7 @@ impl Flags {
     }
 
     pub fn load(&self, key: &str, [width, height]: [u32; 2]) -> Result<Image, Unavailable> {
-        let (sets, wanted) = if [width, height] == self.cells[2] {
+        let (sets, wanted) = if self.cells.iter().position(|cell| *cell == [width, height]) == Some(2) {
             ([FlagSet::Small, FlagSet::Normal, FlagSet::Medium], "small")
         } else {
             ([FlagSet::Normal, FlagSet::Medium, FlagSet::Small], "normal")
