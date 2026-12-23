@@ -270,6 +270,7 @@ pub struct Reinforcement {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mined {
+    pub hour: i32,
     pub side: usize,
     pub force: usize,
     pub ship: usize,
@@ -926,7 +927,7 @@ fn picks_up(chases: &mut [Chase], side: usize, force: usize, night: usize, dice:
 const FOLLOWED: i32 = 24 * 14;
 
 impl Hunt<'_> {
-    fn mines(&self, rules: &Rules, mined: &mut Vec<Mined>, dice: &mut Dice) {
+    fn mines(&self, rules: &Rules, hour: i32, mined: &mut Vec<Mined>, dice: &mut Dice) {
         let mines = &rules.mines;
         for (at, side) in self.sides.iter().enumerate() {
             for (force, sailing) in side.forces.iter().enumerate() {
@@ -944,6 +945,7 @@ impl Hunt<'_> {
                 let strength = scaled(mines.strength, side.mine_damage);
                 let organisation = scaled(mines.organisation, side.mine_damage);
                 mined.push(Mined {
+                    hour,
                     side: at,
                     force,
                     ship,
@@ -1015,7 +1017,7 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
     let mut contact = Contact::default();
     for hour in 1..=hunt.limit {
         let night = hunt.night(hour);
-        hunt.mines(rules, &mut contact.mined, dice);
+        hunt.mines(rules, hour, &mut contact.mined, dice);
         for side in 0..2 {
             let ready = chases.iter().filter(|chase| chase.side == side && chase.trail == Trail::Found);
             let first = ready.filter_map(|chase| hunt.attack(rules, chase, hour)).min_by_key(|found| found.hours);

@@ -1,17 +1,6 @@
+use game_base::naval_supremacy::ShipPower;
 
 const SCALE: i64 = 100_000;
-const REFUSED: i64 = 0xffff_ffff;
-
-fn fraction(numerator: i64, denominator: i64) -> i64 {
-    if denominator == 0 {
-        return 0;
-    }
-    if (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
-        REFUSED
-    } else {
-        numerator.wrapping_mul(SCALE).wrapping_div(denominator)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Defines {
@@ -49,20 +38,8 @@ impl Defines {
 }
 
 pub fn ship_power(raw: [i64; 5], defines: Defines) -> i64 {
-    let [weight, range, speed, carrier, attack] = raw;
-    let range_divisor = defines.range_neutral.wrapping_mul(200_000) / SCALE;
-    let speed_divisor = defines.speed_neutral.wrapping_mul(200_000) / SCALE;
-    let range = fraction(range.wrapping_sub(defines.range_neutral), range_divisor);
-    let speed = fraction(speed.wrapping_sub(defines.speed_neutral), speed_divisor);
-    let carrier = carrier.wrapping_mul(defines.carrier_size) / SCALE;
-    let attack = attack.wrapping_mul(defines.heavy_gun_attack) / SCALE;
-    speed
-        .wrapping_add(attack)
-        .wrapping_add(carrier)
-        .wrapping_add(range)
-        .wrapping_add(SCALE)
-        .wrapping_mul(weight)
-        / SCALE
+    let Defines { range_neutral, speed_neutral, carrier_size, heavy_gun_attack, .. } = defines;
+    ShipPower { range_neutral, speed_neutral, carrier_size, heavy_gun_attack }.of(raw)
 }
 
 pub fn strike_effect(power: i64, accessible_regions: i32, defines: Defines) -> i64 {

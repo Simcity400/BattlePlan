@@ -60,14 +60,14 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
     ) -> io::Result<Self> {
         let key_bytes = terrain_key.to_le_bytes();
         let cache_name = format!("unit_leaders_detached-{terrain_key:016x}");
-        let cached = layers.product("unit leaders detached", 1, &key_bytes, |layers| {
+        let cached = layers.product("unit leaders detached", 2, &key_bytes, |layers| {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("key-names");
             hasher.update_str(&cache_name);
-            hasher.update_u32(1);
+            hasher.update_u32(2);
             hasher.update_fixed(&layers.recorded_cache_digest());
             hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
-            layers.cached_serde_lazy("key-names", &cache_name, 1, hasher.finish(), |layers| {
+            layers.cached_serde_lazy("key-names", &cache_name, 2, hasher.finish(), |layers| {
                 let loaded = Self::load_detached(layers, defines, terrain)?;
                 Ok((loaded.traits, loaded.skills))
             })
@@ -617,6 +617,7 @@ pub struct TraitEffects {
     pub adjusters: Vec<Adjuster>,
     pub sub_units: Vec<SubUnitModifiers>,
     pub skills: [i32; 6],
+    pub skill_weights: [i64; 6],
     pub proximity_offset: i32,
     pub required_experience: Option<i32>,
     pub experience_factors: Vec<(String, i64)>,
@@ -913,6 +914,10 @@ impl TraitEffects {
                     field.value.items().unwrap_or_default(),
                     terrain,
                 );
+                continue;
+            }
+            if let Some(index) = name.strip_suffix(b"_factor").and_then(skill_slot) {
+                self.skill_weights[index] = content_reader_parser::fixed5::script_fixed5(scalar(field)).unwrap_or(0);
                 continue;
             }
             let skill = skill_slot(name);

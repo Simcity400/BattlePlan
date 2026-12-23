@@ -1,5 +1,5 @@
 use crate::hour::{self, Held, recorded, text};
-use crate::ships::{Afloat, nations};
+use crate::ships::{Afloat, Battle, nations};
 use crate::{Notes, Read, Source, commander};
 use naval_setup::setup::{Mission, Side};
 use replay_data::rows::{TaskForceRow, tables};
@@ -112,7 +112,7 @@ pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Read<Side> {
         notes.add("These task forces have different admirals, so the first task force's admiral commands.");
     }
     let commander = commander::read(&held, leaders.first().copied(), &mut notes);
-    let nations = nations(&held, &ships, &BTreeSet::new(), &[], &mut notes);
+    let nations = nations(&held, &ships, &Battle::default(), leaders.first().copied(), &mut notes);
     let admirals = commander::roster(&held, &ships.iter().map(|ship| ship.slot).collect(), &mut notes);
     unmeasured(&mut notes);
     notes.with(Side { nations, commander, admirals, ..Side::default() })

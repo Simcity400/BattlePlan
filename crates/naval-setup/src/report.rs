@@ -26,6 +26,8 @@ pub enum Origin {
     Spirit,
     AdmiralSkill,
     AdmiralTrait,
+    Headquarters,
+    Medal,
     Terrain,
     Weather,
     Mines,

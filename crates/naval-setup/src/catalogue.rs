@@ -137,6 +137,13 @@ pub struct Spirit {
     pub countries: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ace {
+    pub item: Named,
+    pub fighter: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalogue {
@@ -158,6 +165,10 @@ pub struct Catalogue {
     pub terrains: Vec<Named>,
     #[serde(default)]
     pub parts: Vec<Named>,
+    #[serde(default)]
+    pub medals: Vec<Named>,
+    #[serde(default)]
+    pub aces: Vec<Ace>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
     pub enemies: Vec<(String, Side)>,
@@ -196,6 +207,8 @@ impl Catalogue {
             .chain(self.subdoctrines.iter().flat_map(|held| std::iter::once(&held.item).chain(&held.rewards)))
             .chain(self.spirits.iter().map(|held| &held.item))
             .chain(&self.traits)
+            .chain(&self.medals)
+            .chain(self.aces.iter().map(|held| &held.item))
             .chain(&self.terrains)
             .chain(self.modules.values().map(|held| &held.item))
             .chain(self.hulls.iter().map(|held| &held.item));

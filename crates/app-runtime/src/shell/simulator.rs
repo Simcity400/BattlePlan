@@ -225,11 +225,19 @@ impl super::Shell {
                     queue.push_back(AppEvent::Simulator(SimulatorEvent::Taken { token, result: Err(NO_RECORDING.into()) }));
                     return;
                 };
+                let Some(bench) = self.simulator.held() else {
+                    queue.push_back(AppEvent::Simulator(SimulatorEvent::Taken { token, result: Err(NOT_LOADED.into()) }));
+                    return;
+                };
                 self.pool.run_named(
                     "reading a recorded battle".into(),
                     move || {
                         let read = from_recording(reader.as_deref(), branch, |source| naval_record::battle(source, &key, hour));
-                        let result = read.map(|read| Taken::Battle(Box::new(read.value)));
+                        let result = read.map(|read| {
+                            let mut fought = read.value;
+                            bench.lab.settle(&mut fought.setup, &fought.bonuses);
+                            Taken::Battle(Box::new(fought.setup))
+                        });
                         told(SimulatorEvent::Taken { token, result })
                     },
                     move |why| told(SimulatorEvent::Taken { token, result: Err(why) }),

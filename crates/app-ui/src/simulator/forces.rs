@@ -14,6 +14,7 @@ use crate::menu::{Menu, build};
 
 pub const ADD_FORCE: &str = "Add Task Force";
 pub const ADD_SHIPS: &str = "Add Ships";
+pub const ADD_MEDAL: &str = "Add Medal";
 pub const REMOVE_COUNTRY: &str = "Remove Country";
 pub const NO_COUNTRY: &str = "Choose a fleet for this side first, from the arrow beside its name.";
 pub const NO_DESIGNS: &str = "This country has no ship designs yet. Add one under Ship Designs.";
@@ -83,6 +84,10 @@ fn fresh(count: usize) -> TaskForce {
         fuel: SCALE,
         supply: SCALE,
         arrives: 0,
+        led: true,
+        lines_up: None,
+        leaving: false,
+        ordered_out: 0,
         repair: RepairPriority::default(),
         efficiency: SCALE,
         ships: Vec::new(),
@@ -181,6 +186,28 @@ fn state(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, 
             changed(desk, place, Some(id.with("away")), |force| force.arrives = to as i32);
         }
     });
+    if held.lines_up.is_some() {
+        let options = [(true, wording::RECORDED.to_owned()), (false, wording::GAME_RULES.to_owned())];
+        m.labelled_noted("Lines Up", "How long its ships take to form up once they have arrived.", |m| {
+            if let Some(false) = parts::select(m, id.with("lines up"), "Lines Up", &true, &options) {
+                changed(desk, place, None, |force| force.lines_up = None);
+            }
+        });
+    }
+    m.labelled_noted("Ordered Out After", "The hour its ships turn to flee. 0 leaves it to the game’s rules.", |m| {
+        if let Some(to) = parts::slider(m, id.with("ordered out"), "Ordered Out After", f64::from(held.ordered_out), wording::HOURS_AWAY, "h") {
+            changed(desk, place, Some(id.with("ordered out")), |force| force.ordered_out = to as u32);
+        }
+    });
+    let mut order = |m: &mut Menu<'_>, name: &str, note: &str, on: bool, set: fn(&mut TaskForce, bool)| {
+        m.labelled_noted(name, note, |m| {
+            if let Some(to) = m.switch(id.with(name), on, name, Availability::Open).to {
+                changed(desk, place, None, |force| set(force, to));
+            }
+        });
+    };
+    order(m, "Leaving The Region", "Sailing for another region, which costs organisation every hour.", held.leaving, |force, to| force.leaving = to);
+    order(m, "Under This Admiral", "Its ships teach this side’s admiral as they fight.", held.led, |force, to| force.led = to);
     m.labelled("Repair Priority", |m| {
         let levels = RepairPriority::ALL.map(|level| (level, format!("{level:?}")));
         if let Some(to) = parts::select(m, id.with("repair"), "Repair Priority", &held.repair, &levels) {
@@ -244,6 +271,28 @@ fn ship(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (at, held): (usize,
             group(desk, None, &|group| group.pride = to);
         }
     });
+    for medal in &held.medals {
+        let name = desk.catalogue.named(medal).to_owned();
+        m.labelled_part(&name, |m| {
+            if m.icon_button(id.with(("medal", medal.as_str())), Icon::Close, &format!("Remove {name}"), false, Availability::Open).clicked() {
+                group(desk, None, &|group| {
+                    group.medals.remove(medal);
+                });
+            }
+        });
+    }
+    let medals: Vec<(Option<String>, String)> =
+        desk.catalogue.medals.iter().filter(|medal| !held.medals.contains(&medal.key)).map(|medal| (Some(medal.key.clone()), medal.name.clone())).collect();
+    if !medals.is_empty() {
+        let marks = build::Marks { shown: Some(ADD_MEDAL), find: Some("Search Medals"), ..Default::default() };
+        m.labelled_part("Medals", |m| {
+            if let Some(Some(medal)) = m.select_marked(id.with("medals"), ADD_MEDAL, &None, &medals, c.simulator_select_width, &marks) {
+                group(desk, None, &|group| {
+                    group.medals.insert(medal.clone());
+                });
+            }
+        });
+    }
     for part in design.map(|design| damageable(desk, design)).unwrap_or_default() {
         let hits = held.damage.get(&part.key).copied().unwrap_or(0);
         m.labelled_part(&part.name, |m| {
@@ -287,7 +336,7 @@ fn add(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, id: Id) {
                 Some(group) => group.count += 1,
                 None => {
                     let experience = force.ships.first().map_or(naval_setup::setup::TRAINED, |group| group.experience);
-                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false });
+                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default() });
                 }
             });
         }

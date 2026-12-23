@@ -2,7 +2,7 @@ use crate::hour::{Held, rows, text};
 use crate::{Notes, Source};
 use content_reader_defines::defines;
 use content_reader_map::province_geometry::ProvinceGeometry;
-use game_values::calendar::game_date;
+use game_values::calendar::{HOUR_EPOCH, game_date};
 use naval_setup::setup::{Conditions, Weather};
 use recording::{At, Generation, TableId};
 use recorded_content::RecordedStack;
@@ -99,6 +99,7 @@ pub fn read(held: &Held<'_>, combat: u64, province: u32, notes: &mut Notes) -> C
         (conditions.year, conditions.month, conditions.day) = (date.year, date.month, date.day);
         conditions.start_hour = date.hour % HOURS;
     }
+    conditions.game_hour = Some(held.hour - HOUR_EPOCH);
     conditions.region = held.source.facts.definitions.province_strategic_region(province).ok().flatten();
     match terrain(held, combat, province, conditions.region) {
         Some(terrain) => conditions.terrain = terrain,

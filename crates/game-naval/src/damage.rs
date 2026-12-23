@@ -49,6 +49,12 @@ impl Hull {
         self.strength <= 0
     }
 
+    pub(crate) fn sails(&mut self, gained: i64, cost: i64, least: i64) {
+        let organisation = self.organisation + gained;
+        let spare = (organisation - scaled(self.maximum_organisation, least)).max(0);
+        self.organisation = (organisation - cost.min(spare)).clamp(0, self.maximum_organisation);
+    }
+
     pub(crate) fn rebuilt(&mut self, strength: i64, reliability: i64, organisation: i64) {
         let (before, after) = (self.full_strength(), strength.max(100));
         if before != after {

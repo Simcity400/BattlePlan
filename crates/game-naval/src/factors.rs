@@ -50,6 +50,11 @@ factors! {
     CrewLoss = "navy_casualty_on_hit";
     ExperienceGain = "experience_gain_navy_unit";
     ExperienceGainFactor = "experience_gain_navy_unit_factor";
+    LeaderExperienceGain = "experience_gain_factor";
+    Attrition = "naval_attrition";
+    Morale = "naval_morale";
+    MoraleFactor = "naval_morale_factor";
+    StrikeForceMovement = "strike_force_movement_org_loss";
     RetreatChance = "naval_retreat_chance";
     LaterRetreatChance = "naval_retreat_chance_after_initial_combat";
     EnemyRetreatChance = "naval_enemy_retreat_chance";
@@ -69,8 +74,12 @@ factors! {
     WeatherPenalty = "navy_weather_penalty";
     SortieEfficiency = "sortie_efficiency";
     FighterSortieEfficiency = "fighter_sortie_efficiency";
-    CarrierSortieDelay = "carrier_sortie_hours_delay";
     CarrierTraffic = "carrier_traffic";
+    BombingTargeting = "air_bombing_targetting";
+    NavalStrikeEfficiency = "air_nav_efficiency";
+    AceSpeed = "air_maximum_speed_factor";
+    AceEffect = "ace_effectiveness_factor";
+    AceBonuses = "air_ace_bonuses_factor";
     CarrierNightTraffic = "carrier_night_traffic";
     CarrierCapacityPenalty = "carrier_capacity_penalty_reduction";
     CarrierAirAttack = "navy_carrier_air_attack_factor";

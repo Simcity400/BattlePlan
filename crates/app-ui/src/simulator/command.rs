@@ -1,13 +1,16 @@
 use egui::Id;
-use naval_setup::setup::Commander;
+use naval_setup::setup::{Commander, Headquarters};
 use naval_setup::wording;
 use scene_style::SpaceRole;
 
-use super::{Desk, parts};
+use super::{Desk, forces, parts};
+use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Menu, build};
 
 pub const NO_ADMIRAL: &str = "No Admiral";
+pub const ADD_HEADQUARTERS: &str = "Add Headquarters";
+pub const NO_HEADQUARTERS: &str = "An admiral at a headquarters helps every ship of this country in range.";
 pub const NONE_LISTED: &str = "Choose a fleet with its own admirals, or set the skills below.";
 
 pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
@@ -20,21 +23,20 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     parts::padded(m, |m| {
         parts::wrapped(m, m.kit.space(SpaceRole::Xl), |m| {
             let mut skill = |m: &mut Menu<'_>, name: &str, value: i32, span: wording::Span, set: fn(&mut Commander, i32)| {
-                parts::field(m, name, |m| {
-                    m.row(m.kit.menu.gap, |m| {
-                        if let Some(to) = parts::stepper(m, id.with(name), name, f64::from(value), span, "") {
-                            desk.change(Some(id.with(name)), |setup| set(&mut setup.sides[side].commander, to as i32));
-                        }
-                    });
-                });
+                if let Some(to) = parts::stepped(m, id.with(name), name, name, f64::from(value), span) {
+                    desk.change(Some(id.with(name)), |setup| set(&mut setup.sides[side].commander, to as i32));
+                }
             };
             skill(m, "Level", held.level, wording::LEVEL, |admiral, to| admiral.level = to);
             skill(m, "Attack", held.attack, wording::SKILL, |admiral, to| admiral.attack = to);
             skill(m, "Defence", held.defence, wording::SKILL, |admiral, to| admiral.defence = to);
             skill(m, "Maneuvering", held.maneuvering, wording::SKILL, |admiral, to| admiral.maneuvering = to);
             skill(m, "Coordination", held.coordination, wording::SKILL, |admiral, to| admiral.coordination = to);
+            skill(m, "Experience", wording::whole(held.experience) as i32, wording::ADMIRAL_EXPERIENCE, |admiral, to| admiral.experience = wording::of_whole(f64::from(to)));
         });
     });
+    crate::settings_page::hairline(m, true);
+    headquarters(m, desk, side, id.with("headquarters"));
     crate::settings_page::hairline(m, true);
     parts::section(m, "Traits", &wording::count(held.traits.len() as u32));
     let mut wanted = String::new();
@@ -59,6 +61,52 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
                 }
             });
         }
+    });
+}
+
+fn headquarters(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id) {
+    let at = desk.sim.view().nation[side];
+    let Some(nation) = desk.setup.sides[side].nations.get(at) else { return };
+    let held = nation.headquarters.clone();
+    parts::section(m, "Naval Headquarters", desk.country(&nation.tag));
+    parts::padded(m, |m| {
+        if held.is_empty() {
+            m.note(NO_HEADQUARTERS);
+        }
+        for (row, post) in held.iter().enumerate() {
+            let id = id.with(row);
+            parts::wrapped(m, m.kit.space(SpaceRole::Xl), |m| {
+                let mut skill = |m: &mut Menu<'_>, name: &str, value: i32, set: fn(&mut Headquarters, i32)| {
+                    if let Some(to) = parts::stepped(m, id.with(name), name, &format!("Headquarters {} {name}", row + 1), f64::from(value), wording::SKILL) {
+                        desk.change(Some(id.with(name)), |setup| {
+                            if let Some(post) = forces::nation(setup, side, at).and_then(|nation| nation.headquarters.get_mut(row)) {
+                                set(post, to as i32);
+                            }
+                        });
+                    }
+                };
+                skill(m, "Attack", post.attack, |post, to| post.attack = to);
+                skill(m, "Defence", post.defence, |post, to| post.defence = to);
+                skill(m, "Maneuvering", post.maneuvering, |post, to| post.maneuvering = to);
+                skill(m, "Coordination", post.coordination, |post, to| post.coordination = to);
+                if m.icon_button(id.with("remove"), Icon::Trash, &format!("Remove Headquarters {}", row + 1), true, Availability::Open).clicked() {
+                    desk.change(None, |setup| {
+                        if let Some(nation) = forces::nation(setup, side, at) {
+                            nation.headquarters.remove(row);
+                        }
+                    });
+                }
+            });
+        }
+        m.row(m.kit.c.button_gap, |m| {
+            if m.button_as(id.with("add"), Kind::Secondary, Size::Small, Some(Icon::Plus), ADD_HEADQUARTERS, true).clicked() {
+                desk.change(None, |setup| {
+                    if let Some(nation) = forces::nation(setup, side, at) {
+                        nation.headquarters.push(Headquarters { attack: 1, defence: 1, maneuvering: 1, coordination: 1 });
+                    }
+                });
+            }
+        });
     });
 }
 

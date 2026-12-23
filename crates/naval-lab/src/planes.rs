@@ -43,7 +43,7 @@ pub(crate) fn allowed_modules(content: &Content, equipment: &Equipment, slot: us
 }
 
 pub(crate) fn group(content: &Content, name: &str, key: &str, modules: &Modules, upgrades: &BTreeMap<String, u8>) -> Result<AirGroup, String> {
-    planes::group(&content.equipment, &content.defines, name, key, modules, upgrades)
+    planes::group(&content.equipment, &content.defines, name, key, modules, upgrades, false)
 }
 
 fn armed(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, task: Task, year: Option<i32>) -> Result<(Modules, AirGroup), String> {

@@ -320,6 +320,10 @@ pub fn stepper(m: &mut Menu<'_>, id: Id, label: &str, value: f64, span: Span, un
     ((shown - before).abs() > f64::EPSILON).then_some(shown)
 }
 
+pub fn stepped(m: &mut Menu<'_>, id: Id, name: &str, label: &str, value: f64, span: Span) -> Option<f64> {
+    field(m, name, |m| m.row(m.kit.menu.gap, |m| stepper(m, id, label, value, span, "")))
+}
+
 pub fn slider(m: &mut Menu<'_>, id: Id, label: &str, value: f64, span: Span, unit: &str) -> Option<f64> {
     let before = value;
     let mut shown = value;

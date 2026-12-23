@@ -41,21 +41,27 @@ pub fn bonus(rules: &Rules, crews: &Crews, level: i64, role: Role) -> Factors {
     sum
 }
 
-fn learnt(rules: &Rules, share: i64, own: &Factors) -> i64 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gain {
+    pub crew: i64,
+    pub admiral: i64,
+}
+
+fn learnt(rules: &Rules, share: i64, own: &Factors) -> Gain {
     let learning = &rules.learning;
     let hour = (fifteen(learning.scale) * fifteen(learning.hourly)) >> 15;
     let gained = (hour * share) >> 15;
     let points = five(((gained + fifteen(own[Factor::ExperienceGain])) * fifteen(own[Factor::ExperienceGainFactor] + SCALE)) >> 15);
-    ratio(points, learning.most)
+    Gain { crew: ratio(points, learning.most), admiral: five(gained) }
 }
 
-pub fn fired(rules: &Rules, (ours, theirs): (usize, usize), at_convoy: bool, own: &Factors) -> i64 {
+pub fn fired(rules: &Rules, (ours, theirs): (usize, usize), at_convoy: bool, own: &Factors) -> Gain {
     let crowd = |count: usize| i64::try_from(count).unwrap_or(i64::MAX - 1) + 1;
     let odds = crowd(theirs) * FIFTEEN / crowd(ours);
     let odds = if at_convoy { (odds * fifteen(rules.learning.convoys)) >> 15 } else { odds };
     learnt(rules, (odds * fifteen(rules.learning.guns)) >> 15, own)
 }
 
-pub fn flown(rules: &Rules, sorties: i64, own: &Factors) -> i64 {
+pub fn flown(rules: &Rules, sorties: i64, own: &Factors) -> Gain {
     learnt(rules, (fifteen(sorties) * fifteen(rules.learning.carriers)) >> 15, own)
 }

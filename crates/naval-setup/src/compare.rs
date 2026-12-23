@@ -1,5 +1,5 @@
 use crate::catalogue::Catalogue;
-use crate::setup::{AirGroup, Commander, Conditions, Design, Edit, Group, Nation, Opening, Reach, Setup, Side, TaskForce};
+use crate::setup::{AirGroup, Commander, Conditions, Design, Edit, Group, Headquarters, Nation, Opening, Reach, Setup, Side, TaskForce};
 use crate::wording;
 
 const NONE: &str = "None";
@@ -48,7 +48,7 @@ fn facts(setup: &Setup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
-    let Conditions { terrain, region: _, weather, weather_changes, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
+    let Conditions { terrain, region: _, game_hour: _, weather, weather_changes, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
     let hour = |hour: &u8| wording::clock(f64::from(*hour));
     vec![
         ("Sea".into(), catalogue.named(terrain).to_owned()),
@@ -68,10 +68,12 @@ fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
 
 fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
     let Side { nations, commander, convoys, radar, mines, air_superiority, admirals: _ } = held;
-    let Commander { token: _, name, portrait: _, level, attack, defence, maneuvering, coordination, traits } = commander;
+    let Commander { token: _, name, portrait: _, level, experience, fleet_ships, fleet_task_forces, attack, defence, maneuvering, coordination, traits } = commander;
     let mut out: Vec<Fact> = vec![
         ("Admiral".into(), if name.is_empty() { NONE.into() } else { name.clone() }),
         ("Admiral Level".into(), level.to_string()),
+        ("Admiral Experience".into(), wording::fixed(*experience)),
+        ("Admiral's Fleet".into(), format!("{fleet_ships} ships in {fleet_task_forces} task forces")),
         ("Admiral Skills".into(), format!("{attack} / {defence} / {maneuvering} / {coordination}")),
         ("Convoys".into(), wording::count(*convoys)),
         ("Radar Cover".into(), share(*radar)),
@@ -110,7 +112,7 @@ fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fact> {
-    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, repair, efficiency, ships } = held;
+    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, lines_up, repair, efficiency, led, leaving, ordered_out, ships } = held;
     let stance = wording::STANCES.get(usize::from(*stance)).copied().unwrap_or_default();
     let mut out = vec![
         (format!("{name}: Mission"), mission.name().to_owned()),
@@ -120,14 +122,21 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Supply"), share(*supply)),
         (format!("{name}: Mission Efficiency"), share(*efficiency)),
         (format!("{name}: Hours Away"), arrives.to_string()),
+        (format!("{name}: Under This Admiral"), on(*led)),
+        (format!("{name}: Lines Up"), lines_up.map_or_else(|| wording::GAME_RULES.into(), |hours| format!("{hours} hours after it arrives"))),
+        (format!("{name}: Leaving The Region"), on(*leaving)),
+        (format!("{name}: Ordered Out After"), if *ordered_out == 0 { "Never".into() } else { format!("{ordered_out} hours") }),
         (format!("{name}: Repair Priority"), format!("{repair:?}")),
     ];
-    for Group { design, count, strength, organisation, experience, names: _, damage, pride } in ships {
+    for Group { design, count, strength, organisation, experience, names: _, damage, pride, medals } in ships {
         let ship = format!("{name}: {}", designs.get(*design).map_or(NONE, |design| design.name.as_str()));
         out.push((format!("{ship} Strength"), share(*strength)));
         out.push((format!("{ship} Organisation"), share(*organisation)));
         out.push((format!("{ship} Crew Experience"), share(*experience)));
         out.push((format!("{ship} Pride Of The Fleet"), on(*pride)));
+        if !medals.is_empty() {
+            out.push((format!("{ship} Medals"), medals.iter().map(|medal| catalogue.named(medal)).collect::<Vec<_>>().join(", ")));
+        }
         for (part, hits) in damage {
             let title = catalogue.parts.iter().find(|held| held.key == *part).map_or(part, |held| &held.name);
             out.push((format!("{ship}: {title}"), hits.to_string()));
@@ -137,19 +146,29 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
     out
 }
 
-fn wing(held: &AirGroup) -> Vec<Fact> {
-    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed } = held;
+fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
+    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, joins, leaves, ace } = held;
     let stats = [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection];
     let role = wording::wing(*carrier, *patrol, *fighter);
     vec![
         (name.clone(), format!("{planes} planes")),
         (format!("{name} Role"), aboard.as_ref().map_or_else(|| role.to_owned(), |ship| format!("{role}, {ship}"))),
         (format!("{name} Stats"), stats.map(|value| wording::fixed(*value)).join(" / ")),
+        (format!("{name} Ace"), ace.as_deref().map_or(NONE, |ace| catalogue.named(ace)).to_owned()),
+        (format!("{name} Night Flying"), share(-*night_penalty)),
+        (format!("{name} Getting Through"), share(*getting_through)),
+        (
+            format!("{name} Joins"),
+            joins.map_or_else(
+                || wording::FIRST_CHANCE.into(),
+                |hours| format!("After {} hours{}", hours.max(0), leaves.map_or_else(String::new, |last| format!(", until {last}"))),
+            ),
+        ),
     ]
 }
 
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
-    let Nation { tag: _, technologies, doctrine, ideas, bonuses, designs, forces, planes } = held;
+    let Nation { tag: _, technologies, doctrine, ideas, bonuses, designs, forces, planes, headquarters } = held;
     let mut out: Vec<Fact> = forces.iter().flat_map(|held| force(held, designs, catalogue)).collect();
     out.extend(designs.iter().flat_map(|held| design(held, catalogue)));
     out.push(("Grand Doctrine".into(), doctrine.grand.as_deref().map_or(NONE, |key| catalogue.named(key)).to_owned()));
@@ -166,7 +185,10 @@ fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
     for (spirit, values) in bonuses {
         out.extend(values.iter().map(|(name, value)| (format!("{}: {}", catalogue.named(spirit), catalogue.label(name)), wording::fixed(*value))));
     }
-    out.extend(planes.iter().flat_map(wing));
+    out.extend(planes.iter().flat_map(|held| wing(held, catalogue)));
+    for (Headquarters { attack, defence, maneuvering, coordination }, at) in headquarters.iter().zip(1..) {
+        out.push((format!("Headquarters {at} Admiral Skills"), format!("{attack} / {defence} / {maneuvering} / {coordination}")));
+    }
     out
 }
 

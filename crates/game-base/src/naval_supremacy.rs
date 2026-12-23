@@ -28,6 +28,35 @@ pub fn dominance_value(minimum: i64, ratio: i64) -> i64 {
     }
 }
 
+fn fraction(numerator: i64, denominator: i64) -> i64 {
+    if denominator == 0 {
+        return 0;
+    }
+    if (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
+        0xffff_ffff
+    } else {
+        numerator.wrapping_mul(ONE).wrapping_div(denominator)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShipPower {
+    pub range_neutral: i64,
+    pub speed_neutral: i64,
+    pub carrier_size: i64,
+    pub heavy_gun_attack: i64,
+}
+
+impl ShipPower {
+    pub fn of(self, [weight, range, speed, carrier, attack]: [i64; 5]) -> i64 {
+        let range = fraction(range.wrapping_sub(self.range_neutral), self.range_neutral.wrapping_mul(200_000) / ONE);
+        let speed = fraction(speed.wrapping_sub(self.speed_neutral), self.speed_neutral.wrapping_mul(200_000) / ONE);
+        let carrier = carrier.wrapping_mul(self.carrier_size) / ONE;
+        let attack = attack.wrapping_mul(self.heavy_gun_attack) / ONE;
+        speed.wrapping_add(attack).wrapping_add(carrier).wrapping_add(range).wrapping_add(ONE).wrapping_mul(weight) / ONE
+    }
+}
+
 pub fn quotient(numerator: i64, denominator: i64) -> Result<i64, &'static str> {
     if denominator == 0 {
         return Ok(ONE);

@@ -88,6 +88,15 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
             }
         });
     }
+    if !group.patrol {
+        let aces = desk.catalogue.aces.iter().filter(|ace| ace.fighter == group.fighter).map(|ace| (Some(ace.item.key.clone()), ace.item.name.clone()));
+        let options: Vec<(Option<String>, String)> = std::iter::once((None, "No Ace".to_owned())).chain(aces).collect();
+        m.labelled_part("Ace", |m| {
+            if let Some(ace) = parts::select(m, id.with("ace"), "Ace", &group.ace, &options) {
+                changed(desk, place, None, |nation| nation.planes[row].ace = ace);
+            }
+        });
+    }
     let mut stat = |m: &mut Menu<'_>, name: &str, value: i64, set: fn(&mut AirGroup, i64)| {
         m.labelled_part(name, |m| {
             if let Some(to) = parts::stepper(m, id.with(name), name, wording::whole(value), wording::PLANE_STAT, "") {
@@ -103,6 +112,28 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
     stat(m, "Speed", group.speed, |group, to| group.speed = to);
     stat(m, "Surface Detection", group.surface_detection, |group, to| group.surface_detection = to);
     stat(m, "Submarine Detection", group.submarine_detection, |group, to| group.submarine_detection = to);
+    if !group.fighter && !group.carrier && !group.patrol {
+        m.labelled_noted("Night Flying", "How much of the dark its radar makes up for in finding the battle.", |m| {
+            if let Some(to) = parts::percent(m, id.with("night"), "Night Flying", -group.night_penalty) {
+                changed(desk, place, Some(id.with("night")), |nation| nation.planes[row].night_penalty = -to);
+            }
+        });
+        if group.joins.is_some() {
+            let options = [(true, wording::RECORDED.to_owned()), (false, wording::FIRST_CHANCE.to_owned())];
+            m.labelled_noted("Joins", "When this wing enters the battle, and when it stops attacking.", |m| {
+                if let Some(false) = parts::select(m, id.with("joins"), "Joins", &true, &options) {
+                    changed(desk, place, None, |nation| (nation.planes[row].joins, nation.planes[row].leaves) = (None, None));
+                }
+            });
+        }
+    }
+    if !group.fighter {
+        m.labelled_noted("Getting Through", "The share of a strike that enemy fighters over the region do not stop.", |m| {
+            if let Some(to) = parts::percent(m, id.with("through"), "Getting Through", group.getting_through) {
+                changed(desk, place, Some(id.with("through")), |nation| nation.planes[row].getting_through = to);
+            }
+        });
+    }
 }
 
 pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
@@ -113,6 +144,12 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     parts::noted_line(m, true, "Convoys", "Merchant ships this side has in the fight.", |m| {
         if let Some(to) = parts::slider(m, id.with("convoys"), "Convoys", f64::from(held.convoys), wording::CONVOYS, "") {
             desk.change(Some(id.with("convoys")), |setup| setup.sides[side].convoys = to as u32);
+        }
+    });
+    let own = |value: i64| if side == 0 { value } else { SCALE - value };
+    parts::noted_line(m, false, "Naval Dominance", "At 60% this side controls the region and its ships recover faster. Both sides add up to 100%.", |m| {
+        if let Some(to) = parts::percent(m, id.with("dominance"), "Naval Dominance", own(conditions.dominance)) {
+            desk.change(Some(id.with("dominance")), |setup| setup.conditions.dominance = own(to));
         }
     });
     crate::settings_page::hairline(m, true);
@@ -128,8 +165,6 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
     share(m, "Radar Cover", "Helps find the enemy.", held.radar, &|setup, to| setup.sides[side].radar = to);
     share(m, "Air Superiority", "This side’s hold on the sky over the region.", held.air_superiority, &|setup, to| setup.sides[side].air_superiority = to);
     share(m, "Mines Laid", "Damage enemy ships while they search.", held.mines, &|setup, to| setup.sides[side].mines = to);
-    let own = |value: i64| if side == 0 { value } else { SCALE - value };
-    share(m, "Naval Dominance", "At 60% this side controls the region. Both sides add up to 100%.", own(conditions.dominance), &|setup, to| setup.conditions.dominance = own(to));
     let toward = |value: i64| if side == 0 { value } else { -value };
     parts::noted_line(m, false, "Codebreaking Lead", "Above zero this side reads more of the enemy’s messages.", |m| {
         let value = wording::shares(toward(conditions.decryption)).round();

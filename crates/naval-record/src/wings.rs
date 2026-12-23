@@ -1,7 +1,8 @@
 use crate::Notes;
 use crate::country::design;
 use crate::hour::{Held, recorded, text};
-use crate::ships::{Afloat, deck};
+use crate::interceptions::Interceptions;
+use crate::ships::{Afloat, Battle, deck};
 use content_reader_defines::defines::{self, Defines};
 use content_reader_key_names::equipment::Database;
 use naval_loadout::planes;
@@ -9,10 +10,12 @@ use naval_setup::SCALE;
 use naval_setup::setup::AirGroup;
 use recorded_content::RecordedStack;
 use replay_data::rows::{AIR_MENU_FIGHTER_FLAGS, Recorded, VariantDefinitionRow, VariantStatsRow, tables};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const STATS: [&str; 8] = [
+pub type Raids = BTreeMap<u64, i32>;
+
+const STATS: [&str; 9] = [
     "naval_strike_attack",
     "naval_strike_targetting",
     "air_attack",
@@ -21,11 +24,12 @@ const STATS: [&str; 8] = [
     "maximum_speed",
     "surface_detection",
     "sub_detection",
+    "night_penalty",
 ];
 
-fn indices(held: &Held<'_>) -> [Option<u32>; 8] {
+fn indices(held: &Held<'_>) -> [Option<u32>; 9] {
     let definitions = &held.source.facts.definitions;
-    let mut found = [None; 8];
+    let mut found = [None; 9];
     for (index, stat) in (0_u32..).zip(definitions.equipment_stats()) {
         if let Ok(Some(stat)) = stat
             && let Some(at) = STATS.iter().position(|name| *name == stat.keyword)
@@ -58,80 +62,135 @@ impl Works {
         Some(Self { stack, parts })
     }
 
-    fn build(&self, held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<AirGroup> {
+    fn build(&self, held: &Held<'_>, variant: u64, sent: bool, notes: &mut Notes) -> Option<AirGroup> {
         let made = design(held, variant, notes)?;
         let (database, defines) = &self.parts;
-        let build = || planes::group(database, defines, &made.name, &made.hull, &made.modules, &made.upgrades);
+        let build = || planes::group(database, defines, &made.name, &made.hull, &made.modules, &made.upgrades, sent);
         engine_executable::executable_tables::scope(self.stack.tables, build).ok()
     }
 }
 
-pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Notes) -> BTreeMap<u32, Vec<AirGroup>> {
-    let decks: BTreeMap<u64, Option<&String>> = ships.iter().filter_map(|ship| Some((deck(held, ship.id)?, ship.name.as_ref()))).collect();
-    let mut flown: BTreeMap<u32, Vec<AirGroup>> = BTreeMap::new();
-    if decks.is_empty() && landed.is_empty() {
+pub fn flown(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, notes: &mut Notes) -> BTreeMap<u32, Vec<AirGroup>> {
+    let mut parties: BTreeMap<i32, Party<'_>> = BTreeMap::new();
+    let mut homes = BTreeMap::new();
+    for ship in ships {
+        if let Some(deck) = deck(battle.seen(held, ship.joins), ship.id) {
+            homes.insert(deck, ship.name.as_ref());
+            parties.entry(ship.joins).or_default().decks.insert(deck, ship.name.as_ref());
+        }
+    }
+    for (wing, joins) in &battle.raids {
+        parties.entry((*joins).max(0)).or_default().raids.insert(*wing, *joins);
+    }
+    let mut flown = BTreeMap::new();
+    if parties.is_empty() {
         return flown;
     }
-    let indices = indices(held);
-    let works = Works::of(held);
-    let mut built: BTreeMap<u64, Option<AirGroup>> = BTreeMap::new();
-    let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
-    for wing in held.noted::<tables::AirWings>("air wings", notes) {
-        let deck = decks.get(&wing.air_base);
-        if wing.planes <= 0 || !(deck.is_some() || landed.contains(&wing.id)) {
-            continue;
-        }
-        let Some(slot) = held.slot(wing.owner) else {
-            notes.add("Some air wings are left out because the recording does not name their country.");
-            continue;
-        };
-        let flying: Vec<_> = equipment.iter().filter(|row| row.wing == wing.id && row.amount_raw > 0).collect();
-        if flying.is_empty() {
-            notes.add("Some air wings are left out because the recording does not hold their planes.");
-        }
-        for row in &flying {
-            let Some(plane) = held.row::<tables::VariantDefinitions>(u128::from(row.variant)) else {
-                notes.add("Some air wings are left out because the recording does not hold their design.");
-                continue;
-            };
-            let fighter = plane.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
-            let made = built.entry(plane.id).or_insert_with(|| works.as_ref()?.build(held, plane.id, notes)).as_ref();
-            let made = made.map(|made| {
-                let AirGroup { strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, .. } = made;
-                [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection].map(|value| *value)
-            });
-            let mut values = indices.map(|index| index.and_then(|index| stat(held, plane, index)));
-            for (at, value) in values.iter_mut().enumerate() {
-                let worked = made.map(|made| made[at]);
-                *value = if fighter { value.or(worked) } else { worked.or(*value) };
-            }
-            if values.contains(&None) {
-                notes.add("Some planes' stats are neither in the recording nor in these files, so those stats are zero.");
-            }
-            if made.is_some() && !fighter {
-                notes.add("Naval strike stats are worked out from each plane's modules, without its designer's improvements.");
-            }
-            let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection] =
-                values.map(Option::unwrap_or_default);
-            let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(plane));
-            flown.entry(slot).or_default().push(AirGroup {
-                name: name.unwrap_or_else(|| "Unnamed air wing".into()),
-                planes: if flying.len() == 1 { wing.planes } else { i32::try_from(row.amount_raw / SCALE).unwrap_or(i32::MAX) },
-                fighter,
-                carrier: deck.is_some(),
-                aboard: deck.copied().flatten().cloned(),
-                patrol: false,
-                surface_detection,
-                submarine_detection,
-                equipment: held.token(plane.equipment_token),
-                strike_attack,
-                strike_targeting,
-                air_attack,
-                air_defence,
-                agility,
-                speed,
-            });
-        }
+    let mut hangar = Hangar { start: held.hour, homes, indices: indices(held), works: Works::of(held), built: BTreeMap::new() };
+    for (joins, party) in parties {
+        hangar.fly(battle.seen(held, joins), &party, battle.interceptions, &mut flown, notes);
     }
     flown
+}
+
+#[derive(Default)]
+struct Party<'a> {
+    decks: BTreeMap<u64, Option<&'a String>>,
+    raids: Raids,
+}
+
+struct Hangar<'a> {
+    start: i32,
+    homes: BTreeMap<u64, Option<&'a String>>,
+    indices: [Option<u32>; 9],
+    works: Option<Works>,
+    built: BTreeMap<(u64, bool), Option<AirGroup>>,
+}
+
+impl Hangar<'_> {
+    fn fly(&mut self, held: &Held<'_>, party: &Party<'_>, interceptions: Option<&Interceptions>, flown: &mut BTreeMap<u32, Vec<AirGroup>>, notes: &mut Notes) {
+        let Self { start, homes, indices, works, built } = self;
+        let mut missing: BTreeSet<u64> = party.raids.keys().copied().collect();
+        let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
+        for wing in held.noted::<tables::AirWings>("air wings", notes) {
+            let deck = party.decks.get(&wing.air_base);
+            let sent = party.raids.get(&wing.id).copied();
+            missing.remove(&wing.id);
+            if wing.planes <= 0 || (deck.is_none() && sent.is_none()) {
+                continue;
+            }
+            let Some(slot) = held.slot(wing.owner) else {
+                notes.add("Some air wings are left out because the recording does not name their country.");
+                continue;
+            };
+            let flying: Vec<_> = equipment.iter().filter(|row| row.wing == wing.id && row.amount_raw > 0).collect();
+            if flying.is_empty() {
+                notes.add("Some air wings are left out because the recording does not hold their planes.");
+            }
+            let ace = held.row::<tables::AirAces>(u128::from(wing.ace)).filter(|ace| wing.ace != 0 && ace.alive != 0).and_then(|ace| recorded(&ace.presentation)?.definition);
+            let ace = ace.and_then(|key| text(&key)).map(|key| key.to_ascii_lowercase());
+            let mut planes: Vec<(&VariantDefinitionRow, i64)> = Vec::new();
+            for row in &flying {
+                match held.row::<tables::VariantDefinitions>(u128::from(row.variant)) {
+                    Some(plane) => planes.push((plane, row.amount_raw)),
+                    None => notes.add("Some planes are left out because the recording does not hold their design."),
+                }
+            }
+            let Some(&(most, _)) = planes.iter().max_by_key(|(_, amount)| *amount) else { continue };
+            for raids in [deck.map(|_| None), sent.map(Some)].into_iter().flatten() {
+                let sent = raids.is_some();
+                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, wing.id, raids.map_or(*start, |joins| *start + joins)));
+                let fighter = !sent && most.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
+                let all: i64 = planes.iter().map(|(_, amount)| amount).sum();
+                let mut stats = [0; 9];
+                for &(plane, amount) in &planes {
+                    let made = built.entry((plane.id, sent)).or_insert_with(|| works.as_ref()?.build(held, plane.id, sent, notes)).as_ref();
+                    let made = made.map(|made| {
+                        let AirGroup { strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty, .. } = made;
+                        [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty].map(|value| *value)
+                    });
+                    if made.is_some() && !fighter {
+                        notes.add("Naval strike stats are worked out from each plane's modules, without its designer's improvements.");
+                    }
+                    for (at, sum) in stats.iter_mut().enumerate() {
+                        let seen = indices[at].and_then(|index| stat(held, plane, index));
+                        let worked = made.map(|made| made[at]);
+                        let value = if fighter { seen.or(worked) } else { worked.or(seen) };
+                        if value.is_none() {
+                            notes.add("Some planes' stats are neither in the recording nor in these files, so those stats are zero.");
+                        }
+                        *sum += value.unwrap_or_default() * amount;
+                    }
+                }
+                let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty] =
+                    stats.map(|sum| sum / all);
+                let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(most));
+                flown.entry(slot).or_default().push(AirGroup {
+                    name: name.unwrap_or_else(|| "Unnamed air wing".into()),
+                    planes: wing.planes,
+                    fighter,
+                    carrier: !sent,
+                    aboard: homes.get(&wing.air_base).copied().flatten().cloned(),
+                    patrol: false,
+                    surface_detection,
+                    submarine_detection,
+                    equipment: held.token(most.equipment_token),
+                    strike_attack,
+                    strike_targeting,
+                    air_attack,
+                    air_defence,
+                    agility,
+                    speed,
+                    night_penalty,
+                    ace: ace.clone(),
+                    joins: raids,
+                    leaves: interceptions.filter(|_| sent).and_then(|interceptions| Some(interceptions.stands_down(wing.id)? - *start)),
+                    getting_through: if fighter { SCALE } else { reaching.unwrap_or(SCALE) },
+                });
+            }
+        }
+        if !missing.is_empty() {
+            notes.add("Some air wings that attacked later are left out because the recording does not hold them at this hour.");
+        }
+    }
 }

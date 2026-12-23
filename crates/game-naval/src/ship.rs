@@ -1,7 +1,8 @@
 use crate::damage::Part;
+use crate::encounter::Mission;
 use crate::factors::{Factor, Factors};
 use crate::retreat::Risk;
-use crate::rules::Rules;
+use crate::rules::{Rules, Sailing};
 use crate::targeting::Role;
 use crate::{Weapon, ratio, scaled};
 use game_base::fixed5::SCALE;
@@ -10,6 +11,7 @@ use game_base::fixed5::SCALE;
 pub struct Stats {
     pub strength: i64,
     pub organisation: i64,
+    pub morale: i64,
     pub reliability: i64,
     pub light_attack: i64,
     pub heavy_attack: i64,
@@ -42,6 +44,7 @@ pub struct Stats {
 pub enum Stat {
     Strength,
     Organisation,
+    Morale,
     Reliability,
     LightAttack,
     HeavyAttack,
@@ -69,9 +72,10 @@ pub enum Stat {
 }
 
 impl Stat {
-    pub const ALL: [(Self, &'static str); 26] = [
+    pub const ALL: [(Self, &'static str); 27] = [
         (Self::Strength, "max_strength"),
         (Self::Organisation, "max_organisation"),
+        (Self::Morale, "default_morale"),
         (Self::Reliability, "reliability"),
         (Self::LightAttack, "lg_attack"),
         (Self::HeavyAttack, "hg_attack"),
@@ -104,6 +108,7 @@ impl Stats {
         match stat {
             Stat::Strength => &mut self.strength,
             Stat::Organisation => &mut self.organisation,
+            Stat::Morale => &mut self.morale,
             Stat::Reliability => &mut self.reliability,
             Stat::LightAttack => &mut self.light_attack,
             Stat::HeavyAttack => &mut self.heavy_attack,
@@ -136,6 +141,23 @@ impl Stats {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Course {
+    pub hunting: i64,
+    pub coming: i64,
+    pub fighting: i64,
+    pub ordered_out: i64,
+}
+
+impl Course {
+    pub fn of(rules: &Sailing, mission: Mission, leaving: bool, country: &Factors) -> Self {
+        let strikes = mission == Mission::StrikeForce;
+        let share = if strikes { SCALE + country[Factor::StrikeForceMovement] } else { SCALE };
+        let [near, away] = [&rules.near, &rules.away].map(|costs| scaled(share, costs[mission as usize]));
+        Self { hunting: if strikes { 0 } else { near }, coming: away, fighting: if leaving { away } else { near }, ordered_out: rules.away[Mission::Hold as usize] }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ship {
     pub name: String,
@@ -163,6 +185,12 @@ pub struct Ship {
     pub convoy_raider: bool,
     pub stance: usize,
     pub exposure: i64,
+    pub led: bool,
+    pub course: Course,
+    pub ordered_out: Option<i32>,
+    pub squad: usize,
+    pub support_need: i64,
+    pub supports: Vec<(usize, i64)>,
 }
 
 impl Ship {

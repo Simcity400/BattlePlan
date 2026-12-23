@@ -5,7 +5,9 @@ use content_reader_key_names::equipment::{Database as Equipment, Groups};
 use content_reader_key_names::unit_leader::Leaders;
 use content_reader_layers::ResolvedLayers;
 use content_reader_military::doctrines::{self, Database as Doctrines};
+use content_reader_military::unit_medals::{Medal, Medals};
 use content_reader_military::mio_traits::{self, Catalog as Organisations};
+use content_reader_parser::parser::Item;
 use content_reader_politics::dynamic_modifiers::Database as Dynamics;
 use content_reader_politics::ideas::{self, IdeaContent};
 use content_reader_politics::static_modifiers;
@@ -46,7 +48,9 @@ pub struct Content {
     pub terrain: TerrainDefinitions,
     pub organisations: Organisations,
     pub units: Units,
-    pub statics: BTreeMap<&'static str, Factors>,
+    pub statics: BTreeMap<String, Factors>,
+    pub medals: BTreeMap<String, Medal>,
+    pub aces: BTreeMap<String, Modifiers>,
     pub projects: BTreeSet<String>,
     pub groups: Groups,
 }
@@ -93,6 +97,32 @@ fn research_years(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, i32>> 
     Ok(years)
 }
 
+fn medals(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Medal>> {
+    let held = Medals::load(layers, &|_| Some(true))?.definitions.into_iter().filter(|medal| gathered(&medal.ship) != Factors::default());
+    Ok(held.map(|medal| (String::from_utf8_lossy(&medal.name).into_owned(), medal)).collect())
+}
+
+fn aces(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Modifiers>> {
+    let mut aces = BTreeMap::new();
+    for path in layers.directory_files("common/aces", ".txt")? {
+        let document = content_reader_parser::parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
+        for ace in named(&document.items, b"modifiers").flat_map(|held| held.value.items().unwrap_or_default()) {
+            let Some(name) = ace.keyword() else { continue };
+            let mut effect = Modifiers::default();
+            for held in named(ace.value.items().unwrap_or_default(), b"effect") {
+                effect.read_all(held.value.items().unwrap_or_default());
+            }
+            aces.insert(String::from_utf8_lossy(&name.folded()).into_owned(), effect);
+        }
+    }
+    aces.retain(|_, effect| gathered(effect) != Factors::default());
+    Ok(aces)
+}
+
+fn named<'a>(items: &'a [Item], key: &'static [u8]) -> impl Iterator<Item = &'a Item> {
+    items.iter().filter(move |item| item.keyword().is_some_and(|held| *held.folded() == *key))
+}
+
 fn projects(layers: &ResolvedLayers) -> io::Result<BTreeSet<String>> {
     let mut projects = BTreeSet::new();
     for path in layers.directory_files("common/special_projects/projects", ".txt")? {
@@ -107,13 +137,16 @@ impl Content {
         let terrain = content_reader_map::terrain::read_definitions(layers)?;
         let known: BTreeSet<String> =
             terrain.categories.iter().map(|category| String::from_utf8_lossy(&category.name).to_ascii_lowercase()).collect();
-        let blocks = static_modifiers::read_blocks(layers, &STATICS)?;
-        let statics = STATICS
-            .into_iter()
+        let units = units::read(layers)?;
+        let supports: BTreeSet<&str> = units.supports.values().flatten().map(|(name, _)| name.as_str()).collect();
+        let named: Vec<&str> = STATICS.into_iter().chain(supports).collect();
+        let blocks = static_modifiers::read_blocks(layers, &named)?;
+        let statics = named
+            .iter()
             .zip(blocks.blocks)
             .map(|(name, block)| {
                 let block = block.map_err(|refusal| io::Error::other(format!("static modifier {name}: {}", refusal.reason)))?;
-                Ok((name, gathered(&block)))
+                Ok(((*name).to_owned(), gathered(&block)))
             })
             .collect::<io::Result<_>>()?;
         Ok(Self {
@@ -127,8 +160,10 @@ impl Content {
             dynamics: spirits::dynamics(layers)?,
             terrain,
             organisations: mio_traits::read(layers)?,
-            units: units::read(layers)?,
+            units,
             statics,
+            medals: medals(layers)?,
+            aces: aces(layers)?,
             projects: projects(layers)?,
             groups: Groups::load(layers)?,
         })

@@ -3,7 +3,18 @@ use crate::hour::{Held, recorded, text};
 use game_model::leader_career::{KIND_NAVY, portrait_category};
 use naval_setup::setup::Commander;
 use replay_data::rows::{PORTRAIT_LARGE, Recorded, UnitLeaderRow, portrait_entry, tables};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn command(held: &Held<'_>, leader: u128) -> [u32; 2] {
+    let led = |fleet: u64| held.row::<tables::Fleets>(u128::from(fleet)).and_then(|row| recorded(&row.leader)).map(u128::from) == Some(leader);
+    let mut ships: BTreeMap<u64, u32> = held.rows::<tables::TaskForces>().iter().filter(|force| led(force.fleet)).map(|force| (force.id, 0)).collect();
+    for ship in held.rows::<tables::Ships>() {
+        if let Some(count) = ships.get_mut(&ship.task_force) {
+            *count += 1;
+        }
+    }
+    [ships.values().sum(), u32::try_from(ships.values().filter(|&&count| count > 0).count()).unwrap_or(u32::MAX)]
+}
 
 fn described(held: &Held<'_>, row: &UnitLeaderRow, notes: &mut Notes) -> Commander {
     let character = held.row::<tables::Characters>(u128::from(row.character_id));
@@ -20,12 +31,16 @@ fn described(held: &Held<'_>, row: &UnitLeaderRow, notes: &mut Notes) -> Command
         .filter(|entry| entry.is_set != 0)
         .and_then(|entry| text(&entry.identity).map(|identity| dataset::art::portrait(entry.kind, &identity, "").handle.to_string()));
     let [attack, defence, maneuvering, coordination] = row.components;
+    let [fleet_ships, fleet_task_forces] = command(held, row.key());
     let traits = held.noted::<tables::UnitLeaderTraits>("admiral traits", notes);
     Commander {
         token: character.and_then(|row| text(&row.token)),
         name: name.unwrap_or_else(|| "Unnamed admiral".into()),
         portrait,
         level: if row.skill_valid == 0 { 0 } else { row.skill_level },
+        experience: row.experience.max(0),
+        fleet_ships,
+        fleet_task_forces,
         attack,
         defence,
         maneuvering,

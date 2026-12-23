@@ -1,11 +1,15 @@
 use crate::fleets::{force_name, mission};
+use crate::interceptions::Interceptions;
+use crate::sources::Sources;
+use game_model::leader_career::KIND_NAVY;
 use crate::hour::{Held, recorded, text};
-use crate::{Notes, Source, country, wings};
+use crate::wings::{self, Raids};
+use crate::{Notes, Source, country};
 use content_reader_defines::defines;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Design, Group, Nation, RepairPriority, TRAINED, TaskForce};
+use naval_setup::setup::{Boldness, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
-use replay_data::rows::{ShipRow, tables};
+use replay_data::rows::{ShipRow, TaskForceRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +21,8 @@ pub struct Afloat {
     pub id: u64,
     pub force: u64,
     pub slot: u32,
-    pub arrives: i32,
+    pub joins: i32,
+    pub lines_up: Option<u32>,
     pub name: Option<String>,
     variant: u64,
     strength: i64,
@@ -54,7 +59,8 @@ impl Afloat {
             id: ship.id,
             force: ship.task_force,
             slot,
-            arrives: 0,
+            joins: 0,
+            lines_up: None,
             variant,
             name: recorded(&ship.name).and_then(|name| text(&name)),
             strength: most.map_or(SCALE, |most| share(ship.strength, most.maximum_strength.max(100))),
@@ -110,18 +116,35 @@ fn groups(ships: &[&Afloat], designs: &BTreeMap<u64, usize>, most: Option<i64>, 
         let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
         let mut names: Vec<String> = names.into_iter().flatten().collect();
         names.sort();
-        Group { design, count, strength, organisation, experience, names, damage: BTreeMap::new(), pride }
+        Group { design, count, strength, organisation, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new() }
     });
     made.collect()
 }
 
-fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, usize>, most: Option<i64>, notes: &mut Notes) -> TaskForce {
+fn leaving(held: &Held<'_>, force: &TaskForceRow) -> bool {
+    if force.route_count <= 0 {
+        return false;
+    }
+    let sent = held.row::<tables::TaskForceMissions>(u128::from(force.id)).map_or(0, |row| row.current_region);
+    let here = held.source.facts.definitions.province_strategic_region(force.province).ok().flatten();
+    force.mission == 0 || (sent != 0 && here.is_some_and(|here| here != sent))
+}
+
+fn led(held: &Held<'_>, force: u64, admiral: Option<u64>) -> bool {
+    let fleet = held.row::<tables::TaskForces>(u128::from(force)).and_then(|row| held.row::<tables::Fleets>(u128::from(row.fleet)));
+    fleet.and_then(|row| recorded(&row.leader)).is_none_or(|leader| Some(leader) == admiral)
+}
+
+fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, admiral, battle): (&BTreeMap<u64, usize>, Option<u64>, &Battle<'_>), most: Option<i64>, notes: &mut Notes) -> TaskForce {
+    let first = ships.first();
+    let held = battle.seen(held, first.map_or(0, |ship| ship.joins));
     let row = held.row::<tables::TaskForces>(u128::from(id));
     let orders = held.row::<tables::TaskForceCounterInputs>(u128::from(id));
     let sailing = held.row::<tables::NavalMissionTaskForces>(u128::from(id));
     let repairs = held.row::<tables::NavalRepairTaskForces>(u128::from(id)).and_then(|row| repair(row.repair_mode));
     let name = force_name(held, id).unwrap_or_else(|| "Unnamed task force".into());
-    let task = row.and_then(|row| mission(row.mission));
+    let leaving = row.is_some_and(|row| leaving(held, row));
+    let task = row.and_then(|row| mission(row.mission)).or(leaving.then_some(Mission::NoMission));
     if task.is_none() {
         notes.add(format!("{name} is on no combat mission at this hour, so it starts on patrol."));
     }
@@ -144,18 +167,52 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, us
         stance: stance(held, ships, notes),
         fuel: sailing.map_or(SCALE, |row| fuel_fraction(row.fuel, row.fuel_requested)),
         supply: orders.map_or(SCALE, |row| row.received_supply_ratio),
-        arrives: ships.first().map_or(0, |ship| ship.arrives),
+        arrives: first.map_or(0, |ship| ship.joins),
+        lines_up: first.and_then(|ship| ship.lines_up),
         repair: repairs.unwrap_or_default(),
         efficiency: SCALE,
+        led: led(held, id, admiral),
+        leaving,
+        ordered_out: battle.ordered_out.get(&id).copied().unwrap_or(0),
         ships: groups(ships, designs, most, notes),
         name,
     }
 }
 
-pub fn nations(held: &Held<'_>, ships: &[Afloat], convoys: &BTreeSet<u32>, landed: &[u64], notes: &mut Notes) -> Vec<Nation> {
-    let flown = wings::flown(held, ships, landed, notes);
+fn headquarters(held: &Held<'_>, ships: &[Afloat], slot: u32, sources: Option<&Sources>) -> Vec<Headquarters> {
+    let forces: BTreeSet<u64> = ships.iter().filter(|ship| ship.slot == slot).map(|ship| ship.force).collect();
+    let missions = forces.iter().filter_map(|&force| held.row::<tables::NavalMissionTaskForces>(u128::from(force)));
+    let mut admirals: BTreeSet<u32> = missions.flat_map(|row| row.headquarters.iter().filter_map(|reference| u32::try_from(reference >> 32).ok())).collect();
+    admirals.extend(sources.map(|sources| sources.headquarters(held, slot)).unwrap_or_default());
+    let leaders = held.rows::<tables::UnitLeaders>().iter().filter(|row| row.kind == KIND_NAVY && admirals.contains(&row.character_id));
+    leaders
+        .map(|row| {
+            let [attack, defence, maneuvering, coordination] = row.components;
+            Headquarters { attack, defence, maneuvering, coordination }
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub struct Battle<'a> {
+    pub convoys: BTreeSet<u32>,
+    pub raids: Raids,
+    pub interceptions: Option<&'a Interceptions>,
+    pub sources: Option<&'a Sources>,
+    pub ordered_out: BTreeMap<u64, u32>,
+    pub joined: Option<&'a BTreeMap<i32, Held<'a>>>,
+}
+
+impl Battle<'_> {
+    pub fn seen<'h>(&'h self, start: &'h Held<'h>, joins: i32) -> &'h Held<'h> {
+        self.joined.and_then(|joined| joined.get(&joins)).unwrap_or(start)
+    }
+}
+
+pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: Option<u64>, notes: &mut Notes) -> Vec<Nation> {
+    let flown = wings::flown(held, ships, battle, notes);
     let mut slots: Vec<u32> = Vec::new();
-    for slot in ships.iter().map(|ship| ship.slot).chain(convoys.iter().copied()).chain(flown.keys().copied()) {
+    for slot in ships.iter().map(|ship| ship.slot).chain(battle.convoys.iter().copied()).chain(flown.keys().copied()) {
         if !slots.contains(&slot) {
             slots.push(slot);
         }
@@ -178,24 +235,25 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], convoys: &BTreeSet<u32>, lande
             designs: Vec::new(),
             forces: Vec::new(),
             planes: flown.get(&slot).cloned().unwrap_or_default(),
+            headquarters: headquarters(held, ships, slot, battle.sources),
             tag,
         };
         let mut known: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut forces: Vec<((u64, i32), Vec<&Afloat>)> = Vec::new();
+        let mut forces: Vec<((u64, i32, Option<u32>), Vec<&Afloat>)> = Vec::new();
         for ship in ships.iter().filter(|ship| ship.slot == slot) {
             if !known.contains_key(&ship.variant)
-                && let Some(design) = country::design(held, ship.variant, notes)
+                && let Some(design) = country::design(battle.seen(held, ship.joins), ship.variant, notes)
             {
                 known.insert(ship.variant, made.designs.len());
                 made.designs.push(Design { name: made.unused_name(&design.name), ..design });
             }
-            let key = (ship.force, ship.arrives);
+            let key = (ship.force, ship.joins, ship.lines_up);
             match forces.iter_mut().find(|(held, _)| *held == key) {
                 Some((_, sailing)) => sailing.push(ship),
                 None => forces.push((key, vec![ship])),
             }
         }
-        made.forces = forces.iter().map(|((id, _), ships)| force(held, *id, ships, &known, most, notes)).collect();
+        made.forces = forces.iter().map(|((id, ..), ships)| force(held, *id, ships, (&known, admiral, battle), most, notes)).collect();
         nations.push(made);
     }
     nations
