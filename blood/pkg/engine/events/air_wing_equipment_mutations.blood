@@ -1,5 +1,6 @@
 namespace engine.events
 
+/// Its offsets are those of an air wing; the ones that Postern 1.20.2 moved are `Moved`.
 @derive(Copy)
 pub struct AirWingEquipmentMutations {}
 

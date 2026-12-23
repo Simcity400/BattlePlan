@@ -1,5 +1,6 @@
 namespace engine.parts
 
+/// Postern 1.20.2 has one stat more in front of the speed: every field from `MAXIMUM_SPEED` on is a `Moved`.
 @derive(Copy)
 pub struct AirWing {}
 

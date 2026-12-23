@@ -1,0 +1,6 @@
+/// LZ4 blocks and frames: `pkg/lz4` of Blood v0.0.19 as it is, under its licence. We only read blocks with it.
+Package {
+    name: "lz4"
+    src: "."
+    caps: []
+}

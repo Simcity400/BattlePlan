@@ -5,7 +5,8 @@
 /// A block holds whole steps. Step: number u64, kind u32, what u32, thread u32, hour i32, body length u32,
 /// spans u32, refused u32, payload length u32; the body; for each span the gap to the end of the one before
 /// it u64; for each its length u32; for each refused read its address u64; for each its length u32; the
-/// bytes of all spans, each XORed with what the trace knew at that address before (0 where nothing).
+/// bytes of all spans, each XORed with what was last read at that address (0 where nothing was), even if the
+/// game refused a read there since. All refused reads of a place stand in its first step.
 namespace engine.trace
 
 /// Why a comparison over a trace ends early.
@@ -172,6 +173,9 @@ priv fn take_step(block: [u8], mut at: u64) -> Step fails { Halt } {
     let addresses = take(block, mut at, refused_count * 8)?
     let refused_lengths = take(block, mut at, refused_count * 4)?
     let refused = [Span { address: std.bytes.load_u64_le(addresses, i * 8), length: std.bytes.load_u32_le(refused_lengths, i * 4).to_u64() } for i in 0..refused_count]
+    for span in refused {
+        if kind == .More || span.length == 0 || !engine.memory.is_readable_range(span.address, span.length) { fail .Damaged { why: "a refused read that cannot be" } }
+    }
     if total != std.bytes.load_u32_le(head, 36).to_u64() { fail .Damaged { why: "spans and bytes disagree" } }
     let payload = take(block, mut at, total)?.to_vec()
     Step { number, kind, what, thread, hour, body: move body, spans: move spans, refused: move refused, payload: move payload }

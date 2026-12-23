@@ -17,6 +17,22 @@ test "recorded words are proven by their own spelling" {
     assert (if recorded.by_id(unselected.id()) is .Some(name) { name == "synthetic_name" } else { false })
 }
 
+test "lists of different lengths in a recording end the digest at the shortest" {
+    let registries = exe.registries.RegistryTables.empty()
+    registries.triggers = [(1, "a"), (2, "b")]
+    registries.trigger_classes = [(1, 3, .Assign)]
+    registries.trigger_key_readers = [(1, 5), (2, 6), (3, 7)]
+    registries.effects = [(4, "c")]
+    let tables = Tables { registries: exe.Part.of(registries.clone()), ..Tables.without(exe.build.BUILD_1_20_1.identity(), "synthetic") }
+    let recorded = Tables.from_recorded(tables.encode())?
+    let digest = match recorded.content_digests()[1].1 { .Ok(digest) => digest, .Err(withheld) => fail withheld.clone() }
+    registries.triggers.truncate(1)
+    registries.trigger_key_readers.truncate(1)
+    registries.effects.clear()
+    assert recorded.registries.get_view()?.triggers.len() == 2 && digest == registries.content_digest()
+    assert digest != exe.registries.RegistryTables.empty().content_digest()
+}
+
 test "folding and cursors come back as they were" {
     let folding = exe.folding.Table.from_pairs([(0x100, 0x61), (0x1e9e, 0x53)])?
     let found = [exe.cursors.CursorSlot.validated("gfx/cursors/alpha.cur"), exe.cursors.CursorSlot.validated(""), exe.cursors.CursorSlot.validated("gfx/alt/beta.ani")]

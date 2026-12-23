@@ -1,0 +1,191 @@
+namespace codec.zstd
+
+/// Bytes that repeat now and then, as rows do.
+priv fn sample(count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count)
+    let random = std.rand.seeded(7)
+    while bytes.len() < count {
+        let row = random.below(40)
+        for i in 0..24u64 { bytes.push((row * 7 + i * i).to_u8()) }
+        bytes.push(random.next().to_u8())
+    }
+    bytes.truncate(count)
+    bytes
+}
+
+const EFFORTS: [Effort; 4] = [
+    Effort { level: 1, window_log: 15, long_distance: false },
+    Effort { level: 12, window_log: 18, long_distance: false },
+    Effort { level: 12, window_log: 22, long_distance: true },
+    Effort { level: 19, window_log: 18, long_distance: false },
+]
+
+test "what is packed comes back, also through Blood's own decoder" {
+    provide { Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for effort in EFFORTS {
+            let packer = Packer.open(effort)?
+            defer packer.close()
+            for count in [0u64, 1, 5_000, 400_000] {
+                let raw = sample(count)
+                for whole in [true, false] {
+                    let stored: Vec<u8> = b"head".to_vec()
+                    if whole { packer.pack(raw, mut stored)? } else { packer.pack_long(raw, mut stored)? }
+                    assert stored[..4] == b"head"
+                    let out = Vec.zeroed_u8(count)
+                    assert unpacker.unpack(stored[4..], mut out)? == count
+                    assert out == raw
+                    assert std.compress.zstd.decompress(stored[4..], count)? == raw
+                }
+            }
+        }
+    }
+}
+
+test "a frame on a base needs that base" {
+    provide { Library } {
+        let base = sample(300_000)
+        let raw = base[1_000..250_000].to_vec()
+        raw.push(1)
+        let packer = Packer.open(Effort { level: 19, window_log: 23, long_distance: false })?
+        defer packer.close()
+        let stored: Vec<u8> = []
+        assert packer.pack_on(base, raw, mut stored) { => true }?
+        assert stored.len() < 200
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let out = Vec.zeroed_u8(raw.len())
+        assert unpacker.unpack_on(base, stored, mut out)? == raw.len()
+        assert out == raw
+        assert (try unpacker.unpack(stored, mut out)) is .Err(_)
+        // The base was only for that frame.
+        let alone: Vec<u8> = []
+        packer.pack(raw, mut alone)?
+        assert unpacker.unpack(alone, mut out)? == raw.len()
+        assert out == raw
+    }
+}
+
+test "packing stops when it is told to" {
+    provide { Library } {
+        let raw = sample(1_000_000)
+        let packer = Packer.open(EFFORTS[1])?
+        defer packer.close()
+        let asked: u64 = 0
+        let part: Vec<u8> = []
+        let done = packer.pack_on([], raw, mut part) { =>
+            asked += 1
+            asked < 4
+        }?
+        assert !done && asked == 4
+        // The packer starts afresh afterwards.
+        let stored: Vec<u8> = []
+        packer.pack_long(raw, mut stored)?
+        assert std.compress.zstd.decompress(stored, raw.len())? == raw
+    }
+}
+
+test "the start of a frame comes without the rest" {
+    provide { Library } {
+        let raw = sample(1_000_000)
+        let packer = Packer.open(EFFORTS[1])?
+        defer packer.close()
+        let stored: Vec<u8> = []
+        packer.pack(raw, mut stored)?
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let start = Vec.zeroed_u8(2_000)
+        assert unpacker.unpack_start(stored, mut start)? == 2_000
+        assert start.view_of() == raw[..2_000]
+        // Damage behind the start does not show in it, and the unpacker can go on with another frame.
+        let broken = stored.clone()
+        broken.truncate(stored.len() - 9)
+        assert unpacker.unpack_start(broken, mut start)? == 2_000
+        let out = Vec.zeroed_u8(raw.len())
+        assert unpacker.unpack(stored, mut out)? == raw.len()
+        assert out == raw
+    }
+}
+
+test "broken frames are refused in the library's words" {
+    provide { Library } {
+        let raw = sample(5_000)
+        let packer = Packer.open(EFFORTS[1])?
+        defer packer.close()
+        let stored: Vec<u8> = []
+        packer.pack(raw, mut stored)?
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let short = Vec.zeroed_u8(raw.len() - 1)
+        assert (try unpacker.unpack(stored, mut short)) is .Err(Refused { why }) && why == "Destination buffer is too small"
+        let out = Vec.zeroed_u8(raw.len())
+        assert (try unpacker.unpack(stored[..stored.len() - 1], mut out)) is .Err(Refused { why }) && why == "Src size is incorrect"
+        assert (try unpacker.unpack(b"this is no frame", mut out)) is .Err(Refused { why }) && why == "Unknown frame descriptor"
+        assert unpacker.unpack(stored, mut out)? == raw.len()
+        assert out == raw
+    }
+}
+
+/// The bytes that `Noise` of blood/parity/R3/vectors.rs gives.
+@derive(Copy)
+priv struct Noise { state: u64 }
+
+@overflow(wrap)
+priv fn Noise.next(mut noise: Noise) -> u64 {
+    noise.state = noise.state * 0x5851_f42d_4c95_7f2d + 0x1405_7b7e_f767_814f
+    noise.state >> 24
+}
+
+priv fn Noise.bytes(mut noise: Noise, count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count)
+    while bytes.len() < count {
+        let length = 1_000 + noise.next() % 90_000
+        let kind = noise.next() % 4
+        let row = noise.next() % 40
+        for at in 0..std.num.min(length, count - bytes.len()) {
+            bytes.push(match kind {
+                0 => noise.next().to_u8()
+                1 => (noise.next() % 5 * 40).to_u8()
+                2 => (at % 24 * (row + at / 240) % 251).to_u8()
+                _ => (at / 700).to_u8()
+            })
+        }
+    }
+    bytes
+}
+
+/// Each line of frames.txt is a frame that the Rust app's own code packed (blood/parity/R3/vectors.rs): the way, the
+/// effort, the lengths of what went in, and the length and digest of what came out.
+test "long frames have the Rust app's bytes, whichever way they are packed" {
+    let told = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/codec/vectors/frames.txt")? }
+    let line: u64 = 0
+    let ways: Vec<str> = []
+    provide { Library } {
+        for frame in told.split("\n") {
+            if frame.is_empty() { continue }
+            line += 1
+            let fields = frame.split("\t")
+            let noise = Noise { state: line }
+            let raws: Vec<Vec<u8>> = []
+            for size in fields[4].split(",") { raws.push(noise.bytes(std.num.parse_u64(size)?)) }
+            let packer = Packer.open(Effort { level: std.num.parse_i32(fields[1])?, window_log: std.num.parse_u32(fields[2])?, long_distance: fields[3] == "1" })?
+            defer packer.close()
+            let stored: Vec<u8> = b"head".to_vec()
+            match fields[0] {
+                "long" => packer.pack_long(raws[0], mut stored)?
+                "parts" => packer.pack_parts(raws, mut stored)?
+                "steps" => assert packer.pack_on([], raws[0], mut stored) { => true }?
+                _ => {
+                    let both = raws[0][100_000..].to_vec()
+                    both.push_bytes(raws[1])
+                    assert packer.pack_on(raws[0], both, mut stored) { => true }?
+                }
+            }
+            let digest = std.enc.hex_str(std.hash.blake3(stored[4..])[..16])
+            assert "${stored.len() - 4} $digest" == "${fields[5]} ${fields[6]}"
+            if !ways.contains(fields[0]) { ways.push(fields[0].clone()) }
+        }
+    }
+    assert line > 30 && ways.len() == 4
+}

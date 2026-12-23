@@ -1,0 +1,31 @@
+# What unit B2 compares. OUT is a folder for the answers; it also gets the Rust programs, once, with
+#   bash apps/parity/B2/oracle/build.sh OUT sites tables synthetic
+# Then `bash apps/parity/B2/compare.sh OUT OUR_PROGRAM KIND GAME...` (from blood/) runs both sides of one kind.
+folders = ["pkg/exe"]
+
+[[case]]
+kind = "sites"
+inputs = "every game build of which there is a copy"
+compares = """for each build: which functions, keys and layouts are found with and without its name, with and without witnesses; for every
+key its place, its code, its original bytes, its hook and what calls to it answer; the same for the running form of the image
+with holes in it, for cut files, for 40 changed bytes and for one changed byte in the function of every 97th key"""
+
+[[case]]
+kind = "tables"
+inputs = "the same builds, as folders"
+compares = """the text of executable-tables-check, every row of every table, the recorded form, that form damaged and cut at 200 places,
+known builds and their warnings, classes and functions of the program, and the refusals of 134 to 173 copies with one byte changed"""
+
+[[case]]
+kind = "files"
+inputs = "the installed game, from whose documentation damaged.py makes 23 folders"
+compares = "what is read of an installation in which a file is missing, damaged or changed, and the texts that say so"
+
+[[case]]
+kind = "synthetic"
+compares = "every file that a made-up installation and map write, and the recorded form of 15 made-up executables"
+
+[[case]]
+kind = "pin"
+inputs = "the reference build 1.19.5.0"
+compares = "`parity_b2 pin GAME/hoi4.exe` writes registries/pinned.blood, whose rows the Rust program writes too (--pin)"
