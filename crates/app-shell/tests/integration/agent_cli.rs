@@ -1156,6 +1156,21 @@ fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
     assert_eq!(ui["truncated"], false);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_takes_its_name_while_the_one_that_had_it_is_still_ending() {
+    use app_agent::channel::{Listener, connect, read_frame, write_frame};
+
+    let root = state_only("name-again");
+    let name = app_agent::sessions::pipe_name(&root.path.join("agent"), "again").unwrap();
+    let _ending = Listener::bind(&name).unwrap();
+    let mut next = Listener::bind(&name).expect("a session that has given up its lock no longer keeps its name");
+    let mut client = connect(&name, std::time::Duration::ZERO).unwrap();
+    write_frame(&mut client, &json!({ "control": "ping" })).unwrap();
+    assert_eq!(read_frame(&mut next.accept().unwrap()).unwrap(), Some(json!({ "control": "ping" })), "who asks for the name reaches the new session");
+    std::fs::remove_file(&name).unwrap();
+}
+
 #[test]
 fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
     let root = dir("scaled-dashboard");

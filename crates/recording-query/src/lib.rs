@@ -175,6 +175,12 @@ pub enum Refusal {
 }
 
 pub const SUPERSEDED: &str = "revision rewritten";
+pub const NO_SUCH_COLUMN: &str = "no such column";
+pub use recording_index::UNREADABLE;
+
+pub fn says_unreadable(unavailable: &str) -> bool {
+    unavailable.strip_prefix(UNREADABLE).is_some_and(|detail| detail.starts_with(": "))
+}
 
 impl Refusal {
     pub(crate) fn refused(name: &'static str, detail: impl Into<String>) -> Self {

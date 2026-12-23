@@ -293,6 +293,7 @@ pub fn read_weather() {
 }
 
 fn begin() {
+    crate::graphics_log::listen();
     read_weather();
     content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     dashboard_base::stamps::start();
