@@ -9,6 +9,10 @@ use viewer_combat::{
     stack::Pane,
 };
 
+fn buttons(stops: &[Stop]) -> impl Iterator<Item = (&Target, [f32; 4])> {
+    stops.iter().filter(|stop| matches!(stop.target, Target::Picker(_))).map(|stop| (&stop.target, stop.rect))
+}
+
 #[derive(Default)]
 pub(crate) struct MapKeys {
     pub focus: Focus,
@@ -174,8 +178,7 @@ impl Viewer {
             .unwrap_or_else(|| super::hover_report::describe(Some(control), None).unwrap_or_default())
         };
         let stops = viewer_combat::focus::order(placed, window, &self.picker.stack, name);
-        let buttons = |stops: &[Stop]| stops.iter().filter(|stop| matches!(stop.target, Target::Picker(_))).map(|stop| (stop.target.clone(), stop.rect)).collect::<Vec<_>>();
-        self.map_keys.stops_changed = buttons(&stops) != buttons(&self.map_keys.stops);
+        self.map_keys.stops_changed = !buttons(&stops).eq(buttons(&self.map_keys.stops));
         self.map_keys.stops = stops;
         let selected = self.map_mode.token();
         let toggles = self.picker_toggles();

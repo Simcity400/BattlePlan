@@ -264,10 +264,11 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let later = session.ok(&["app", "map"])["camera"].clone();
     let apart = |side: &str| (landed[side].as_f64().unwrap() - later[side].as_f64().unwrap()).abs();
     assert!(["x", "z", "height"].iter().all(|side| apart(side) < 0.5), "the reply waits until the map is there: {landed} then {later}");
-    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K", "--set", "map.frame_limit=30"]);
+    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K", "--set", "map.frame_limit=30", "--set", "map.cityNames=off"]);
     session.ok(&["app", "click", "map:32,32"]);
     session.ok(&["app", "key", "shift+K"]);
-    session.ok(&["app", "type", "Zedland"]);
+    let typed = session.ok(&["app", "type", "Zedland"]);
+    assert_eq!((&typed["pictured"], &typed["waiting"]), (&json!(true), &Value::Null), "a search waits for no names the map does not draw");
     session.ok(&["app", "map", "--move", "20,20,40"]);
     session.ok(&["app", "click", "Zedland", "--role", "button"]);
     session.ok(&["app", "key", "shift+K"]);
@@ -312,6 +313,9 @@ fn a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was() {
     let played = app.run(&["app", "playback", "--play", "--hours-per-second", "60", "--state"]);
     let hour = |reply: &Value| reply["playhead"]["hour"].as_f64().unwrap();
     assert_eq!((hour(&played), hour(&played["state"]), hour(&app.run(&["app", "playback"]))), (4.0, 4.0, 4.0), "the campaign plays only while an agent lets time run");
+    app.run(&["app", "hover", "at:400,400"]);
+    app.run(&["app", "wait", "--pictured"]);
+    assert_eq!(hour(&app.run(&["app", "playback"])), 4.0, "neither pointing nor waiting for the picture plays on");
     app.run(&["app", "wait", "--seconds", "0.2"]);
     assert!(hour(&app.run(&["app", "playback"])) > 4.0, "and then it does");
     app.run(&["app", "playback", "--pause"]);

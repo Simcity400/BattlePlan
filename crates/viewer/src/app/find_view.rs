@@ -345,12 +345,10 @@ impl Viewer {
         }
         let head = head_rows::head(live_of(&self.playhead_map));
         let Some(ours) = self.shown_vision().ok().map(|vision| vision.ours()) else {
-            self.picker.find.reading = true;
+            self.picker.find.reading = self.playhead_map.as_ref().is_none_or(|side| side.on_screen().is_none());
             return;
         };
-        let side = live_of(&self.playhead_map);
-        let drawn = side.and_then(|side| side.products().labels.as_ref());
-        let labels_due = side.is_some_and(|side| side.awaits("labels") || side.draws("labels"));
+        let drawn = live_of(&self.playhead_map).and_then(|side| side.products().labels.as_ref());
         let held = self.picker.find.index.as_ref().map(|(built, _)| *built);
         let read = self.head_rows.find(head, |frame| {
             let (key, labels) = key_of(frame, ours, drawn);
@@ -367,8 +365,8 @@ impl Viewer {
         }
         let playing = self.playing;
         let find = &mut self.picker.find;
-        let unlaid = find.index.as_ref().is_none_or(|(key, _)| key.labels.is_err());
-        find.reading = if playing { unlaid && (missing || labels_due) } else { missing || (labels_due && unlaid) };
+        let index = find.index.as_ref();
+        find.reading = if playing { index.is_none() } else { missing || index.is_some_and(|(key, _)| key.labels == Err(LABELS_LOADING)) };
         find.search();
     }
 

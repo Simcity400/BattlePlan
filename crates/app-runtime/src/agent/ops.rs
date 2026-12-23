@@ -824,7 +824,7 @@ impl Operator<'_> {
         }
         if file.asked && file.path.is_none() {
             context.memory_mut(|memory| *memory = before);
-            self.run_for(0.2)?;
+            self.clock_held(|this| this.run_for(0.2))?;
             return Err(Failure::usage("ui.needsFile", "That opens a file window, which an agent can't use.").hint("Give the file or folder with `app click TARGET --file PATH`."));
         }
         if let Some(path) = file.path.filter(|_| !file.asked) {
@@ -1474,16 +1474,19 @@ impl Operator<'_> {
                 self.reach(&target)?;
                 self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at)])?;
                 let frames = (HOVER_SECONDS * 20.0) as usize;
-                for _ in 0..frames {
-                    self.turn(0.05, Vec::new(), Vec::new())?;
-                    if !self.tooltip().is_null() {
-                        break;
+                self.clock_held(|this| {
+                    for _ in 0..frames {
+                        this.turn(0.05, Vec::new(), Vec::new())?;
+                        if !this.tooltip().is_null() {
+                            break;
+                        }
                     }
-                }
+                    Ok(())
+                })?;
                 out.insert("target".into(), target.said);
                 let tooltip = self.tooltip();
                 let on_map = tooltip.is_null() && map_on_page(self.frames.view()) && self.frames.view().central.contains(target.at);
-                out.insert("tooltip".into(), if on_map { self.map_card(request)? } else { tooltip });
+                out.insert("tooltip".into(), if on_map { self.clock_held(|this| this.map_card(request))? } else { tooltip });
             }
             "app click" => {
                 self.steady(request)?;
@@ -1614,17 +1617,20 @@ impl Operator<'_> {
             return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
         }
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        let pictured = request.flag("pictured");
+        let mut asked = None;
+        let wait = |this: &mut Self| loop {
+            asked = asked.or_else(|| this.frames.view().app.sample().map(|sample| sample.hour()));
             let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
                 (Some(name), _, _) => this.listing().iter().any(|node| node.visible && node.name == name),
                 (_, Some(name), _) => !this.listing().iter().any(|node| node.name == name),
-                (_, _, true) => this.pictured().0,
+                (_, _, true) => this.pictured_since(asked).0,
                 _ => return Err(Failure::internal("`app wait` was asked for nothing")),
             };
             if met {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
             }
-            if request.flag("pictured") && let Some(why) = this.map_closed() {
+            if pictured && let Some(why) = this.map_closed() {
                 return Err(Failure::usage("map.notOpen", why).hint("`app show analytics` leaves the map; `app state --fields map` says what it is."));
             }
             if Instant::now() >= deadline {
@@ -1632,7 +1638,8 @@ impl Operator<'_> {
             }
             this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
             this.breathe();
-        })
+        };
+        if pictured { self.clock_held(wait) } else { self.without_drawing(wait) }
     }
 }
 

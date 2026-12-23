@@ -5920,7 +5920,7 @@ impl Shell {
     }
 
     pub(crate) fn map_input_waits(&self) -> bool {
-        self.map_frames_due == MAP_FRAMES_TO_LIST && self.map.is_open() && (self.map_takes(0) || self.map_takes(2))
+        self.map_frames_due == MAP_FRAMES_TO_LIST && self.map.is_open() && self.map_drawable()
     }
 
     fn map_input(&mut self, event: egui::Event) {
@@ -5931,6 +5931,14 @@ impl Shell {
     fn map_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
         self.map_changed();
         self.map.key(key, modifiers)
+    }
+
+    fn map_drawable(&self) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => self.app.location() == Location::Map,
+            Some(MapSurface::Widget(id)) => self.app.location() == Location::Analytics && self.tile_area(id).is_some(),
+            _ => false,
+        }
     }
 
     fn map_takes(&self, surface: u32) -> bool {
@@ -5950,7 +5958,7 @@ impl Shell {
     }
 
     pub(crate) fn map_settling(&self) -> Option<&'static str> {
-        let shown = self.map.is_open() && (self.map_takes(0) || self.map_takes(2));
+        let shown = self.map.is_open() && self.map_drawable();
         shown.then(|| self.map.settling().or((self.map_frames_due > 0).then_some("The map has not drawn the last change yet."))).flatten()
     }
 

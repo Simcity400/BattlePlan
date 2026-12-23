@@ -607,6 +607,7 @@ pub struct Viewer {
     pub(crate) corner: f32,
     pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
+    revealing: bool,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -1341,6 +1342,7 @@ impl Viewer {
             corner: 0.0,
             text_scale: combat::TextScale::default(),
             revealed_at: None,
+            revealing: false,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -1912,6 +1914,8 @@ impl Viewer {
     pub(crate) fn settling(&self) -> Option<&'static str> {
         if self.zoom_moving || self.picker.find.going() {
             Some("The map is still moving to its place.")
+        } else if self.revealing {
+            Some("The map is still fading in.")
         } else if !self.picker.hidden && self.picker.find.reading() {
             Some("The map's search is still opening, or reading the names at this hour.")
         } else if self.map_keys.stops_changed {
@@ -7820,7 +7824,8 @@ impl Viewer {
             let now = ctx.input(|input| input.time);
             let from = *self.revealed_at.get_or_insert(now);
             let gone = ((now - from) as f32 / self.reveal_seconds).min(1.0);
-            if gone < 1.0 {
+            self.revealing = gone < 1.0;
+            if self.revealing {
                 frame.cover = Some(Cover::Revealing { canvas: self.host_canvas, left: 1.0 - gone });
                 ctx.request_repaint();
             }
