@@ -330,7 +330,8 @@ pub fn compact_samples(bound: f64) -> Vec<f64> {
         let figure = (power - 1.0) / 9.0 + 0.111_111
         if !(figure <= most) { break }
         samples.push(sign * figure)
-        power *= 10.0
+        // The C library's 10^23 is the float after the nearest one.
+        power = if power == 1e22 { 1.0000000000000001e23 } else { power * 10.0 }
     }
     samples
 }
