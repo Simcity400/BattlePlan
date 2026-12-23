@@ -118,7 +118,7 @@ priv fn supply_hash(key: u32) -> u32 {
     second ^ (second >> 16)
 }
 
-priv fn SupplyTable.lookup(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn SupplyTable.number_of(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first = (supply_hash(key) & table.mask).to_u64()
     let stride: u64 = if table.is_wide { 0x18 } else { 0x0c }
     let distance: u64 = 1
@@ -185,7 +185,7 @@ priv fn capital_area(game_state: u64, countries: CountryReader, owner: engine.me
 /// Answers the same question for many areas, and keeps what the answers share.
 pub struct CoreSupplyAccessCache {
     priv state: u64
-    priv countries: view CountryReader
+    priv countries: CountryReader
     priv provinces: Result<engine.memory.List, engine.memory.Refused>
     priv systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>
     priv anchors: Option<Result<u64, engine.memory.Refused>>
@@ -201,9 +201,9 @@ priv struct OwnerSupply {
     companion_table: Option<Result<SupplyTable, engine.memory.Refused>> = .None
 }
 
-pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache from { countries } needs { engine.memory.Game } {
+pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache needs { engine.memory.Game } {
     let provinces = try pointers_of(object<engine.world.GameState>(state), engine.world.GameState.PROVINCES)
-    CoreSupplyAccessCache { state, countries, provinces, systems: .None, anchors: .None, anchor_table: .None, owner: .None }
+    CoreSupplyAccessCache { state, countries: countries.clone(), provinces, systems: .None, anchors: .None, anchor_table: .None, owner: .None }
 }
 
 /// Whether the area is supplied from the capital of `owner_raw`: it is the capital's own, or one of its provinces has
@@ -246,19 +246,13 @@ priv fn CoreSupplyAccessCache.is_supplied(mut cache: CoreSupplyAccessCache, mut 
     if cache.anchor_table.is_none() { cache.anchor_table = .Some(try supply_table(object(anchors), true)) }
     for i in 0..members.count {
         let id = province_number(provinces, pointer_in(members, i)?)?
-        let .Some(hub) = kept(cache.anchor_table)?.lookup(id)? else { continue }
+        let .Some(hub) = kept(cache.anchor_table)?.number_of(id)? else { continue }
         if hub == 0 { continue }
         if owner.companion_table.is_none() { owner.companion_table = .Some(try supply_table(object(companion), false)) }
-        if kept(owner.companion_table)?.lookup(id)? is .Some(reach) && reach >= 0 { return true }
+        if kept(owner.companion_table)?.number_of(id)? is .Some(reach) && reach >= 0 { return true }
     }
     false
 }
-/// An answer that was asked for before.
-priv fn kept<T: std.Copy>(answer: Option<Result<T, engine.memory.Refused>>) -> T fails { engine.memory.Refused } {
-    let .Some(result) = answer else { return refused("movement answer not asked for")? }
-    settled(result)?
-}
-
 priv const SUPPLY_COMPANION: engine.memory.Field<engine.world.CountrySupplySystem, u64> = engine.memory.Field { offset: engine.world.CountrySupplySystem.COMPANION.offset }
 priv fn companion_of(systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     match systems {

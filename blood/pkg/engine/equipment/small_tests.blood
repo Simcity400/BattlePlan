@@ -1,28 +1,427 @@
 namespace engine.equipment
 
-priv fn image(base: u64, bytes: Vec<u8>) -> engine.memory.Image { engine.memory.Image.at(base, bytes.clone()) }
-priv fn put_i64(mut bytes: Vec<u8>, at: u64, value: i64) { bytes.put_u64_le(at, value.to_u64()) }
-
 test "allocations keep duplicates and the ends of the range, and their archetypes are checked" {
-    let bytes = Vec.zeroed_u8(0x600)
-    bytes.put_u64_le(0x100, EquipmentType.VTABLE_RVA.at)
-    bytes.put_u32_le(0x100 + EquipmentType.ARCHETYPE_ID.offset, std.u32.MAX)
+    let made = Made.with(0x1000, 0x600)
+    made.word(0x1100, EquipmentType.VTABLE_RVA.at)
+    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.offset, std.u32.MAX)
     let amounts = [std.i64.MIN, 0i64, std.i64.MAX]
     for i in 0..3u64 {
-        bytes.put_u64_le(i * AllocationEquipmentRow.STRIDE, 0x1100)
-        put_i64(mut bytes, i * AllocationEquipmentRow.STRIDE + AllocationEquipmentRow.AMOUNT.offset, amounts[i])
+        made.word(0x1000 + i * AllocationEquipmentRow.STRIDE, 0x1100)
+        made.amount(0x1000 + i * AllocationEquipmentRow.STRIDE + AllocationEquipmentRow.AMOUNT.offset, amounts[i])
     }
-    provide { engine.memory.Memory.Recorded(image(0x1000, bytes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         for i in 0..3u64 {
             let row = AllocationEquipmentRow.read(0x1000 + i * AllocationEquipmentRow.STRIDE, i.to_u32())?
             assert row == AllocationEquipmentRow { source_ordinal: i.to_u32(), archetype_id: -1, amount_raw: amounts[i], archetype_pointer: 0x1100 }
         }
-        assert (try AllocationEquipmentRow.read(0x15f0, 0)) is .Err(engine.memory.Refused { why: "equipment allocation unreadable" })
-        let seen: u64 = 0
-        engine.memory.List { data: 0x1000, count: 1 }.pointers("x") { _index, pointer => if engine.memory.read<u64>(pointer) == .Some(EquipmentType.VTABLE_RVA.at) { seen += 1 } }?
-        assert seen == 1
+        assert is_refused(try AllocationEquipmentRow.read(0x15f0, 0), "equipment allocation unreadable")
     }
-    provide { engine.memory.Memory.Recorded(image(0x1000, bytes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 1 }), engine.memory.Known.Nothing } {
-        assert (try AllocationEquipmentRow.read(0x1000, 0)) is .Err(engine.memory.Refused { why: "equipment archetype vtable mismatch" })
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 1 }), engine.memory.Known.Nothing } {
+        assert is_refused(try AllocationEquipmentRow.read(0x1000, 0), "equipment archetype vtable mismatch")
+    }
+}
+
+test "the archetype's number is found where Postern 1.20.2 moved it" {
+    let made = Made.with(0x1000, 0x600)
+    made.word(0x1000, 0x1100)
+    made.word(0x1100, EquipmentType.VTABLE_RVA.at)
+    made.half(0x1100 + EquipmentType.ARCHETYPE_ID.offset, 1)
+    made.half(0x1108 + EquipmentType.ARCHETYPE_ID.offset, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }), engine.memory.Known.Nothing } {
+        assert AllocationEquipmentRow.read(0x1000, 0)?.archetype_id == 2
+    }
+}
+
+test "an empty last target is not read, and its signed count survives" {
+    let made = Made.with(0x1000, 24)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert LastTargetInfo.read(0x1000)? == LastTargetInfoRow {}
+    }
+    made.word(0x1000, LastTargetInfo.VTABLE_RVA.at)
+    made.byte(0x1008, 0xfe)
+    made.number(0x100c, std.i32.MIN)
+    made.byte(0x1010, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert LastTargetInfo.read(0x1000)? == LastTargetInfoRow { present: 1, is_convoy: 0xfe, target_group_member_count: std.i32.MIN }
+    }
+}
+
+/// Three entries at 0x1000 of the design at 0x1100.
+priv fn entries_made() -> Made {
+    let made = Made.with(0x1000, 0x180)
+    made.word(0x1100, EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.word(0x1108, 0xfedc_ba98_0000_0046)
+    let amounts = [0i64, std.i64.MIN, std.i64.MAX]
+    for i in 0..3u64 {
+        made.word(0x1000 + i * EquipmentEntry.STRIDE, 0x1100)
+        made.amount(0x1000 + i * EquipmentEntry.STRIDE + EquipmentEntry.AMOUNT.offset, amounts[i])
+    }
+    made
+}
+
+test "entries keep signed amounts, whole handles, duplicates and their order" {
+    let made = entries_made()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<EquipmentEntryRow> = []
+        EquipmentEntry.walk(engine.memory.List { data: 0x1000, count: 3 }, mut rows)?
+        let amounts = [0i64, std.i64.MIN, std.i64.MAX]
+        assert rows.len() == 3
+        for i in 0..3u64 { assert rows[i] == EquipmentEntryRow { source_ordinal: i.to_u32(), variant_handle: 0xfedc_ba98_0000_0046, amount_raw: amounts[i], variant_pointer: 0x1100 } }
+        EquipmentEntry.walk(engine.memory.List {}, mut rows)?
+        assert rows.len() == 3
+        assert is_refused(try EquipmentEntry.walk(engine.memory.List { data: std.u64.MAX, count: 3 }, mut rows), "equipment array address overflow") || rows.len() == 3
+        assert is_refused(try EquipmentEntry.read(0x1171, 0), "equipment entry unreadable")
+    }
+    made.word(0x1010, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<EquipmentEntryRow> = []
+        assert is_refused(try EquipmentEntry.walk(engine.memory.List { data: 0x1000, count: 3 }, mut rows), "variant identity unreadable")
+    }
+    made.word(0x1108, 0x47)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert is_refused(try EquipmentEntry.read(0x1000, 0), "variant vtable or reference type mismatch")
+    }
+}
+
+/// A scientist at 0x200 whose template at 0x400 is shown by a trigger from line 17 of the first file.
+priv fn scientist_made() -> Made {
+    let made = Made.with(0, 0x2000)
+    made.room(SOURCE_FILES_RVA.at, 8)
+    made.word(SOURCE_FILES_RVA.at, 0xe00)
+    made.word(0x200 + Scientist.VISIBILITY_TEMPLATE.offset, 0x400)
+    made.word(0x400, ScientistTemplate.VTABLE_RVA.at)
+    let visible = 0x400 + ScientistTemplate.VISIBLE.offset
+    made.word(visible, Conjunction.VTABLE_RVA.at)
+    made.list(visible + Conjunction.CHILDREN.offset, 0x900, 1)
+    made.half(visible + Conjunction.SOURCE.offset + 4, 17)
+    made.byte(visible + Conjunction.HAS_SOURCE.offset, 1)
+    made.half(0xe00, 1)
+    made.word(0xe08, 0x1000)
+    made.word(0xe10, 1)
+    made.word(0x1000, 0x1020)
+    made.word(0x1008, 0x1020)
+    made.word(0x1020, 0x1000)
+    made.word(0x1028, 0x1000)
+    made.word(0x1030, 0x1100)
+    made.half(0x1100, 4)
+    made.half(0x1104, 1)
+    made.text(0x1108, "events/mod.txt")
+    made
+}
+
+test "where a scientist's condition stands is found, and an empty condition needs no place" {
+    let made = scientist_made()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let used: u64 = 0
+        assert Scientist.visibility(0x200, mut names, mut used)? == (1u8, Option.Some((0u64, 14u64, 17u32)))
+        assert used == 14 && names == std.bytes.of_str("events/mod.txt")
+        // The next name goes behind it.
+        assert Scientist.visibility(0x200, mut names, mut used)? == (1u8, Option.Some((14u64, 14u64, 17u32)))
+        assert used == 28 && names.len() == 28
+    }
+    made.half(0x400 + ScientistTemplate.VISIBLE.offset + Conjunction.CHILDREN.offset + 12, 0)
+    made.byte(0x400 + ScientistTemplate.VISIBLE.offset + Conjunction.HAS_SOURCE.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let used: u64 = 0
+        assert Scientist.visibility(0x200, mut names, mut used)? == (2u8, Option.None)
+    }
+    made.word(0x400, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let used: u64 = 0
+        assert is_refused(try Scientist.visibility(0x200, mut names, mut used), "scientist retained template identity mismatch")
+    }
+}
+
+/// A flag manager at 0x2000 whose flags have these tokens, set at the first hour with the value -32768 and -1 days left.
+priv fn flags_made(tokens: [u32]) -> Made {
+    let made = Made.with(0x2000, 0x40 + tokens.len() * ScriptFlag.STRIDE)
+    made.word(0x2000, FlagManager.VTABLE_RVA.at)
+    made.word(0x2008, 0x2040)
+    made.half(0x2010, tokens.len().to_u32())
+    made.half(0x2014, tokens.len().to_u32())
+    for i in 0..tokens.len() {
+        let at = 0x2040 + i * ScriptFlag.STRIDE
+        made.word(at, ScriptFlag.VTABLE_RVA.at)
+        made.half(at + ScriptFlag.TOKEN_ID.offset, tokens[i])
+        made.word(at + ScriptFlag.DATE.offset, ScriptFlag.DATE_VTABLE_RVA.at)
+        made.number(at + ScriptFlag.SET_HOUR.offset, std.i32.MIN)
+        made.word(at + ScriptFlag.DATE_SECONDARY.offset, ScriptFlag.DATE_SECONDARY_VTABLE_RVA.at)
+        made.short(at + ScriptFlag.VALUE.offset, std.i16.MIN)
+        made.short(at + ScriptFlag.REMAINING_DAYS.offset, -1)
+    }
+    made
+}
+
+test "only a flag with days left is written to every day" {
+    let made = flags_made([3u32, 4, 5])
+    let days = 0x2040 + 2 * ScriptFlag.STRIDE + ScriptFlag.REMAINING_DAYS.offset
+    for (value, count, wanted) in [(-1i16, 3u32, false), (0, 3, false), (1, 3, true), (1, 2, false), (1, 0, false)] {
+        made.short(days, value)
+        made.half(0x2014, count)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert FlagManager.daily_expiry_writes(0x2000) == wanted }
+    }
+    made.half(0x2014, 3)
+    for from in [0x2040 + 2 * ScriptFlag.STRIDE, 0x2010u64] {
+        made.cut(from)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert FlagManager.daily_expiry_writes(0x2000) }
+    }
+}
+
+test "flags are sorted by whole tokens and keep their signed fields" {
+    let made = flags_made([std.u32.MAX, 0])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<game.values.script_flag.Row> = []
+        FlagManager.walk(0x2000, mut rows)?
+        assert rows.len() == 2 && rows[1].token == std.u32.MAX
+        assert rows[0] == game.values.script_flag.Row { token: 0, set_hour: std.i32.MIN, value: std.i16.MIN, remaining_days: -1 }
+    }
+}
+
+test "more flags than are copied at once" {
+    let tokens = [200 - i.to_u32() for i in 0u64..130]
+    let made = flags_made(tokens)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<game.values.script_flag.Row> = []
+        FlagManager.walk(0x2000, mut rows)?
+        assert rows.len() == 130
+        for i in 0..130u64 { assert rows[i].token == 71 + i.to_u32() }
+    }
+}
+
+priv fn flags_refused(made: Made) -> str {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<game.values.script_flag.Row> = []
+        let read = try FlagManager.walk(0x2000, mut rows)
+        if read is .Err(refused) { refused.why.clone() } else { "${rows.len()} rows" }
+    }
+}
+
+test "duplicate flags, foreign rows and broken managers are told apart" {
+    let made = flags_made([7u32, 7])
+    assert flags_refused(made) == "duplicate flag token"
+    made.word(0x2040, 0)
+    assert flags_refused(made) == "script flag vtable mismatch"
+    let dated = flags_made([7u32, 8])
+    dated.word(0x2040 + ScriptFlag.DATE_SECONDARY.offset, 0)
+    assert flags_refused(dated) == "script flag date vtable mismatch"
+    let short = flags_made([7u32, 8])
+    short.cut(0x2040 + ScriptFlag.STRIDE + ScriptFlag.DATE_SECONDARY.offset)
+    assert flags_refused(short) == "script flag fields unreadable"
+    let empty = flags_made([])
+    empty.word(0x2008, 0)
+    assert flags_refused(empty) == "0 rows"
+    empty.number(0x2014, -1)
+    assert flags_refused(empty) == "flag manager header invalid"
+    empty.cut(0x2017)
+    assert flags_refused(empty) == "flag manager header unreadable"
+}
+
+/// A project status at 0x1000 whose pool at 0x1100 holds one project at 0x1200, with the token 0 in the first bucket.
+priv fn projects_made() -> Made {
+    let made = Made.with(0x1000, 0x400)
+    made.word(0x1000 + ProgramStatus.PROJECT_POOL.offset, 0x1100)
+    made.word(0x1100, ProjectPool.VTABLE_RVA.at)
+    made.list(0x1110, 0x1200, 1)
+    made.word(0x1130, 0x1180)
+    made.word(0x1200, engine.parts.Project.VTABLE_RVA.at)
+    made.half(0x121c, 4)
+    made
+}
+priv fn project_read(made: Made) -> Result<Option<(u32, u32)>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try ProjectPool.active_definition(0x1000, 0) }
+}
+
+test "a project's token is missing, negative, zero or broken, each for itself" {
+    let made = projects_made()
+    assert project_read(made) is .Ok(.None)
+    made.byte(0x1180, 1)
+    assert project_read(made) is .Ok(.Some((0, 4)))
+    made.short(0x1188, -2)
+    assert project_read(made) is .Ok(.None)
+    made.short(0x1188, 1)
+    assert is_refused(project_read(made), "project index outside pool")
+    made.short(0x1188, 0)
+    let short = projects_made()
+    short.byte(0x1180, 1)
+    short.cut(0x1185)
+    assert is_refused(project_read(short), "project index bucket unreadable")
+    made.word(0x1200, engine.parts.Project.VTABLE_RVA.at ^ 1)
+    assert is_refused(project_read(made), "active project vtable mismatch")
+}
+
+test "a player is told from his account by the texts" {
+    let made = Made.with(0x1000, 0x200)
+    made.text(0x1000 + Human.NAME.offset, "Somebody")
+    made.text(0x1000 + Human.PLATFORM_USER.offset, "Somebody")
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert Human.name_is_account(0x1000)? }
+    made.text(0x1000 + Human.NAME.offset, "Somebodx")
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert !Human.name_is_account(0x1000)?
+        assert is_refused(try Human.name_is_account(0x9000), "player name unreadable")
+        assert is_refused(try Human.name_is_account(std.u64.MAX), "player address overflow")
+    }
+}
+
+test "an operative's action names the state that it is about" {
+    assert OperativeAction.targets_state(OperativeAction.BUILD_NETWORK) && OperativeAction.targets_state(OperativeAction.PROPAGANDA)
+    assert !OperativeAction.targets_state(OperativeAction.CONTROL_TRADE) && !OperativeAction.targets_state(0) && !OperativeAction.targets_state(9)
+    assert OperativeAction.save_tokens()[2] == .OperativeCounterIntelligence
+}
+
+test "a design template is chosen by its factor, the first of equals, also when it is negative" {
+    let entries = [DesignTemplate { uses: 0, factor: 120_000, equipment: [2, 2] }, DesignTemplate { uses: 5, factor: 120_000, equipment: [3] }]
+    assert ProductionStatusDesignTemplates.selected(entries, [3u32, 2]) == .Some(0)
+    assert ProductionStatusDesignTemplates.selected(entries, [3u32]) == .Some(1)
+    assert ProductionStatusDesignTemplates.selected(entries, [7u32]) == .None
+    assert ProductionStatusDesignTemplates.selected([DesignTemplate { uses: -5, factor: -30, equipment: [2] }], [2u32]) == .Some(0)
+}
+
+test "design templates are read as they stand" {
+    let made = Made.with(0x1000, 0x800)
+    made.word(0x1000, ProductionStatus.VTABLE_RVA.at)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ProductionStatusDesignTemplates.read_templates(0x1000)?.is_empty() }
+    made.list(0x1000 + ProductionStatusDesignTemplates.RECORDS.offset, 0x1600, 1)
+    made.number(0x1600, -7)
+    made.amount(0x1608, 123_457)
+    made.list(0x1610, 0x1700, 3)
+    for (place, token) in [(0u64, 2u32), (4, 2), (8, std.u32.MAX)] { made.half(0x1700 + place, token) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert ProductionStatusDesignTemplates.read_templates(0x1000)? == [DesignTemplate { uses: -7, factor: 123_457, equipment: [2, 2, std.u32.MAX] }]
+    }
+    made.half(0x161c, 4)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert is_refused(try ProductionStatusDesignTemplates.read_templates(0x1000), "design template equipment roster invalid")
+    }
+}
+
+/// Knows how often the lists of portraits have changed.
+priv struct Revisions { array: u64, revision: Option<(u64, u64)> }
+impl PortraitCacheChanges for Revisions { fn revision(own: Revisions, array: u64) -> Option<(u64, u64)> { if array == own.array { own.revision } else { .None } } }
+
+test "a kept portrait needs the same character, place, list, revision and scope" {
+    let cache = PortraitCache.new()
+    let scope = (1u64, 2u64, 0u64, 4u64)
+    let key = PortraitCacheKey { pointer: 100, character: 7, header: [3; 16], start: 4, count: 2, revision: .Some((2, 9)) }
+    cache.begin(scope)
+    cache.remember(0, key)
+    let row = PortraitIdentity { pointer: 100, character: 7 }
+    assert cache.matches_census([row]) && !cache.matches_census([]) && !cache.matches_census([row, row])
+    assert !cache.matches_census([PortraitIdentity { pointer: 200, character: 7 }]) && !cache.matches_census([PortraitIdentity { pointer: 100, character: 99 }])
+    assert cache.prefix_match(scope, [row, row], 0, 1) == .Some((1, 6)) && cache.prefix_match(scope, [], 0, 1) == .None
+    assert cache.all_watched()
+    let array = 100 + Character.PORTRAIT_DATA.offset
+    assert cache.unchanged(Revisions { array, revision: .Some((2, 9)) }) && !cache.unchanged(Revisions { array, revision: .Some((2, 10)) }) && !cache.unchanged(Revisions { array: 0, revision: .None })
+    cache.begin(scope)
+    assert cache.matches(0, key)
+    for other in [
+        PortraitCacheKey { pointer: 200, ..key }
+        PortraitCacheKey { character: 8, ..key }
+        PortraitCacheKey { header: [4; 16], ..key }
+        PortraitCacheKey { start: 5, ..key }
+        PortraitCacheKey { revision: .Some((2, 10)), ..key }
+        PortraitCacheKey { revision: .Some((3, 9)), ..key }
+        PortraitCacheKey { revision: .None, ..key }
+    ] { assert !cache.matches(0, other) }
+    assert !cache.matches(1, key)
+    cache.invalidate()
+    cache.begin(scope)
+    assert !cache.matches(0, key)
+    cache.remember(0, key)
+    cache.begin((1, 3, 0, 4))
+    assert !cache.matches(0, key)
+    cache.remember(0, key)
+    cache.finish(0)
+    assert !cache.matches(0, key)
+}
+
+test "an image of portraits gives only what lies in its text" {
+    let image = HolderImage.new([0; 16], [EntryImage { head: [0; 16], text: [1, 2] }, EntryImage { head: [0; 16], text: [2, 2] }, EntryImage { head: [0; 16], text: [std.u64.MAX, 1] }], [7, 8, 9])
+    assert image.identity(0)? == [8u8, 9]
+    for (index, why) in [(1u64, "character portrait pre-image outside its text"), (2, "character portrait pre-image outside its text"), (3, "character portrait pre-image entry outside its holder")] {
+        let length = try { image.identity(index)?.len() }
+        assert is_refused(length, why)
+    }
+}
+
+test "a census is unchanged only after a whole pass over the same state" {
+    let census = PortraitCensus.new()
+    let rows = [PortraitIdentity { pointer: 1, character: 1 }, PortraitIdentity { pointer: 2, character: 2 }]
+    census.begin(9, 1)
+    for row in rows { census.push(row) }
+    census.finish(2)
+    assert !census.unchanged() && census.rows(9) is .Some(known) && known == rows && census.rows(8) is .None && census.stamp() == 1
+    census.begin(9, 2)
+    for row in rows { census.push(row) }
+    census.finish(2)
+    assert census.unchanged() && census.stamp() == 2
+    census.begin(9, 3)
+    census.push(rows[0])
+    census.finish(1)
+    assert !census.unchanged() && census.rows(9) is .Some(fewer) && fewer.len() == 1
+    census.begin(8, 4)
+    census.push(rows[0])
+    census.finish(1)
+    assert !census.unchanged()
+    census.begin(8, 5)
+    census.push(rows[0])
+    census.finish(2)
+    assert census.rows(8) is .None
+}
+
+/// Kinds of equipment at 0x1000 and 0x2000: the first is its own archetype, the second is of the first.
+test "a category is asked for once while the definitions stand" {
+    let made = Made.with(0x1000, 0x2000)
+    for at in [0x1000u64, 0x2000] { made.word(at, EquipmentType.VTABLE_RVA.at) }
+    made.word(0x1000 + EquipmentType.ARCHETYPE.offset, 0x1000)
+    made.word(0x2000 + EquipmentType.ARCHETYPE.offset, 0x1000)
+    made.word(0x1000 + EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 0x40 | 0x181)
+    made.word(0x2000 + EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0x8000)
+    let cache = CategoryCache {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert is_refused(try cache.classify(0x1000, 0x40), "equipment category writer certificate unavailable")
+        cache.prepare(.Some((1, 2, 3)))
+        assert cache.classify(0x1000, 0x40)? && !cache.classify(0x1000, 1)?
+        // Of the second kind neither its own flags nor those of the first say 1.
+        assert cache.classify(0x2000, 0x40)? && cache.classify(0x2000, 0x8000)? && !cache.classify(0x2000, 1)?
+        assert is_refused(try cache.classify(0, 1), "equipment category archetype cycle or null")
+    }
+    provide { engine.memory.Memory.Recorded(Made.new().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        cache.prepare(.Some((1, 2, 3)))
+        assert cache.classify(0x2000, 0x40)?
+        cache.prepare(.Some((1, 2, 4)))
+        assert is_refused(try cache.classify(0x2000, 0x40), "equipment category identity unreadable")
+    }
+}
+
+test "a stored text keeps the reasons that are recorded" {
+    let made = Made.with(0x1000, 0x200)
+    made.text(0x1000, "short")
+    made.long_text(0x1020, 0x1100, std.bytes.of_str("a text that is longer"))
+    made.word(0x1050, 9)
+    made.word(0x1058, 8)
+    made.word(0x1070, 4)
+    made.word(0x1078, 20)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for whole in [false, true] {
+            let short = if whole { StoredString.read_whole(0x1000)? } else { StoredString.read(0x1000)? }
+            let bytes: [u8; 32] = [0; 32]
+            short.copy_to(mut bytes)?
+            assert short.len == 5 && bytes[..5] == std.bytes.of_str("short") && short.inline_bytes().is_some() == whole
+            let long = if whole { StoredString.read_whole(0x1020)? } else { StoredString.read(0x1020)? }
+            long.copy_to(mut bytes)?
+            assert long.len == 21 && long.source() == 0x1100 && bytes[..6] == std.bytes.of_str("a text") && long.inline_bytes().is_none()
+        }
+        assert (try StoredString.read(0x1040)) is .Err(.Header) && (try StoredString.read(0x1060)) is .Err(.NullPointer) && (try StoredString.read(0)) is .Err(.Unreadable) && (try StoredString.read_whole(0x9000)) is .Err(.Unreadable)
+        let bytes: [u8; 4] = [0; 4]
+        assert (try StoredString.read(0x1000)?.copy_to(mut bytes)) is .Err(.Overflow)
+    }
+    made.byte(0x1100 + 21, 1)
+    made.byte(0x1005, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let bytes: [u8; 32] = [0; 32]
+        assert (try StoredString.read(0x1020)?.copy_to(mut bytes)) is .Err(.Terminator) && (try StoredString.read_whole(0x1000)?.copy_to(mut bytes)) is .Err(.Terminator)
     }
 }

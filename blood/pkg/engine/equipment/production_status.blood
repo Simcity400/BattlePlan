@@ -10,8 +10,8 @@ pub const ProductionStatus.CONSTRUCTION_LINES: engine.memory.Field<ProductionSta
 pub const ProductionStatus.CONSTRUCTION_LINES_CAPACITY: engine.memory.Field<ProductionStatus, u32> = engine.memory.Field { offset: 0x78 }
 pub const ProductionStatus.CONSTRUCTION_LINES_COUNT: engine.memory.Field<ProductionStatus, u32> = engine.memory.Field { offset: 0x7c }
 pub const ProductionStatus.CONSTRUCTION_POINTER_STRIDE: u64 = 0x8
-priv const ProductionStatus.AVAILABLE_EQUIPMENT: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
-priv const ProductionStatus.BEST_VARIANT_CANDIDATES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+const ProductionStatus.AVAILABLE_EQUIPMENT: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
+const ProductionStatus.BEST_VARIANT_CANDIDATES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
 pub const ProductionStatus.FOREIGN_EQUIPMENT: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
 pub const ProductionStatus.ORGANISATIONS: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x130 }
 pub const ProductionStatus.POLICIES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x148 }
@@ -57,7 +57,7 @@ pub fn ProductionStatus.policies_header(country: engine.memory.Country) -> Optio
 }
 
 @derive(Copy)
-priv struct Policy {}
+struct Policy {}
 priv const POLICY_HEAD: engine.memory.Shape<Policy> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 12 }])
 
 /// Fills `output` with the tokens of the policies. It must have the length of the list.

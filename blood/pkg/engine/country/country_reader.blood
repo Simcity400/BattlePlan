@@ -13,12 +13,9 @@ pub struct CountryReader {
     priv game_state: u64
     /// This hour's capture has checked every slot already.
     priv is_known: bool
-    priv reserved: std.cell.Cell<ReservedAt>
+    /// The reserved country, if this hour's capture has looked for it: where it lies, and whether it is sound.
+    priv reserved_at: Option<(u64, bool)>
 }
-
-/// Where the reserved country lies, as far as this reader has looked.
-@derive(Copy)
-priv enum ReservedAt { NotLooked, Nowhere, At { pointer: u64, is_sound: bool } }
 
 priv const OUTSIDE_LINKS: str = "country link unreadable or outside country table"
 
@@ -38,9 +35,9 @@ pub fn CountryReader.from_arrays(game_state: u64, parts: [engine.memory.List; 2]
     if links.count == 0 { return refused("country links have no sentinel slot")? }
     let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("module address overflow")? }
     let is_known = if engine.memory.Known.countries(game_state) is .Some(lists) { lists.slots == countries.count } else { false }
-    let reader = CountryReader { countries, links, table, game_state, is_known, reserved: std.cell.Cell.new(ReservedAt.NotLooked) }
-    if Country.cached_reserved_observation(game_state) is .Some(found) { reader.remember(found) }
-    reader
+    let reserved_at: Option<(u64, bool)> = .None
+    if Country.cached_reserved_observation(game_state) is .Some(found) && found.pointer is .Some(pointer) { reserved_at = .Some((pointer, (try found.country()).is_ok())) }
+    CountryReader { countries, links, table, game_state, is_known, reserved_at }
 }
 
 pub fn CountryReader.arrays(reader: CountryReader) -> [engine.memory.List; 2] { [reader.countries, reader.links] }
@@ -48,20 +45,11 @@ pub fn CountryReader.count(reader: CountryReader) -> u32 { reader.countries.coun
 
 pub fn CountryReader.reserved(reader: CountryReader) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { reader.reserved_observation().country()? }
 pub fn CountryReader.reserved_observation(reader: CountryReader) -> engine.memory.ReservedCountry needs { engine.memory.Game } {
-    let found = Country.cached_reserved_observation(reader.game_state) ?? Country.observe_reserved_from_array(reader.countries)
-    reader.remember(found)
-    found
+    Country.cached_reserved_observation(reader.game_state) ?? Country.observe_reserved_from_array(reader.countries)
 }
-priv fn CountryReader.remember(reader: CountryReader, found: engine.memory.ReservedCountry) {
-    let .Some(pointer) = found.pointer else {
-        reader.reserved.set(.Nowhere)
-        return
-    }
-    reader.reserved.set(.At { pointer, is_sound: (try found.country()).is_ok() })
-}
-/// Whether this is the reserved country's object, as far as the reader has looked for it.
-priv fn CountryReader.is_reserved(reader: CountryReader, pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .At { pointer: reserved, is_sound } = reader.reserved.get() else { return false }
+/// Whether this is the reserved country's object. Fails when it is and that country is not sound.
+priv fn CountryReader.is_known_reserved(reader: CountryReader, pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some((reserved, is_sound)) = reader.reserved_at else { return false }
     if pointer != reserved { return false }
     if !is_sound { let _ = reader.reserved()? }
     true
@@ -147,12 +135,9 @@ priv fn CountryReader.read_slot(reader: CountryReader, slot: u32, skips_reserved
     if slot == 0 { return refused("country id is zero")? }
     if reader.is_known && slot < reader.countries.count { return engine.memory.Known.country_in(slot) }
     let pointer = reader.pointer_at(slot)?
-    if pointer == 0 || (skips_reserved && reader.is_reserved(pointer)?) { return .None }
+    if pointer == 0 || (skips_reserved && reader.is_known_reserved(pointer)?) { return .None }
     let id = Country.identity(pointer, reader.table)?
-    if skips_reserved && id == 0 {
-        let _ = reader.reserved_observation()
-        if reader.is_reserved(pointer)? { return .None }
-    }
+    if skips_reserved && id == 0 && reader.reserved_observation().is_at(pointer)? { return .None }
     let own = reader.canonical(id)?
     if reader.canonical(slot)? != own { return refused("country slot and object resolve to different countries")? }
     if reader.canonical(own)? != own { return refused("country link does not resolve to its canonical object")? }

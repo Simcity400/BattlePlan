@@ -3,7 +3,7 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct LastTargetInfo {}
-priv const LastTargetInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a168 }
+const LastTargetInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a168 }
 
 @derive(Copy, Eq, Default)
 pub struct LastTargetInfoRow { pub present: u8 = 0, pub is_convoy: u8 = 0, pub target_group_member_count: i32 = 0 }

@@ -16,6 +16,8 @@ pub const EquipmentType.HULL_SPRITE: engine.memory.Field<EquipmentType, engine.m
 pub const EquipmentType.IS_ARCHETYPE: engine.memory.Field<EquipmentType, u8> = engine.memory.Field { offset: 0x5b5 }
 pub const EquipmentType.MAX_MIL_FACTORIES: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x600 }
 pub const EquipmentType.MAX_NAV_FACTORIES: engine.memory.Field<EquipmentType, engine.memory.Place> = engine.memory.Field { offset: 0x608 }
+/// The stat that Postern 1.20.2 put in: from here on everything lies 8 bytes further on.
+pub const EquipmentType.MAX_STRENGTH_FACTOR: engine.memory.Field<EquipmentType, i64> = engine.memory.Field { offset: 0x338 }
 pub const EquipmentType.NORMALIZE_FIRST_CLEAR: u64 = 0x181
 pub const EquipmentType.NORMALIZE_FIRST_SELECTOR: u64 = 0x40
 pub const EquipmentType.NORMALIZE_SECOND_CLEAR: u64 = 0x101

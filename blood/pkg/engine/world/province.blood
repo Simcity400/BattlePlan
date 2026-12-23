@@ -32,6 +32,9 @@ priv fn province_list(game_state: u64, invalid: str) -> engine.memory.List needs
     list
 }
 
+/// The same list for preparations of invasions, which say so in their own words.
+pub fn Province.invasion_provinces(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.Object<GameState> { address: game_state }.list(GameState.PROVINCES, 8), "invasion preparation array unreadable or invalid")? }
+
 /// Calls `each` with up to 64 numbers of provinces and where these lie: all provinces, or the listed ones.
 priv fn each_provinces(list: engine.memory.List, listed: Option<[u32]>, outside: str, unreadable: str, each: ([u32], [u64]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let .Some(listed) = listed else {

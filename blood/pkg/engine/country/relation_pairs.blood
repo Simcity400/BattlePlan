@@ -1,0 +1,125 @@
+/// Checks a relation from both of its ends. The game keeps it in the diplomacy of both countries, in what each of them
+/// holds against the other, and once in the list that the save file is written from. All of these must agree.
+namespace engine.country
+
+/// What the readers of one kind of relation say when something is not as it must be.
+priv struct PairWords {
+    diplomacy: DiplomacyWords
+    /// A field that cannot be read.
+    field: str
+    matrix: str
+    /// Which place of the matrix cannot be read, or has nothing.
+    slot: str
+    no_status: str
+    target: str
+    disagree: str
+    /// The same for the lists that must hold the relation.
+    vector: str
+    entry: str
+    null: str
+    count: str
+    changed: str
+}
+
+/// The countries at the ends of relations. Each is looked up once.
+pub struct RelationEnds {
+    pub countries: CountryReader
+    priv by_number: Vec<Option<engine.memory.Country>>
+    /// The diplomacy of the country with this slot, 0 until it is asked for.
+    priv diplomacies: Vec<u64>
+    /// By the address of a diplomacy: its list of relations, and where that lies in `entries`, in rising order.
+    priv owned: Map<u64, (engine.memory.List, u64)>
+    priv entries: Vec<u64>
+}
+pub fn RelationEnds.new(countries: CountryReader) -> RelationEnds {
+    let numbers = countries.arrays()[1].count.to_u64()
+    RelationEnds { countries: countries.clone(), by_number: Vec.filled(numbers, Option<engine.memory.Country>.None), diplomacies: Vec.filled(countries.count().to_u64(), 0u64), owned: Map.new(), entries: [] }
+}
+
+pub fn RelationEnds.resolve(mut ends: RelationEnds, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let number = raw.to_u64()
+    if number < ends.by_number.len() && ends.by_number[number] is .Some(known) { return known }
+    let country = ends.countries.resolve(raw)?
+    if number < ends.by_number.len() { ends.by_number[number] = .Some(country) }
+    country
+}
+priv fn ends_diplomacy(mut ends: RelationEnds, country: engine.memory.Country, words: DiplomacyWords) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = country.canonical_slot.to_u64()
+    if ends.diplomacies[slot] == 0 { ends.diplomacies[slot] = diplomacy_of(country.pointer, words)?.address }
+    ends.diplomacies[slot]
+}
+
+priv fn relation_matrix(diplomacy: u64, why: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(matrix) = object<engine.parts.DiplomacyStatus>(diplomacy).list(engine.parts.DiplomacyStatus.RELATIONS, 8) else { return refused(why)? }
+    matrix
+}
+
+/// What the owner of `diplomacy` holds against `target`. It must name `relation` in the field `kept_at`.
+priv fn pair_status(mut ends: RelationEnds, diplomacy: u64, target: engine.memory.Country, kept_at: engine.memory.Field<RelationStatus, u64>, relation: u64, words: PairWords) -> engine.memory.Object<RelationStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy, words.matrix)?, target.canonical_slot, words.slot)?)
+    if status.address == 0 { return refused(words.no_status)? }
+    expect_status(status, diplomacy, words.field)?
+    if ends.resolve(status.expect(RelationStatus.TARGET_COUNTRY, words.field)?)?.canonical_slot != target.canonical_slot { return refused(words.target)? }
+    if status.expect(kept_at, words.field)? != relation { return refused(words.disagree)? }
+    status
+}
+priv fn expect_status(status: engine.memory.Object<RelationStatus>, diplomacy: u64, field: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(status, RelationStatus.VTABLE_RVA, "relation status vtable withheld", "relation status vtable mismatch")?
+    if status.expect(RelationStatus.DIPLOMACY_STATUS, field)? != diplomacy { return refused("relation status diplomacy mismatch")? }
+}
+
+/// Fails unless both ends hold the relation. `ends_of` are the countries it names, the first one first.
+priv fn expect_paired(mut ends: RelationEnds, ends_of: [engine.memory.Country; 2], kept_at: engine.memory.Field<RelationStatus, u64>, relation: u64, words: PairWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first = ends_diplomacy(mut ends, ends_of[0], words.diplomacy)?
+    let second = ends_diplomacy(mut ends, ends_of[1], words.diplomacy)?
+    let first_status = pair_status(mut ends, first, ends_of[1], kept_at, relation, words)?
+    let second_status = pair_status(mut ends, second, ends_of[0], kept_at, relation, words)?
+    expect_owned_once(mut ends, first, relation, words)?
+    expect_owned_once(mut ends, second, relation, words)?
+    expect_times(first_status, RelationStatus.SUBRELATIONS, relation, 1, words)?
+    expect_times(second_status, RelationStatus.SUBRELATIONS, relation, 1, words)?
+    expect_times(first_status, RelationStatus.SERIALIZABLE_RELATIONS, relation, 1, words)?
+    expect_times(second_status, RelationStatus.SERIALIZABLE_RELATIONS, relation, 0, words)?
+}
+
+priv fn expect_times<Of>(at: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>, relation: u64, times: u32, words: PairWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = at.list(field, 8) else { return refused(words.vector)? }
+    let found: u32 = 0
+    list.pointers(words.entry) { _, pointer =>
+        if pointer == 0 { return refused(words.null)? }
+        if pointer == relation { found += 1 }
+    }?
+    if found != times { return refused(words.count)? }
+}
+/// The same for the relations of a country, which are read once for all of them.
+priv fn expect_owned_once(mut ends: RelationEnds, diplomacy: u64, relation: u64, words: PairWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = object<engine.parts.DiplomacyStatus>(diplomacy).list(OWNED_RELATIONS, 8) else { return refused(words.vector)? }
+    if !ends.owned.contains(diplomacy) {
+        let start = ends.entries.len()
+        push_relations(list, mut ends.entries, words.entry, words.null)?
+        std.slice.sort_u64(mut ends.entries[start..])
+        ends.owned.insert(diplomacy, (list, start))
+    }
+    let .Some((known, start)) = ends.owned.lookup(diplomacy) else { return refused(words.changed)? }
+    if known != list { return refused(words.changed)? }
+    let low = start
+    let high = start + list.count.to_u64()
+    let end = high
+    while low < high {
+        let middle = (low + high) / 2
+        if ends.entries[middle] < relation { low = middle + 1 } else { high = middle }
+    }
+    let is_there = low < end && ends.entries[low] == relation
+    let is_twice = low + 1 < end && ends.entries[low + 1] == relation
+    if !is_there || is_twice { return refused(words.count)? }
+}
+
+priv const OWNED_RELATIONS: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset }
+/// Pushes the addresses of a list, none of which may be 0.
+priv fn push_relations(list: engine.memory.List, mut to: Vec<u64>, unreadable: str, null: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    list.pointers(unreadable) { _, pointer =>
+        if pointer == 0 { return refused(null)? }
+        to.push(pointer)
+    }?
+}
+priv const RELATION_KIND: engine.memory.Shape<Relation> = engine.memory.Shape.new([Relation.TYPE_ID.part()])

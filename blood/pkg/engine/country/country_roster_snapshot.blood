@@ -1,0 +1,46 @@
+/// The countries of an hour as its capture knew them, for readers that run after the capture.
+namespace engine.country
+
+pub struct RosterSnapshot {
+    priv slots: Vec<Option<engine.memory.Country>>
+    priv game_state: u64
+    priv arrays: Option<[engine.memory.List; 2]>
+    priv reserved: Option<engine.memory.ReservedCountry>
+}
+
+pub fn RosterSnapshot.new() -> RosterSnapshot { RosterSnapshot { slots: [], game_state: 0, arrays: .None, reserved: .None } }
+pub fn RosterSnapshot.clear(mut snapshot: RosterSnapshot) {
+    snapshot.slots.clear()
+    snapshot.arrays = .None
+    snapshot.reserved = .None
+}
+
+/// Takes over what the capture of this hour knows. Answers false when it knows nothing.
+pub fn RosterSnapshot.capture(mut snapshot: RosterSnapshot, game_state: u64) -> bool needs { engine.memory.Known } {
+    snapshot.clear()
+    snapshot.game_state = game_state
+    let .Some(lists) = engine.memory.Known.countries(game_state) else { return false }
+    for slot in 0..lists.slots { snapshot.slots.push(engine.memory.Known.country_in(slot)) }
+    snapshot.arrays = .Some(lists.arrays)
+    true
+}
+pub fn RosterSnapshot.capture_reserved_observation(mut snapshot: RosterSnapshot, game_state: u64, observation: engine.memory.ReservedCountry) {
+    snapshot.game_state = game_state
+    if !snapshot.slots.is_empty() { snapshot.slots[0] = (try observation.country()).ok() }
+    snapshot.reserved = .Some(observation.clone())
+}
+
+pub fn RosterSnapshot.roster(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.CountryLists> {
+    if snapshot.game_state != game_state { return .None }
+    .Some(engine.memory.CountryLists { slots: snapshot.slots.len().to_u32(), arrays: snapshot.arrays? })
+}
+pub fn RosterSnapshot.country_in(snapshot: RosterSnapshot, slot: u32) -> Option<engine.memory.Country> { if slot.to_u64() < snapshot.slots.len() { snapshot.slots[slot.to_u64()] } else { .None } }
+pub fn RosterSnapshot.reserved_observation(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.ReservedCountry> { if snapshot.game_state == game_state { snapshot.reserved.clone() } else { .None } }
+
+/// Answers readers from a snapshot. What it does not hold, the layer below may know.
+pub layer engine.memory.Known.Snapshot(snapshot: view RosterSnapshot): engine.memory.Known needs { engine.memory.Known } {
+    fn countries(game_state: u64) -> Option<engine.memory.CountryLists> { snapshot.roster(game_state) }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { snapshot.country_in(slot) }
+    fn reserved_country(game_state: u64) -> Option<engine.memory.ReservedCountry> { snapshot.reserved_observation(game_state) }
+    ..
+}
