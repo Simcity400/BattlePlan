@@ -612,6 +612,7 @@ dependencies = [
  "viewer-tooltip",
  "viewer-window-host",
  "views",
+ "webp-animation",
  "wgpu",
  "widget-bars",
  "widget-card",

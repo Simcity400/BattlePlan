@@ -312,6 +312,14 @@ impl Surface {
     }
 }
 
+fn opening_crop(job: &app_state::export::Job) -> viewer::video_export::CropRect {
+    if job.framed.camera.mode == app_state::export::CameraMode::Scripted {
+        return viewer::video_export::CropRect::default();
+    }
+    let crop = job.config.crop;
+    viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
+}
+
 impl Map {
     pub(super) fn visual_mod_notes(&self) -> Vec<String> {
         self.surface.visual_mod_notes()
@@ -332,8 +340,7 @@ impl Map {
             Some(loaded) => loaded.again(run, rect, &tokens, &styles),
             None => Surface::new(run, MAP, rect, &tokens, &styles)?,
         };
-        let crop = job.config.crop;
-        surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        surface.map.crop(job.source(), opening_crop(job));
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::gpu::unstarted(&error))?;
         card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
@@ -360,8 +367,7 @@ impl Map {
             .pending
             .filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted)
             .map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
-        let crop = job.config.crop;
-        self.surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        self.surface.map.crop(job.source(), opening_crop(job));
         if job.framed.camera.mode == app_state::export::CameraMode::Fixed
             && let Some(place) = job.framed.place
         {
