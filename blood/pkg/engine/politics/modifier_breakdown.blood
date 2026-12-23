@@ -59,6 +59,11 @@ priv fn node_name(address: u64) -> Vec<u8> needs { engine.memory.Game } fails { 
     name
 }
 
+priv fn source_node(address: u64, children: u32) -> game.values.modifier_breakdown.SourceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values: Vec<game.values.modifier_breakdown.SourceValue> = []
+    engine.world.ModifierAccumulator.entries_at(address) { key, raw => values.push(game.values.modifier_breakdown.SourceValue { key, raw }) }?
+    game.values.modifier_breakdown.SourceNode { children, name: node_name(address)?, values: move values }
+}
 /// Calls `visit` with each node of the tree at `root` and its place in the order.
 pub fn ModifierBreakdown.source_nodes(root: u64, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let way: Vec<TreePlace> = []
@@ -66,9 +71,8 @@ pub fn ModifierBreakdown.source_nodes(root: u64, visit: (u32, game.values.modifi
     let ordinal: u32 = 0
     loop {
         let children = tree_children(address, way, SOURCE_WORDS)?
-        let values: Vec<game.values.modifier_breakdown.SourceValue> = []
-        engine.world.ModifierAccumulator.entries_at(address) { key, raw => values.push(game.values.modifier_breakdown.SourceValue { key, raw }) }?
-        visit(ordinal, game.values.modifier_breakdown.SourceNode { children: children.count, name: node_name(address)?, values: move values })?
+        let node = source_node(address, children.count)?
+        visit(ordinal, node)?
         ordinal += 1
         way.push(TreePlace { address, children, next: 0 })
         let .Some(next) = next_node(mut way, SOURCE_WORDS)? else { return }

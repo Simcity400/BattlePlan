@@ -84,7 +84,8 @@ priv const CHILD: engine.memory.Shape<engine.world.Modifier> = engine.memory.Sha
 priv fn push_children(country: engine.memory.Country, keys: CountryStabilityKeys, mut children: Vec<Child>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let list = need(object<engine.country.Country>(country.pointer).list(CHILDREN, 8), "country modifier children unreadable")?
     let table = stability_site(engine.world.Modifier.VTABLE_RVA)?
-    list.pages("country stability pointers unreadable") { _, page =>
+    list.pages(LOST_POINTERS) { first, page =>
+        whole_page(list, first, page)?
         let heads = engine.memory.gather(page.to_vec(), CHILD)
         for i in 0..page.len() { if child_entries(heads, i) is .Some(entries) { engine.memory.Memory.hint(entries.data, std.num.min(entries.count.to_u64(), ENTRIES_AT_ONCE) * engine.parts.ModifierEntry.STRIDE) } }
         for i in 0..page.len() {
@@ -214,7 +215,8 @@ priv fn push_idea_sources(status: engine.memory.Object<engine.parts.PoliticalSta
     let ideas = need(status.list(engine.parts.PoliticalStatus.IDEAS, 8), "active idea array invalid")?
     let primary = stability_site(engine.parts.Idea.VTABLE_RVA)?
     let secondary = stability_site(engine.parts.Idea.SECONDARY_VTABLE_RVA)?
-    ideas.pages("country stability pointers unreadable") { _, page =>
+    ideas.pages(LOST_POINTERS) { first, page =>
+        whole_page(ideas, first, page)?
         for slot in page { hint_source(slot.wrapping_add(IDEA_MODIFIER)) }
         for slot in page {
             let idea = idea_object(stability_target(slot)?, primary, secondary)?
@@ -265,7 +267,8 @@ priv fn push_advisor_sources(country: engine.memory.Object<engine.country.Countr
     if stability_target(std.bytes.load_u64_le(head, engine.country.CountryRosters.OWNER.offset))? != country.address { return refused(wrong)? }
     let advisors = need(object<engine.parts.CountryCharacters>(characters).list(engine.parts.CountryCharacters.APPOINTED_ADVISORS, 8), "appointed advisor array invalid")?
     let table = stability_site(engine.equipment.Advisor.VTABLE_RVA)?
-    advisors.pages("country stability pointers unreadable") { _, page =>
+    advisors.pages(LOST_POINTERS) { first, page =>
+        whole_page(advisors, first, page)?
         for pointer in page { hint_source(pointer.wrapping_add(ADVISOR_MODIFIER)) }
         for pointer in page {
             let advisor = object<engine.equipment.Advisor>(stability_target(pointer)?)

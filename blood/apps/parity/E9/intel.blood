@@ -1,0 +1,409 @@
+/// The readers of `engine.intel`, line for line as `intel.rs` writes them.
+namespace parity_e9
+
+impl E9Told for engine.intel.AgencyUpgradeLevelsRow {
+    fn e9_tell(row: engine.intel.AgencyUpgradeLevelsRow, mut out: str) {
+        out.push(" ${row.country} ${row.ordinal} ${row.definition_pointer} ${row.branch_pointer}")
+        each([row.upgrade_token, row.branch_token], mut out)
+        out.push(" ${row.level} ${row.identity_status}")
+    }
+}
+impl E9Told for engine.intel.AgencyUpgradeLevelsRefusal {
+    fn e9_tell(row: engine.intel.AgencyUpgradeLevelsRefusal, mut out: str) {
+        out.push(" ${row.country} ${row.ordinal} ${row.definition_pointer} ${row.branch_pointer}")
+        each([row.upgrade_token, row.branch_token], mut out)
+        out.push(" ${row.identity_status}")
+    }
+}
+impl E9Told for engine.intel.AgencyUpgradeLevelsCurrent {
+    fn e9_tell(row: engine.intel.AgencyUpgradeLevelsCurrent, mut out: str) {
+        each([row.upgrade_token, row.branch_token], mut out)
+        E9Told.e9_tell(row.level, mut out)
+        out.push(" ${row.identity_status}")
+        each([row.time_modifier_raw, row.factory_use_raw], mut out)
+        each([row.factories_available, row.shared_slots], mut out)
+    }
+}
+impl E9Told for engine.intel.IntelligenceAgencyRow {
+    fn e9_tell(row: engine.intel.IntelligenceAgencyRow, mut out: str) {
+        out.push(" ${row.country} ${row.upgrade_progress_raw} ${row.defense_raw} ${row.active_count} ${row.admission_ceiling} ${row.unknown_f0} ${row.created}")
+        E9Told.e9_tell(row.name, mut out)
+        E9Told.e9_tell(row.upgrade, mut out)
+    }
+}
+impl E9Told for engine.intel.CapturedOperativeRow {
+    fn e9_tell(row: engine.intel.CapturedOperativeRow, mut out: str) {
+        out.push(" ${row.country} ${row.ordinal} ${row.operative}")
+        E9Told.e9_tell(row.owner, mut out)
+    }
+}
+impl E9Told for engine.intel.OperativeLeaderRow {
+    fn e9_tell(row: engine.intel.OperativeLeaderRow, mut out: str) {
+        out.push(" ${row.id} ${row.owner_country} ${row.roster_country} ${row.roster_kind} ${row.ordinal} ${row.assignment} ${row.experience_raw}")
+        E9Told.e9_tell(row.skill, mut out)
+        out.push(" ${row.capturer_country} ${row.captured_hour}")
+        each([row.action_variant, row.target_country], mut out)
+        E9Told.e9_tell(row.operation, mut out)
+        E9Told.e9_tell(row.name, mut out)
+        E9Told.e9_tell(row.cooldown_kind, mut out)
+        each([row.cooldown_start_hour, row.cooldown_end_hour], mut out)
+    }
+}
+impl E9Told for engine.intel.OperativeLeaderRefusal {
+    fn e9_tell(row: engine.intel.OperativeLeaderRefusal, mut out: str) {
+        out.push(" ${row.id} ${row.roster_country} ${row.roster_kind}")
+        E9Told.e9_tell(row.reason, mut out)
+    }
+}
+impl E9Told for engine.intel.OperativeMissionsRow {
+    fn e9_tell(row: engine.intel.OperativeMissionsRow, mut out: str) {
+        out.push(" ${row.native_pointer}")
+        each([row.map_selected, row.map_warning], mut out)
+        out.push(" ${row.roster_country} ${row.id} ${row.ordinal} ${row.owner_country} ${row.assignment}")
+        E9Told.e9_tell(row.cooldown_kind, mut out)
+        each([row.cooldown_start_hour, row.cooldown_end_hour], mut out)
+        each([row.variant, row.target_country], mut out)
+        E9Told.e9_tell(row.target_state, mut out)
+        E9Told.e9_tell(row.ideology, mut out)
+        each([row.pending_variant, row.pending_country], mut out)
+        E9Told.e9_tell(row.pending_state, mut out)
+        E9Told.e9_tell(row.pending_ideology, mut out)
+        E9Told.e9_tell(row.portrait, mut out)
+        each([row.root_out_country_factor, row.root_out_operative_factor], mut out)
+        E9Told.e9_tell(row.root_out_nationality, mut out)
+    }
+}
+impl E9Told for engine.intel.EffectRoots {
+    fn e9_tell(value: engine.intel.EffectRoots, mut out: str) {
+        each(value.keys, mut out)
+        out.push(" ${value.key_count}")
+        each(value.roots, mut out)
+        out.push(" ${value.owned_states} ${value.network_gain_scale}")
+    }
+}
+impl E9Told for engine.intel.CryptologyRow { fn e9_tell(row: engine.intel.CryptologyRow, mut out: str) { out.push(" ${row.owner_country} ${row.target_country} ${row.amount_raw} ${row.bonus_days} ${row.bonus_active} ${row.decrypting} ${row.ordinal}") } }
+impl E9Told for engine.intel.StrategicOperativesRow {
+    fn e9_tell(row: engine.intel.StrategicOperativesRow, mut out: str) {
+        each(row.mission_counts, mut out)
+        out.push(" ${row.native_pointer} ${row.country} ${row.slot} ${row.mission_activity} ${row.operation_activity} ${row.entries_start} ${row.trade_len} ${row.pressure_len}")
+    }
+}
+impl E9Told for engine.intel.StrategicOperativesEntry { fn e9_tell(row: engine.intel.StrategicOperativesEntry, mut out: str) { out.push(" ${row.operative} ${row.owner} ${row.value} ${row.tension}") } }
+impl E9Told for engine.intel.CountryIntelNetworkRow {
+    fn e9_tell(row: engine.intel.CountryIntelNetworkRow, mut out: str) {
+        out.push(" ${row.native_ordinal} ${row.owner_country} ${row.target_country} ${row.state_id}")
+        E9Told.e9_tell(row.strength_raw, mut out)
+        out.push(" ${row.subnetwork_selector} ${row.local_strength_raw} ${row.gain_raw} ${row.gain_from_operatives_raw} ${row.gain_from_adjacency_raw} ${row.local_quiet}")
+        each([row.gain_factor_raw, row.strength_target_raw, row.target_from_operatives_raw, row.target_from_counterintelligence_raw], mut out)
+        out.push(" ${row.subnetwork_quiet}")
+    }
+}
+impl E9Told for engine.intel.CountryIntelNetworkSummary {
+    fn e9_tell(row: engine.intel.CountryIntelNetworkSummary, mut out: str) {
+        out.push(" ${row.native_pointer} ${row.owner_country} ${row.target_country} ${row.ordinal} ${row.covered_core_states} ${row.covered_controlled_states} ${row.covered_worth} ${row.controlled_strength_sum} ${row.core_strength_sum} ${row.max_state_strength}")
+    }
+}
+impl E9Told for engine.intel.NetworkAuxiliaryEntry { fn e9_tell(row: engine.intel.NetworkAuxiliaryEntry, mut out: str) { out.push(" ${row.kind} ${row.subnetwork} ${row.ordinal} ${row.country} ${row.count_a} ${row.count_b} ${row.count_c} ${row.first} ${row.second} ${row.third}") } }
+impl E9Told for engine.intel.AgencyOperationBuffersRow {
+    fn e9_tell(row: engine.intel.AgencyOperationBuffersRow, mut out: str) {
+        out.push(" ${row.entries_start}")
+        each(row.counts, mut out)
+    }
+}
+impl E9Told for engine.intel.AgencyOperationBuffersEntry {
+    fn e9_tell(row: engine.intel.AgencyOperationBuffersEntry, mut out: str) {
+        out.push(" ${row.definition} ${row.country}")
+        E9Told.e9_tell(row.duration, mut out)
+        out.push(" ${row.operation}")
+        E9Told.e9_tell(row.state, mut out)
+    }
+}
+impl E9Told for engine.intel.CountryCollaborationDataRow { fn e9_tell(row: engine.intel.CountryCollaborationDataRow, mut out: str) { out.push(" ${row.source} ${row.target} ${row.progress}") } }
+impl E9Told for engine.intel.CountryOperationTokenManagerRow { fn e9_tell(row: engine.intel.CountryOperationTokenManagerRow, mut out: str) { out.push(" ${row.owner} ${row.target} ${row.tokens_start} ${row.tokens_len}") } }
+impl E9Told for engine.equipment.OperationAssignedOperativeRow { fn e9_tell(row: engine.equipment.OperationAssignedOperativeRow, mut out: str) { out.push(" ${row.operation} ${row.ordinal} ${row.operative} ${row.selection}") } }
+impl E9Told for engine.equipment.OperationInstanceRow {
+    fn e9_tell(row: engine.equipment.OperationInstanceRow, mut out: str) {
+        out.push(" ${row.id} ${row.owner} ${row.target}")
+        E9Told.e9_tell(row.target_province, mut out)
+        out.push(" ${row.definition_token} ${row.preparation_current} ${row.preparation_required} ${row.flag_40} ${row.auto_repeat} ${row.terminal} ${row.bonus} ${row.detected}")
+        E9Told.e9_tell(row.effect_description, mut out)
+        out.push(" ${row.start_hour} ${row.duration_days} ${row.phase_count} ${row.assigned_slots} ${row.parts_start} ${row.requirement_count} ${row.equipment_count} ${row.equipment_total_count} ${row.equipment_allow_zero}")
+    }
+}
+impl E9Told for engine.intel.SurrenderInputs {
+    fn e9_tell(row: engine.intel.SurrenderInputs, mut out: str) {
+        each([row.held_core, row.total_core, row.held_territory, row.total_territory], mut out)
+        each(row.modifiers, mut out)
+        E9Told.e9_tell(row.collaboration, mut out)
+    }
+}
+impl E9Told for engine.intel.SourceReference { fn e9_tell(row: engine.intel.SourceReference, mut out: str) { out.push(" ${row.country} ${row.pool} ${row.id} ${row.lifetime}") } }
+impl E9Told for engine.intel.IntelSourcesLanes {
+    fn e9_tell(row: engine.intel.IntelSourcesLanes, mut out: str) {
+        out.push(" ${row.target}")
+        each(row.values, mut out)
+    }
+}
+impl E9Told for engine.intel.DenseEntry {
+    fn e9_tell(row: engine.intel.DenseEntry, mut out: str) {
+        out.push(" ${row.ordinal}")
+        each(row.values, mut out)
+    }
+}
+impl E9Told for engine.intel.PropagandaHistoryEffort { fn e9_tell(row: engine.intel.PropagandaHistoryEffort, mut out: str) { out.push(" ${row.stability} ${row.war_support}") } }
+impl E9Told for engine.intel.PropagandaHistoryRing { fn e9_tell(row: engine.intel.PropagandaHistoryRing, mut out: str) { out.push(" ${row.data} ${row.capacity} ${row.begin} ${row.end}") } }
+/// Four lanes by themselves.
+struct Lanes { values: [i64; 4] }
+impl E9Told for Lanes { fn e9_tell(value: Lanes, mut out: str) { each(value.values, mut out) } }
+
+fn push_intel(state: u64, roots: [u64], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    kept.passes += 1
+    push_agencies(state, mut out)
+    push_missions(state, mut out)
+    push_networks(state, mut kept, mut out)
+    push_influences(state, mut out)
+    push_operations(state, mut out)
+    push_knowledge(roots, mut out)
+    push_countries(state, mut out)
+}
+
+priv fn push_agencies(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.intel.IntelligenceAgencyRow> = []
+    let names: Vec<u8> = []
+    let levels: Vec<engine.intel.AgencyUpgradeLevelsRow> = []
+    let catalog = engine.intel.AgencyUpgradeLevelsCatalog.new()
+    let walk = engine.intel.IntelligenceAgency.walk_with_upgrades(state, mut rows, mut names, mut levels, mut catalog)
+    all(mut out, "agency", walk.agencies, rows)
+    say_text(mut out, "agency names", names)
+    all(mut out, "agency upgrade", walk.upgrades.outcome, levels)
+    out.push("agency upgrades ${walk.upgrades.refused_rows}")
+    E9Told.e9_tell(walk.upgrades.first_refused, mut out)
+    each(walk.upgrades.refusal_counts, mut out)
+    out.push("\n")
+    let captured: Vec<engine.intel.CapturedOperativeRow> = []
+    listed(mut out, "captured operative", try engine.intel.IntelligenceAgency.walk_captured_operatives(state, mut captured), captured)
+    let ciphers: Vec<engine.intel.CryptologyRow> = []
+    listed(mut out, "cryptology", try engine.intel.Cryptology.walk(state, mut ciphers), ciphers)
+    let operatives: Vec<engine.intel.OperativeLeaderRow> = []
+    names.clear()
+    let found = engine.intel.OperativeLeader.walk(state, mut operatives, mut names)
+    all(mut out, "operative", found.outcome, operatives)
+    out.push("operatives")
+    E9Told.e9_tell(found.failed_membership, mut out)
+    out.push(" ${found.refused_rows}")
+    E9Told.e9_tell(found.first_refused, mut out)
+    put_text(mut out, names)
+    out.push("\n")
+}
+
+priv fn push_missions(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.intel.OperativeMissionsRow> = []
+    let text: Vec<u8> = []
+    let key = engine.intel.OperativeMissions.root_out_key()
+    let walk = engine.intel.OperativeMissions.walk(state, mut rows, mut text, mut key)
+    all(mut out, "mission", walk.outcome, rows)
+    out.push("missions")
+    E9Told.e9_tell(walk.failed_operative, mut out)
+    put_text(mut out, text)
+    out.push("\n")
+    let .Some(countries) = (try engine.country.CountryReader.new(state)).ok() else { return }
+    for row in rows { for pending in [false, true] { say(mut out, "effect", try engine.intel.OperativeMissions.effect_roots(state, countries, row, pending, mut key)) } }
+}
+
+priv fn push_networks(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.intel.CountryIntelNetworkRow> = []
+    listed(mut out, "network state", try engine.intel.CountryIntelNetwork.walk(state, mut rows), rows)
+    let states: Vec<engine.intel.CountryIntelNetworkRow> = []
+    let summaries: Vec<engine.intel.CountryIntelNetworkSummary> = []
+    let walk = engine.intel.CountryIntelNetwork.walk_with_cached_summaries(state, mut states, mut summaries, mut kept.summaries, kept.passes % 3 == 0)
+    say(mut out, "network", (walk.states.clone(), walk.summaries.clone()))
+    for row in summaries { say(mut out, "network summary", row) }
+    for seed in summaries {
+        let own: Vec<engine.intel.NetworkAuxiliaryState> = []
+        for row in states { if row.owner_country == seed.owner_country && row.target_country == seed.target_country { own.push(engine.intel.NetworkAuxiliaryState { ordinal: row.native_ordinal, state: row.state_id, selector: row.subnetwork_selector }) } }
+        own.sort_by_key { row => row.selector }
+        let entries: Vec<engine.intel.NetworkAuxiliaryEntry> = []
+        counted(mut out, "network inside", "network entry", try engine.intel.NetworkAuxiliary.acquire(seed, own, mut entries), entries)
+    }
+}
+
+priv fn push_influences(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.intel.StrategicOperativesRow> = []
+    let entries: Vec<engine.intel.StrategicOperativesEntry> = []
+    let walk = try engine.intel.StrategicOperatives.walk(state, mut rows, mut entries)
+    match walk {
+        .Err(refused) => {
+            say(mut out, "influence", refused.why)
+            out.push("influences -\n")
+            return
+        }
+        .Ok(objects) => {
+            all(mut out, "influence", .Rows(rows.len()), rows)
+            say(mut out, "influences", objects)
+        }
+    }
+    for entry in entries { say(mut out, "influence entry", entry) }
+    let .Some(countries) = (try engine.country.CountryReader.new(state)).ok() else { return }
+    for row in rows {
+        let read = try engine.intel.PropagandaHistoryRing.read(row.native_pointer)
+        say(mut out, "propaganda", (read.clone(), try engine.intel.PropagandaHistory.weekly_drift(row.native_pointer)))
+        if read is .Ok(ring) {
+            say(mut out, "propaganda days", (ring.len(), ring.is_empty(), try ring.newest()))
+            for ordinal in 0..=std.num.min(ring.len(), 50) { say(mut out, "propaganda day", try ring.effort(ordinal)) }
+        }
+        for owner in [1u32, row.country, row.country % 60 + 2, 0, 5000] { say(mut out, "trade", try engine.intel.StrategicOperatives.trade_influence(state, countries, row.country, owner)) }
+    }
+}
+
+priv fn push_operations(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.equipment.OperationInstanceRow> = []
+    let assigned: Vec<engine.equipment.OperationAssignedOperativeRow> = []
+    let text: Vec<u8> = []
+    let parts: Vec<engine.equipment.OperationInstancePart> = []
+    let walk = engine.intel.CountryOperationManager.walk(state, mut rows, mut assigned, mut text, mut parts)
+    all(mut out, "operation", walk.outcome, rows)
+    all(mut out, "assigned", walk.assignments, assigned)
+    say_text(mut out, "operation text", text)
+    for part in parts {
+        match part {
+            .Empty => out.push("part empty\n")
+            .Phase(token) => out.push("part phase $token\n")
+            .Requirement(row) => out.push("part requirement ${row.amount} ${row.days} ${row.archetype} ${row.equipment} ${row.uses_time}\n")
+            .Equipment(row) => out.push("part equipment ${row.variant} ${row.archetype} ${row.amount}\n")
+            .EquipmentTotal(row) => out.push("part total ${row.archetype} ${row.amount}\n")
+        }
+    }
+    let won: Vec<engine.intel.CountryOperationTokenManagerRow> = []
+    let tokens: Vec<u32> = []
+    let done = try engine.intel.CountryOperationTokenManager.walk(state, mut won, mut tokens)
+    listed(mut out, "tokens", done, won)
+    if done.is_ok() { for token in tokens { say(mut out, "token", token) } }
+    let window: Vec<engine.intel.AgencyOperationBuffersRow> = []
+    let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
+    let speed = engine.intel.AgencyOperationBuffers.speed_key()
+    let shown = try engine.intel.AgencyOperationBuffers.walk(state, mut window, mut entries, mut speed)
+    listed(mut out, "agency window", shown, window)
+    if shown.is_ok() { for entry in entries { say(mut out, "agency window entry", entry) } }
+}
+
+priv fn lane_lines(mut out: str, tag: str, rows: [engine.intel.IntelSourcesLanes]) {
+    say(mut out, tag, rows.len())
+    for row in rows { say(mut out, "lanes", row) }
+}
+
+priv fn push_knowledge(roots: [u64], mut out: str) needs { engine.memory.Game } {
+    for nth in 0..roots.len() {
+        let root = roots[nth]
+        for offset in [engine.intel.IntelSources.ALLIED.offset, engine.intel.IntelSources.CRYPTOLOGY.offset] {
+            let dense = engine.intel.IntelSourcesDense { count: 0, entries: [] }
+            let done = try engine.intel.IntelSources.dense(root, offset, mut dense)
+            if done is .Err(refused) { say(mut out, "known", refused.why) } else {
+                say(mut out, "known", dense.count)
+                for entry in dense.entries { say(mut out, "known entry", entry) }
+            }
+        }
+        for offset in [engine.intel.IntelSources.STATIC_CONTRIBUTIONS.offset, engine.intel.IntelSources.DYNAMIC_CONTRIBUTIONS.offset, engine.intel.IntelSources.PRIOR_CONTRIBUTIONS.offset] {
+            let pools: Vec<Vec<engine.intel.IntelSourcesLanes>> = []
+            let done = try engine.intel.IntelSources.contributions(root, offset, mut pools)
+            if done is .Err(refused) { say(mut out, "contributions", refused.why) } else {
+                say(mut out, "contributions", pools.len())
+                for pool in pools { lane_lines(mut out, "contribution", pool) }
+            }
+        }
+        out.push("references")
+        E9Told.e9_tell(try engine.intel.IntelSources.reference(root + engine.intel.IntelSources.CHEAT_REFERENCE.offset), mut out)
+        E9Told.e9_tell(try four_lanes(root + 0x10), mut out)
+        E9Told.e9_tell(try engine.intel.IntelSources.array(root, engine.intel.IntelSources.ALLIED.offset, 0x20), mut out)
+        out.push("\n")
+        static_lines(root, mut out)
+        dynamic_lines(root, (nth % 9).to_i32(), mut out)
+    }
+}
+priv fn four_lanes(address: u64) -> Lanes needs { engine.memory.Game } fails { engine.memory.Refused } { Lanes { values: engine.intel.IntelSources.lane_values(address)? } }
+priv fn static_lines(root: u64, mut out: str) needs { engine.memory.Game } {
+    let pools: Vec<engine.intel.StaticPool> = []
+    let done = try engine.intel.IntelSources.static_pools(root, mut pools)
+    if done is .Err(refused) {
+        say(mut out, "static pools", refused.why)
+        return
+    }
+    say(mut out, "static pools", pools.len())
+    for i in 0..pools.len() {
+        out.push("static pool ${pools[i].next_id} ${pools[i].sources.len()}\n")
+        for source in pools[i].sources {
+            out.push("static source ${source.id} ${source.removed}\n")
+            lane_lines(mut out, "static lanes", source.entries)
+        }
+        for at in 0..pools[i].sources.len() {
+            let first: [i64; 4] = [1, 0, -4, 2]
+            let none: [i64; 4] = [0; 4]
+            let five: [i64; 4] = [5; 4]
+            for (target, values) in [(at.to_i32(), first), (7i32, none), (300i32, five), (at.to_i32(), first)] {
+                let has_changed = engine.intel.IntelSources.set_source(mut pools[i].sources[at], target, values)
+                say(mut out, "set source", has_changed)
+            }
+            lane_lines(mut out, "static lanes", pools[i].sources[at].entries)
+        }
+        let is_pruned = engine.intel.IntelSources.prune_sources(mut pools[i])
+        say(mut out, "pruned", (is_pruned, pools[i].sources.len()))
+        for source in pools[i].sources { out.push("static source ${source.id} ${source.removed}\n") }
+    }
+}
+priv fn dynamic_lines(root: u64, target: i32, mut out: str) needs { engine.memory.Game } {
+    let pools: Vec<engine.intel.DynamicPool> = []
+    let done = try engine.intel.IntelSources.dynamic_pools(root, mut pools)
+    if done is .Err(refused) {
+        say(mut out, "dynamic pools", refused.why)
+        return
+    }
+    say(mut out, "dynamic pools", pools.len())
+    for i in 0..pools.len() {
+        lane_lines(mut out, "dynamic values", pools[i].values)
+        lane_lines(mut out, "dynamic sums", pools[i].accumulators)
+        let large: [i64; 4] = [std.i64.MAX, 3, -8, 0]
+        let less: [i64; 4] = [-1; 4]
+        let air: [i64; 4] = [0, 0, 0, 9]
+        for (country, values) in [(target, large), (4i32, less), (target, large), (-5i32, air)] {
+            let has_changed = engine.intel.IntelSources.add_pending(mut pools[i], country, values)
+            say(mut out, "add pending", has_changed)
+        }
+        let once = engine.intel.IntelSources.decay_accumulators(mut pools[i], 1000, 90_000)
+        let twice = engine.intel.IntelSources.decay_accumulators(mut pools[i], std.i64.MIN, 100_001)
+        say(mut out, "decayed", (once, twice))
+        lane_lines(mut out, "dynamic values", pools[i].values)
+        lane_lines(mut out, "dynamic sums", pools[i].accumulators)
+    }
+}
+
+priv fn push_countries(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.intel.CountryCollaborationDataRow> = []
+    listed(mut out, "collaboration", try engine.intel.CountryCollaborationStatus.walk_buffer(state, mut rows), rows)
+    let keys = engine.intel.ModifierKeys.new()
+    let first = keys.resolve()
+    let second = keys.resolve()
+    out.push("surrender keys")
+    each(first, mut out)
+    each(second, mut out)
+    out.push("\n")
+    if (try engine.country.CountryReader.new(state)).ok() is .Some(countries) {
+        let hour = engine.intel.SurrenderHour.new(mut keys)
+        for country in countries_of(state) { say(mut out, "surrender", (hour.country(.Some(countries), country), hour.country(.None, country).collaboration)) }
+    }
+    let memory = engine.intel.CountryMemory.new()
+    memory.prepare(state)
+    provide { engine.memory.Known.Countries(memory) } { census_lines(state, mut out) }
+}
+priv fn census_lines(state: u64, mut out: str) needs { engine.memory.Game } {
+    out.push("census")
+    if engine.memory.Known.reserved_country(state) is .Some(reserved) {
+        out.push(" +")
+        E9Told.e9_tell(try reserved.country(), mut out)
+    } else { out.push(" -") }
+    out.push("\n")
+    let .Some(lists) = engine.memory.Known.countries(state) else {
+        say(mut out, "census countries", "missing")
+        return
+    }
+    say(mut out, "census countries", (lists.arrays[0], lists.arrays[1]))
+    for slot in 0..lists.slots { say(mut out, "census slot", engine.memory.Known.country_in(slot)) }
+}

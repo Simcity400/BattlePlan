@@ -1,0 +1,543 @@
+/// The readers of `engine.politics`, line for line as `politics.rs` writes them.
+namespace parity_e9
+
+impl E9Told for engine.country.RelationSubjectName { fn e9_tell(value: engine.country.RelationSubjectName, mut out: str) { out.push(" ${value.start} ${value.len}") } }
+impl E9Told for engine.politics.CountryStabilitySpan { fn e9_tell(value: engine.politics.CountryStabilitySpan, mut out: str) { out.push(" ${value.start} ${value.len}") } }
+impl E9Told for engine.politics.CountryStabilityKind {
+    fn e9_tell(value: engine.politics.CountryStabilityKind, mut out: str) {
+        let number: u8 = match value {
+            .Unpaired => 0
+            .Idea => 1
+            .CountryLeader => 2
+            .Ideology => 3
+            .Advisor => 4
+            .Static => 5
+            .StaticScaled => 6
+            .DynamicModifier => 7
+            .DynamicModifierValues => 8
+        }
+        out.push(" $number")
+    }
+}
+impl E9Told for engine.politics.PoliticalStatusRow {
+    fn e9_tell(row: engine.politics.PoliticalStatusRow, mut out: str) {
+        out.push(" ${row.last_election} ${row.election_interval}")
+        E9Told.e9_tell(row.next_election_cache, mut out)
+        out.push(" ${row.capital} ${row.original_capital}")
+        E9Told.e9_tell(row.ruling_party, mut out)
+        E9Told.e9_tell(row.has_elections, mut out)
+    }
+}
+impl E9Told for engine.politics.IdeaRow { fn e9_tell(row: engine.politics.IdeaRow, mut out: str) { out.push(" ${row.ordinal} ${row.token_start} ${row.token_len}") } }
+impl E9Told for engine.politics.TimedIdeaRow { fn e9_tell(row: engine.politics.TimedIdeaRow, mut out: str) { out.push(" ${row.country} ${row.ordinal} ${row.token_start} ${row.token_len} ${row.days}") } }
+impl E9Told for engine.politics.PoliticalPartyRow {
+    fn e9_tell(row: engine.politics.PoliticalPartyRow, mut out: str) {
+        out.push(" ${row.id} ${row.popularity} ${row.is_ruling} ${row.token_start} ${row.token_len} ${row.tag} ${row.name_default} ${row.name_start} ${row.name_len} ${row.long_name_start} ${row.long_name_len}")
+    }
+}
+impl E9Told for engine.politics.LeaderRow {
+    fn e9_tell(row: engine.politics.LeaderRow, mut out: str) {
+        out.push(" ${row.country} ${row.party} ${row.ordinal}")
+        E9Told.e9_tell(row.character, mut out)
+        E9Told.e9_tell(row.role, mut out)
+        out.push(" ${row.leader_id}")
+    }
+}
+impl E9Told for engine.politics.CountryCharactersRow { fn e9_tell(row: engine.politics.CountryCharactersRow, mut out: str) { out.push(" ${row.country} ${row.ordinal} ${row.character} ${row.idea_start} ${row.idea_len} ${row.slot_start} ${row.slot_len}") } }
+impl E9Told for engine.politics.ActiveRow {
+    fn e9_tell(row: engine.politics.ActiveRow, mut out: str) {
+        out.push(" ${row.country} ${row.ordinal}")
+        E9Told.e9_tell(row.character, mut out)
+    }
+}
+impl E9Told for engine.politics.CountryLeaderRow {
+    fn e9_tell(row: engine.politics.CountryLeaderRow, mut out: str) {
+        out.push(" ${row.character} ${row.country} ${row.ideology}")
+        E9Told.e9_tell(row.current_ideology, mut out)
+        E9Told.e9_tell(row.current_ideology_failure, mut out)
+    }
+}
+impl E9Told for engine.politics.CurrentAutonomyStatusRow {
+    fn e9_tell(row: engine.politics.CurrentAutonomyStatusRow, mut out: str) {
+        out.push(" ${row.subject} ${row.score} ${row.lower_score} ${row.upper_score} ${row.last_modified_bits}")
+        E9Told.e9_tell(row.state, mut out)
+        E9Told.e9_tell(row.previous, mut out)
+        E9Told.e9_tell(row.next, mut out)
+    }
+}
+impl E9Told for engine.politics.PortraitRow { fn e9_tell(row: engine.politics.PortraitRow, mut out: str) { out.push(" ${row.character} ${row.portraits[0]} ${row.portraits[1]}") } }
+impl E9Told for engine.politics.HumanRow { fn e9_tell(row: engine.politics.HumanRow, mut out: str) { out.push(" ${row.ordinal} ${row.id} ${row.country} ${row.flags} ${row.name_start} ${row.name_len}") } }
+impl E9Told for engine.politics.ControllerRow { fn e9_tell(row: engine.politics.ControllerRow, mut out: str) { out.push(" ${row.country} ${row.count}") } }
+impl E9Told for engine.country.FactionMemberStatusUpgrade { fn e9_tell(row: engine.country.FactionMemberStatusUpgrade, mut out: str) { out.push(" ${row.group} ${row.token}") } }
+impl E9Told for engine.world.ModifierEntry { fn e9_tell(row: engine.world.ModifierEntry, mut out: str) { out.push(" ${row.key} ${row.raw}") } }
+impl E9Told for game.values.modifier_breakdown.SourceValue { fn e9_tell(row: game.values.modifier_breakdown.SourceValue, mut out: str) { out.push(" ${row.key} ${row.raw}") } }
+impl E9Told for engine.country.CountryManpowerRow {
+    fn e9_tell(row: engine.country.CountryManpowerRow, mut out: str) {
+        E9Told.e9_tell(row.ratio, mut out)
+        E9Told.e9_tell(row.host, mut out)
+        E9Told.e9_tell(row.legitimacy, mut out)
+        E9Told.e9_tell(row.leaders, mut out)
+        E9Told.e9_tell(row.exile_pool, mut out)
+        E9Told.e9_tell(row.exile_cap, mut out)
+    }
+}
+impl E9Told for engine.politics.InputRow {
+    fn e9_tell(row: engine.politics.InputRow, mut out: str) {
+        out.push(" ${row.country}")
+        E9Told.e9_tell(row.manpower, mut out)
+        out.push(" ${row.stability_raw} ${row.war_support_raw}")
+        each([row.at_war, row.offensive_war, row.defensive_war], mut out)
+        out.push(" ${row.ruling_party_popularity_raw} ${row.propaganda_stability_q15} ${row.coastal_protection_stability_raw} ${row.bombing_q15} ${row.heroes_q15} ${row.convoys_q15} ${row.propaganda_war_support_q15} ${row.interception_sum_raw}")
+        each(row.totals, mut out)
+        out.push(" ${row.children}")
+    }
+}
+impl E9Told for engine.politics.LineRow {
+    fn e9_tell(row: engine.politics.LineRow, mut out: str) {
+        out.push(" ${row.country} ${row.line} ${row.key}")
+        E9Told.e9_tell(row.kind, mut out)
+        E9Told.e9_tell(row.identity, mut out)
+        out.push(" ${row.identity_id} ${row.secondary} ${row.value}")
+        E9Told.e9_tell(row.text, mut out)
+    }
+}
+impl E9Told for engine.politics.CameraRootCamera {
+    fn e9_tell(value: engine.politics.CameraRootCamera, mut out: str) {
+        each(value.eye, mut out)
+        each(value.look_at, mut out)
+        each(value.viewport, mut out)
+    }
+}
+
+/// What a carry has of a country: the list it was read from, its pointers, the rows and their text.
+struct Held<R> { country: u32, list: (u64, u64, u32), pointers: Vec<u64>, rows: Vec<R>, text: Vec<u8>, is_whole: bool }
+struct Carry<R> { held: Vec<Held<R>>, said: str }
+fn Carry.new<R>() -> Carry<R> { Carry { held: [], said: "" } }
+/// Every third country is always read anew.
+fn Carry.plan_list<R>(mut own: Carry<R>, country: u32, list: (u64, u64, u32)) -> (u64, Option<(u64, u64)>) {
+    let token: u64 = 0
+    while token < own.held.len() && own.held[token].country != country { token += 1 }
+    if token == own.held.len() { own.held.push(Held { country, list: (0u64, 0u64, 0u32), pointers: [], rows: [], text: [], is_whole: false }) }
+    let kept: Option<(u64, u64)> = .None
+    if own.held[token].is_whole && own.held[token].list == list && country % 3 != 0 { kept = .Some((own.held[token].rows.len(), own.held[token].text.len())) }
+    else {
+        own.held[token].is_whole = false
+        own.held[token].pointers.clear()
+    }
+    own.held[token].list = list
+    own.said.push("carry plan $country ${list.0} ${list.1} ${list.2} $token")
+    E9Told.e9_tell(kept, mut own.said)
+    own.said.push("\n")
+    (token, kept)
+}
+fn Carry.is_same<R>(mut own: Carry<R>, token: u64, first: u64, chunk: [u64]) -> bool {
+    let end = first + chunk.len()
+    let same = end <= own.held[token].pointers.len() && own.held[token].pointers[first..end] == chunk
+    own.said.push("carry same $token $first ${chunk.len()} ${if same { 1u8 } else { 0u8 }}\n")
+    if !same { own.held[token].pointers.clear() }
+    same
+}
+fn Carry.store<R: std.Copy>(mut own: Carry<R>, token: u64, rows: [R], text: [u8]) {
+    own.said.push("carry read $token ${own.held[token].pointers.len()} ${rows.len()} ${text.len()}\n")
+    own.held[token].rows = rows.to_vec()
+    own.held[token].text = text.to_vec()
+    own.held[token].is_whole = true
+}
+/// What was said since the last time.
+fn Carry.flush<R>(mut own: Carry<R>, mut out: str) {
+    out.push(own.said)
+    own.said = ""
+}
+impl engine.politics.LeaderCarry for Carry<engine.politics.LeaderRow> {
+    fn plan(mut own: Carry<engine.politics.LeaderRow>, parties: engine.politics.PoliticalStatusParties) -> (u64, Option<u64>) {
+        let (token, kept) = own.plan_list(parties.country, (parties.status, parties.data, parties.count))
+        (token, if kept is .Some(sizes) { .Some(sizes.0) } else { .None })
+    }
+    fn carry(mut own: Carry<engine.politics.LeaderRow>, token: u64, mut rows: [engine.politics.LeaderRow]) { for i in 0..rows.len() { rows[i] = own.held[token].rows[i] } }
+    fn party(mut own: Carry<engine.politics.LeaderRow>, token: u64, party: u64) { own.held[token].pointers.push(party) }
+    fn character(mut own: Carry<engine.politics.LeaderRow>, token: u64, character: u64) { own.held[token].pointers.push(character) }
+    fn read(mut own: Carry<engine.politics.LeaderRow>, token: u64, rows: [engine.politics.LeaderRow]) { own.store(token, rows, []) }
+}
+impl engine.politics.PartyCarry for Carry<engine.politics.PoliticalPartyRow> {
+    fn plan(mut own: Carry<engine.politics.PoliticalPartyRow>, parties: engine.politics.PoliticalStatusParties) -> (u64, Option<(u64, u64)>) { own.plan_list(parties.country, (parties.status, parties.data, parties.count)) }
+    fn same_parties(mut own: Carry<engine.politics.PoliticalPartyRow>, token: u64, first: u64, chunk: [u64]) -> bool { own.is_same(token, first, chunk) }
+    fn carry(mut own: Carry<engine.politics.PoliticalPartyRow>, token: u64, mut rows: [engine.politics.PoliticalPartyRow], mut text: [u8]) {
+        for i in 0..rows.len() { rows[i] = own.held[token].rows[i] }
+        sys.bytes.copy(mut text, own.held[token].text)
+    }
+    fn party(mut own: Carry<engine.politics.PoliticalPartyRow>, token: u64, party: u64) { own.held[token].pointers.push(party) }
+    fn read(mut own: Carry<engine.politics.PoliticalPartyRow>, token: u64, rows: [engine.politics.PoliticalPartyRow], text: [u8]) { own.store(token, rows, text) }
+}
+impl engine.politics.IdeaCarry for Carry<engine.politics.IdeaRow> {
+    fn plan(mut own: Carry<engine.politics.IdeaRow>, ideas: engine.politics.PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>) { own.plan_list(ideas.country, (ideas.status, ideas.data, ideas.count)) }
+    fn same_ideas(mut own: Carry<engine.politics.IdeaRow>, token: u64, first: u64, chunk: [u64]) -> bool { own.is_same(token, first, chunk) }
+    fn carry(mut own: Carry<engine.politics.IdeaRow>, token: u64, mut rows: [engine.politics.IdeaRow], mut text: [u8]) {
+        for i in 0..rows.len() { rows[i] = own.held[token].rows[i] }
+        sys.bytes.copy(mut text, own.held[token].text)
+    }
+    fn idea(mut own: Carry<engine.politics.IdeaRow>, token: u64, slot: u64) { own.held[token].pointers.push(slot) }
+    fn read(mut own: Carry<engine.politics.IdeaRow>, token: u64, rows: [engine.politics.IdeaRow], text: [u8]) { own.store(token, rows, text) }
+}
+impl engine.politics.AvailableCarry for Carry<engine.politics.CountryCharactersRow> {
+    fn plan(mut own: Carry<engine.politics.CountryCharactersRow>, pool: engine.politics.CountryCharactersPool) -> (u64, Option<(u64, u64)>) { own.plan_list(pool.country, (pool.object, pool.data, pool.count)) }
+    fn carry(mut own: Carry<engine.politics.CountryCharactersRow>, token: u64, mut rows: [engine.politics.CountryCharactersRow], mut bytes: [u8]) {
+        for i in 0..rows.len() { rows[i] = own.held[token].rows[i] }
+        sys.bytes.copy(mut bytes, own.held[token].text)
+    }
+    fn advisor(mut own: Carry<engine.politics.CountryCharactersRow>, token: u64, character: u64) { own.held[token].pointers.push(character) }
+    fn read(mut own: Carry<engine.politics.CountryCharactersRow>, token: u64, rows: [engine.politics.CountryCharactersRow], bytes: [u8]) { own.store(token, rows, bytes) }
+}
+
+/// Some lists of portraits are not watched, some change in every pass, and the others never do.
+@derive(Copy)
+struct Watch { pass: u64 }
+impl engine.equipment.PortraitCacheChanges for Watch {
+    fn revision(own: Watch, array: u64) -> Option<(u64, u64)> {
+        let kind = array >> 4
+        if kind % 4 == 0 { .None } else { .Some((array, if kind % 5 == 1 { own.pass } else { 0 })) }
+    }
+}
+
+fn push_politics(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    push_parties(state, mut kept, mut out)
+    push_people(state, mut kept, mut out)
+    push_portraits(state, mut kept, mut out)
+    push_factions(state, mut out)
+    push_stability(state, mut out)
+    push_breakdowns(state, mut out)
+    push_rest(state, hour, mut out)
+}
+
+/// The countries that can be read.
+fn countries_of(state: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let found: Vec<engine.memory.Country> = []
+    let .Some(reader) = (try engine.country.CountryReader.new(state)).ok() else { return found }
+    for slot in 1..reader.count() { if (try reader.at(slot)) is .Ok(one) && one is .Some(country) { found.push(country) } }
+    found
+}
+
+priv fn push_parties(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    for country in countries_of(state) {
+        let opened = try engine.politics.PoliticalStatusReader.new(country.pointer)
+        out.push("politics ${country.id}")
+        let why: Option<engine.memory.Refused> = opened.clone().err()
+        if why is .Some(refused) { E9Told.e9_tell(refused.why, mut out) } else { out.push(" 0") }
+        out.push("\n")
+        let .Some(reader) = opened.ok() else { continue }
+        say(mut out, "status", (try reader.row(), try reader.row_with_election_cache(false)))
+        party_lines(reader, country.id, mut kept, mut out)
+        idea_lines(reader, country.id, mut kept, mut out)
+    }
+    let rows: Vec<engine.politics.TimedIdeaRow> = []
+    let text: Vec<u8> = []
+    let done = try engine.politics.PoliticalStatus.walk_timed_ideas(state, mut rows, mut text)
+    listed(mut out, "all timed idea", done, rows)
+    text_of(mut out, "all timed idea text", done, text)
+}
+priv fn party_lines(reader: engine.politics.PoliticalStatusReader, country: u32, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.politics.PoliticalPartyRow> = []
+    let text: Vec<u8> = []
+    let done = try reader.parties(mut rows, mut text)
+    listed(mut out, "party", done, rows)
+    text_of(mut out, "party text", done, text)
+    rows.clear()
+    text.clear()
+    let carried = try reader.parties_carried(country, mut rows, mut text, mut kept.parties)
+    kept.parties.flush(mut out)
+    listed(mut out, "carried party", carried, rows)
+    text_of(mut out, "carried party text", carried, text)
+    let leaders: Vec<engine.politics.LeaderRow> = []
+    listed_leaders(mut out, "leader", try reader.party_leaders(country, mut leaders), leaders)
+    leaders.clear()
+    let again = try reader.party_leaders_carried(country, mut leaders, mut kept.leaders)
+    kept.leaders.flush(mut out)
+    listed_leaders(mut out, "carried leader", again, leaders)
+}
+priv fn listed_leaders(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, rows: [engine.politics.LeaderRow]) { listed(mut out, tag, done, rows) }
+priv fn idea_lines(reader: engine.politics.PoliticalStatusReader, country: u32, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.politics.IdeaRow> = []
+    let text: Vec<u8> = []
+    let done = try reader.ideas(mut rows, mut text)
+    listed(mut out, "idea", done, rows)
+    text_of(mut out, "idea text", done, text)
+    rows.clear()
+    text.clear()
+    let carried = try reader.ideas_carried(country, mut rows, mut text, mut kept.ideas)
+    kept.ideas.flush(mut out)
+    listed(mut out, "carried idea", carried, rows)
+    text_of(mut out, "carried idea text", carried, text)
+    let timed: Vec<engine.politics.TimedIdeaRow> = []
+    text.clear()
+    let ending = try reader.timed_ideas(country, mut timed, mut text)
+    listed(mut out, "timed idea", ending, timed)
+    text_of(mut out, "timed idea text", ending, text)
+}
+
+priv fn push_people(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let advisors: Vec<engine.politics.CountryCharactersRow> = []
+    let text: Vec<u8> = []
+    let done = try engine.politics.CountryCharacters.walk(state, mut advisors, mut text)
+    listed(mut out, "advisor", done, advisors)
+    text_of(mut out, "advisor text", done, text)
+    advisors.clear()
+    text.clear()
+    let available = try engine.politics.CountryCharacters.walk_available_carried(state, mut advisors, mut text, mut kept.advisors) { country => country % 7 != 5 }
+    kept.advisors.flush(mut out)
+    listed(mut out, "available", available, advisors)
+    text_of(mut out, "available text", available, text)
+    let active: Vec<engine.politics.ActiveRow> = []
+    let retired: Vec<engine.politics.ActiveRow> = []
+    let records = engine.politics.CountryCharacters.walk_records(state, mut active, mut retired)
+    all(mut out, "active", records[0], active)
+    all(mut out, "retired", records[1], retired)
+    let roles: Vec<engine.politics.CountryLeaderRow> = []
+    listed(mut out, "leader role", try engine.politics.CountryLeader.walk(state, mut roles), roles)
+    let subjects: Vec<engine.politics.CurrentAutonomyStatusRow> = []
+    text.clear()
+    let autonomy = try engine.politics.CurrentAutonomyStatus.walk(state, mut subjects, mut text)
+    listed(mut out, "autonomy", autonomy, subjects)
+    text_of(mut out, "autonomy text", autonomy, text)
+    let players: Vec<engine.politics.HumanRow> = []
+    text.clear()
+    let named = try engine.politics.Human.walk(state, mut players, mut text)
+    listed(mut out, "human", named, players)
+    text_of(mut out, "human text", named, text)
+    let choices: Vec<Vec<bool>> = [[true, false, true, false, true, false, true, false], Vec.filled(40, false), [true]]
+    for unset in choices {
+        players.clear()
+        text.clear()
+        let decided = try engine.politics.Human.walk_decided(state, mut players, mut text, unset)
+        listed(mut out, "decided human", decided, players)
+        text_of(mut out, "decided human text", decided, text)
+    }
+    let controllers: Vec<engine.politics.ControllerRow> = []
+    listed(mut out, "controller", try engine.politics.Human.walk_controllers(state, mut controllers), controllers)
+}
+
+priv fn push_portraits(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let census = engine.equipment.PortraitCensus.new()
+    census.begin(state, kept.pass + 1)
+    let count: u64 = 0
+    let known = try engine.equipment.CharacterManager.visit(state) { entry =>
+        census.push(engine.equipment.PortraitIdentity { pointer: entry.pointer, character: entry.id })
+        count += 1
+    }
+    census.finish(count)
+    // Whole without a census, then three parts with one, and each part again when nothing may have changed.
+    for (index, part, parts, is_quiet) in [(0u64, 0u64, 1u64, false), (1u64, 0u64, 3u64, false), (1u64, 0u64, 3u64, true), (2u64, 1u64, 3u64, false), (2u64, 1u64, 3u64, true), (3u64, 2u64, 3u64, true)] {
+        if !is_quiet { kept.pass += 1 }
+        let rows: Vec<engine.politics.PortraitRow> = []
+        let walk = engine.politics.PortraitWalk { part, parts, quiet_unchanged: is_quiet }
+        let own: Option<view engine.equipment.PortraitCensus> = if index != 0 && known.is_ok() { .Some(census) } else { .None }
+        let done = try engine.politics.CharacterPortraits.walk_portraits(state, mut rows, mut kept.portraits[index].entries, walk, own, mut kept.portraits[index].cache, Watch { pass: kept.pass })
+        listed(mut out, "portraits", done, rows)
+        let counts = kept.portraits[index].cache.counts
+        out.push("portrait counts ${counts.reused_characters} ${counts.reused_entries} ${counts.read_characters}\n")
+        if done.is_err() { continue }
+        for entry in kept.portraits[index].entries {
+            out.push("portrait ${entry.category} ${entry.size} ${entry.is_set} ${entry.kind}")
+            put_text(mut out, entry.identity)
+            out.push("\n")
+        }
+    }
+}
+
+priv fn push_factions(state: u64, mut out: str) needs { engine.memory.Game } {
+    let pointers: Vec<u64> = []
+    let factions: Vec<engine.country.FactionRow> = []
+    let names: Vec<u8> = []
+    let _ = engine.country.Faction.walk(state, mut factions, mut names) { pointer, _ => pointers.push(pointer) }
+    for faction in pointers {
+        let programs: Vec<u64> = []
+        counted(mut out, "programmes", "programme", try engine.politics.FactionProgramStatus.read_into(faction, mut programs), programs)
+        let rules: Vec<u32> = []
+        counted(mut out, "rules", "rule", try engine.politics.FactionRuleStatus.read_into(faction, mut rules), rules)
+        match (try engine.politics.FactionUpgradeStatus.authenticate(faction)) {
+            .Ok(status) => {
+                out.push("upgrades 0\n")
+                upgrade_lines(status, mut out)
+            }
+            .Err(refused) => say(mut out, "upgrades", refused.why)
+        }
+    }
+}
+priv fn upgrade_lines(status: engine.politics.FactionUpgradeStatus, mut out: str) needs { engine.memory.Game } {
+    let own: Vec<engine.country.FactionMemberStatusUpgrade> = []
+    counted(mut out, "member upgrades", "member upgrade", try status.member_upgrades_into(mut own), own)
+    let research = engine.equipment.TechnologySharingFactionSnapshot { base_raw: 0, countries: [], bonuses: [] }
+    let done = try status.research_into(mut research)
+    if done is .Err(refused) { say(mut out, "research", refused.why) } else {
+        say(mut out, "research", (research.base_raw, research.countries.len(), research.bonuses.len()))
+        for country in research.countries { say(mut out, "research country", country) }
+        for bonus in research.bonuses { say(mut out, "research bonus", bonus) }
+    }
+    let doctrines: Vec<u32> = []
+    counted(mut out, "doctrines", "doctrine", try status.doctrine_into(mut doctrines), doctrines)
+    let slots = try status.slots()
+    say(mut out, "seats", slots)
+    let .Some(list) = slots.ok() else { return }
+    for ordinal in 0..std.num.min(list.count, 20) + 1 {
+        let slot = engine.politics.FactionUpgradeStatusSlot.new()
+        let read = try status.slot_into(list, ordinal, mut slot)
+        if read is .Err(refused) {
+            say(mut out, "seat", refused.why)
+            continue
+        }
+        say(mut out, "seat", (slot.owner_country, slot.advisor_character, slot.spymaster_change_hour))
+        modifier_lines(slot.spymaster, mut out)
+        modifier_lines(slot.modifier, mut out)
+    }
+}
+priv fn modifier_lines(modifier: engine.world.ModifierSnapshot, mut out: str) {
+    say_text(mut out, "seat modifier", modifier.name)
+    for entry in modifier.entries { say(mut out, "seat entry", entry) }
+}
+
+priv fn push_stability(state: u64, mut out: str) needs { engine.memory.Game } {
+    let resolved = try engine.politics.CountryStabilityKeys.resolve()
+    if resolved is .Err(refused) { say(mut out, "stability keys", refused.why) }
+    let .Some(keys) = resolved.ok() else { return }
+    out.push("stability keys")
+    each(keys.keys, mut out)
+    E9Told.e9_tell(keys.table, mut out)
+    E9Told.e9_tell(try keys.current(), mut out)
+    out.push("\n")
+    let read = try engine.politics.CountryStabilityContext.read(state, keys)
+    match read {
+        .Err(refused) => say(mut out, "stability context", refused.why)
+        .Ok(context) => stability_lines(state, context, mut out)
+    }
+}
+priv fn stability_lines(state: u64, context: engine.politics.CountryStabilityContext, mut out: str) needs { engine.memory.Game } {
+    out.push("stability context ${if context.manpower_enabled { 1u8 } else { 0u8 }}")
+    each(context.defines, mut out)
+    out.push(" ${context.world_tension_raw}")
+    put_text(mut out, context.language)
+    out.push("\n")
+    say(mut out, "stability digest", context.digest())
+    let .Some(reader) = (try engine.country.CountryReader.new(state)).ok() else { return }
+    let scratch = engine.politics.CountryStabilityScratch.new()
+    for country in countries_of(state) {
+        let lines: Vec<engine.politics.LineRow> = []
+        let text: Vec<u8> = []
+        match (try country_lines(reader, country, context, mut scratch, mut lines, mut text)) {
+            .Err(refused) => {
+                out.push("stability ${country.id}")
+                E9Told.e9_tell(refused.why, mut out)
+                out.push("\n")
+            }
+            .Ok(inputs) => {
+                out.push("stability ${country.id} ${inputs.line_fingerprint}\n")
+                say(mut out, "stability input", inputs.row)
+                all(mut out, "stability line", .Rows(lines.len()), lines)
+                say_text(mut out, "stability text", text)
+            }
+        }
+    }
+}
+priv fn country_lines(reader: engine.country.CountryReader, country: engine.memory.Country, context: engine.politics.CountryStabilityContext, mut scratch: engine.politics.CountryStabilityScratch, mut lines: Vec<engine.politics.LineRow>, mut text: Vec<u8>) -> engine.politics.CountryStabilityInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let inputs = engine.politics.CountryStability.inputs(reader, country, context)?
+    engine.politics.CountryStability.push_lines(inputs, context, mut scratch, mut lines, mut text)?
+    inputs
+}
+
+priv fn node_lines(mut out: str, tag: str, nodes: [game.values.modifier_breakdown.Node]) {
+    say(mut out, tag, nodes.len())
+    for node in nodes {
+        out.push("node ${node.children} ${node.value}")
+        put_text(mut out, node.name)
+        out.push("\n")
+    }
+}
+priv fn tree_lines(mut out: str, tag: str, tree: Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>) {
+    match tree {
+        .Ok(nodes) => node_lines(mut out, tag, nodes)
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+priv fn source_lines(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, nodes: [game.values.modifier_breakdown.SourceNode]) {
+    if done is .Err(refused) {
+        say(mut out, tag, refused.why)
+        return
+    }
+    say(mut out, tag, nodes.len())
+    for node in nodes {
+        out.push("source ${node.children}")
+        put_text(mut out, node.name)
+        out.push("\n")
+        for value in node.values { say(mut out, "source value", value) }
+    }
+}
+
+priv const POWER_BALANCE_RECORDS: u64 = 8
+priv const POWER_BALANCE_STRIDE: u64 = 0x190
+priv fn push_breakdowns(state: u64, mut out: str) needs { engine.memory.Game } {
+    let keys: Vec<u32> = []
+    if (try engine.politics.CountryStabilityKeys.resolve()) is .Ok(resolved) { for key in resolved.keys { if key is .Some(key) { keys.push(key) } } }
+    for key in [0x98u32, 0x99, 0x20e, 0x213] { keys.push(key) }
+    let countries = countries_of(state)
+    for i in 0..countries.len() {
+        if i % 4 != 0 { continue }
+        let root = countries[i].pointer + engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+        tree_lines(mut out, "tree", try engine.politics.ModifierBreakdown.tree(root, keys[0]))
+        tree_lines(mut out, "printed", try engine.politics.ModifierBreakdown.printed_nodes(root, keys[countries[i].id.to_u64() % keys.len()]))
+        match (try engine.politics.ModifierBreakdown.printed_keys(root, keys)) {
+            .Err(refused) => say(mut out, "printed keys", refused.why)
+            .Ok(trees) => { for tree in trees { tree_lines(mut out, "printed key", tree) } }
+        }
+        let own: Vec<game.values.modifier_breakdown.SourceNode> = []
+        let done = try engine.politics.ModifierBreakdown.source_nodes(root) { ordinal, node => keep_node(ordinal, node, mut own)? }
+        source_lines(mut out, "sources", done, own)
+        own.clear()
+        let filtered = try engine.politics.ModifierBreakdown.source_nodes_filtered(root, { key => key % 3 == 1 }) { ordinal, node => keep_node(ordinal, node, mut own)? }
+        source_lines(mut out, "filtered sources", filtered, own)
+    }
+    let manager = engine.memory.read<u64>(state + 0x450) ?? 0
+    if manager == 0 { return }
+    let .Some(records) = engine.memory.List.read(manager.wrapping_add(POWER_BALANCE_RECORDS), POWER_BALANCE_STRIDE) else { return }
+    for ordinal in 0..std.num.min(records.count, 40) {
+        let record = records.element(ordinal, POWER_BALANCE_STRIDE) ?? 0
+        balance_lines(try engine.politics.ModifierBreakdown.balance(record), mut out)
+        match (try engine.politics.ModifierBreakdown.balance_sources(record)) {
+            .Err(refused) => say(mut out, "balance", refused.why)
+            .Ok(sources) => balance_lines(.Ok(engine.politics.ModifierBreakdownBalance { sources: sources.clone(), daily: [], weekly: [] }), mut out)
+        }
+    }
+}
+priv fn keep_node(ordinal: u32, node: game.values.modifier_breakdown.SourceNode, mut own: Vec<game.values.modifier_breakdown.SourceNode>) fails { engine.memory.Refused } {
+    if ordinal.to_u64() != own.len() { fail engine.memory.Refused { why: "out of order" } }
+    own.push(node.clone())
+}
+priv fn balance_lines(balance: Result<engine.politics.ModifierBreakdownBalance, engine.memory.Refused>, mut out: str) {
+    match balance {
+        .Err(refused) => say(mut out, "balance", refused.why)
+        .Ok(balance) => {
+            say(mut out, "balance", balance.sources.len())
+            for source in balance.sources { say_text(mut out, "balance source", source) }
+            node_lines(mut out, "daily", balance.daily)
+            node_lines(mut out, "weekly", balance.weekly)
+        }
+    }
+}
+
+priv fn push_rest(state: u64, hour: i32, mut out: str) needs { engine.memory.Game } {
+    let ids: Vec<u32> = []
+    counted(mut out, "roster", "slot", try engine.politics.CountryRoster.capture(state, mut ids), ids)
+    let buckets: Vec<engine.politics.OriginalTagListsBucket> = []
+    let members: Vec<u32> = []
+    let done = try engine.politics.OriginalTagLists.capture(state, mut buckets, mut members)
+    if done is .Err(refused) { say(mut out, "original tags", refused.why) } else {
+        say(mut out, "original tags", buckets.len())
+        for bucket in buckets { say(mut out, "tag list", (bucket.start, bucket.len)) }
+        for member in members { say(mut out, "tag", member) }
+    }
+    let scalars = engine.politics.PoliticalRuntimeScalars.capture(hour)
+    out.push("scalars ${scalars.sample_hour}")
+    each(scalars.values, mut out)
+    out.push("\n")
+    let idler: Option<u64> = .None
+    if exe.sites.at(engine.parts.InGameIdler.SINGLETON_A_RVA) is .Some(at) { idler = engine.memory.read<u64>(at) }
+    let camera: Option<engine.politics.CameraRootCamera> = .None
+    if idler is .Some(idler) { camera = engine.politics.CameraRoot.read_camera(idler) }
+    say(mut out, "camera", (idler, camera))
+}

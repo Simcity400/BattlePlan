@@ -101,6 +101,12 @@ priv fn stability_target(pointer: u64) -> u64 fails { engine.memory.Refused } {
     pointer
 }
 
+priv const LOST_POINTERS: str = "country stability pointers unreadable"
+/// Nothing of a page counts here when one of its pointers cannot be read.
+priv fn whole_page(list: engine.memory.List, first: u32, page: [u64]) fails { engine.memory.Refused } {
+    if page.len() < std.num.min((list.count - first).to_u64(), engine.memory.PAGE) { return refused(LOST_POINTERS)? }
+}
+
 pub fn CountryStabilityContext.read(game_state: u64, keys: CountryStabilityKeys) -> CountryStabilityContext needs { engine.memory.Game } fails { engine.memory.Refused } {
     let defines: [i64; 12] = [0; 12]
     for i in 0..DEFINES.len() { defines[i] = need(engine.memory.read<i64>(stability_site(DEFINES[i])?), "stability define unreadable")? }
@@ -262,33 +268,36 @@ priv fn war_flags(countries: engine.country.CountryReader, country: engine.memor
     let has_war = false
     let has_attache = false
     let is_attache_unknown = attache_table.is_none()
-    owned.pointers("country stability pointers unreadable") { _, pointer =>
-        let relation = object<engine.country.Relation>(stability_target(pointer)?)
-        let head: [u8; 12] = [0; 12]
-        fill(relation.address, mut head, "relation unreadable")?
-        let kind = std.bytes.load_u32_le(head, engine.country.Relation.TYPE_ID.offset)
-        if kind == is_attache {
-            if attache_table is .Some(expected) {
-                let is_sender: Option<bool> = .None
-                if std.bytes.load_u64_le(head, 0) == expected && relation.read(engine.country.Relation.FIRST_COUNTRY) is .Some(first) { is_sender = (try is_same_country(countries, country, first)).ok() }
-                if is_sender is .Some(is_sender) { has_attache = has_attache || is_sender } else { is_attache_unknown = true }
-            }
-        } else if kind == is_war {
-            if std.bytes.load_u64_le(head, 0) != war_table { return refused("war relation vtable mismatch")? }
-            has_war = true
-            let ends: [u8; 8] = [0; 8]
-            fill(relation.address_of(engine.country.Relation.FIRST_COUNTRY), mut ends, "war relation endpoints unreadable")?
-            let first = std.bytes.load_u32_le(ends, 0)
-            let second = std.bytes.load_u32_le(ends, 4)
-            let first_began = object<engine.country.WarRelation>(relation.address).expect(engine.country.WarRelation.FIRST_WAS_INSTIGATOR, "war relation instigator unreadable")? != 0
-            let attacks = is_same_country(countries, country, if first_began { first } else { second })?
-            let defends = is_same_country(countries, country, if first_began { second } else { first })?
-            flags.offensive = flags.offensive || attacks
-            flags.defensive = flags.defensive || defends
-            if !flags.at_war {
-                let other = countries.resolve(second)?
-                let other_diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(other.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
-                flags.at_war = other_diplomacy.expect(HOSTING, "war counterpart diplomacy unreadable")? < 1
+    owned.pages(LOST_POINTERS) { first, page =>
+        whole_page(owned, first, page)?
+        for pointer in page {
+            let relation = object<engine.country.Relation>(stability_target(pointer)?)
+            let head: [u8; 12] = [0; 12]
+            fill(relation.address, mut head, "relation unreadable")?
+            let kind = std.bytes.load_u32_le(head, engine.country.Relation.TYPE_ID.offset)
+            if kind == is_attache {
+                if attache_table is .Some(expected) {
+                    let is_sender: Option<bool> = .None
+                    if std.bytes.load_u64_le(head, 0) == expected && relation.read(engine.country.Relation.FIRST_COUNTRY) is .Some(first) { is_sender = (try is_same_country(countries, country, first)).ok() }
+                    if is_sender is .Some(is_sender) { has_attache = has_attache || is_sender } else { is_attache_unknown = true }
+                }
+            } else if kind == is_war {
+                if std.bytes.load_u64_le(head, 0) != war_table { return refused("war relation vtable mismatch")? }
+                has_war = true
+                let ends: [u8; 8] = [0; 8]
+                fill(relation.address_of(engine.country.Relation.FIRST_COUNTRY), mut ends, "war relation endpoints unreadable")?
+                let first = std.bytes.load_u32_le(ends, 0)
+                let second = std.bytes.load_u32_le(ends, 4)
+                let first_began = object<engine.country.WarRelation>(relation.address).expect(engine.country.WarRelation.FIRST_WAS_INSTIGATOR, "war relation instigator unreadable")? != 0
+                let attacks = is_same_country(countries, country, if first_began { first } else { second })?
+                let defends = is_same_country(countries, country, if first_began { second } else { first })?
+                flags.offensive = flags.offensive || attacks
+                flags.defensive = flags.defensive || defends
+                if !flags.at_war {
+                    let other = countries.resolve(second)?
+                    let other_diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(other.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
+                    flags.at_war = other_diplomacy.expect(HOSTING, "war counterpart diplomacy unreadable")? < 1
+                }
             }
         }
     }?

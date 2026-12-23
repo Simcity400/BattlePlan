@@ -1,0 +1,113 @@
+/// The lines of the comparison, one for each row. `state.rs` writes the same ones.
+namespace parity_e9
+
+/// One value of a line. Nothing is `-` and something `+`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+/// Its name is its own, because the compiler looks at the traits of every comparison.
+trait E9Told { fn e9_tell(value: Self, mut out: str) }
+impl E9Told for u8 { fn e9_tell(value: u8, mut out: str) { out.push(" $value") } }
+impl E9Told for i8 { fn e9_tell(value: i8, mut out: str) { out.push(" $value") } }
+impl E9Told for u32 { fn e9_tell(value: u32, mut out: str) { out.push(" $value") } }
+impl E9Told for i32 { fn e9_tell(value: i32, mut out: str) { out.push(" $value") } }
+impl E9Told for u64 { fn e9_tell(value: u64, mut out: str) { out.push(" $value") } }
+impl E9Told for i64 { fn e9_tell(value: i64, mut out: str) { out.push(" $value") } }
+impl E9Told for f32 { fn e9_tell(value: f32, mut out: str) { out.push(" ${value.to_bits()}") } }
+impl E9Told for bool { fn e9_tell(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A text stands only for why something is missing.
+impl E9Told for str {
+    fn e9_tell(value: str, mut out: str) {
+        out.push(" !")
+        out.push(value)
+    }
+}
+impl<T: E9Told> E9Told for Option<T> {
+    fn e9_tell(value: Option<T>, mut out: str) {
+        if value is .Some(inner) {
+            out.push(" +")
+            E9Told.e9_tell(inner, mut out)
+        } else { out.push(" -") }
+    }
+}
+impl<T: E9Told> E9Told for Result<T, engine.memory.Refused> {
+    fn e9_tell(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => E9Told.e9_tell(inner, mut out)
+            .Err(refused) => E9Told.e9_tell(refused.why, mut out)
+        }
+    }
+}
+impl<A: E9Told, B: E9Told> E9Told for (A, B) {
+    fn e9_tell(value: (A, B), mut out: str) {
+        E9Told.e9_tell(value.0, mut out)
+        E9Told.e9_tell(value.1, mut out)
+    }
+}
+impl<A: E9Told, B: E9Told, C: E9Told> E9Told for (A, B, C) {
+    fn e9_tell(value: (A, B, C), mut out: str) {
+        E9Told.e9_tell(value.0, mut out)
+        E9Told.e9_tell(value.1, mut out)
+        E9Told.e9_tell(value.2, mut out)
+    }
+}
+impl E9Told for engine.memory.List { fn e9_tell(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E9Told for engine.memory.Country { fn e9_tell(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl E9Told for engine.memory.Outcome {
+    fn e9_tell(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => E9Told.e9_tell(why, mut out)
+        }
+    }
+}
+/// Several values of one kind, one behind the other.
+fn each<T: E9Told>(values: [T], mut out: str) { for value in values { E9Told.e9_tell(value, mut out) } }
+
+/// A line of one value, of two, of three.
+fn say<T: E9Told>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    E9Told.e9_tell(value, mut out)
+    out.push("\n")
+}
+fn all<T: E9Told>(mut out: str, tag: str, outcome: engine.memory.Outcome, rows: [T]) {
+    say(mut out, tag, outcome)
+    if outcome is .Unavailable(_) { return }
+    for row in rows { say(mut out, tag, row) }
+}
+/// The rows of a reader that says only whether it failed.
+fn listed<T: E9Told>(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, rows: [T]) {
+    match done {
+        .Ok(_) => {
+            say(mut out, tag, rows.len())
+            for row in rows { say(mut out, tag, row) }
+        }
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+/// The same where the rows have another tag than their count.
+fn counted<T: E9Told>(mut out: str, tag: str, row_tag: str, done: Result<(), engine.memory.Refused>, rows: [T]) {
+    match done {
+        .Ok(_) => {
+            say(mut out, tag, rows.len())
+            for row in rows { say(mut out, row_tag, row) }
+        }
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+fn say_text(mut out: str, tag: str, bytes: [u8]) {
+    out.push(tag)
+    put_text(mut out, bytes)
+    out.push("\n")
+}
+/// The text that came with rows. A reader that failed has none.
+fn text_of(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, bytes: [u8]) { say_text(mut out, tag, if done.is_ok() { bytes } else { bytes[..0] }) }
