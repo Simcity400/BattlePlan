@@ -26,6 +26,7 @@ fn run(words: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.
         "outlines" if words.len() == 6 => outlines(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "masks" if words.len() == 7 => masks(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
         "mask" if words.len() == 8 => mask(words[1], number(words[2])?, words[3], number(words[4])?, number(words[5])?, number(words[6])?, number(words[7])?)?
+        "split" if words.len() == 3 => split_texts(words[1], words[2])?
         _ => fail Fault { why: "unknown command $command" }
     }
 }
@@ -202,4 +203,50 @@ fn mask(path: str, index: u32, level: str, size: u32, weight: u32, ink: u32, id:
         out.push_byte(if (i + 1) % mask.width.to_u64() == 0 { '\n' } else { ' ' })
     }
     std.sys.Stdio.write_out(out)?
+}
+
+fn unhex(word: str) -> str fails { Fault } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..word.len() / 2 { out.push_byte((digit(word.byte(i * 2)) << 4) | digit(word.byte(i * 2 + 1))) }
+    out.to_str() catch { _ => fail Fault { why: "a case is not UTF-8" } }
+}
+fn digit(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }
+fn push_hex(mut out: std.bytes.Bytes, bytes: [u8]) {
+    for b in bytes {
+        out.push_byte("0123456789abcdef".byte((b >> 4).to_u64()))
+        out.push_byte("0123456789abcdef".byte((b & 15).to_u64()))
+    }
+}
+
+/// For each text its composed form, its clusters, and its stretches from left to right with their levels.
+fn split_texts(cases: str, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let text = std.sys.Fs.read_text(cases) catch {
+        std.sys.IoError { .. } => fail Fault { why: "can't read the cases" }
+        std.Malformed { .. } => fail Fault { why: "the cases are not text" }
+    }
+    let out = std.bytes.Bytes.new()
+    for line in text.lines() {
+        let case = unhex(line)?
+        let whole = glyph.shape.composed(case)
+        push_hex(mut out, whole)
+        out.push_str(" |")
+        let at: u64 = 0
+        while at < case.len() {
+            out.push_str(" $at")
+            at = std.text.next_grapheme(case, at)
+        }
+        out.push_str(" |")
+        let paragraphs = glyph.shape.paragraphs_of(case)
+        for i in 0..paragraphs.len() {
+            let p = paragraphs[i]
+            out.push_str(" ${p.start}:${p.level}")
+            let part: view str = case[p.start..p.end]
+            for run in glyph.shape.stretches_of(part, p.level) { out.push_str(" ${p.start + run.start}-${p.start + run.end}@${run.level}") }
+            out.push_str(" ;")
+            for run in glyph.shape.stretches_of(part, paragraphs[i / 2].level) { out.push_str(" ${run.start}-${run.end}@${run.level}") }
+            out.push_str(" ;")
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Fs.write(to, out.into_vec())?
 }

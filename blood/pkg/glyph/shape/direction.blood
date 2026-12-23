@@ -1,0 +1,501 @@
+/// Which parts of a text run from right to left, and in what order the parts of a line stand (Unicode's rules for text that
+/// runs both ways, UAX 9), with every choice as unicode-bidi 0.3.18 takes it.
+namespace glyph.shape
+
+@derive(Copy, Eq)
+priv enum Class { L, R, AL, EN, ES, ET, AN, CS, NSM, BN, B, S, WS, ON, LRE, LRO, RLE, RLO, PDF, LRI, RLI, FSI, PDI }
+priv const ALL_CLASSES: [Class; 23] = [.L, .R, .AL, .EN, .ES, .ET, .AN, .CS, .NSM, .BN, .B, .S, .WS, .ON, .LRE, .LRO, .RLE, .RLO, .PDF, .LRI, .RLI, .FSI, .PDI]
+
+/// A line of a text up to and with its separator. An odd level runs from right to left.
+@derive(Copy, Eq)
+pub struct Paragraph { pub start: u64, pub end: u64, pub level: u8 }
+
+/// A stretch of bytes on one level.
+@derive(Copy, Eq)
+pub struct Stretch { pub start: u64, pub end: u64, pub level: u8 }
+
+/// The deepest level that a mark in the text can ask for.
+priv const DEEPEST: u8 = 125
+
+/// One character: where its bytes start, its class, and the class the rules turn it into.
+priv struct Letters { starts: Vec<u64>, chars: Vec<u32>, first: Vec<Class>, now: Vec<Class>, levels: Vec<u8>, end: u64 }
+
+/// Characters by number, `end` not included.
+@derive(Copy) priv struct Span { start: u64, end: u64 }
+
+priv fn class_of(c: u32) -> Class { ALL_CLASSES[in_ranges(CLASSES, c).to_u64()] }
+
+/// The paragraphs of a text, each with the direction of its first letter that has one.
+pub fn paragraphs_of(text: str) -> Vec<Paragraph> {
+    let found: Vec<Paragraph> = []
+    let start: u64 = 0
+    let level: Option<u8> = .None
+    let isolates: u32 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let one = std.text.decode_char(text, at)
+        let next = at + one.len
+        match class_of(one.c) {
+            .B => {
+                found.push(Paragraph { start, end: next, level: level ?? 0 })
+                start = next
+                level = .None
+                isolates = 0
+            }
+            .L => if isolates == 0 && level is .None { level = .Some(0) }
+            .R | .AL => if isolates == 0 && level is .None { level = .Some(1) }
+            .RLI | .LRI | .FSI => isolates += 1
+            .PDI => isolates = isolates.saturating_sub(1)
+            _ => {}
+        }
+        at = next
+    }
+    if start < text.len() { found.push(Paragraph { start, end: text.len(), level: level ?? 0 }) }
+    found
+}
+
+/// The stretches of one paragraph from left to right, when it stands on one line and its own level is `level`.
+pub fn stretches_of(text: str, level: u8) -> Vec<Stretch> {
+    let letters = Letters { starts: [], chars: [], first: [], now: [], levels: [], end: text.len() }
+    let plain = true
+    let isolates: Vec<u64> = []
+    let has_isolates = false
+    let at: u64 = 0
+    while at < text.len() {
+        let one = std.text.decode_char(text, at)
+        let c: u32 = one.c
+        let class = class_of(c)
+        let here = letters.first.len()
+        letters.starts.push(at)
+        letters.chars.push(c)
+        letters.first.push(class)
+        match class {
+            .L | .R | .AL => {
+                if class != .L { plain = false }
+                if isolates.len() > 0 {
+                    // An isolate without a direction takes that of its first letter.
+                    let opened = isolates[isolates.len() - 1]
+                    if letters.first[opened] == .FSI { letters.first[opened] = if class == .L { .LRI } else { .RLI } }
+                }
+            }
+            .AN | .LRE | .RLE | .LRO | .RLO => plain = false
+            .RLI | .LRI | .FSI => {
+                plain = false
+                has_isolates = true
+                isolates.push(here)
+            }
+            .PDI => { let _ = (try isolates.pop()).ok() }
+            _ => {}
+        }
+        at += one.len
+    }
+    if letters.first.len() == 0 { return [] }
+    for class in letters.first { letters.now.push(class) }
+    for _ in 0..letters.first.len() { letters.levels.push(level) }
+    if level != 0 || !plain {
+        let runs = letters.explicit(level)
+        for sequence in letters.sequences(level, runs, has_isolates) {
+            letters.weak(sequence)
+            letters.neutral(sequence)
+        }
+        letters.implicit(level)
+    }
+    letters.line_levels(level)
+    letters.in_sight()
+}
+
+priv fn removed(class: Class) -> bool { class is .RLE | .LRE | .RLO | .LRO | .PDF | .BN }
+priv fn class_on(level: u8) -> Class { if level % 2 == 1 { .R } else { .L } }
+
+@derive(Copy, Eq) priv enum Override { None, Right, Left, Isolate }
+@derive(Copy) priv struct Status { level: u8, forced: Override }
+
+/// The levels that marks in the text ask for. Returns the runs of equal level.
+priv fn Letters.explicit(mut l: Letters, level: u8) -> Vec<Span> {
+    let stack: Vec<Status> = [Status { level, forced: .None }]
+    let lost_isolates: u32 = 0
+    let lost_embeddings: u32 = 0
+    let isolates: u32 = 0
+    let runs: Vec<Span> = []
+    let run_level: u8 = 0
+    let run_start: u64 = 0
+    for i in 0..l.first.len() {
+        let last = stack[stack.len() - 1]
+        let class = l.first[i]
+        match class {
+            .RLE | .LRE | .RLO | .LRO | .RLI | .LRI | .FSI => {
+                l.levels[i] = last.level
+                let isolate = class is .RLI | .LRI | .FSI
+                if isolate { l.force(i, last.forced) }
+                let rightwards = class is .RLE | .RLO | .RLI
+                let next: u8 = if rightwards { (last.level + 1) | 1 } else { (last.level + 2) & 0xfe }
+                if next <= DEEPEST && lost_isolates == 0 && lost_embeddings == 0 {
+                    stack.push(Status { level: next, forced: if class == .RLO { .Right } else if class == .LRO { .Left } else if isolate { .Isolate } else { .None } })
+                    if isolate { isolates += 1 } else { l.levels[i] = next }
+                } else if isolate { lost_isolates += 1 }
+                else if lost_isolates == 0 { lost_embeddings += 1 }
+                if !isolate { l.now[i] = .BN }
+            }
+            .PDI => {
+                if lost_isolates > 0 { lost_isolates -= 1 }
+                else if isolates > 0 {
+                    lost_embeddings = 0
+                    while stack.len() > 0 {
+                        let top = stack[stack.len() - 1]
+                        let _ = (try stack.pop()).ok()
+                        if top.forced == .Isolate { break }
+                    }
+                    isolates -= 1
+                }
+                let last = stack[stack.len() - 1]
+                l.levels[i] = last.level
+                l.force(i, last.forced)
+            }
+            .PDF => {
+                if lost_isolates > 0 {}
+                else if lost_embeddings > 0 { lost_embeddings -= 1 }
+                else if last.forced != .Isolate && stack.len() >= 2 { let _ = (try stack.pop()).ok() }
+                l.levels[i] = stack[stack.len() - 1].level
+                l.now[i] = .BN
+            }
+            .B => {}
+            _ => {
+                l.levels[i] = last.level
+                if class != .BN { l.force(i, last.forced) }
+            }
+        }
+        if i == 0 { run_level = l.levels[0] }
+        else if !removed(class) && l.levels[i] != run_level {
+            runs.push(Span { start: run_start, end: i })
+            run_level = l.levels[i]
+            run_start = i
+        }
+    }
+    runs.push(Span { start: run_start, end: l.first.len() })
+    runs
+}
+priv fn Letters.force(mut l: Letters, i: u64, forced: Override) {
+    if forced == .Right { l.now[i] = .R } else if forced == .Left { l.now[i] = .L }
+}
+
+/// Runs that belong together because only an isolate parts them, and the classes at both ends.
+priv struct Sequence { runs: Vec<Span>, before: Class, after: Class }
+
+priv fn Letters.sequences(l: Letters, level: u8, runs: Vec<Span>, has_isolates: bool) -> Vec<Sequence> {
+    let groups: Vec<Vec<Span>> = []
+    if !has_isolates { for run in runs { groups.push([run]) } }
+    else {
+        let open: Vec<Vec<Span>> = [[]]
+        for run in runs {
+            let start = l.first[run.start]
+            let end = start
+            let i = run.end
+            while i > run.start {
+                i -= 1
+                if !removed(l.first[i]) {
+                    end = l.first[i]
+                    break
+                }
+            }
+            let group: Vec<Span> = []
+            if start == .PDI && open.len() > 1 { group = (try open.pop()).ok() ?? [] }
+            group.push(run)
+            if end is .RLI | .LRI | .FSI { open.push(move group) } else { groups.push(move group) }
+        }
+        while open.len() > 0 {
+            let group = (try open.pop()).ok() ?? []
+            if group.len() > 0 { groups.push(move group) }
+        }
+    }
+    let found: Vec<Sequence> = []
+    for group in move groups {
+        let start = group[0].start
+        let end = group[group.len() - 1].end
+        let first = start
+        let seen = false
+        for run in group { for i in run.start..run.end { if !seen && !removed(l.first[i]) {
+            first = i
+            seen = true
+        } } }
+        let last = end - 1
+        seen = false
+        for back in 0..group.len() {
+            let run = group[group.len() - 1 - back]
+            for k in 0..run.end - run.start {
+                let i = run.end - 1 - k
+                if !seen && !removed(l.first[i]) {
+                    last = i
+                    seen = true
+                }
+            }
+        }
+        let before = level
+        for i in 0..start { if !removed(l.first[i]) { before = l.levels[i] } }
+        let ends_open = false
+        for i in 0..end { if !removed(l.first[i]) { ends_open = l.first[i] is .RLI | .LRI | .FSI } }
+        let after = level
+        if !(has_isolates && ends_open) { for i in end..l.first.len() { if !removed(l.first[i]) {
+            after = l.levels[i]
+            break
+        } } }
+        found.push(Sequence { before: class_on(std.num.max(l.levels[first], before)), after: class_on(std.num.max(l.levels[last], after)), runs: move group })
+    }
+    found
+}
+
+/// The numbers of a sequence's characters in order. What one rule looks for behind or ahead is then a walk along this list.
+priv fn Sequence.letters(s: Sequence) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for run in s.runs { for i in run.start..run.end { all.push(i) } }
+    all
+}
+
+/// Numbers, their signs and separators, and marks (rules W1 to W7).
+priv fn Letters.weak(mut l: Letters, s: Sequence) {
+    let all = s.letters()
+    let before_w4 = s.before
+    let before_w5 = s.before
+    let before_w1 = s.before
+    let last_is_al = false
+    let signs: Vec<u64> = []
+    let blanks: Vec<u64> = []
+    for k in 0..all.len() {
+        let i = all[k]
+        if l.now[i] == .BN {
+            blanks.push(i)
+            continue
+        }
+        if l.now[i] == .NSM { l.now[i] = if before_w1 is .RLI | .LRI | .FSI | .PDI { .ON } else { before_w1 } }
+        let class = l.now[i]
+        before_w1 = class
+        if class == .EN && last_is_al { l.now[i] = .AN } else if class == .AL { l.now[i] = .R }
+        if class is .L | .R { last_is_al = false } else if class == .AL { last_is_al = true }
+        let after_w3 = l.now[i]
+        match after_w3 {
+            .EN => {
+                for j in signs { l.now[j] = .EN }
+                signs.clear()
+            }
+            .ES | .CS => {
+                let next = s.after
+                for ahead in k + 1..all.len() { if !removed(l.now[all[ahead]]) {
+                    next = l.now[all[ahead]]
+                    break
+                } }
+                if next == .EN && last_is_al { next = .AN }
+                l.now[i] = if before_w4 == .EN && next == .EN { .EN } else if before_w4 == .AN && after_w3 == .CS && next == .AN { .AN } else { .ON }
+                if l.now[i] == .ON {
+                    let back = k
+                    while back > 0 && l.now[all[back - 1]] == .BN {
+                        back -= 1
+                        l.now[all[back]] = .ON
+                    }
+                    let ahead = k + 1
+                    while ahead < all.len() && l.now[all[ahead]] == .BN {
+                        l.now[all[ahead]] = .ON
+                        ahead += 1
+                    }
+                }
+            }
+            .ET => if before_w5 == .EN { l.now[i] = .EN } else {
+                for j in blanks { signs.push(j) }
+                signs.push(i)
+            }
+            _ => {}
+        }
+        blanks.clear()
+        before_w5 = l.now[i]
+        if before_w5 != .ET {
+            for j in signs { l.now[j] = .ON }
+            signs.clear()
+        }
+        before_w4 = after_w3
+    }
+    for j in signs { l.now[j] = .ON }
+    let last_is_l = s.before == .L
+    for i in all {
+        let class = l.now[i]
+        if class == .EN && last_is_l { l.now[i] = .L }
+        else if class == .L { last_is_l = true }
+        else if class is .R | .AL { last_is_l = false }
+    }
+}
+
+/// Places in the list of a sequence's letters.
+@derive(Copy) priv struct Pair { open: u64, close: u64 }
+
+/// Brackets in pairs, and everything that has no direction of its own (rules N0 to N2).
+priv fn Letters.neutral(mut l: Letters, s: Sequence) {
+    let all = s.letters()
+    let own = class_on(l.levels[s.runs[0].start])
+    let other: Class = if own == .L { .R } else { .L }
+    for pair in l.pairs(s, all) {
+        let found_own = false
+        let found_other = false
+        for k in pair.open + 1..pair.close {
+            let class = l.now[all[k]]
+            let class: Class = if class is .EN | .AN { .R } else { class }
+            if class == own {
+                found_own = true
+                break
+            }
+            if class == other { found_other = true }
+        }
+        let chosen = own
+        if !found_own {
+            if !found_other { continue }
+            chosen = s.before
+            let back = pair.open
+            while back > 0 {
+                back -= 1
+                let class = l.now[all[back]]
+                if class is .L | .R | .EN | .AN {
+                    chosen = if class == .L { .L } else { .R }
+                    break
+                }
+            }
+        }
+        l.now[all[pair.open]] = chosen
+        l.now[all[pair.close]] = chosen
+        let back = pair.open
+        while back > 0 && l.now[all[back - 1]] == .BN {
+            back -= 1
+            l.now[all[back]] = chosen
+        }
+        for from in [pair.open + 1, pair.close + 1] {
+            let k = from
+            while k < all.len() && (l.first[all[k]] == .NSM || l.now[all[k]] == .BN) {
+                l.now[all[k]] = chosen
+                k += 1
+            }
+        }
+    }
+    let before = s.before
+    let k: u64 = 0
+    while k < all.len() {
+        if !undecided(l.now[all[k]]) {
+            before = l.now[all[k]]
+            k += 1
+            continue
+        }
+        let end = k
+        while end < all.len() && undecided(l.now[all[end]]) { end += 1 }
+        let next = if end < all.len() { l.now[all[end]] } else { s.after }
+        let chosen: Class = if before == .L && next == .L { .L }
+            else if before is .R | .AN | .EN && next is .R | .AN | .EN { .R }
+            else { own }
+        for i in k..end { l.now[all[i]] = chosen }
+        before = if end < all.len() { next } else { chosen }
+        k = if end < all.len() { end + 1 } else { end }
+    }
+}
+priv fn undecided(class: Class) -> bool { class is .B | .S | .WS | .ON | .FSI | .LRI | .RLI | .PDI | .BN }
+
+@derive(Copy) priv struct Opened { bracket: u32, at: u64 }
+
+priv fn Letters.pairs(l: Letters, s: Sequence, all: Vec<u64>) -> Vec<Pair> {
+    let found: Vec<Pair> = []
+    let stack: Vec<Opened> = []
+    let k: u64 = 0
+    for run in s.runs {
+        let end = k + (run.end - run.start)
+        while k < end {
+            let i = all[k]
+            k += 1
+            if l.now[i] != .ON { continue }
+            let .Some(at) = place_of(BRACKETS, l.chars[i]) else { continue }
+            let bracket = BRACKET_PAIRS[at] & 0x7fff_ffff
+            if BRACKET_PAIRS[at] >> 31 == 1 {
+                // Too deep: the rest of this run has no pairs.
+                if stack.len() >= 63 { break }
+                stack.push(Opened { bracket, at: k - 1 })
+                continue
+            }
+            let depth = stack.len()
+            while depth > 0 {
+                depth -= 1
+                if stack[depth].bracket == bracket {
+                    found.push(Pair { open: stack[depth].at, close: k - 1 })
+                    stack.truncate(depth)
+                    break
+                }
+            }
+        }
+        k = end
+    }
+    found.sort_by { a, b => a.open.cmp(b.open) }
+    found
+}
+
+/// The levels that follow from the classes (rules I1 and I2), and those of the marks themselves.
+priv fn Letters.implicit(mut l: Letters, level: u8) {
+    for i in 0..l.levels.len() {
+        let class = l.now[i]
+        if l.levels[i] % 2 == 0 {
+            if class is .AN | .EN { l.levels[i] += 2 } else if class == .R { l.levels[i] += 1 }
+        } else if class is .L | .EN | .AN { l.levels[i] += 1 }
+    }
+    for i in 0..l.levels.len() { if removed(l.first[i]) { l.levels[i] = if i > 0 { l.levels[i - 1] } else { level } } }
+}
+
+/// Room at the end of a line and before a tab goes with the paragraph (rule L1).
+priv fn Letters.line_levels(mut l: Letters, level: u8) {
+    let from: Option<u64> = .Some(0)
+    let last = level
+    for i in 0..l.levels.len() {
+        let class = l.first[i]
+        match class {
+            .B | .S => {
+                for k in (from ?? i)..i + 1 { l.levels[k] = level }
+                from = .None
+            }
+            .WS | .FSI | .LRI | .RLI | .PDI => if from is .None { from = .Some(i) }
+            .RLE | .LRE | .RLO | .LRO | .PDF | .BN => {
+                if from is .None { from = .Some(i) }
+                l.levels[i] = last
+            }
+            _ => from = .None
+        }
+        last = l.levels[i]
+    }
+    if from is .Some(start) { for k in start..l.levels.len() { l.levels[k] = level } }
+}
+
+/// Stretches of equal level in the order the eye meets them (rule L2).
+priv fn Letters.in_sight(l: Letters) -> Vec<Stretch> {
+    let found: Vec<Stretch> = []
+    let first: u64 = 0
+    let least: u8 = 255
+    let most: u8 = 0
+    for i in 1..l.levels.len() + 1 {
+        if i < l.levels.len() && l.levels[i] == l.levels[first] { continue }
+        let level = l.levels[first]
+        found.push(Stretch { start: l.starts[first], end: if i < l.levels.len() { l.starts[i] } else { l.end }, level })
+        least = std.num.min(least, level)
+        most = std.num.max(most, level)
+        first = i
+    }
+    least = least | 1
+    while most >= least {
+        let start: u64 = 0
+        while start < found.len() {
+            if found[start].level < most {
+                start += 1
+                continue
+            }
+            let end = start + 1
+            while end < found.len() && found[end].level >= most { end += 1 }
+            let (low, high) = (start, end - 1)
+            while low < high {
+                let held = found[low]
+                found[low] = found[high]
+                found[high] = held
+                low += 1
+                high -= 1
+            }
+            start = end
+        }
+        most -= 1
+    }
+    found
+}
