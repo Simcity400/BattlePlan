@@ -1,0 +1,87 @@
+/// What every reader of game content shares.
+namespace content
+
+/// What a reader may use: the files, and other threads.
+pub bundle Reading = { std.sys.SystemFs, std.tasks.PoolTasks }
+
+/// Why something could not be read.
+@derive(Eq)
+pub struct Failure { pub cause: Cause, pub why: str }
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Cause {
+    /// The file was read and what it says is wrong.
+    Content
+    /// The file or its place is not as it must be.
+    Invalid
+    NotFound
+    Denied
+    /// Somebody asked the reader to stop.
+    Stopped
+    /// Any other answer of the system.
+    System
+}
+
+/// A sentence for a person, where the Rust code gives a `Result<T, String>`.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+pub fn Failure.content(move why: str) -> Failure { Failure { cause: .Content, why } }
+pub fn Failure.invalid(move why: str) -> Failure { Failure { cause: .Invalid, why } }
+pub fn Failure.not_found(move why: str) -> Failure { Failure { cause: .NotFound, why } }
+
+/// `{:?}` of a text: in quotes, with what does not print written as an escape.
+pub fn push_quoted(mut out: str, text: str) {
+    out.push("\"")
+    for c in text.chars() {
+        match c {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            0 => out.push("\\0")
+            _ if c < 32 || c >= 127 && c < 160 || c == 0xad || c == 0xfeff || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e => {
+                out.push("\\u{")
+                push_hex(mut out, c)
+                out.push("}")
+            }
+            _ => std.text.push_char(mut out, c)
+        }
+    }
+    out.push("\"")
+}
+
+priv fn push_hex(mut out: str, n: u32) {
+    if n >= 16 { push_hex(mut out, n >> 4) }
+    let digit = (n & 15).to_u64()
+    out.push("0123456789abcdef"[digit..digit + 1])
+}
+
+/// `escape_ascii` of Rust: bytes that are not printing ASCII become `\x..`.
+pub fn escape_ascii(bytes: [u8]) -> str {
+    let out: str = ""
+    for byte in bytes {
+        match byte {
+            '\t' => out.push("\\t")
+            '\r' => out.push("\\r")
+            '\n' => out.push("\\n")
+            '\'' => out.push("\\'")
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            _ if byte >= 32 && byte < 127 => std.text.push_char(mut out, std.text.Char(byte.to_u32()))
+            _ => {
+                out.push("\\x")
+                push_hex_byte(mut out, byte)
+            }
+        }
+    }
+    out
+}
+
+/// Two digits, small letters.
+pub fn push_hex_byte(mut out: str, byte: u8) {
+    let (high, low) = ((byte >> 4).to_u64(), (byte & 15).to_u64())
+    out.push("0123456789abcdef"[high..high + 1])
+    out.push("0123456789abcdef"[low..low + 1])
+}

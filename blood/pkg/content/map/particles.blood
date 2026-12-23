@@ -1,0 +1,40 @@
+namespace content.map.particles
+
+@derive(Eq)
+pub struct RenderDescriptor {
+    pub texture: str
+    pub shader: str
+    pub tiles: [i32; 2]
+    pub trail: bool
+    pub billboard: bool
+    pub local_space: bool
+    pub sort: Sort
+    pub invert: bool
+}
+
+@derive(Eq)
+pub struct Particle {
+    pub path: Vec<u8>
+    pub name: str
+    pub scale: f32
+    pub registration: u64
+}
+
+pub struct Catalog {}
+
+@derive(Copy, Eq)
+pub enum Sort {
+    None
+    Depth
+    Distance
+    Age
+}
+
+pub fn subsystem_capacity(fields: [content.parser.Item]) -> u64 fails { content.Failure } { sys.missing() }
+pub fn RenderDescriptor.read(fields: [content.parser.Item]) -> RenderDescriptor fails { content.Failure } { sys.missing() }
+pub fn RenderDescriptor.technique(render_descriptor: RenderDescriptor) -> str { sys.missing() }
+pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Catalog.refused(catalog: Catalog) -> [str] from { catalog } { sys.missing() }
+pub fn Catalog.assets(catalog: Catalog) -> [Vec<u8>] from { catalog } { sys.missing() }
+pub fn Catalog.resolve(catalog: Catalog, object: str) -> Particle fails { content.Failure } { sys.missing() }
+pub fn Catalog.objects(catalog: Catalog) -> Vec<view str> from { catalog } { sys.missing() }

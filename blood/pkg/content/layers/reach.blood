@@ -1,0 +1,41 @@
+/// How far a layer reaches that the game did not prove it loaded.
+namespace content.layers.reach
+
+/// What a catalogue read from some folders may lack or have wrong because of such layers.
+@derive(Eq, Default)
+pub struct Catalogue { priv whole: Option<str>, priv keys: Map<str, str>, priv misses: Option<str> }
+
+pub enum TextMiss {
+    File { path: Vec<u8>, layer: u64, why: str }
+    Folder { why: str }
+}
+pub struct Reach { priv reasons: Map<u64, str> }
+
+pub fn of(layers: content.layers.Layers) -> Reach needs { content.Reading } { sys.missing() }
+pub fn Reach.is_empty(reach: Reach) -> bool { sys.missing() }
+pub fn Reach.answer(reach: Reach, path: [u8]) -> Option<(u64, view str)> from { reach } { sys.missing() }
+pub fn Reach.catalogue(reach: Reach, folders: [str]) -> Catalogue { sys.missing() }
+/// Copies of a text file: the unproven layer, the layer it was copied from, the path.
+pub fn Reach.text_copies(reach: Reach) -> Vec<(u64, u64, Vec<u8>)> { sys.missing() }
+pub fn Reach.text_misses(reach: Reach) -> Vec<TextMiss> { sys.missing() }
+
+pub fn Catalogue.key(catalogue: Catalogue, key: str) fails { content.Refused } {
+    if catalogue.whole is .Some(why) { fail content.Refused { why: why.clone() } }
+    if catalogue.keys.get_view(content.parser.fold_token(key)) is .Some(why) { fail content.Refused { why: "$key is withheld: $why" } }
+}
+/// Whether an entry that is not in the catalogue is surely not in the game either.
+pub fn Catalogue.miss(catalogue: Catalogue) fails { content.Refused } {
+    if catalogue.whole is .Some(why) { fail content.Refused { why: why.clone() } }
+    if catalogue.misses is .Some(why) { fail content.Refused { why: why.clone() } }
+}
+pub fn Catalogue.whole(catalogue: Catalogue) fails { content.Refused } {
+    catalogue.miss()?
+    let first: Option<str> = .None
+    let least: Option<str> = .None
+    catalogue.keys.for_each { key, why => if least is .Some(low) && low <= key { () } else {
+        least = .Some(key.clone())
+        first = .Some(why.clone())
+    } }
+    if first is .Some(why) { fail content.Refused { why: "this catalogue is withheld: $why" } }
+}
+pub fn Catalogue.is_clear(catalogue: Catalogue) -> bool { catalogue.whole is .None && catalogue.keys.len() == 0 && catalogue.misses is .None }

@@ -1,0 +1,97 @@
+namespace content.names.equipment
+
+@derive(Eq)
+pub struct Equipment {
+    pub name: Vec<u8>
+    pub is_archetype: bool
+    pub supply_truck: bool
+    pub archetype: Option<u64>
+    pub parent: u64
+    pub family: u64
+    pub category: u64
+    pub module_category: u64
+    pub allowed_types: u64
+    pub type_override: Vec<u8>
+    pub default_modules: Vec<(Vec<u8>, Vec<u8>)>
+    pub module_slots: Vec<Vec<u8>>
+    pub module_slot_rules: Vec<ModuleSlot>
+    pub module_count_limits: Vec<content.names.equipment.validity.ModuleCountLimit>
+    pub upgrades: Vec<Vec<u8>>
+    pub can_convert_from: Vec<Vec<u8>>
+    pub is_buildable: bool
+    pub interface_category: Vec<u8>
+    pub sprite: Vec<u8>
+    pub model: Vec<u8>
+    pub variant_name: Vec<u8>
+    pub derived_variant_name: Vec<u8>
+    pub visual_level: i32
+    pub air_map_icon_frame: i32
+    pub carrier_capable: bool
+    pub visual_tech_level_addition: i32
+    pub model_priority: i32
+    pub depth: i32
+    pub stats: [i64; 78]
+    pub module_add_stats_multiplier: Vec<content.names.equipment.design.StatValue>
+    pub module_multiply_stats_multiplier: Vec<content.names.equipment.design.StatValue>
+    pub scaled_by_reliability: Vec<content.names.equipment.design.StatValue>
+    pub unread_terms: Vec<(u64, str)>
+    pub unread_multipliers: Vec<(Multiplier, u64, str)>
+    pub manpower: Option<Result<i64, str>>
+    pub naval_dominance_factor: Option<Result<i64, str>>
+    pub resources: Vec<(Vec<u8>, Result<i64, str>)>
+    pub off_sheet: Vec<Vec<u8>>
+    pub duplicate: bool
+}
+
+@derive(Eq)
+pub struct Database {
+    pub equipment: Vec<Equipment>
+    pub misreads: Vec<str>
+    pub lost: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct ModuleSlot {
+    pub required: bool
+    pub categories: Vec<Vec<u8>>
+    pub gfx: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub enum Multiplier {
+    Add
+    Multiply
+}
+
+@derive(Eq, Default)
+pub struct ModuleConditions {
+    pub limit: Option<Vec<content.parser.Item>>
+    pub allowed: Vec<content.parser.Item>
+}
+
+pub const DIRECTORY: str = "common/units/equipment/"
+
+pub fn files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn equipment_pool_roster(database: Database) -> std.BTreeSet<Vec<u8>> { sys.missing() }
+pub fn mission_mask(name: [u8]) -> u32 fails { content.Refused } { sys.missing() }
+pub fn normalize_category(mask: u64) -> u64 { sys.missing() }
+pub fn Equipment.unread_multipliers_for(equipment: Equipment, group: content.names.equipment.design.StatGroup) -> Vec<(u64, view str)> from { equipment, group } { sys.missing() }
+pub fn Equipment.name_str(equipment: Equipment) -> view str from { equipment } fails { content.parser.NotText } { sys.missing() }
+pub fn Database.upgrade_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.UpgradeDesign> from { database } { sys.missing() }
+pub fn Database.module_design(database: Database, name: [u8]) -> Option<view content.names.equipment.design.ModuleDesign> from { database } { sys.missing() }
+pub fn Database.module_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { sys.missing() }
+pub fn Database.all_module_designs(database: Database) -> Vec<([u8], view content.names.equipment.design.ModuleDesign, Option<view content.names.equipment.design.StatGroup>)> from { database } { sys.missing() }
+pub fn Database.upgrade_stats(database: Database, name: [u8]) -> Option<view content.names.equipment.design.StatGroup> from { database } { sys.missing() }
+pub fn Database.module_conditions(database: Database, name: [u8]) -> Option<view ModuleConditions> from { database } { sys.missing() }
+pub fn Database.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Database.for_aircraft_catalogue(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Database.load_complete(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Database needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Database.get(database: Database, name: [u8]) -> Option<u64> { sys.missing() }
+pub fn Database.named(database: Database, name: [u8]) -> Option<view Equipment> from { database } { sys.missing() }
+pub fn Database.technology_child(database: Database, name: str, feature_21: Result<bool, str>) -> Option<view Equipment> from { database, name } fails { content.Refused } { sys.missing() }
+pub fn Database.category(database: Database, equipment: Equipment) -> u64 { sys.missing() }
+pub fn Database.primary_category(database: Database, equipment: Equipment) -> u64 { sys.missing() }
+pub fn Database.modules_add(database: Database, bits: u64) -> bool { sys.missing() }
+pub fn Database.module(database: Database, name: [u8]) -> Option<[u8]> from { database } { sys.missing() }
+pub fn Database.module_category(database: Database, name: [u8]) -> Option<u64> { sys.missing() }
+pub fn Database.group_admits(database: Database, members: [Vec<u8>], at: u64) -> bool { sys.missing() }

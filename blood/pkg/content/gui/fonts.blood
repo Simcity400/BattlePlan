@@ -1,0 +1,72 @@
+namespace content.gui.native.fonts
+
+@derive(Eq)
+pub struct FontFacts {
+    pub name: Vec<u8>
+    pub color: u32
+    pub border_color: u32
+    pub files: Vec<Vec<u8>>
+    pub icons_add_height: bool
+    pub icon_scale: f32
+    pub text_colors: std.BTreeMap<u8, [f32; 4]>
+    pub offsets: [i32; 4]
+    pub viewport: [Option<i32>; 2]
+    pub aux_color: [f32; 4]
+    pub refusals: Vec<content.gui.native.Refusal>
+}
+
+@derive(Eq)
+pub enum FontEvent {
+    Font(FontFacts)
+    Override(FontOverride)
+}
+
+@derive(Eq)
+pub struct Font {
+    pub facts: FontFacts
+    pub families: Vec<FontFamily>
+}
+
+@derive(Eq, Default)
+pub struct GlyphSet {
+    pub line_height: Option<i32>
+    pub base: Option<i32>
+    pub pages: Vec<Vec<u8>>
+    pub glyphs: std.BTreeMap<u32, Glyph>
+    pub missing: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct FontOverride {
+    pub name: Vec<u8>
+    pub files: Vec<Vec<u8>>
+    pub languages: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct FontFamily {
+    pub files: Vec<Vec<u8>>
+    pub languages: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct Glyph {
+    pub page: u32
+    pub x: i32
+    pub y: i32
+    pub width: i32
+    pub height: i32
+    pub xoffset: i32
+    pub yoffset: i32
+    pub xadvance: i32
+    pub kernings: std.BTreeMap<u32, i32>
+}
+
+@derive(Eq)
+pub struct Fonts {}
+
+pub fn Font.family(font: Font, language: [u8]) -> view FontFamily from { font, language } { sys.missing() }
+pub fn Fonts.new(events: [FontEvent]) -> Fonts { sys.missing() }
+pub fn Fonts.get(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts, name } { sys.missing() }
+pub fn Fonts.get_or_fallback(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts, name } { sys.missing() }
+pub fn Fonts.fonts(fonts: Fonts) -> [Font] from { fonts } { sys.missing() }

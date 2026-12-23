@@ -1,0 +1,124 @@
+namespace content.sound
+
+@derive(Copy, Eq, Default)
+pub struct Range {
+    pub first: f32
+    pub second: f32
+}
+
+@derive(Eq)
+pub struct Defines {
+    pub height_category: str
+    pub height_min_altitude: f32
+    pub height_max_altitude: f32
+    pub height_min_volume: f32
+    pub height_max_volume: f32
+    pub voice_category: str
+    pub voice_cool_down: f32
+}
+
+pub struct Catalog {
+    pub sounds: Vec<Sound>
+    pub effects: Vec<Effect>
+    pub falloffs: Vec<Falloff>
+    pub categories: Vec<Category>
+    pub master_compressor: Option<Compressor>
+    pub music_compressor: Option<Compressor>
+    pub files: Vec<Vec<u8>>
+    pub notes: Notes
+}
+
+@derive(Eq)
+pub struct Notes {}
+
+@derive(Eq)
+pub struct Sound {
+    pub name: str
+    pub path: str
+    pub volume: f32
+    pub priority: f32
+    pub source: str
+}
+
+@derive(Eq)
+pub struct Effect {
+    pub name: str
+    pub choices: Vec<Choice>
+    pub volume: f32
+    pub falloff: Option<u64>
+    pub looping: bool
+    pub positional: bool
+    pub max_audible: i32
+    pub overflow: Overflow
+    pub fade_in: f32
+    pub fade_out: f32
+    pub volume_offset: Range
+    pub delay_offset: Range
+    pub playback_rate: f32
+    pub playback_rate_offset: Range
+    pub looping_volume_offset: bool
+    pub looping_delay_offset: bool
+    pub looping_playback_rate_offset: bool
+    pub random_sound_when_looping: bool
+    pub prevent_random_repetition: bool
+    pub polyphony: i32
+    pub category: Option<u64>
+    pub source: str
+}
+
+@derive(Eq)
+pub struct Falloff {
+    pub name: str
+    pub min_distance: f32
+    pub max_distance: f32
+    pub height_scale: f32
+    pub curve: Curve
+}
+
+@derive(Eq)
+pub struct Category {
+    pub name: str
+    pub compressor: Option<Compressor>
+}
+
+@derive(Copy, Eq)
+pub struct Compressor {
+    pub enabled: bool
+    pub pregain: f32
+    pub postgain: f32
+    pub ratio: f32
+    pub threshold: f32
+    pub attack: f32
+    pub release: f32
+}
+
+@derive(Copy, Eq)
+pub struct Choice {
+    pub sound: u64
+    pub weight: u32
+}
+
+@derive(Copy, Eq)
+pub enum Overflow {
+    Fail
+    Silent
+}
+
+@derive(Copy, Eq)
+pub enum Curve {
+    Linear
+    Logarithmic
+}
+
+pub fn Defines.load(defines: Defines) -> Defines fails { content.Failure } { sys.missing() }
+pub fn Defines.height_volume(defines: Defines, altitude: f32) -> f32 { sys.missing() }
+pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Catalog.sound(catalog: Catalog, name: str) -> Option<u64> { sys.missing() }
+pub fn Catalog.effect(catalog: Catalog, name: str) -> Option<u64> { sys.missing() }
+pub fn Catalog.falloff(catalog: Catalog, name: str) -> Option<u64> { sys.missing() }
+pub fn Catalog.category(catalog: Catalog, name: str) -> Option<u64> { sys.missing() }
+pub fn Notes.note(mut notes: Notes, message: str) { sys.missing() }
+pub fn Notes.entries(notes: Notes) -> [(str, u64)] from { notes } { sys.missing() }
+pub fn Notes.is_empty(notes: Notes) -> bool { sys.missing() }
+pub fn Notes.lines(notes: Notes) -> Vec<str> { sys.missing() }
+pub fn Effect.new(name: str, source: str) -> Effect { sys.missing() }

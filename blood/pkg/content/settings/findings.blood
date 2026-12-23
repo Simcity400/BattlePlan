@@ -1,0 +1,31 @@
+namespace content.settings.findings
+
+@derive(Copy, Eq, Ord)
+pub enum Kind {
+    ParseFailure
+    Misread
+    Unsettled
+    Logged
+    Refused
+    Unsupported
+    Ambiguous
+    Fallback
+    Warning
+    Content
+    Offline
+}
+
+@derive(Eq, Ord)
+pub struct Finding {
+    pub kind: Kind
+    pub file: Option<str>
+    pub line: Option<u32>
+    pub subject: str
+    pub message: str
+    pub count: Option<u64>
+    pub examples: Vec<str>
+}
+
+pub fn Finding.new(kind: Kind, subject: str, message: str) -> Finding { sys.missing() }
+pub fn Finding.grouped(kind: Kind, subject: str, reason: str, message: str) -> Finding { sys.missing() }
+pub fn Finding.reader(subject: str, given: content.parser.Diagnostic) -> Finding { sys.missing() }

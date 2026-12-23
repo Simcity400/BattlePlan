@@ -1,0 +1,7 @@
+namespace content.save.naval_missions.raiding_grid
+
+@derive(Eq, Default)
+pub struct RaidingGridFields {
+    pub spotting: Option<content.parser.Decimal>
+    pub r#region: Option<u32>
+}

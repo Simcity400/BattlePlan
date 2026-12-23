@@ -1,0 +1,277 @@
+namespace content.save.units
+
+@derive(Copy, Eq)
+pub struct IntelEntry {
+    pub viewer: i32
+    pub timer_low: i32
+    pub level: i32
+}
+
+@derive(Eq)
+pub struct Division {
+    pub id: u64
+    pub roster_owner: Vec<u8>
+    pub logical_owner: Vec<u8>
+    pub expeditionary_owner: Option<Vec<u8>>
+    pub province: Option<u32>
+    pub template: Option<u64>
+    pub alternate_template: Option<u64>
+    pub separate_counter: bool
+    pub hit_points: content.parser.Decimal
+    pub organisation: content.parser.Decimal
+    pub country_intel: Vec<IntelEntry>
+    pub presentation: DivisionPresentation
+}
+
+@derive(Eq, Default)
+pub struct Acclimatization {
+    pub entries: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub maximum: Option<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct TaskForce {
+    pub id: u64
+    pub fleet: u64
+    pub name: Option<Vec<u8>>
+    pub roster_owner: Vec<u8>
+    pub logical_owner: Vec<u8>
+    pub expeditionary_owner: Option<Vec<u8>>
+    pub province: Option<u32>
+    pub mission: i32
+    pub country_intel: Vec<IntelEntry>
+    pub path: Vec<u32>
+    pub target: Option<u32>
+    pub alternate_path: Vec<u32>
+    pub movement_progress: Option<content.parser.Decimal>
+    pub retreat: bool
+    pub withdrawal: bool
+    pub exile: bool
+}
+
+@derive(Eq)
+pub struct ShipName {
+    pub kind: i32
+    pub name_order: Option<i32>
+    pub is_name_ordered: Option<bool>
+    pub override_name: Option<Vec<u8>>
+    pub override_set_programmatically: Option<bool>
+    pub equipment: Option<u64>
+}
+
+@derive(Eq, Default)
+pub struct DivisionName {
+    pub kind: i32
+    pub order: Option<i32>
+    pub ordered: Option<bool>
+    pub custom: Option<Vec<u8>>
+    pub programmatic: Option<bool>
+}
+
+@derive(Eq)
+pub struct RailwayGun {
+    pub id: u64
+    pub name: Option<Vec<u8>>
+    pub roster_owner: Vec<u8>
+    pub logical_owner: Vec<u8>
+    pub expeditionary_owner: Option<Vec<u8>>
+    pub province: Option<u32>
+    pub path: Vec<u32>
+    pub support_attack: Option<u32>
+    pub full_path: Vec<u32>
+    pub strategic_redeployment: bool
+    pub exile: bool
+    pub withdrawal: bool
+    pub strength: content.parser.Decimal
+    pub combats: Vec<u64>
+    pub country_intel: Vec<IntelEntry>
+    pub queued_actions: u64
+}
+
+@derive(Eq, Default)
+pub struct DivisionTemplate {
+    pub origin_type: Option<Vec<u8>>
+    pub template: u64
+    pub country: Vec<u8>
+    pub name: Vec<u8>
+    pub name_present: bool
+    pub name_key: Vec<u8>
+    pub name_key_present: bool
+    pub custom_icon: i32
+    pub custom_icon_nato: bool
+    pub foreign_template_tag: Option<Vec<u8>>
+    pub composition: std.BTreeMap<(u8, u32, u32), Vec<u8>>
+    pub names_group: Option<Vec<u8>>
+    pub settings: DivisionTemplateSettings
+    pub excluded_variants: Vec<u64>
+    pub model_category: Option<u64>
+    pub model_entity: Vec<u8>
+    pub model_entity_present: bool
+}
+
+@derive(Eq)
+pub struct LandCombat {
+    pub id: u64
+    pub province: u32
+    pub day: i32
+    pub duration: i32
+    pub attackers: Vec<u64>
+    pub defenders: Vec<u64>
+    pub details: content.save.combat_details.LandDetails
+}
+
+@derive(Eq)
+pub struct Fleet {
+    pub id: u64
+    pub owner: Vec<u8>
+    pub home_base: Option<u32>
+    pub name: Option<Vec<u8>>
+    pub leader: Option<u64>
+}
+
+@derive(Eq)
+pub struct Ship {
+    pub ship_name: Option<ShipName>
+    pub manpower: Option<i32>
+    pub max_manpower: Option<i32>
+    pub has_criticals: bool
+    pub roster_ordinal: u32
+    pub id: u64
+    pub task_force: u64
+    pub strength: content.parser.Decimal
+    pub organisation: content.parser.Decimal
+    pub experience: content.parser.Decimal
+    pub sunk_convoys: i32
+    pub equipment: Option<content.save.production.Pool>
+}
+
+@derive(Eq)
+pub struct ArmyOrder {
+    pub owner_group: u64
+    pub instance: u32
+    pub country: Vec<u8>
+    pub order_type: i32
+    pub active: u8
+    pub paradrop_target: u32
+    pub path: Vec<u32>
+    pub target_states: Vec<u32>
+}
+
+@derive(Eq)
+pub struct AirWing {
+    pub government_in_exile_tag: Option<Vec<u8>>
+    pub manpower: Option<i32>
+    pub id: u64
+    pub owner: Vec<u8>
+    pub reinforcement_setting: Option<u8>
+    pub name: Option<Vec<u8>>
+    pub country_override: Vec<u8>
+    pub air_base: u64
+    pub planes: i32
+    pub mission_mask: u32
+    pub mission_region: Option<u32>
+    pub mission_active: Option<bool>
+    pub stop_training_at_max_xp: bool
+    pub region_change_penalty: Option<i64>
+    pub transfer_progress: Option<i64>
+    pub transferring_to: Option<u32>
+    pub pool_ordinal: u32
+}
+
+@derive(Eq)
+pub struct NavalCombat {
+    pub id: u64
+    pub province: u32
+    pub attackers: Vec<u64>
+    pub defenders: Vec<u64>
+    pub attacker_positioning: content.parser.Decimal
+    pub defender_positioning: content.parser.Decimal
+    pub attacker_anti_air: content.parser.Decimal
+    pub defender_anti_air: content.parser.Decimal
+    pub details: content.save.combat_details.NavalDetails
+    pub transfers: Vec<u64>
+}
+
+@derive(Eq)
+pub struct NavalCombatParticipant {
+    pub combat: u64
+    pub side: u8
+    pub battle_slot: u32
+    pub ship: Option<u64>
+    pub convoy: Option<u64>
+    pub owner: Vec<u8>
+    pub state: u32
+    pub details: content.save.combat_details.NavalMemberDetails
+}
+
+@derive(Eq, Default)
+pub struct DivisionPresentation {
+    pub experience: Option<content.parser.Decimal>
+    pub history: Option<DivisionHistory>
+    pub pending_template: Option<u64>
+    pub officer_experience: Option<content.parser.Decimal>
+    pub career_counter: Option<i32>
+    pub fuel_requested: Option<content.parser.Decimal>
+    pub path: Vec<u32>
+    pub support_attack: Option<u32>
+    pub full_path: Vec<u32>
+    pub previous: Option<u32>
+    pub movement_progress: Option<content.parser.Decimal>
+    pub withdrawal: bool
+    pub exile: bool
+    pub movement_priority: Option<i32>
+    pub dig_in: Option<content.parser.Decimal>
+    pub dig_in_cap: Option<content.parser.Decimal>
+    pub max_supply: Option<content.parser.Decimal>
+    pub army_current_supply_ratio: Option<content.parser.Decimal>
+    pub disrupted_supply: Option<content.parser.Decimal>
+    pub out_of_supply_days: Option<i32>
+    pub fuel: Option<content.parser.Decimal>
+    pub strategic_redeployment: bool
+    pub division_name: Option<DivisionName>
+    pub acclimatization: Option<Acclimatization>
+    pub queued_actions: u64
+}
+
+@derive(Eq, Default)
+pub struct DivisionTemplateSettings {
+    pub priority: Option<i32>
+    pub role: Option<Vec<u8>>
+    pub is_army_hq: bool
+    pub locked: bool
+    pub obsolete: bool
+    pub obsolete_change_date: Option<i32>
+    pub force_allow_recruiting: bool
+    pub allow_new_equipment: Option<bool>
+    pub allow_foreign_equipment: Option<bool>
+    pub parent: Option<u64>
+    pub creator_country: Option<Vec<u8>>
+    pub origin_type: Option<Vec<u8>>
+    pub fake_intel: bool
+    pub division_cap: Option<i32>
+    pub equipment_niche: Option<i32>
+    pub forbidden_equipment: Vec<u32>
+}
+
+@derive(Eq)
+pub struct DivisionHistory {
+    pub amount: Option<i32>
+    pub career: Vec<DivisionHistoryEntry>
+    pub awards: Vec<DivisionHistoryEntry>
+}
+
+@derive(Eq)
+pub struct DivisionHistoryEntry {
+    pub name: Option<Vec<u8>>
+    pub custom_name: Option<Vec<u8>>
+    pub kind: i32
+    pub target_country: Vec<u8>
+    pub hour: i32
+    pub medal: Option<Vec<u8>>
+    pub medal_count: bool
+    pub inherit: bool
+    pub multiplier: Option<content.parser.Decimal>
+    pub orders: Option<i32>
+    pub provinces: Vec<u32>
+    pub sunk_ship: Option<content.save.naval_history.SunkShip>
+}

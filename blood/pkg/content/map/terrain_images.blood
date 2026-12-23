@@ -1,0 +1,15 @@
+namespace content.map.terrain_images
+
+@derive(Eq)
+pub struct MapImages {
+    pub terrain: content.image.Indexed
+    pub heightmap: content.image.Indexed
+    pub rivers: content.image.Indexed
+    pub trees: content.image.Indexed
+    pub world_normal: content.image.Rgba
+}
+
+pub fn read_map_images(layers: content.layers.Layers, map: content.script.terrain.DefaultMap, decode: content.image.Decode) -> MapImages needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_indexed_image(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_indexed_image_transient(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_world_normal_transient(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } { sys.missing() }

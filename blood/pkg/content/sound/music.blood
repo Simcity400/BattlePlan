@@ -1,0 +1,27 @@
+namespace content.sound.music
+
+pub struct Music {
+    pub tracks: Vec<Track>
+    pub songs: Vec<Song>
+    pub notes: content.sound.Notes
+}
+
+@derive(Eq)
+pub struct Track {
+    pub name: str
+    pub path: str
+    pub volume: f32
+    pub source: str
+}
+
+@derive(Eq)
+pub struct Song {
+    pub track: u64
+    pub station: str
+    pub chance: Vec<content.parser.Item>
+    pub source: str
+}
+
+pub fn enabled_stations_with(user: str, read: (str) -> Vec<u8> fails E) -> Option<Vec<str>> fails { content.Failure, E } { sys.missing() }
+pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Music needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Music.track(music: Music, name: str) -> Option<u64> { sys.missing() }

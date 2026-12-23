@@ -1,0 +1,16 @@
+namespace content.settings.keybinds
+
+@derive(Eq, Default)
+pub struct Keybinds {
+    pub named: std.BTreeMap<str, Keybind>
+    pub notices: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Keybind {
+    pub file: str
+    pub keys: Vec<str>
+}
+
+pub fn read_keybinds(game: str, user: str) -> Keybinds fails { content.Refused } { sys.missing() }
+pub fn read_layered(layers: content.layers.Layers, user: str) -> Keybinds needs { content.Reading } fails { content.Refused } { sys.missing() }

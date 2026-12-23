@@ -1,0 +1,22 @@
+namespace content.save.session
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub speed: Option<i32>
+    pub threat_sources: Option<Vec<ThreatSource>>
+}
+
+@derive(Eq)
+pub struct ThreatSource {
+    pub ordinal: u32
+    pub tag: Option<Vec<u8>>
+    pub target: Option<Vec<u8>>
+    pub threat: content.parser.Decimal
+    pub final_threat: content.parser.Decimal
+    pub daily: content.parser.Decimal
+    pub date: content.parser.GameDate
+    pub label: Option<Vec<u8>>
+    pub extra_keys: Vec<Vec<u8>>
+}
+
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }

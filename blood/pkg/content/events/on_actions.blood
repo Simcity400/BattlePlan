@@ -1,0 +1,10 @@
+namespace content.events.on_actions
+
+@derive(Eq, Default)
+pub struct AceEvents {
+    pub ids: std.BTreeSet<Vec<u8>>
+    pub refusals: Vec<str>
+}
+
+pub fn AceEvents.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> AceEvents needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn AceEvents.holds(ace_events: AceEvents, token: str) -> bool { sys.missing() }

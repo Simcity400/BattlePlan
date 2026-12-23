@@ -1,0 +1,19 @@
+/// Installed mods shown over a recording's own artwork.
+namespace content.layers.visual
+
+@derive(Eq, Ord, Hash)
+pub struct Choice { pub id: str, pub name: str }
+@derive(Eq)
+pub struct InstalledMod { pub id: str, pub name: str, pub recorded_id: str, pub source: str, pub problem: Option<str> }
+@derive(Eq)
+pub struct RecordedMod { pub id: str, pub name: str }
+@derive(Eq)
+pub struct Plan { pub order: Vec<Choice>, pub warnings: Vec<str>, pub revision: str }
+
+pub fn installed(options: content.layers.ResolveOptions, stop: content.layers.Stop) -> Vec<InstalledMod> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn plan(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Changes whenever a file changes that the selected mods would show.
+pub fn revision(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> str needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn apply(mut mount: content.layers.Mount, options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The reason in a warning that a mod is not shown.
+pub fn not_shown_reason(note: str, id: str) -> Option<view str> from { note } { sys.missing() }

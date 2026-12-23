@@ -1,0 +1,11 @@
+namespace content.units.state_categories
+
+pub struct Database {
+    pub names: Vec<Vec<u8>>
+    pub colors: Vec<Option<content.script.color_reads.ColorReads>>
+    pub notes: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database, name } fails { content.Refused } { sys.missing() }
+pub fn Database.color(database: Database, name: [u8]) -> Option<[f32; 4]> from { database, name } fails { content.Refused } { sys.missing() }

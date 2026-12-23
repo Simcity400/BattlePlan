@@ -1,0 +1,116 @@
+namespace content.gui.pdxshader.program
+
+@derive(Copy, Eq)
+pub enum Stage {
+    Common
+    Vertex
+    Pixel
+}
+
+@derive(Eq)
+pub struct Sampler {
+    pub name: str
+    pub index: u32
+    pub cube: bool
+    pub mag: Filter
+    pub min: Filter
+    pub mip: Filter
+    pub u: content.gui.pdxshader.Address
+    pub v: content.gui.pdxshader.Address
+    pub w: content.gui.pdxshader.Address
+    pub lod_bias: f32
+    pub min_lod: i32
+    pub max_lod: i32
+}
+
+@derive(Eq)
+pub struct Program {
+    pub effect: str
+    pub identity: [u8; 32]
+    pub dependencies: Vec<Vec<u8>>
+    pub warnings: Vec<str>
+    pub common: Declarations
+    pub vertex: Declarations
+    pub pixel: Declarations
+    pub techniques: Vec<Technique>
+    pub blends: Vec<State<content.gui.pdxshader.BlendState>>
+    pub depth_stencils: Vec<State<content.gui.pdxshader.DepthStencilState>>
+    pub rasterizers: Vec<State<content.gui.pdxshader.RasterizerState>>
+    pub header: Source
+}
+
+@derive(Copy, Eq)
+pub enum Filter {
+    Point
+    Linear
+    Anisotropic
+}
+
+@derive(Eq, Default)
+pub struct Declarations {
+    pub samplers: Vec<Sampler>
+    pub structures: Vec<Structure>
+    pub buffers: Vec<ConstantBuffer>
+    pub code: Vec<Source>
+    pub entries: Vec<Entry>
+}
+
+@derive(Eq)
+pub struct Technique {
+    pub name: str
+    pub vertex: str
+    pub pixel: str
+    pub defines: Vec<str>
+    pub blend: str
+    pub depth_stencil: str
+    pub rasterizer: str
+}
+
+@derive(Eq)
+pub struct State<T> {
+    pub name: str
+    pub value: T
+}
+
+@derive(Eq, Default)
+pub struct Source {
+    pub path: str
+    pub text: str
+}
+
+@derive(Eq)
+pub struct Structure {
+    pub name: str
+    pub body: str
+    pub members: Vec<Member>
+}
+
+@derive(Eq)
+pub struct ConstantBuffer {
+    pub index: u32
+    pub legacy_register: u32
+    pub body: str
+}
+
+@derive(Eq)
+pub struct Entry {
+    pub name: str
+    pub source: Source
+}
+
+@derive(Eq)
+pub struct Member {
+    pub ty: str
+    pub name: str
+    pub semantic: str
+}
+
+pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } { sys.missing() }
+pub fn Program.technique(program: Program, name: str) -> Option<view Technique> from { program, name } { sys.missing() }
+pub fn Program.blend(program: Program, technique: Technique) -> content.gui.pdxshader.BlendState { sys.missing() }
+pub fn Program.depth_stencil(program: Program, technique: Technique) -> content.gui.pdxshader.DepthStencilState { sys.missing() }
+pub fn Program.rasterizer(program: Program, technique: Technique) -> content.gui.pdxshader.RasterizerState { sys.missing() }
+pub fn Program.declarations(program: Program, stage: Stage) -> view Declarations from { program } { sys.missing() }
+pub fn Program.static_float(program: Program, name: str, defines: [str]) -> f32 fails { content.Refused } { sys.missing() }
+pub fn Program.sampler(program: Program, index: u32) -> Option<view Sampler> from { program } { sys.missing() }
+pub fn Program.hlsl(program: Program, technique: Technique, stage: Stage, defines: [str]) -> str fails { content.Refused } { sys.missing() }

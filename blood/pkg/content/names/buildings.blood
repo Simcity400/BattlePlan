@@ -1,0 +1,98 @@
+namespace content.names.buildings
+
+@derive(Eq, Default)
+pub struct BuildingType {
+    pub name: str
+    pub show_on_map: Option<i32>
+    pub show_on_map_meshes: i32
+    pub always_shown: bool
+    pub drawn_at_distance: bool
+    pub disable_grow_animation: bool
+    pub need_detection: bool
+    pub specializations: Vec<str>
+    pub air_defence: i32
+    pub anti_air: bool
+    pub land_fort: i32
+    pub naval_fort: i32
+    pub infrastructure: bool
+    pub shares_slots: bool
+    pub group_by: Option<Vec<u8>>
+    pub exclusive_with: Vec<Vec<u8>>
+    pub icon_frame: i32
+    pub detecting_intel_type: u64
+    pub tooltip_refused: Option<str>
+    pub supply_node: bool
+    pub is_port: bool
+    pub naval_headquarter: bool
+    pub only_costal: bool
+    pub specialization: Vec<str>
+    pub has_destroyed_mesh: bool
+    pub spawn_point: Option<str>
+    pub state_max: i32
+    pub province_max: Option<u32>
+    pub tags: Vec<str>
+    pub air_base: bool
+    pub gun_emplacement: bool
+    pub radar: bool
+    pub rocket_launch_capacity: i32
+    pub local_resources: Vec<(str, i64)>
+    pub raid_refused: Option<str>
+    pub only_display_if_exists: bool
+    pub special_icon: str
+    pub dlc_allowed: Vec<content.parser.Item>
+    pub state_modifiers: Vec<content.parser.Item>
+}
+
+@derive(Eq)
+pub struct SpawnPoint {
+    pub name: str
+    pub max: i32
+    pub meshes: i32
+    pub provincial: bool
+    pub is_port: bool
+}
+
+@derive(Eq, Default)
+pub struct Buildings {
+    pub types: std.BTreeMap<str, BuildingType>
+    pub spawn_points: std.BTreeMap<str, SpawnPoint>
+    pub declaration_order: Vec<str>
+    pub ambiguous_slots: std.BTreeSet<str>
+    pub repeated_types: std.BTreeMap<str, Vec<BuildingType>>
+    pub buckets: std.BTreeMap<str, str>
+    pub factory_flags: std.BTreeMap<str, FactoryFlags>
+    pub ambiguous_factory_types: std.BTreeSet<str>
+}
+
+@derive(Copy, Eq, Default)
+pub struct FactoryFlags {
+    pub military_production: i32
+    pub naval_production: i32
+    pub general_production: i32
+    pub rocket_production: i32
+}
+
+@derive(Eq)
+pub enum Slot {
+    Bucket(SpawnPoint)
+    Ambiguous(SpawnPoint)
+}
+
+pub const ENTITY_PREFIX: str = "building_"
+
+pub fn read_factory_flags(layers: content.layers.Layers) -> Option<Vec<(str, FactoryFlags)>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> Buildings needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn BuildingType.slot_name(building_type: BuildingType) -> view str from { building_type } { sys.missing() }
+pub fn BuildingType.provincial(building_type: BuildingType) -> bool { sys.missing() }
+pub fn BuildingType.base_maximum(building_type: BuildingType, defines: content.defines_values.Defines) -> i32 fails { content.Failure } { sys.missing() }
+pub fn BuildingType.entity_names(building_type: BuildingType) -> Vec<str> { sys.missing() }
+pub fn BuildingType.destroyed_entity_name(building_type: BuildingType) -> str { sys.missing() }
+pub fn BuildingType.variant_for_level(building_type: BuildingType, level: i32, max_building_levels: i32) -> u64 { sys.missing() }
+pub fn Buildings.infrastructure(buildings: Buildings) -> Option<view BuildingType> from { buildings } fails { content.Refused } { sys.missing() }
+pub fn Buildings.by_token(buildings: Buildings, token: str) -> Option<view BuildingType> from { buildings, token } fails { content.Failure } { sys.missing() }
+pub fn Buildings.slot(buildings: Buildings, name: str) -> Option<Slot> { sys.missing() }
+pub fn Buildings.slot_candidates(buildings: Buildings, slot: str) -> Vec<view BuildingType> from { buildings, slot } { sys.missing() }
+pub fn FactoryFlags.military(factory_flags: FactoryFlags) -> bool { sys.missing() }
+pub fn FactoryFlags.naval(factory_flags: FactoryFlags) -> bool { sys.missing() }
+pub fn FactoryFlags.civilian(factory_flags: FactoryFlags) -> bool { sys.missing() }
+pub fn Slot.spawn(move slot: Slot) -> view SpawnPoint from { slot } { sys.missing() }

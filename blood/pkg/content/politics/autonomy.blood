@@ -1,0 +1,24 @@
+namespace content.politics.autonomy
+
+@derive(Eq)
+pub struct AutonomyStates {
+    pub states: Vec<AutonomyState>
+}
+
+@derive(Eq)
+pub struct AutonomyState {
+    pub id: str
+    pub min_freedom_level: Option<i64>
+}
+
+@derive(Eq, Default)
+pub struct Order {
+    pub placed: Vec<AutonomyState>
+    pub unplaced: Vec<AutonomyState>
+}
+
+pub fn read(layers: content.layers.Layers) -> (AutonomyStates, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn AutonomyStates.new(states: Vec<AutonomyState>) -> AutonomyStates { sys.missing() }
+pub fn AutonomyStates.get(autonomy_states: AutonomyStates, id: str) -> Option<view AutonomyState> from { autonomy_states, id } fails { content.parser.Gap } { sys.missing() }
+pub fn AutonomyStates.gap(autonomy_states: AutonomyStates) -> Option<view content.parser.Gap> from { autonomy_states } { sys.missing() }
+pub fn AutonomyStates.ordered(autonomy_states: AutonomyStates) -> Order { sys.missing() }

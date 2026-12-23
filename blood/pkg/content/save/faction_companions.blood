@@ -1,0 +1,33 @@
+namespace content.save.faction_companions
+
+@derive(Eq, Default)
+pub struct Snapshot {
+    pub advisor_slots: Vec<AdvisorSlot>
+    pub extracted: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+    pub projection_effects: Option<content.parser.Decimal>
+    pub minimum_upgrades: Vec<Vec<u8>>
+    pub doctrine_folders: Vec<Vec<u8>>
+    pub sharing_countries: Vec<Vec<u8>>
+    pub sharing_bonuses: Vec<content.parser.Decimal>
+    pub variables: Option<content.save.intel.Variables>
+    pub research: Option<bool>
+    pub manpower_unlocked: Option<bool>
+    pub rules: Vec<Vec<u8>>
+    pub programmes: Vec<u64>
+    pub manpower: Vec<content.save.construction.Manpower>
+}
+
+@derive(Eq, Default)
+pub struct AdvisorSlot {
+    pub owner: Option<Vec<u8>>
+    pub advisor: Option<Vec<u8>>
+    pub date: Option<i32>
+    pub modifier: Modifier
+    pub spymaster: Modifier
+}
+
+@derive(Eq, Default)
+pub struct Modifier {
+    pub name: Vec<u8>
+    pub entries: Vec<(Vec<u8>, content.parser.Decimal)>
+}

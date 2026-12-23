@@ -1,0 +1,58 @@
+namespace content.script.terrain
+
+@derive(Eq, Default)
+pub struct TerrainDefinitions {
+    pub categories: Vec<TerrainCategory>
+    pub palette: std.BTreeMap<u8, TerrainType>
+    pub skipped: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct DefaultMap {
+    pub definitions: str
+    pub provinces: str
+    pub terrain: str
+    pub rivers: str
+    pub heightmap: str
+    pub tree_definition: str
+    pub tree_indices: Vec<u8>
+    pub other: Vec<(str, str)>
+}
+
+@derive(Eq)
+pub struct TerrainCategory {
+    pub name: Vec<u8>
+    pub naval: bool
+    pub control_weight: Option<i32>
+    pub movement_cost: i64
+    pub combat_width: i64
+    pub combat_support_width: i64
+    pub supply_flow_penalty_factor: i64
+    pub modifiers: content.script.modifiers.Modifiers
+    pub classes: Vec<(Vec<u8>, content.script.modifiers.Modifiers)>
+    pub minimum_seazone_dominance: i64
+    pub common_adjuster: TerrainAdjuster
+    pub class_adjusters: Vec<TerrainAdjuster>
+    pub color: Result<[u32; 4], str>
+}
+
+@derive(Eq)
+pub struct TerrainType {
+    pub name: str
+    pub category: Option<u64>
+    pub atlas_index: u32
+    pub perm_snow: bool
+    pub spawn_city: bool
+}
+
+@derive(Copy, Eq, Default)
+pub struct TerrainAdjuster {
+    pub movement: i64
+    pub attack: i64
+    pub defence: i64
+}
+
+pub fn TerrainDefinitions.category(terrain_definitions: TerrainDefinitions, name: [u8]) -> Option<u64> { sys.missing() }
+pub fn TerrainDefinitions.append(mut terrain_definitions: TerrainDefinitions, bytes: [u8]) fails { content.Failure } { sys.missing() }
+pub fn DefaultMap.file(default_map: DefaultMap, key: str) -> str fails { content.Failure } { sys.missing() }
+pub fn TerrainCategory.color(terrain_category: TerrainCategory) -> [f32; 4] fails { content.Refused } { sys.missing() }

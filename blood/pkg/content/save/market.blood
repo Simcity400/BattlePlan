@@ -1,0 +1,70 @@
+namespace content.save.economy.market
+
+@derive(Eq)
+pub struct Terms {
+    pub runtime: Option<Runtime>
+    pub request: bool
+    pub id: u64
+    pub seller: Vec<u8>
+    pub buyer: Vec<u8>
+    pub speed: i32
+    pub equipment: content.save.production.Pool
+    pub prices: content.save.production.Pool
+    pub levels: Vec<Level>
+    pub subsidies: Vec<Subsidy>
+}
+
+@derive(Eq)
+pub struct CountryMarket {
+    pub inventory: content.save.production.Pool
+    pub prices: Vec<Level>
+    pub subsidies: Vec<Subsidy>
+    pub auto_send_market_access: bool
+}
+
+@derive(Eq)
+pub struct Runtime {
+    pub route_equipment: content.save.production.Pool
+    pub route_length: i32
+    pub route_type: u8
+    pub route_request: i32
+    pub route_country: Vec<u8>
+    pub route_sunk_convoys: content.parser.Decimal
+    pub period_days: i32
+    pub meta_cic: content.parser.Decimal
+    pub meta_convoys: content.parser.Decimal
+    pub meta_efficiency: content.parser.Decimal
+    pub history_factory: content.parser.Decimal
+    pub history_equipment: content.parser.Decimal
+    pub history_collected: content.parser.Decimal
+    pub variables: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub variable_state: Option<[u32; 2]>
+}
+
+@derive(Eq)
+pub struct Level {
+    pub variant: u64
+    pub level: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Subsidy {
+    pub cic: content.parser.Decimal
+    pub archetype: Vec<u8>
+    pub targets: Option<Vec<Vec<u8>>>
+    pub trigger: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct LeaseTerms {
+    pub monthly: content.save.production.Pool
+    pub percentage: content.save.production.Pool
+    pub once: content.save.production.Pool
+    pub active_since: i32
+    pub last_delivery: i32
+    pub fuel_daily: i64
+    pub fuel_percentage: content.parser.Decimal
+    pub fuel_sent: i64
+    pub fuel_sunk: i64
+    pub last_fuel_delivered: i64
+}

@@ -1,0 +1,13 @@
+namespace content.save.naval_accidents
+
+@derive(Eq)
+pub struct Report {
+    pub kind: u8
+    pub ordinal: u32
+    pub r#region: u32
+    pub equipment: u64
+    pub ship: u64
+    pub sunk: bool
+    pub countries: Vec<Vec<u8>>
+    pub expire_date: content.parser.GameDate
+}

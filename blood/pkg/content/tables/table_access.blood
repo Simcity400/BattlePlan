@@ -1,0 +1,26 @@
+namespace content.tables.table_access
+
+pub enum Available<T> {
+    Unavailable { reason: str }
+}
+
+@derive(Copy)
+pub struct TokenNames {}
+
+@derive(Copy, Eq)
+pub enum TokenError {
+    Rejected
+    Absent(u32)
+    Missing(u32)
+    NotText(u32)
+}
+
+pub struct TokenKeys {}
+
+pub fn Available.is_complete<T>(available: Available<T>) -> bool { sys.missing() }
+pub fn TokenNames.iter(token_names: TokenNames) -> Vec<(u32, view str)> from { token_names } { sys.missing() }
+pub fn TokenNames.name(token_names: TokenNames, token: u32) -> view str from { token_names } fails { TokenError } { sys.missing() }
+pub fn TokenKeys.new(keys: [str]) -> TokenKeys { sys.missing() }
+pub fn TokenKeys.resolve(token_keys: TokenKeys, spelling: str) -> Option<view str> from { token_keys, spelling } fails { content.Refused } { sys.missing() }
+pub fn TokenKeys.ambiguous(token_keys: TokenKeys) -> Vec<[str]> from { token_keys } { sys.missing() }
+pub fn TokenKeys.keys(token_keys: TokenKeys, spelling: str) -> [str] from { token_keys, spelling } { sys.missing() }

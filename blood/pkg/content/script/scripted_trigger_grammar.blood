@@ -1,0 +1,23 @@
+namespace content.script.scripted_trigger_grammar
+
+@derive(Eq)
+pub struct Template {
+    pub name: Vec<u8>
+    pub body: Result<Vec<content.parser.Item>, str>
+}
+
+@derive(Eq, Default)
+pub struct ScriptedTriggers {
+    pub templates: std.BTreeMap<Vec<u8>, Template>
+    pub logged: Vec<str>
+}
+
+@derive(Eq)
+pub enum Lookup {
+    Template(Template)
+    Missing
+}
+
+pub fn ScriptedTriggers.lookup(scripted_triggers: ScriptedTriggers, text: [u8]) -> Lookup { sys.missing() }
+pub fn ScriptedTriggers.read_names(mut scripted_triggers: ScriptedTriggers, bytes: [u8], path: str) { sys.missing() }
+pub fn ScriptedTriggers.parse(files: [(str, Vec<u8>)], names: content.script.key_names.KeyNames) -> ScriptedTriggers { sys.missing() }

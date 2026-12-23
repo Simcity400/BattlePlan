@@ -1,0 +1,30 @@
+namespace content.graphics.gfx
+
+@derive(Eq)
+pub struct SpriteType {
+    pub name: str
+    pub texture: Option<str>
+    pub frames: u32
+    pub source_file: str
+    pub facts: content.gui.native.sprites.SpriteFacts
+}
+
+@derive(Eq)
+pub struct SpriteSet {
+    pub refused: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_lazy(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn SpriteSet.of(registry: content.gui.native.resources.Registry) -> SpriteSet { sys.missing() }
+pub fn SpriteSet.new(files: [(str, content.gui.native.sprites.Sprites)]) -> SpriteSet { sys.missing() }
+pub fn SpriteSet.lookup(sprite_set: SpriteSet, name: str) -> view SpriteType from { sprite_set, name } fails { content.Refused } { sys.missing() }
+pub fn SpriteSet.find(sprite_set: SpriteSet, name: str) -> Option<view SpriteType> from { sprite_set, name } fails { content.Refused } { sys.missing() }
+pub fn SpriteSet.declared(sprite_set: SpriteSet, name: str) -> bool fails { content.Refused } { sys.missing() }
+pub fn SpriteSet.refusal(sprite_set: SpriteSet, name: str) -> Option<str> { sys.missing() }
+pub fn SpriteSet.misses(sprite_set: SpriteSet) -> Option<view str> from { sprite_set } { sys.missing() }
+pub fn SpriteSet.following(move sprite_set: SpriteSet, layers: content.layers.Layers) -> SpriteSet needs { content.Reading } { sys.missing() }
+pub fn SpriteSet.contains(sprite_set: SpriteSet, name: str) -> bool { sys.missing() }
+pub fn SpriteSet.refused_names(sprite_set: SpriteSet) -> Vec<(view str, view str)> from { sprite_set } { sys.missing() }
+pub fn SpriteSet.names(sprite_set: SpriteSet) -> Vec<view str> from { sprite_set } { sys.missing() }
+pub fn SpriteSet.iter(sprite_set: SpriteSet) -> Vec<(view str, view SpriteType)> from { sprite_set } { sys.missing() }

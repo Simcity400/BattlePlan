@@ -1,0 +1,540 @@
+namespace content.gui.native
+
+@derive(Copy, Eq)
+pub enum Cause {
+    Unread
+    Unaligned
+    Unrecorded
+}
+
+@derive(Eq)
+pub enum Kind {
+    Container
+    Icon
+    Button
+    Checkbox
+    GuiButton
+    MultiSpriteButton
+    TextBox
+    Grid
+    List
+    PositionType
+    ListBox
+    SmoothListBox
+    TextSprite
+    EditBox
+    Scrollbar
+    ExtendedScrollbar
+    DropDown
+    Browser
+    CurveGraph
+    Window
+    Other(str)
+}
+
+@derive(Copy, Eq)
+pub struct TooltipAnchor {
+    pub set: bool
+    pub x: i32
+    pub y: i32
+    pub relative: bool
+    pub below: bool
+}
+
+@derive(Eq)
+pub struct Button {
+    pub sprite: Vec<u8>
+    pub position: [i32; 2]
+    pub scale: f32
+    pub rotation: f32
+    pub frame: i32
+    pub orientation_text: Vec<u8>
+    pub orientation: Option<Orientation>
+    pub center_position: bool
+    pub always_transparent: bool
+    pub enabled: bool
+    pub font: Vec<u8>
+    pub text: Vec<u8>
+    pub format: TextFormat
+    pub vertical_alignment: VerticalAlignment
+    pub multiline: bool
+    pub size: [i32; 2]
+    pub border_size: [i32; 2]
+    pub parent: Vec<u8>
+    pub up_sprite: Vec<u8>
+    pub down_sprite: Vec<u8>
+    pub over_sprite: Vec<u8>
+    pub dissable_sprite: Vec<u8>
+    pub shortcuts: Vec<Vec<u8>>
+    pub lua_click: Vec<u8>
+    pub callback_type: Vec<u8>
+    pub callback_argument: Vec<u8>
+    pub up_sound: Vec<u8>
+    pub down_sound: Vec<u8>
+    pub over_sound: Vec<u8>
+    pub click_sound: Vec<u8>
+    pub no_click_sound: bool
+}
+
+@derive(Eq)
+pub struct EditBox {
+    pub font: Vec<u8>
+    pub texture: Vec<u8>
+    pub text: Vec<u8>
+    pub slots: [i32; 12]
+}
+
+@derive(Eq)
+pub struct DropDown {
+    pub position: Position
+    pub clipping: bool
+    pub expanded_on_top: bool
+    pub hide_header_on_expand: bool
+    pub contract_on_leave: bool
+    pub switch_frame_on_expand: Option<bool>
+    pub expand_button: Option<Box<Element>>
+    pub expanded_window: Option<Box<Element>>
+    pub inner: Box<Element>
+}
+
+@derive(Eq)
+pub struct TextSprite {
+    pub font: Vec<u8>
+    pub texture: Vec<u8>
+    pub text: Vec<u8>
+    pub position: [i32; 2]
+    pub border_size: [i32; 2]
+    pub format: i32
+    pub max_width: i32
+    pub max_height: i32
+    pub fixed_size: bool
+    pub orientation: Orientation
+    pub text_blocks: Vec<TextBlock>
+}
+
+@derive(Eq)
+pub enum Fields {
+    Container(Box<Container>)
+    Icon(Icon)
+    Button(Button)
+    TextBox(TextBox)
+    Grid(Grid)
+    List(List)
+    PositionType(PositionType)
+    ListBox(ListBox)
+    EditBox(EditBox)
+    Scrollbar(Scrollbar)
+    ExtendedScrollbar(ExtendedScrollbar)
+    DropDown(DropDown)
+    Browser(Browser)
+    Window(Window)
+    TextSprite(TextSprite)
+    Other
+}
+
+@derive(Eq)
+pub struct Element {
+    pub kind: Kind
+    pub spelling: str
+    pub path: str
+    pub hide: bool
+    pub common: Common
+    pub fields: Fields
+    pub children: Vec<Element>
+}
+
+@derive(Eq)
+pub struct Guis {
+    pub files: Vec<(str, Gui)>
+}
+
+@derive(Eq, Default)
+pub struct ButtonSounds {
+    pub over: Option<Vec<u8>>
+    pub down: Option<Vec<u8>>
+    pub up: Option<Vec<u8>>
+    pub click: Option<Vec<u8>>
+    pub uncheck: Option<Vec<u8>>
+}
+
+@derive(Copy, Eq)
+pub enum Orientation {
+    UpperLeft
+    UpperRight
+    LowerLeft
+    LowerRight
+    Center
+    CenterLeft
+    CenterRight
+    CenterUp
+    CenterDown
+}
+
+@derive(Copy, Eq)
+pub enum TextFormat {
+    Left
+    Right
+    Center
+}
+
+@derive(Copy, Eq)
+pub enum VerticalAlignment {
+    Top
+    Center
+    Bottom
+}
+
+@derive(Copy, Eq)
+pub struct Position {
+    pub x: Coordinate
+    pub y: Coordinate
+    pub min: [Coordinate; 2]
+    pub max: [Coordinate; 2]
+    pub step: [Coordinate; 2]
+}
+
+@derive(Eq)
+pub struct TextBlock {
+    pub color: [f32; 4]
+    pub font: Vec<u8>
+    pub text: Vec<u8>
+    pub position: [i32; 2]
+    pub size: [i32; 2]
+    pub format: i32
+}
+
+@derive(Eq)
+pub struct Container {
+    pub position: Position
+    pub show_position: Position
+    pub hide_position: Position
+    pub size: Size
+    pub orientation: Orientation
+    pub origo: Orientation
+    pub clipping: Option<bool>
+    pub margin: Margin
+    pub background_margin: Margin
+    pub backgrounds: Vec<Element>
+    pub scale: f32
+    pub show_animation: Animation
+    pub hide_animation: Animation
+    pub fade: Animation
+    pub fade_time: i32
+    pub fade_delay: i32
+    pub show_animation_time: i32
+    pub hide_animation_time: i32
+    pub moveable: bool
+    pub autohide_scrollbars: bool
+    pub vertical_scrollbar: Vec<u8>
+    pub horizontal_scrollbar: Vec<u8>
+    pub click_to_front: bool
+    pub smooth_scrolling: bool
+    pub scroll_wheel_factor: f32
+    pub vertical_scroll_step: f32
+    pub horizontal_scroll_step: f32
+    pub drag_scroll: u8
+    pub closed_position: Position
+    pub open_position: Position
+    pub peek_position: Position
+    pub peek_check_top_left: Position
+    pub peek_check_size: Size
+    pub peek: bool
+    pub show_sound: Vec<u8>
+    pub hide_sound: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Icon {
+    pub sprite: Vec<u8>
+    pub position: [f32; 2]
+    pub scale: f32
+    pub orientation: Orientation
+    pub frame: i32
+    pub rotation: f32
+    pub always_transparent: bool
+    pub center_position: bool
+    pub center_on_anchor: bool
+}
+
+@derive(Eq)
+pub struct TextBox {
+    pub font: Vec<u8>
+    pub position: [i32; 2]
+    pub format: TextFormat
+    pub max_width: u32
+    pub max_height: u32
+    pub text: Vec<u8>
+    pub orientation: Orientation
+    pub vertical_alignment: VerticalAlignment
+    pub always_transparent: bool
+    pub border_size: [i32; 2]
+    pub scrollbar_type: Vec<u8>
+    pub fixed_size: bool
+    pub truncate: bool
+    pub multiline: bool
+    pub text_color_code: u8
+    pub ignore_special_chars: bool
+    pub bound_text: content.script.localization_binding.BoundLocalization
+    pub context_aware: bool
+}
+
+@derive(Eq)
+pub struct Grid {
+    pub position: Position
+    pub size: Size
+    pub slot_size: Size
+    pub format: i32
+    pub orientation: i32
+    pub max_slots: [i32; 2]
+    pub add_horizontal: bool
+    pub padding: Margin
+    pub background: Option<Box<Element>>
+}
+
+@derive(Eq)
+pub struct List {
+    pub parent: Vec<u8>
+    pub position: [i32; 2]
+    pub size: [i32; 2]
+    pub format: ListFormat
+    pub spacing: i32
+    pub first_on_top: bool
+    pub orientation: Orientation
+}
+
+@derive(Eq)
+pub struct PositionType {
+    pub position: [i32; 2]
+    pub scale: f32
+}
+
+@derive(Eq)
+pub struct ListBox {
+    pub offset: [i32; 2]
+    pub size: [i32; 2]
+    pub position: [i32; 2]
+    pub border_size: [i32; 2]
+    pub parent: Vec<u8>
+    pub scrollbar_type: Vec<u8>
+    pub priority: Option<f32>
+    pub horizontal: i32
+    pub background: Vec<u8>
+    pub drop_down: Vec<u8>
+    pub heading: Vec<u8>
+    pub spacing: i32
+    pub orientation: Vec<u8>
+    pub member_name: Vec<u8>
+    pub always_transparent: bool
+    pub clipping: bool
+    pub scrollbar_side: i32
+}
+
+@derive(Eq)
+pub struct Scrollbar {
+    pub position: [i32; 2]
+    pub size: [i32; 2]
+    pub border_size: [i32; 2]
+    pub slots: [u32; 8]
+    pub min_value_set: bool
+    pub horizontal: i32
+    pub scroll_speed: i32
+    pub lockable: bool
+    pub drag: bool
+    pub use_range_limit: bool
+    pub range_limit_min: i64
+    pub range_limit_max: i64
+    pub slider: Vec<u8>
+    pub track: Vec<u8>
+    pub right_button: Vec<u8>
+    pub left_button: Vec<u8>
+    pub range_limit_min_icon: Vec<u8>
+    pub range_limit_max_icon: Vec<u8>
+    pub parent: Vec<u8>
+    pub listed: i32
+}
+
+@derive(Eq)
+pub struct ExtendedScrollbar {
+    pub position: Position
+    pub size: Size
+    pub tile_size: Size
+    pub orientation: Orientation
+    pub origo: Orientation
+    pub max_value: i64
+    pub min_value: i64
+    pub step_size: i64
+    pub start_value: i64
+    pub smooth_scrolling: i64
+    pub horizontal: bool
+    pub lockable: bool
+    pub drag: bool
+    pub click_only: bool
+    pub set_track_frame_on_change: bool
+    pub background: Option<Box<Element>>
+    pub track: Option<Box<Element>>
+    pub slider: Option<Box<Element>>
+    pub increase_button: Option<Box<Element>>
+    pub decrease_button: Option<Box<Element>>
+}
+
+@derive(Eq)
+pub struct Browser {
+    pub slots: [i32; 4]
+    pub sprite: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Window {
+    pub position: [i32; 2]
+    pub show_position: [i32; 2]
+    pub hide_position: [i32; 2]
+    pub size: [WindowExtent; 2]
+    pub orientation: Orientation
+    pub animation_type: i32
+    pub animation_time: i32
+    pub moveable: i32
+    pub click_to_front: bool
+    pub full_screen: bool
+    pub priority: Option<f32>
+    pub parent: Vec<u8>
+    pub background: Vec<u8>
+    pub vertical_scrollbar: Vec<u8>
+    pub horizontal_scrollbar: Vec<u8>
+    pub horizontal_border: Vec<u8>
+    pub vertical_border: Vec<u8>
+    pub up_sound: Vec<u8>
+    pub down_sound: Vec<u8>
+    pub unlisted: Vec<u64>
+}
+
+@derive(Eq)
+pub struct Common {
+    pub tooltip: u64
+    pub tooltip_key: Vec<u8>
+    pub delayed_tooltip: u64
+    pub delayed_tooltip_key: Vec<u8>
+    pub disabled_tooltip: u64
+    pub disabled_tooltip_key: Vec<u8>
+    pub disabled_tooltip_delayed: u64
+    pub disabled_tooltip_delayed_key: Vec<u8>
+    pub hint_tag: Vec<u8>
+    pub tooltip_anchor: TooltipAnchor
+    pub bound_tooltip: content.script.localization_binding.BoundLocalization
+    pub context_aware_tooltip: bool
+}
+
+@derive(Eq)
+pub struct Gui {}
+
+@derive(Eq)
+pub struct Refusal {
+    pub path: str
+    pub key: str
+    pub reason: str
+    pub cause: Cause
+}
+
+@derive(Copy, Eq, Default)
+pub struct Coordinate {
+    pub value: i32
+    pub percent: bool
+    pub from_position: bool
+    pub auto: bool
+}
+
+@derive(Copy, Eq)
+pub struct Size {
+    pub size: [Coordinate; 2]
+    pub min: [Coordinate; 2]
+    pub max: [Coordinate; 2]
+    pub step: [Coordinate; 2]
+    pub preserve_aspect_ratio: bool
+}
+
+@derive(Copy, Eq, Default)
+pub struct Margin {
+    pub left: Coordinate
+    pub top: Coordinate
+    pub right: Coordinate
+    pub bottom: Coordinate
+}
+
+@derive(Copy, Eq)
+pub enum Animation {
+    None
+    Accelerated
+    Decelerated
+    Smoothstep
+    Linear
+}
+
+@derive(Copy, Eq)
+pub enum ListFormat {
+    Center
+    Right
+    Left
+    Up
+    Down
+}
+
+@derive(Copy, Eq)
+pub enum WindowExtent {
+    Pixels(i32)
+    MaxResolution { less: i32 }
+}
+
+@derive(Eq, Default)
+pub struct DefaultSounds {
+    pub click: Option<Vec<u8>>
+    pub over: Option<Vec<u8>>
+    pub down: Option<Vec<u8>>
+    pub up: Option<Vec<u8>>
+}
+
+pub fn read(bytes: [u8]) -> Gui { sys.missing() }
+pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Kind.keyword(kind: Kind) -> view str from { kind } { sys.missing() }
+pub fn Kind.lookup(kind: Kind) -> view str from { kind } { sys.missing() }
+pub fn Button.sounds(button: Button, sprite_click: [u8], defaults: DefaultSounds) -> ButtonSounds { sys.missing() }
+pub fn EditBox.position(edit_box: EditBox) -> [i32; 2] { sys.missing() }
+pub fn EditBox.size(edit_box: EditBox) -> [i32; 2] { sys.missing() }
+pub fn EditBox.border_size(edit_box: EditBox) -> [i32; 2] { sys.missing() }
+pub fn EditBox.cursor(edit_box: EditBox) -> [i32; 2] { sys.missing() }
+pub fn EditBox.orientation(edit_box: EditBox) -> i32 { sys.missing() }
+pub fn EditBox.flags(edit_box: EditBox) -> u8 { sys.missing() }
+pub fn Element.name(element: Element) -> str { sys.missing() }
+pub fn Element.name_bytes(element: Element) -> [u8] from { element } { sys.missing() }
+pub fn Element.is_named(element: Element, name: [u8]) -> bool { sys.missing() }
+pub fn Element.refusals(element: Element) -> [Refusal] from { element } { sys.missing() }
+pub fn Element.nested(element: Element) -> Vec<view Element> from { element } { sys.missing() }
+pub fn Element.subtree_refusals(element: Element) -> Vec<view Refusal> from { element } { sys.missing() }
+pub fn Element.find(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
+pub fn Element.find_instance(element: Element, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
+pub fn Element.find_recursive(element: Element, kind: Kind, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
+pub fn Element.find_list_recursive(element: Element, name: [u8]) -> Option<view Element> from { element } { sys.missing() }
+pub fn Element.path_named(element: Element, path: str) -> Option<view Element> from { element, path } { sys.missing() }
+pub fn Element.container(element: Element) -> Option<view Container> from { element } { sys.missing() }
+pub fn Element.icon(element: Element) -> Option<view Icon> from { element } { sys.missing() }
+pub fn Element.window(element: Element) -> Option<view Window> from { element } { sys.missing() }
+pub fn Element.button(element: Element) -> Option<view Button> from { element } { sys.missing() }
+pub fn Element.text_box(element: Element) -> Option<view TextBox> from { element } { sys.missing() }
+pub fn Element.grid(element: Element) -> Option<view Grid> from { element } { sys.missing() }
+pub fn Element.list(element: Element) -> Option<view List> from { element } { sys.missing() }
+pub fn Element.position_type(element: Element) -> Option<view PositionType> from { element } { sys.missing() }
+pub fn Guis.fits_viewport(guis: Guis, viewport: [i32; 2]) -> bool { sys.missing() }
+pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds { sys.missing() }
+pub fn Guis.new(files: Vec<(str, Gui)>) -> Guis { sys.missing() }
+pub fn Guis.template(guis: Guis, name: [u8]) -> Option<view Element> from { guis } { sys.missing() }
+pub fn Guis.text_box_named(guis: Guis, name: [u8]) -> bool { sys.missing() }
+pub fn Guis.refusals(guis: Guis) -> Vec<(view str, view Refusal)> from { guis } { sys.missing() }
+pub fn Orientation.name(move orientation: Orientation) -> view str from { orientation } { sys.missing() }
+pub fn Orientation.from_value(value: i32) -> Option<Orientation> { sys.missing() }
+pub fn Scrollbar.priority(scrollbar: Scrollbar) -> f32 { sys.missing() }
+pub fn Browser.position(browser: Browser) -> [i32; 2] { sys.missing() }
+pub fn Browser.size(browser: Browser) -> [i32; 2] { sys.missing() }
+pub fn Gui.template(gui: Gui, name: [u8]) -> Option<view Element> from { gui } { sys.missing() }
+pub fn Gui.templates(gui: Gui) -> [Element] from { gui } { sys.missing() }
+pub fn Gui.text_box_named(gui: Gui, name: [u8]) -> bool { sys.missing() }
+pub fn Gui.refusals(gui: Gui) -> [Refusal] from { gui } { sys.missing() }
+pub fn Coordinate.pixels(value: i32) -> Coordinate { sys.missing() }

@@ -1,0 +1,17 @@
+namespace content.tables
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Store {
+    Global
+    Country(u32)
+    State(u32)
+    Character(u32)
+    Project { owner: u32, id: u32 }
+    IndustrialOrganisation(u64)
+}
+
+pub const REFUSED: str = "refusedtoken:"
+
+pub fn fold_token(key: str) -> str { sys.missing() }
+pub fn fixed_round(value: i64) -> i64 { sys.missing() }
+pub fn stored_text(localisation: content.texts.localisation.Localisation, recorded: str, bytes: [u8], what: str) -> str fails { content.Refused } { sys.missing() }

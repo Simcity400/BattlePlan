@@ -1,0 +1,24 @@
+namespace content.script.trigger_grammar
+
+@derive(Eq)
+pub enum Node {
+    Top
+    Tactic
+    Trigger
+    Modifier
+    BoundLocalization
+    Conditional(u64)
+    Limit(u64)
+    Class(u32, content.script.trigger_keys.KeyReader)
+    KeyReader(u64)
+    Mtth
+    CollectionOperator
+    ScalarFields
+}
+
+pub struct Shaper {}
+
+pub fn Shaper.new(names: Option<content.script.key_names.KeyNames>) -> Shaper { sys.missing() }
+pub fn Shaper.set_names(mut shaper: Shaper, names: content.script.key_names.KeyNames) { sys.missing() }
+pub fn Shaper.needs_names(shaper: Shaper, node: Node, field: content.script.native.Field) -> bool { sys.missing() }
+pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> { sys.missing() }

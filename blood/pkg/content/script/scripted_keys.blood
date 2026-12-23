@@ -1,0 +1,15 @@
+namespace content.script.scripted_keys
+
+@derive(Eq, Default)
+pub struct ScriptedKey {
+    pub cases: Vec<Case>
+}
+
+@derive(Eq)
+pub struct Case {
+    pub key: str
+    pub trigger: Option<Vec<content.parser.Item>>
+}
+
+pub fn ScriptedKey.append(mut scripted_key: ScriptedKey, value: content.parser.Value) fails { content.Refused } { sys.missing() }
+pub fn ScriptedKey.select(scripted_key: ScriptedKey, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { scripted_key } fails { content.Refused, E } { sys.missing() }

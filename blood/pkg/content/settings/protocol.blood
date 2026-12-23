@@ -1,0 +1,62 @@
+namespace content.settings.protocol
+
+@derive(Eq)
+pub struct ObservedCountry {
+    pub slot: u32
+    pub tag: str
+    pub sequence: u64
+}
+
+@derive(Eq)
+pub struct FlyAircraftStatus {
+    pub aircraft: Option<str>
+    pub state: FlyAircraftState
+}
+
+@derive(Eq)
+pub enum FlyAircraftState {
+    Loading
+    Ready
+    Refused { reason: str }
+}
+
+@derive(Copy, Eq)
+pub enum CameraMode {
+    Map
+    Fly
+    Walk
+}
+
+@derive(Eq)
+pub struct MapOptions {
+    pub country: Option<str>
+    pub country_slot: Option<u32>
+    pub country_pinned: bool
+    pub fog: bool
+    pub map_mode: Option<str>
+    pub map_mode_slots: Vec<str>
+    pub picker_hidden: bool
+    pub observed: Option<u64>
+}
+
+@derive(Eq)
+pub struct MapModeChoice {
+    pub token: str
+    pub label: str
+    pub unavailable: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct MapToggle {
+    pub setting: MapSetting
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MapSetting {
+    DayNight
+    AlliedPlans
+    Fog
+}
+
+pub fn replay_revision(path: str) -> str fails { content.Failure } { sys.missing() }
+pub fn CameraMode.next(move camera_mode: CameraMode) -> CameraMode { sys.missing() }

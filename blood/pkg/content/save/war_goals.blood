@@ -1,0 +1,36 @@
+namespace content.save.war_goals
+
+@derive(Eq)
+pub struct WarGoal {
+    pub actor: Vec<u8>
+    pub recipient: Vec<u8>
+    pub kind: Vec<u8>
+    pub states: Vec<u32>
+    pub countries: Vec<Vec<u8>>
+    pub puppets: Vec<Vec<u8>>
+    pub expires: Option<content.parser.SavedDate>
+    pub name: Vec<u8>
+}
+
+@derive(Eq, Default)
+pub struct CountryInventory {
+    pub goals: Vec<u64>
+    pub available: Vec<u64>
+    pub justifications: Vec<Justification>
+}
+
+@derive(Eq)
+pub struct Justification {
+    pub ordinal: u32
+    pub actor: Vec<u8>
+    pub recipient: Vec<u8>
+    pub kind: Vec<u8>
+    pub total_cost: Option<content.parser.Decimal>
+    pub daily_cost: Option<content.parser.Decimal>
+    pub points: Option<content.parser.Decimal>
+    pub start: Option<content.parser.SavedDate>
+    pub end: Option<content.parser.SavedDate>
+    pub pay_upfront: bool
+    pub threat: Option<content.parser.Decimal>
+    pub states: Vec<u32>
+}

@@ -1,0 +1,90 @@
+namespace content.names.characters
+
+@derive(Eq)
+pub enum Authored {
+    Missing
+    Asset(str)
+    Ambiguous(std.BTreeSet<str>)
+    Unknown(str)
+}
+
+@derive(Eq)
+pub struct Characters {
+    pub notes: Vec<content.parser.Diagnostic>
+}
+
+@derive(Eq)
+pub struct BuiltTemplate {
+    pub tag: str
+    pub file: Vec<u8>
+    pub line: i32
+    pub generated: bool
+}
+
+@derive(Eq)
+pub struct ScientistVisibilityTemplate {
+    pub line: u32
+    pub triggers: Result<Vec<content.parser.Item>, str>
+}
+
+@derive(Eq)
+pub struct LeaderRole {
+    pub character: str
+    pub ideology: str
+    pub traits: Vec<str>
+}
+
+pub struct AdvisorRole {
+    pub character: str
+    pub slot: str
+    pub idea_token: str
+    pub traits: Vec<str>
+    pub cost: Option<i64>
+    pub ledger: u32
+    pub modifiers: content.script.modifiers.Modifiers
+    pub research_bonuses: Vec<content.script.modifiers.Modifier>
+}
+
+@derive(Eq)
+pub struct LeaderTemplate {
+    pub path: Vec<u8>
+    pub tag: str
+    pub line: Option<u32>
+    pub role: Result<Option<Vec<content.parser.Item>>, str>
+}
+
+@derive(Eq)
+pub struct StaticCharacters {}
+
+@derive(Eq)
+pub struct StaticAdvisor {
+    pub character: str
+    pub slot: str
+}
+
+pub fn read_file(input: [u8], names: content.script.key_names.KeyNames) -> (content.script.native.Read, Option<(u64, str)>) { sys.missing() }
+pub fn portraits(input: [u8], names: content.script.key_names.KeyNames, category: str, size: str) -> (std.BTreeMap<str, Authored>, Option<str>) fails { content.Failure } { sys.missing() }
+pub fn country_leader_role(character: str, fields: [content.parser.Item]) -> LeaderRole fails { content.Refused } { sys.missing() }
+pub fn advisor_role(character: str, fields: [content.parser.Item]) -> AdvisorRole fails { content.Refused } { sys.missing() }
+pub fn paths(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E, templates: Characters) -> (Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn parse_scientist_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { sys.missing() }
+pub fn parse_leader_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { sys.missing() }
+pub fn leader_templates(layers: content.layers.Layers) -> Vec<LeaderTemplate> needs { content.Reading } fails { content.Refused } { sys.missing() }
+pub fn Authored.names(authored: Authored) -> std.BTreeSet<str> { sys.missing() }
+pub fn Authored.agree(mut authored: Authored, other: Authored) { sys.missing() }
+pub fn Characters.to_static_lookup(characters: Characters) -> StaticCharacters { sys.missing() }
+pub fn Characters.advisor(characters: Characters, idea_token: str) -> Result<Option<view AdvisorRole>, content.parser.Gap> from { characters, idea_token } { sys.missing() }
+pub fn Characters.held_advisor(characters: Characters, idea_token: str, built: Result<BuiltTemplate, str>) -> Option<view AdvisorRole> from { characters, idea_token } fails { content.Refused } { sys.missing() }
+pub fn Characters.leader(characters: Characters, character: str, ideology: str) -> Result<Option<view LeaderRole>, content.parser.Gap> from { characters, character, ideology } { sys.missing() }
+pub fn Characters.leader_roles(characters: Characters, character: str) -> Option<[LeaderRole]> from { characters, character } fails { content.Refused } { sys.missing() }
+pub fn Characters.template_has_unconditional_startup(characters: Characters, character: str) -> bool { sys.missing() }
+pub fn Characters.name(characters: Characters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { characters, character } { sys.missing() }
+pub fn Characters.portraits(characters: Characters, character: str) -> Result<Option<view std.BTreeMap<(str, str), Authored>>, content.parser.Gap> from { characters, character } { sys.missing() }
+pub fn Characters.register(mut characters: Characters, other: Characters) { sys.missing() }
+pub fn Characters.next_file(mut characters: Characters) { sys.missing() }
+pub fn Characters.gap(mut characters: Characters, path: str, cause: str) { sys.missing() }
+pub fn Characters.merge(mut characters: Characters, other: Characters) { sys.missing() }
+pub fn StaticCharacters.advisor(static_characters: StaticCharacters, idea_token: str) -> Result<Option<view StaticAdvisor>, content.parser.Gap> from { static_characters, idea_token } { sys.missing() }
+pub fn StaticCharacters.name(static_characters: StaticCharacters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { static_characters, character } { sys.missing() }
+pub fn StaticCharacters.small_portraits(static_characters: StaticCharacters, character: str) -> Result<Option<[(u8, Authored)]>, content.parser.Gap> from { static_characters, character } { sys.missing() }

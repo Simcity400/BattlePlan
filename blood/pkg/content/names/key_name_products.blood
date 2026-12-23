@@ -1,0 +1,11 @@
+namespace content.names.key_name_products
+
+pub struct KeyNameProducts {
+    pub names: content.script.key_names.KeyNames
+    pub buildings: Option<content.names.buildings.Buildings>
+}
+
+pub fn country_tags(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn count_trigger_names(buildings: content.names.buildings.Buildings, ideologies: content.names.ideologies.Ideologies, resources: content.names.resources.Resources) -> content.script.trigger_keys.CountTriggerNames { sys.missing() }
+pub fn KeyNameProducts.equipment_database(key_name_products: KeyNameProducts) -> Option<view content.names.equipment.Database> from { key_name_products } { sys.missing() }
+pub fn KeyNameProducts.read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> KeyNameProducts needs { content.Reading } fails { content.Failure, E } { sys.missing() }

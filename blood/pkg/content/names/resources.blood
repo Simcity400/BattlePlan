@@ -1,0 +1,17 @@
+namespace content.names.resources
+
+@derive(Eq, Default)
+pub struct Resource {
+    pub token: str
+    pub icon_frame: Option<u32>
+}
+
+@derive(Eq)
+pub struct Resources {
+    pub declarations: Vec<Resource>
+}
+
+pub fn read(layers: content.layers.Layers) -> (Resources, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Resources.new(declarations: Vec<Resource>) -> Resources { sys.missing() }
+pub fn Resources.numbered(resources: Resources) -> [Resource] from { resources } { sys.missing() }
+pub fn Resources.gap(resources: Resources) -> Option<view content.parser.Gap> from { resources } { sys.missing() }

@@ -1,0 +1,33 @@
+namespace content.save.weather
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub present: bool
+    pub provinces: Option<Vec<Province>>
+    pub regions: Option<Vec<Region>>
+}
+
+@derive(Eq)
+pub struct Province {
+    pub slot: u32
+    pub province: Option<u32>
+    pub snow: Option<content.parser.Decimal>
+    pub temperature: Option<content.parser.Decimal>
+    pub mud: Option<bool>
+    pub custom_modifiers: Option<Vec<(str, i64)>>
+}
+
+@derive(Eq)
+pub struct Region {
+    pub slot: u32
+    pub r#region: Option<u32>
+    pub rain_light: Option<bool>
+    pub rain_heavy: Option<bool>
+    pub snow: Option<bool>
+    pub blizzard: Option<bool>
+    pub sandstorm: Option<bool>
+    pub arctic_water: Option<bool>
+    pub active_modifiers: Option<Vec<i64>>
+}
+
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }

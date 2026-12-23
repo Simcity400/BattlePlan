@@ -1,0 +1,50 @@
+namespace content.script.scoped_variable
+
+@derive(Eq)
+pub enum Constant {
+    Value(i64)
+    Unset(str)
+}
+
+@derive(Eq, Default)
+pub struct ScopedVariable {
+    pub parsed: bool
+    pub literal: Option<i64>
+    pub token: Option<str>
+    pub unset: Option<str>
+    pub mtth: Option<str>
+    pub mio: Option<str>
+    pub special_project: Option<str>
+    pub random: bool
+    pub ai_random: bool
+    pub global: bool
+    pub temp: bool
+    pub event_target: Option<EventTargetKind>
+    pub event_target_name: Option<str>
+    pub country: Option<str>
+    pub state: Option<i32>
+    pub prefix: Option<Box<ScopedVariable>>
+    pub chain: Vec<Link>
+    pub name: Vec<u8>
+    pub default: Option<Box<ScopedVariable>>
+    pub target: Option<Box<ScopedVariable>>
+    pub num: bool
+    pub index: Option<Box<ScopedVariable>>
+    pub invalid_syntax: bool
+}
+
+@derive(Copy, Eq)
+pub enum EventTargetKind {
+    Global
+    Scoped
+}
+
+@derive(Copy, Eq)
+pub enum Link {
+    From
+    Root
+    Prev
+    This
+}
+
+pub fn ScopedVariable.literal(value: i64) -> ScopedVariable { sys.missing() }

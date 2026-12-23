@@ -1,0 +1,24 @@
+namespace content.tables.naval_combat_defines
+
+@derive(Eq)
+pub struct Defines {
+    pub summary_fixed: [i64; 14]
+    pub summary_integer: [i32; 3]
+    pub silhouette_planes: [i32; 6]
+    pub screen_cap_reduction_factor: i64
+    pub plane_stacking_penalty_effect: i64
+    pub sortie_stance_ratios: Vec<i64>
+    pub base_carrier_sortie_efficiency: i64
+    pub selected_sortie_initial_time: i32
+    pub piercing: Result<Piercing, str>
+    pub positioning_impacts: [i64; 3]
+}
+
+@derive(Eq, Default)
+pub struct Piercing {
+    pub thresholds: Vec<i64>
+    pub critical_values: Vec<i64>
+}
+
+pub fn read(layers: content.layers.Layers) -> Defines needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Defines.mission_factor(defines: Defines, mission: i32) -> Option<i64> { sys.missing() }

@@ -1,0 +1,64 @@
+/// Pictures as the game decodes them.
+namespace content.image
+
+/// Four bytes a pixel, rows from the top.
+@derive(Eq)
+pub struct Rgba { pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+
+@derive(Eq)
+pub struct Indexed { pub width: u32, pub height: u32, pub indices: Vec<u8>, pub palette: Vec<[u8; 4]> }
+
+@derive(Copy, Eq)
+pub enum TextureFormat { Bc1, Bc2, Bc3, Bc7 { srgb: bool }, Rgba8, B5G6R5, B5G5R5A1 }
+
+@derive(Eq)
+pub struct MipLevel { pub width: u32, pub height: u32, pub data: Vec<u8> }
+
+/// `mips[face][level]`.
+@derive(Eq)
+pub struct Texture { pub format: TextureFormat, pub width: u32, pub height: u32, pub faces: u32, pub mips: Vec<Vec<MipLevel>> }
+
+/// Why the game shows no picture for a file.
+@derive(Eq)
+pub enum Undecoded {
+    Undecodable(str)
+    Unsupported(str)
+    /// The game reads or writes past its buffers there.
+    Undefined(str)
+    Device(str)
+    OverBudget(str)
+}
+pub fn Undecoded.why(refused: Undecoded) -> view str from { refused } {
+    match refused { .Undecodable(why) => why, .Unsupported(why) => why, .Undefined(why) => why, .Device(why) => why, .OverBudget(why) => why }
+}
+
+/// The player's setting that changes textures.
+@derive(Copy, Eq, Ord, Hash, Default)
+pub struct Decode { pub force_pow2_textures: bool }
+
+@derive(Eq)
+pub struct Cursor { pub image: Rgba, pub hotspot: (u16, u16) }
+/// `steps` are the frame to show and for how many sixtieths of a second.
+@derive(Eq)
+pub struct AnimatedCursor { pub frames: Vec<Cursor>, pub steps: Vec<(u32, u32)> }
+
+/// The game's own way to a texture, by what the bytes and the name say. No picture has more than
+/// `max_texels`, if that is given.
+pub fn decode_texture(name: [u8], bytes: [u8], decode: Decode, max_texels: Option<u64>) -> Texture fails { Undecoded } { sys.missing() }
+pub fn decode_tga(bytes: [u8]) -> Rgba fails { content.Failure } { sys.missing() }
+/// An eight bit BMP with its colours.
+pub fn decode_indexed_bmp(bytes: [u8]) -> Indexed fails { content.Failure } { sys.missing() }
+/// Width and height of a 24 bit BMP from its first bytes and its length.
+pub fn bmp_dimensions(prefix: [u8], length: u64) -> (u32, u32) fails { content.Failure } { sys.missing() }
+pub fn decode_cursor(bytes: [u8]) -> Cursor fails { content.Failure } { sys.missing() }
+pub fn decode_animated_cursor(bytes: [u8]) -> AnimatedCursor fails { content.Failure } { sys.missing() }
+/// The largest level of a flat texture as plain pixels.
+pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } { sys.missing() }
+/// The sixteen pixels of a compressed block.
+pub fn block_pixels(block: [u8], format: TextureFormat) -> [[u8; 4]; 16] { sys.missing() }
+/// Another size, each new pixel the mean of the area it covers, worked out in light and not in stored values.
+pub fn resample(image: Rgba, width: u32, height: u32) -> Rgba needs { sys.maths.C } { sys.missing() }
+pub fn Texture.from_rgba(move image: Rgba) -> Texture {
+    let Rgba { width, height, pixels } = move image
+    Texture { format: .Rgba8, width, height, faces: 1, mips: [[MipLevel { width, height, data: pixels }]] }
+}

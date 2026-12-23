@@ -1,0 +1,9 @@
+/// The game's files as a recording or an installation has them: which files count, and what they say.
+/// Units: C1 parser, image, layers, defines_values; C2 script, names, defines, events; C3 gui, map, texts,
+/// sound, weather; C4 save, military, politics; C5 units, graphics, focus, raids, settings, tables, aircraft.
+Package {
+    name: "content"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env, .Scheduler]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }]
+}

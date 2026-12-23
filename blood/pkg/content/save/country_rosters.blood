@@ -1,0 +1,14 @@
+namespace content.save.country_rosters
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub owned_goals: std.BTreeMap<Vec<u8>, Vec<u64>>
+    pub goals: std.BTreeMap<u64, Goal>
+}
+
+@derive(Eq)
+pub struct Goal {
+    pub recipient: Vec<u8>
+    pub goal_type: Vec<u8>
+    pub states: Vec<u32>
+}

@@ -1,0 +1,22 @@
+namespace content.units.abilities
+
+@derive(Eq, Default)
+pub struct AbilitySprites {
+    pub by_token: std.BTreeMap<Vec<u8>, str>
+    pub definitions: std.BTreeMap<Vec<u8>, Definition>
+    pub warnings: Vec<content.map.states.Diagnostic>
+}
+
+@derive(Eq)
+pub struct Definition {
+    pub name: Vec<u8>
+    pub description: Vec<u8>
+    pub modifiers: [content.script.modifiers.Modifiers; 3]
+    pub adjusters: Vec<content.names.unit_leader.Adjuster>
+    pub effects: [Vec<content.parser.Item>; 3]
+}
+
+pub fn read(layers: content.layers.Layers) -> AbilitySprites needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn AbilitySprites.sprite(ability_sprites: AbilitySprites, token: [u8]) -> Option<view str> from { ability_sprites, token } { sys.missing() }
+pub fn AbilitySprites.name_key(ability_sprites: AbilitySprites, token: [u8]) -> Option<view str> from { ability_sprites, token } { sys.missing() }
+pub fn AbilitySprites.definition(ability_sprites: AbilitySprites, token: [u8]) -> Option<view Definition> from { ability_sprites, token } { sys.missing() }

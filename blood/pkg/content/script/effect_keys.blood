@@ -1,0 +1,17 @@
+namespace content.script.effect_keys
+
+@derive(Eq)
+pub struct NativeClass {
+    pub name: str
+    pub vtable: u64
+}
+
+pub fn registered(keyword: [u8]) -> Option<u32> fails { content.Refused } { sys.missing() }
+pub fn native_class(keyword: [u8]) -> Option<NativeClass> fails { content.Refused } { sys.missing() }
+pub fn read_body(bytes: [u8], names: content.script.key_names.KeyNames) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
+pub fn adds_child(item: content.parser.Item, names: content.script.key_names.KeyNames) -> bool fails { content.Refused } { sys.missing() }
+pub fn description_fields(item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
+pub fn random_list_members(item: content.parser.Item) -> Vec<content.parser.Item> fails { content.Refused } { sys.missing() }
+pub fn random_member_fields(item: content.parser.Item) -> Vec<content.parser.Item> { sys.missing() }
+pub fn bound_localization_shape(field: content.script.native.Field) -> content.script.native.Shape<()> { sys.missing() }
+pub fn shape(names: Option<content.script.key_names.KeyNames>, field: content.script.native.Field) -> content.script.native.Shape<()> { sys.missing() }

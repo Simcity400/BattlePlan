@@ -1,0 +1,19 @@
+namespace content.map.province_geometry
+
+@derive(Eq, Default)
+pub struct ProvinceGeometry {
+    pub width: i32
+    pub height: i32
+    pub centroids: std.BTreeMap<u32, [i32; 2]>
+    pub bounds: std.BTreeMap<u32, [i32; 4]>
+    pub land: std.BTreeSet<u32>
+    pub lake: std.BTreeSet<u32>
+    pub nonsea_indices: std.BTreeMap<u32, i32>
+}
+
+pub fn native_fixed_sqrt(squared: u32) -> i64 { sys.missing() }
+pub fn native_fixed5_sqrt(input: i64) -> i64 { sys.missing() }
+pub fn ProvinceGeometry.kind_flags(province_geometry: ProvinceGeometry, id: u32) -> Option<u8> { sys.missing() }
+pub fn ProvinceGeometry.read(layers: content.layers.Layers) -> ProvinceGeometry needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ProvinceGeometry.state_centre(province_geometry: ProvinceGeometry, provinces: [u32]) -> Option<[i32; 2]> from { province_geometry, provinces } { sys.missing() }
+pub fn ProvinceGeometry.nearest_to_centre(province_geometry: ProvinceGeometry, provinces: [u32]) -> Option<u32> { sys.missing() }

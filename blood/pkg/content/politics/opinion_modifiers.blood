@@ -1,0 +1,17 @@
+namespace content.politics.opinion_modifiers
+
+pub struct Database {
+    pub definitions: Vec<Opinion>
+    pub notes: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Opinion {
+    pub token: str
+    pub name: str
+    pub opinion: i16
+    pub trade: bool
+}
+
+pub fn read(layers: content.layers.Layers, defines: content.sound.Defines) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.find(database: Database, name: str) -> Option<view Opinion> from { database, name } fails { content.Refused } { sys.missing() }

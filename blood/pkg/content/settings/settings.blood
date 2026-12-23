@@ -1,0 +1,72 @@
+namespace content.settings
+
+@derive(Eq)
+pub struct SettingsKeys {}
+
+@derive(Copy, Eq, Hash)
+pub struct MapOptions {
+    pub day_night: bool
+    pub allied_plans: bool
+    pub country_counter_colours: bool
+    pub nato_counters: bool
+}
+
+@derive(Eq)
+pub struct Desktop {
+    pub physical: [u32; 2]
+    pub dpi: Result<u32, str>
+}
+
+@derive(Eq)
+pub struct Display {
+    pub clamps: Vec<Clamp>
+    pub size: Option<[i32; 2]>
+    pub min_gui: [u32; 2]
+    pub mode: DisplayMode
+    pub display_index: i32
+}
+
+@derive(Copy, Eq)
+pub struct Clamp {
+    pub gui_scale: Option<f32>
+    pub size: Option<[u32; 2]>
+    pub borderless: bool
+}
+
+@derive(Copy, Eq)
+pub enum DisplayMode {
+    Fullscreen
+    Windowed
+    Borderless
+}
+
+@derive(Copy, Eq)
+pub enum Window {
+    Fullscreen
+    Borderless
+    Plain
+}
+
+pub fn read_keys(user: str) -> SettingsKeys fails { content.Failure } { sys.missing() }
+pub fn read_pdx(user: str) -> Option<content.parser.Document> fails { content.Failure } { sys.missing() }
+pub fn read_display(user: str) -> Display fails { content.Failure } { sys.missing() }
+pub fn desktops() -> Vec<Result<Desktop, str>> fails { content.Failure } { sys.missing() }
+pub fn invalid(message: str) -> content.Failure { sys.missing() }
+pub fn SettingsKeys.read(bytes: [u8]) -> SettingsKeys { sys.missing() }
+pub fn SettingsKeys.is_absent(settings_keys: SettingsKeys) -> bool { sys.missing() }
+pub fn SettingsKeys.f32_or_constructed(settings_keys: SettingsKeys, path: [str], constructed: f32) -> Option<f32> { sys.missing() }
+pub fn SettingsKeys.bool_or_constructed(settings_keys: SettingsKeys, path: [str], constructed: bool) -> Option<bool> { sys.missing() }
+pub fn SettingsKeys.bool_at(settings_keys: SettingsKeys, path: [str]) -> Option<bool> { sys.missing() }
+pub fn SettingsKeys.has(settings_keys: SettingsKeys, path: [str]) -> bool { sys.missing() }
+pub fn SettingsKeys.force_pow2_textures(settings_keys: SettingsKeys) -> bool { sys.missing() }
+pub fn SettingsKeys.texture_decode(settings_keys: SettingsKeys) -> content.image.Decode { sys.missing() }
+pub fn SettingsKeys.language(settings_keys: SettingsKeys) -> Option<str> { sys.missing() }
+pub fn MapOptions.read(settings: SettingsKeys) -> (MapOptions, Vec<str>) { sys.missing() }
+pub fn Display.read(settings: SettingsKeys, pdx: Option<Vec<content.parser.Item>>) -> Display fails { content.Failure } { sys.missing() }
+pub fn Display.effective_gui_scale(display: Display, display0: Desktop) -> f32 { sys.missing() }
+pub fn Display.window(display: Display, desktops: [Result<Desktop, str>]) -> Option<(Desktop, Window)> { sys.missing() }
+pub fn Display.frame(display: Display, desktops: [Result<Desktop, str>]) -> Option<[u32; 2]> from { display, desktops } { sys.missing() }
+pub fn Display.interface_to_frame(display: Display, frame: [u32; 2], scale: f32) -> f32 { sys.missing() }
+pub fn Display.stretch(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { sys.missing() }
+pub fn Display.screen_scale_result(display: Display, desktops: [Result<Desktop, str>]) -> f32 fails { content.Refused } { sys.missing() }
+pub fn Display.screen_scale(display: Display, desktops: [Result<Desktop, str>]) -> Option<f32> { sys.missing() }

@@ -1,0 +1,70 @@
+/// Values that a reader insists on, with a refusal that names what is wrong.
+namespace content.fields
+
+pub fn text(value: content.parser.Value, what: str) -> str fails { content.Failure } {
+    let .Some(text) = value.scalar_str() else { fail content.Failure.content("$what is not a text scalar") }
+    text
+}
+
+pub fn number(value: content.parser.Value, what: str) -> f32 fails { content.Failure } {
+    let scalar = text(value, what)?
+    let .Some(parsed) = content.parser.scan_f32(scalar) else { fail quoted("$what is not a number: ", scalar) }
+    if !parsed.is_finite() { fail quoted("$what is not finite: ", scalar) }
+    parsed
+}
+
+pub fn boolean(value: content.parser.Value, what: str) -> bool fails { content.Failure } {
+    let scalar = text(value, what)?
+    let .Some(said) = content.parser.read_bool(scalar) else { fail quoted("$what is not yes or no: ", scalar) }
+    said
+}
+priv fn quoted(move why: str, scalar: str) -> content.Failure {
+    content.push_quoted(mut why, scalar)
+    content.Failure.content(why)
+}
+
+pub fn block(value: content.parser.Value, what: str) -> [content.parser.Item] from { value } fails { content.Failure } {
+    let .Some(items) = value.items() else { fail content.Failure.content("$what is not a block") }
+    items
+}
+
+pub fn last(items: [content.parser.Item], key: [u8]) -> Option<view content.parser.Value> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].has_key(key) { return .Some(items[at].value) }
+    }
+    .None
+}
+
+pub fn all(items: [content.parser.Item], key: [u8]) -> Vec<view content.parser.Value> from { items } {
+    let found: Vec<view content.parser.Value> = []
+    for at in 0..items.len() {
+        if items[at].has_key(key) {
+            let value: view content.parser.Value = items[at].value
+            found.push(value)
+        }
+    }
+    found
+}
+
+pub fn require(items: [content.parser.Item], key: str, what: str) -> view content.parser.Value from { items } fails { content.Failure } {
+    let .Some(value) = last(items, key) else { fail content.Failure.content("$what has no $key") }
+    value
+}
+
+/// A block of whole numbers without names; what is no number counts as zero, as in the game.
+pub fn scalar_list(value: content.parser.Value, what: str) -> Vec<u32> fails { content.Failure } {
+    let list: Vec<u32> = []
+    for item in block(value, what)? {
+        if item.key is .Some(_) { fail content.Failure.content("$what holds a keyed entry") }
+        let .Some(scalar) = item.value.scalar() else { fail content.Failure.content("$what holds a non-scalar entry") }
+        list.push((content.parser.scan_i32(scalar).stored() ?? 0).to_u32())
+    }
+    list
+}
+
+pub fn key_str(item: content.parser.Item, what: str) -> str fails { content.Failure } {
+    let .Some(key) = item.key else { fail content.Failure.content("$what has an unnamed entry") }
+    std.text.from_utf8_slice(key) catch { std.Malformed {} => fail content.Failure.content("$what has a non-UTF-8 key") }
+}

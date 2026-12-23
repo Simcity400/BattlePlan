@@ -1,0 +1,55 @@
+namespace content.save.script_events
+
+@derive(Eq)
+pub struct Pack {
+    pub pending: Result<Option<Vec<Pending>>, str>
+    pub fired: Result<Option<Vec<Vec<u8>>>, str>
+    pub delayed: std.BTreeMap<Vec<u8>, Result<Vec<Delayed>, str>>
+    pub pending_extra: Vec<Vec<u8>>
+    pub fired_extra: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Pending {
+    pub identity: Option<Vec<u8>>
+    pub instance: Option<u32>
+    pub due: Option<content.parser.GameDate>
+    pub r#scope: Option<ScopeGraph>
+    pub extra_keys: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Delayed {
+    pub definition: Option<Definition>
+    pub hours: Option<i32>
+    pub days: Option<i32>
+    pub months: Option<i32>
+    pub originator: Option<Vec<u8>>
+    pub r#scope: Option<ScopeGraph>
+    pub extra_keys: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct ScopeGraph {
+    pub nodes: Vec<Scope>
+}
+
+@derive(Eq)
+pub enum Definition {
+    Name(Vec<u8>)
+    Reference(u64)
+}
+
+@derive(Eq)
+pub struct Scope {
+    pub country: Option<Vec<u8>>
+    pub state: Option<i32>
+    pub random: Option<[u32; 2]>
+    pub references: [Option<u64>; 9]
+    pub strategic_region: Option<i32>
+    pub bindings: [Option<u64>; 3]
+    pub saved_targets: Vec<content.save.saved_event_targets.Target>
+    pub extra_keys: Vec<Vec<u8>>
+}
+
+pub fn parse(root: [content.parser.Item], countries: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }

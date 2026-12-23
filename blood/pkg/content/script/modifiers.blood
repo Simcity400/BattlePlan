@@ -1,0 +1,85 @@
+namespace content.script.modifiers
+
+@derive(Eq)
+pub struct Modifier {
+    pub key: str
+    pub name: str
+    pub text: str
+    pub value: i64
+}
+
+@derive(Eq)
+pub struct Modifiers {
+    pub values: Vec<Modifier>
+    pub hidden: std.BTreeSet<str>
+    pub children: Vec<Modifiers>
+    pub unheld: content.parser.Unheld
+}
+
+@derive(Eq)
+pub struct EquipmentBonus {
+    pub equipment: str
+    pub instant: bool
+    pub values: Vec<Modifier>
+}
+
+@derive(Copy, Eq)
+pub enum Node {
+    Modifier
+    Hidden
+    Targeted
+    EquipmentBonuses
+    EquipmentBonus
+    ResearchBonus
+}
+
+@derive(Eq, Default)
+pub struct Identifiers {
+    pub identifiers: Vec<Result<Option<str>, Refusal>>
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub struct Refusal {
+    pub file: str
+    pub modifier: str
+    pub key: str
+    pub reason: str
+}
+
+@derive(Eq)
+pub struct TargetedModifier {
+    pub tag: Option<str>
+    pub operand: Option<Vec<u8>>
+    pub modifiers: Modifiers
+}
+
+@derive(Eq)
+pub struct Undecided {
+    pub name: str
+    pub line: u32
+    pub reader: str
+    pub untraced: bool
+}
+
+@derive(Eq)
+pub struct TooltipTable {}
+
+pub fn registered(key: [u8], names: Option<content.script.key_names.KeyNames>) -> Option<bool> { sys.missing() }
+pub fn stored(item: content.parser.Item) -> i64 { sys.missing() }
+pub fn read_fixed5(item: content.parser.Item) -> Option<i64> { sys.missing() }
+pub fn shape(node: Node, field: content.script.native.Field, registry: ([u8]) -> Option<bool>, mut undecided: Vec<Undecided>) -> content.script.native.Shape<Node> { sys.missing() }
+pub fn values(items: [content.parser.Item]) -> Modifiers { sys.missing() }
+pub fn targeted(items: [content.parser.Item]) -> TargetedModifier { sys.missing() }
+pub fn Modifiers.copied(modifiers: Modifiers) -> Modifiers { sys.missing() }
+pub fn Modifiers.effectively_empty(modifiers: Modifiers, eligible: (str) -> bool fails E) -> bool fails { content.Refused, E } { sys.missing() }
+pub fn Modifiers.read(mut modifiers: Modifiers, item: content.parser.Item) { sys.missing() }
+pub fn Modifiers.read_all(mut modifiers: Modifiers, items: [content.parser.Item]) { sys.missing() }
+pub fn Modifiers.retain_values(mut modifiers: Modifiers, keep: (Modifier, bool) -> bool) { sys.missing() }
+pub fn Modifiers.tooltips(modifiers: Modifiers) -> Vec<str> { sys.missing() }
+pub fn Modifiers.tooltip_table(modifiers: Modifiers) -> view TooltipTable from { modifiers } { sys.missing() }
+pub fn Modifiers.listed(modifiers: Modifiers) -> Vec<view Modifier> from { modifiers } { sys.missing() }
+pub fn Undecided.untraced(field: content.script.native.Field, reader: str) -> Undecided { sys.missing() }
+pub fn TooltipTable.keys(tooltip_table: TooltipTable) -> Vec<view str> from { tooltip_table } { sys.missing() }
+pub fn TooltipTable.is_empty(tooltip_table: TooltipTable) -> bool { sys.missing() }
+pub fn TooltipTable.copied(tooltip_table: TooltipTable) -> TooltipTable { sys.missing() }

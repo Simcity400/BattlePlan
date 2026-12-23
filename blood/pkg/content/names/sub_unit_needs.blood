@@ -1,0 +1,22 @@
+namespace content.names.unit_leader.sub_unit_needs
+
+@derive(Eq, Default)
+pub struct SubUnitNeeds {
+    pub r#needs: std.BTreeMap<str, Vec<(str, i64)>>
+    pub dropped: Vec<str>
+}
+
+pub struct DesignerNeeds {
+    pub requirements: SubUnitNeeds
+}
+
+pub struct Counter {
+    pub unit: str
+    pub sprite: str
+}
+
+pub fn archetype(database: content.names.equipment.Database, name: str) -> Option<Result<str, content.Failure>> { sys.missing() }
+pub fn SubUnitNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> SubUnitNeeds needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn SubUnitNeeds.get(sub_unit_needs: SubUnitNeeds, key: str) -> Option<[(str, i64)]> from { sub_unit_needs, key } { sys.missing() }
+pub fn DesignerNeeds.read(layers: content.layers.Layers, database: content.names.equipment.Database) -> DesignerNeeds needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn DesignerNeeds.counters_for(designer_needs: DesignerNeeds, key: str) -> [Counter] from { designer_needs, key } { sys.missing() }

@@ -1,0 +1,65 @@
+namespace content.graphics.equipment_graphics
+
+@derive(Eq)
+pub struct Candidate {
+    pub entity: str
+    pub weight: i64
+}
+
+pub struct Context {
+    pub equipment: str
+    pub archetype: Option<str>
+    pub family: Option<(str, Option<str>)>
+    pub subunit: Option<str>
+    pub ideology: Option<str>
+    pub culture: Option<str>
+    pub country: Option<str>
+    pub faction_tags: Vec<str>
+    pub capital_continent: Result<Option<str>, str>
+}
+
+pub struct Content {}
+
+pub struct Names {
+    pub countries: std.BTreeSet<str>
+    pub continents: std.BTreeSet<str>
+}
+
+@derive(Eq)
+pub struct PoolModel {
+    pub bucket: Bucket
+    pub equipment: str
+    pub file: str
+    pub model: str
+}
+
+@derive(Eq)
+pub struct SinglePlan {
+    pub branches: Vec<CandidateBranch>
+    pub ambiguity: Option<str>
+}
+
+@derive(Eq)
+pub struct CandidateBranch {
+    pub items: Vec<str>
+    pub truncated: bool
+}
+
+@derive(Eq, Ord)
+pub enum Bucket {
+    Default
+    Country(str)
+    Faction(str)
+    Continent(str)
+}
+
+pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Content.models(content: Content) -> Vec<PoolModel> { sys.missing() }
+pub fn Content.refusals(content: Content) -> Vec<(view str, str)> from { content } { sys.missing() }
+pub fn Content.lookup(content: Content, context: Context, has_dlc: (str) -> Option<bool>, entity_exists: (str) -> bool) -> Vec<Candidate> fails { content.Refused } { sys.missing() }
+pub fn Content.lookup_icon_plan(content: Content, context: Context, has_dlc: (str) -> Option<bool>) -> SinglePlan fails { content.Refused } { sys.missing() }
+pub fn Content.find_icon_known_continent<T>(content: Content, context: Context, has_dlc: (str) -> Option<bool>, accept: (str) -> Option<T> fails E) -> Option<T> fails { content.Refused, E } { sys.missing() }
+pub fn Content.relevant_icon_continents(content: Content, context: Context, has_dlc: (str) -> Option<bool>) -> Vec<str> { sys.missing() }
+pub fn Content.lookup_icon_branch(content: Content, context: Context, assumed_continent: Option<str>, has_dlc: (str) -> Option<bool>) -> CandidateBranch fails { content.Refused } { sys.missing() }
+pub fn Names.read(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, mut warnings: Vec<str>) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn SinglePlan.resolve(single_plan: SinglePlan, accept: (str) -> bool) -> Option<str> fails { content.Refused } { sys.missing() }

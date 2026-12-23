@@ -1,0 +1,17 @@
+namespace content.names.country_tags
+
+@derive(Eq, Default)
+pub struct TagIndex {
+    pub files: std.BTreeMap<str, str>
+    pub skipped: Vec<str>
+}
+
+@derive(Eq)
+pub struct CountryTag {
+    pub file: str
+    pub dynamic: bool
+}
+
+pub fn country_tag_index(layers: content.layers.Layers) -> TagIndex needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_definitions(layers: content.layers.Layers) -> std.BTreeMap<str, CountryTag> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn TagIndex.warning(tag_index: TagIndex) -> Option<str> { sys.missing() }

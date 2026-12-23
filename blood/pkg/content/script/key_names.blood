@@ -1,0 +1,25 @@
+namespace content.script.key_names
+
+@derive(Eq, Default)
+pub struct KeyNames {
+    pub scripted: std.BTreeSet<Vec<u8>>
+    pub scripted_effects: std.BTreeSet<Vec<u8>>
+    pub counts: content.script.trigger_keys.CountTriggerNames
+    pub countries: std.BTreeSet<Vec<u8>>
+    pub aliases: std.BTreeSet<Vec<u8>>
+    pub characters: std.BTreeSet<Vec<u8>>
+    pub province_buildings: std.BTreeMap<Vec<u8>, Option<bool>>
+    pub effects: content.script.effect_names.EffectNames
+    pub sub_units: Option<content.script.sub_units.SubUnits>
+    pub template_columns: Option<Result<[i32; 3], str>>
+}
+
+@derive(Copy, Eq)
+pub enum Point {
+    IdeaTags
+    StaticModifiers
+    BeforeBuildings
+    Late
+}
+
+pub fn KeyNames.at(key_names: KeyNames, point: Point) -> KeyNames { sys.missing() }

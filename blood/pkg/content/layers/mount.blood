@@ -1,0 +1,55 @@
+/// Finds the layers of a recording or of an installation and holds them.
+namespace content.layers
+
+/// One layer: the game, a DLC or a mod.
+pub struct Layer {
+    pub role: LayerRole
+    pub id: str
+    pub source: LayerSource
+    pub descriptor: Option<str>
+    pub replace_paths: Vec<Vec<u8>>
+    pub display_name: Option<str>
+    /// Why its artwork is not at hand.
+    pub art_unmounted: Option<str>
+    /// The visual mod's name, for a layer that is no part of the recording.
+    pub visual_mod_name: Option<str>
+    /// Why the game did not prove that it loaded this layer.
+    pub unproven: Option<str>
+}
+pub fn Layer.name(layer: Layer) -> view str from { layer } { if layer.display_name is .Some(name) { name } else if layer.visual_mod_name is .Some(name) { name } else { layer.id } }
+
+/// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
+pub struct Stack { pub at: Vec<u64> }
+
+pub linear struct Mount {
+    pub layers: Vec<Layer>
+    pub recorded: Stack
+    pub shown: Option<Stack>
+    pub shown_defines: Option<Stack>
+    pub notes: Notebook
+    /// What the installation has otherwise than the recording, and other lines for a person.
+    pub changed: Vec<ChangedLayer>
+    pub lines: Vec<str>
+}
+pub fn Mount.close(move mount: Mount) -> Notes {
+    let Mount { notes, .. } = move mount
+    notes.close()
+}
+
+/// A layer whose files are not those of the recording.
+@derive(Eq)
+pub struct ChangedLayer { pub kind: str, pub id: str, pub recorded: [u8; 32], pub installed: [u8; 32] }
+pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${changed.id} changed since the recording (content hash mismatch)" }
+
+@derive(Eq)
+pub enum GameExecutable { Windows(str), Native(str) }
+pub fn GameExecutable.find(game_dir: str) -> Option<GameExecutable> needs { std.sys.Fs } { sys.missing() }
+
+/// Folders as layers, the last on top, each with the paths it replaces. For tests and comparisons.
+pub fn Mount.from_folders(folders: [(str, Vec<str>)]) -> Mount needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+pub fn covered(path: [u8]) -> bool { sys.missing() }
+/// A path as a layer keeps it: `/` between its parts and nothing that leaves the layer.
+pub fn normalize_path(path: [u8]) -> Vec<u8> fails { content.Failure } { sys.missing() }
+/// A request as the game's file system takes it, or nothing for one it refuses.
+pub fn sanitize(request: [u8]) -> Option<Vec<u8>> { sys.missing() }

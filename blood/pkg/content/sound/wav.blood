@@ -1,0 +1,37 @@
+namespace content.sound.wav
+
+@derive(Eq)
+pub struct Pcm {
+    pub rate: u32
+    pub channels: u16
+    pub format: Format
+    pub samples: Vec<f32>
+}
+
+@derive(Copy, Eq)
+pub enum Format {
+    U8
+    S16
+    S32
+    F32
+}
+
+@derive(Eq)
+pub enum Refusal {
+    NotWave
+    Truncated
+    MissingFormat
+    MissingData
+    FormatAfterData
+    ExtensibleHeader
+    Subtype([u8; 16])
+    Encoding { tag: u16, bits: u16 }
+    BlockAlign { block: u16, channels: u16, bits: u16 }
+    Adpcm(str)
+    Channels(u16)
+    Rate(u32)
+}
+
+pub fn decode(bytes: [u8]) -> Pcm fails { Refusal } { sys.missing() }
+pub fn Pcm.frames(pcm: Pcm) -> u64 { sys.missing() }
+pub fn Pcm.frame(pcm: Pcm, index: u64) -> [f32; 2] { sys.missing() }

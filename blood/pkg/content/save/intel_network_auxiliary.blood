@@ -1,0 +1,32 @@
+namespace content.save.intel_network_auxiliary
+
+@derive(Eq, Default)
+pub struct Network {
+    pub vertices: Option<u32>
+    pub edges: Vec<(u64, u64)>
+    pub depth: Vec<i32>
+    pub subnetwork_count: Option<i32>
+    pub previous_max_depth: Option<i32>
+    pub previous_sources: Vec<i32>
+    pub operatives: Vec<(u64, i32)>
+    pub records: Vec<Record>
+    pub subnetworks: Vec<Subnetwork>
+}
+
+@derive(Eq, Default)
+pub struct Record {
+    pub country: Vec<u8>
+    pub fields: std.BTreeMap<Vec<u8>, content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct Subnetwork {
+    pub coverage: Option<[i32; 3]>
+    pub coverable: Option<[i32; 3]>
+    pub aggregates: [Option<content.parser.Decimal>; 3]
+    pub detection: [Option<content.parser.Decimal>; 2]
+    pub records: Vec<Record>
+    pub operatives: Vec<u64>
+    pub states: Vec<(i32, content.parser.Decimal)>
+    pub core_states: Vec<i32>
+}

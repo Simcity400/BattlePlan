@@ -1,0 +1,240 @@
+namespace content.settings.map_display
+
+@derive(Copy, Eq)
+pub struct MapGraphics {
+    pub samples: u32
+    pub texture_quality: u8
+    pub full_resolution: bool
+    pub high_gfx_shaders: bool
+    pub water_reflections: bool
+    pub shadows: bool
+    pub day_night: bool
+    pub water: bool
+    pub borders: bool
+    pub land_borders: bool
+    pub sea_borders: bool
+    pub demilitarized_zones: bool
+    pub strait_crossings: bool
+    pub rivers: bool
+    pub trees: bool
+    pub railways: bool
+    pub rails: bool
+    pub railway_bridges: bool
+    pub supply_trains: bool
+    pub city_sprawl: bool
+    pub buildings: bool
+    pub map_table: bool
+    pub nuclear_strikes: bool
+    pub bombardment_explosions: bool
+    pub missile_explosions: bool
+    pub map_text: bool
+    pub text_fake_divisions: bool
+    pub text_railway_guns: bool
+    pub text_bombardments: bool
+    pub text_generals: bool
+    pub text_paradrops: bool
+    pub text_resistance: bool
+    pub text_buildings: bool
+    pub weather: bool
+    pub sky: bool
+    pub country_names: bool
+    pub units: bool
+    pub unit_figures: bool
+    pub aircraft: bool
+    pub air_patrols: bool
+    pub air_reconnaissance: bool
+    pub air_support: bool
+    pub air_bombing: bool
+    pub air_combat: bool
+    pub air_kamikaze: bool
+    pub air_supply: bool
+    pub air_missiles: bool
+    pub battle_plans: bool
+    pub front_lines: bool
+    pub offensive_lines: bool
+    pub planned_movement: bool
+    pub naval_invasions: bool
+    pub paradrops: bool
+    pub raid_paths: bool
+    pub plan_labels: bool
+    pub show_allied_plans: bool
+    pub movement_arrows: bool
+    pub counters: bool
+    pub land_counters: bool
+    pub railway_gun_counters: bool
+    pub naval_counters: bool
+    pub port_counters: bool
+    pub base_icons: bool
+    pub theatre_pins: bool
+    pub land_combat_markers: bool
+    pub naval_markers: bool
+    pub raid_icons: bool
+    pub city_names: bool
+    pub tooltips: bool
+    pub nato_counters: Option<bool>
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum MapTextKind {
+    FakeDivisions
+    RailwayGuns
+    Bombardments
+    Generals
+    Paradrops
+    Resistance
+    Buildings
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AirMission {
+    Patrol
+    Reconnaissance
+    Support
+    Bombing
+    Combat
+    Kamikaze
+    Supply
+    Missile
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum PlanKind {
+    Front
+    Offensive
+    Movement
+    Invasion
+    Paradrop
+    Raid
+    TradeRoute
+}
+
+@derive(Copy, Eq)
+pub struct MapAudio {
+    pub master: f32
+    pub ambient: f32
+    pub units: f32
+    pub combat: f32
+    pub interface: f32
+    pub voice: f32
+    pub music: f32
+}
+
+@derive(Eq, Default)
+pub struct CampaignMapSettings {
+    pub graphics: MapGraphicsOverrides
+    pub audio: MapAudioOverrides
+    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
+}
+
+@derive(Eq)
+pub struct ResolvedMapSettings {
+    pub graphics: MapGraphics
+    pub audio: MapAudio
+    pub visual_mods: Option<Vec<content.layers.visual.Choice>>
+}
+
+@derive(Copy, Eq, Default)
+pub struct MapGraphicsOverrides {
+    pub samples: Option<u32>
+    pub texture_quality: Option<u8>
+    pub full_resolution: Option<bool>
+    pub high_gfx_shaders: Option<bool>
+    pub water_reflections: Option<bool>
+    pub shadows: Option<bool>
+    pub day_night: Option<bool>
+    pub water: Option<bool>
+    pub borders: Option<bool>
+    pub land_borders: Option<bool>
+    pub sea_borders: Option<bool>
+    pub demilitarized_zones: Option<bool>
+    pub strait_crossings: Option<bool>
+    pub rivers: Option<bool>
+    pub trees: Option<bool>
+    pub railways: Option<bool>
+    pub rails: Option<bool>
+    pub railway_bridges: Option<bool>
+    pub supply_trains: Option<bool>
+    pub city_sprawl: Option<bool>
+    pub buildings: Option<bool>
+    pub map_table: Option<bool>
+    pub nuclear_strikes: Option<bool>
+    pub bombardment_explosions: Option<bool>
+    pub missile_explosions: Option<bool>
+    pub map_text: Option<bool>
+    pub text_fake_divisions: Option<bool>
+    pub text_railway_guns: Option<bool>
+    pub text_bombardments: Option<bool>
+    pub text_generals: Option<bool>
+    pub text_paradrops: Option<bool>
+    pub text_resistance: Option<bool>
+    pub text_buildings: Option<bool>
+    pub weather: Option<bool>
+    pub sky: Option<bool>
+    pub country_names: Option<bool>
+    pub units: Option<bool>
+    pub unit_figures: Option<bool>
+    pub aircraft: Option<bool>
+    pub air_patrols: Option<bool>
+    pub air_reconnaissance: Option<bool>
+    pub air_support: Option<bool>
+    pub air_bombing: Option<bool>
+    pub air_combat: Option<bool>
+    pub air_kamikaze: Option<bool>
+    pub air_supply: Option<bool>
+    pub air_missiles: Option<bool>
+    pub battle_plans: Option<bool>
+    pub front_lines: Option<bool>
+    pub offensive_lines: Option<bool>
+    pub planned_movement: Option<bool>
+    pub naval_invasions: Option<bool>
+    pub paradrops: Option<bool>
+    pub raid_paths: Option<bool>
+    pub plan_labels: Option<bool>
+    pub show_allied_plans: Option<bool>
+    pub movement_arrows: Option<bool>
+    pub counters: Option<bool>
+    pub land_counters: Option<bool>
+    pub railway_gun_counters: Option<bool>
+    pub naval_counters: Option<bool>
+    pub port_counters: Option<bool>
+    pub base_icons: Option<bool>
+    pub theatre_pins: Option<bool>
+    pub land_combat_markers: Option<bool>
+    pub naval_markers: Option<bool>
+    pub raid_icons: Option<bool>
+    pub city_names: Option<bool>
+    pub tooltips: Option<bool>
+    pub nato_counters: Option<bool>
+}
+
+@derive(Copy, Eq, Default)
+pub struct MapAudioOverrides {
+    pub master: Option<f32>
+    pub ambient: Option<f32>
+    pub units: Option<f32>
+    pub combat: Option<f32>
+    pub interface: Option<f32>
+    pub voice: Option<f32>
+    pub music: Option<f32>
+}
+
+pub fn MapGraphics.land_borders(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.sea_borders(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.demilitarized_zones(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.strait_crossings(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.rails(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.railway_bridges(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.supply_trains(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.unit_figures(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.aircraft(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.air_mission(map_graphics: MapGraphics, mission: AirMission) -> bool { sys.missing() }
+pub fn MapGraphics.plan(map_graphics: MapGraphics, kind: PlanKind) -> bool { sys.missing() }
+pub fn MapGraphics.plan_labels(map_graphics: MapGraphics) -> bool { sys.missing() }
+pub fn MapGraphics.counter(map_graphics: MapGraphics, part: bool) -> bool { sys.missing() }
+pub fn MapGraphics.map_text(map_graphics: MapGraphics, kind: MapTextKind) -> bool { sys.missing() }
+pub fn CampaignMapSettings.validate(campaign_map_settings: CampaignMapSettings) fails { content.Refused } { sys.missing() }
+pub fn ResolvedMapSettings.child(resolved_map_settings: ResolvedMapSettings, settings: CampaignMapSettings) -> ResolvedMapSettings { sys.missing() }
+pub fn MapGraphicsOverrides.resolve(map_graphics_overrides: MapGraphicsOverrides, parent: MapGraphics) -> MapGraphics { sys.missing() }
+pub fn MapGraphicsOverrides.is_empty(map_graphics_overrides: MapGraphicsOverrides) -> bool { sys.missing() }
+pub fn MapAudioOverrides.resolve(map_audio_overrides: MapAudioOverrides, parent: MapAudio) -> MapAudio { sys.missing() }
+pub fn MapAudioOverrides.is_empty(map_audio_overrides: MapAudioOverrides) -> bool { sys.missing() }

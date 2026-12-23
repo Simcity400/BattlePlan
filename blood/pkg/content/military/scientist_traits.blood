@@ -1,0 +1,15 @@
+namespace content.military.scientist_traits
+
+pub struct ScientistTraits {}
+
+@derive(Eq)
+pub struct ScientistTrait {
+    pub token: str
+    pub name: Option<str>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub name_refusal: Option<str>
+    pub refusal: Option<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> (ScientistTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ScientistTraits.get(scientist_traits: ScientistTraits, token: str) -> Option<view ScientistTrait> from { scientist_traits, token } fails { content.Refused } { sys.missing() }

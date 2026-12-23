@@ -1,0 +1,21 @@
+namespace content.politics.names
+
+@derive(Eq)
+pub struct NameLists {
+    pub unknown: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct CountryNames {
+    pub male: Pool
+    pub female: Pool
+}
+
+@derive(Eq, Default)
+pub struct Pool {
+    pub names: Vec<Vec<u8>>
+    pub surnames: Vec<Vec<u8>>
+}
+
+pub fn read(layers: content.layers.Layers) -> NameLists needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn NameLists.draw(name_lists: NameLists, names: CountryNames, seed: i32) -> Option<([u8], [u8])> from { name_lists, names } { sys.missing() }

@@ -1,0 +1,72 @@
+namespace content.military.technology
+
+pub struct Database {
+    pub definitions: Vec<Template>
+    pub tokens: Vec<str>
+    pub equipment_warnings: Vec<content.parser.Diagnostic>
+    pub inventory_warnings: Vec<content.parser.Diagnostic>
+    pub unread: Vec<UnreadFile>
+}
+
+pub struct FolderDefinition {
+    pub key: str
+    pub available: Option<Vec<content.parser.Item>>
+}
+
+@derive(Eq)
+pub struct Enabler {
+    pub id: str
+    pub parent: Result<Option<str>, str>
+}
+
+@derive(Eq, Default)
+pub struct Enablers {
+    pub plain: std.BTreeMap<str, Vec<Enabler>>
+    pub uncertain: std.BTreeMap<str, std.BTreeSet<str>>
+    pub any: Vec<(str, std.BTreeSet<str>)>
+    pub refused: Vec<str>
+    pub unverified: Vec<str>
+}
+
+pub struct Template {
+    pub token: str
+    pub database_index: Option<u32>
+    pub presentation: Result<PresentationName, str>
+    pub parent: Result<Option<str>, str>
+    pub equipment: Option<str>
+    pub folders: Vec<str>
+}
+
+pub struct UnreadFile {
+    pub why: str
+    pub tokens: Option<std.BTreeSet<str>>
+}
+
+@derive(Default)
+pub struct Folders {
+    pub folders: Vec<FolderDefinition>
+    pub warnings: Vec<content.parser.Diagnostic>
+}
+
+@derive(Eq)
+pub struct PresentationName {
+    pub template: str
+    pub equipment: Vec<EquipmentName>
+    pub force_small: bool
+}
+
+@derive(Eq)
+pub struct EquipmentName {
+    pub name: str
+    pub limits: Vec<Vec<content.parser.Item>>
+}
+
+pub fn read_folders(layers: content.layers.Layers) -> Folders needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_equipment(layers: content.layers.Layers) -> (std.BTreeMap<str, str>, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_enablers(layers: content.layers.Layers, evaluate: ([content.parser.Item]) -> bool fails E) -> Enablers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Database.read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.equipment(database: Database) -> std.BTreeMap<str, str> { sys.missing() }
+pub fn FolderDefinition.shown(folder_definition: FolderDefinition, dlcs: std.BTreeSet<str>) -> Option<bool> { sys.missing() }
+pub fn Enablers.single(enablers: Enablers, key: str) -> Option<view Enabler> from { enablers, key } fails { content.Refused } { sys.missing() }
+pub fn PresentationName.name(presentation_name: PresentationName, evaluate: ([content.parser.Item]) -> bool fails E, resolve: (str) -> Option<str> fails E) -> str fails { content.Refused, E } { sys.missing() }
+pub fn PresentationName.children(presentation_name: PresentationName, evaluate: ([content.parser.Item]) -> bool fails E, resolve: (str) -> Option<str> fails E) -> Vec<str> fails { content.Refused, E } { sys.missing() }

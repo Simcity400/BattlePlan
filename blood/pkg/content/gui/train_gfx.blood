@@ -1,0 +1,47 @@
+namespace content.gui.train_gfx
+
+@derive(Default)
+pub struct Database {
+    pub wagons: Vec<Wagon>
+    pub default: std.BTreeMap<str, Consist>
+    pub countries: std.BTreeMap<str, std.BTreeMap<str, Consist>>
+    pub cultures: std.BTreeMap<str, std.BTreeMap<str, Consist>>
+    pub diagnostics: Vec<str>
+}
+
+pub struct Registries {
+    pub is_tag: (str) -> bool
+    pub cultures: std.BTreeSet<str>
+    pub has_entity: (str) -> bool
+}
+
+@derive(Eq)
+pub struct Wagon {
+    pub entity: str
+    pub scale: f32
+    pub rotation: f32
+    pub shift: [f32; 3]
+    pub length: f32
+}
+
+@derive(Eq, Default)
+pub struct Consist {
+    pub wagon_0: Option<u64>
+    pub wagon_1: Option<u64>
+    pub wagon_2: Option<u64>
+    pub wagon_last: Option<u64>
+    pub wagons: Vec<u64>
+}
+
+@derive(Copy, Eq)
+pub enum Level {
+    Country
+    Culture
+    Default
+}
+
+pub fn cultures(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.read(layers: content.layers.Layers, registries: Registries) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.add(mut database: Database, bytes: [u8], path: str, registries: Registries, mut names: std.BTreeMap<str, u64>) fails { content.Failure } { sys.missing() }
+pub fn Database.lookup(database: Database, tag: Option<str>, culture: Option<str>, equipment: str, archetype: str) -> Option<(Level, view Consist)> from { database, equipment, archetype } { sys.missing() }
+pub fn Consist.fixed(consist: Consist) -> Vec<u64> { sys.missing() }

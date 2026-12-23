@@ -1,0 +1,28 @@
+/// Finds and reads textures as the game's own loader does.
+namespace content.layers.textures
+
+@derive(Eq)
+pub struct Texture { pub path: str, pub width: u32, pub height: u32, pub image: content.image.Texture }
+
+/// Why the game shows nothing there, or why nobody can say what it shows.
+@derive(Eq)
+pub enum NoTexture {
+    Empty
+    NoExtension(Vec<u8>)
+    /// The names that were tried.
+    Missing(Vec<str>)
+    TooLarge { path: str, bytes: u64 }
+    Undecodable { path: str, reason: str }
+    Unsupported { path: str, reason: str }
+    Undefined { path: str, reason: str }
+    Device { path: str, reason: str }
+    OverBudget { path: str, reason: str }
+}
+
+/// Whether the game itself shows nothing.
+pub fn NoTexture.native_failure(refused: NoTexture) -> bool { !(refused is .Unsupported { .. } | .Undefined { .. } | .Device { .. } | .OverBudget { .. }) }
+pub fn NoTexture.why(refused: NoTexture) -> str { sys.missing() }
+
+pub fn locate_texture(layers: content.layers.Layers, name: [u8]) -> Result<(str, Vec<u8>), NoTexture> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The texture a name stands for; `max_texels` bounds the picture.
+pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode, max_texels: Option<u64>) -> Result<Texture, NoTexture> needs { content.Reading } fails { content.Failure } { sys.missing() }

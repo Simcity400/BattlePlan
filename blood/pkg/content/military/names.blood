@@ -1,0 +1,7 @@
+namespace content.military.doctrines.names
+
+@derive(Default)
+pub struct Name {
+    pub value: Vec<u8>
+    pub refusal: Option<str>
+}

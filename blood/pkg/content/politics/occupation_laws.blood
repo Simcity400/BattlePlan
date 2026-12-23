@@ -1,0 +1,22 @@
+namespace content.politics.occupation_laws
+
+@derive(Eq)
+pub struct Law {
+    pub token: str
+    pub sprite: str
+    pub frame: i32
+    pub visible: Vec<content.parser.Item>
+    pub available: Vec<content.parser.Item>
+    pub tooltip: str
+    pub state_modifier: Vec<content.parser.Item>
+    pub suppressed_state_modifier: Option<Vec<content.parser.Item>>
+}
+
+@derive(Default)
+pub struct Laws {
+    pub definitions: std.BTreeMap<str, Law>
+    pub warnings: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Laws needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Laws.find(laws: Laws, token: str) -> Option<view Law> from { laws, token } fails { content.Refused } { sys.missing() }

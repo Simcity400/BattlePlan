@@ -1,0 +1,65 @@
+namespace content.save.naval_management
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub fleets: std.BTreeMap<u64, Fleet>
+    pub task_forces: std.BTreeMap<u64, TaskForce>
+    pub ships: std.BTreeMap<u64, Ship>
+    pub bases: Vec<Base>
+}
+
+@derive(Eq, Default)
+pub struct Country {
+    pub max_factories_for_repair: Option<i32>
+    pub max_allowed_dockyards_to_repair: Option<i32>
+    pub num_used_dockyards: Option<i32>
+}
+
+@derive(Eq, Default)
+pub struct TaskForce {
+    pub country: Vec<u8>
+    pub repair_mode: Option<i32>
+    pub repair_split: bool
+    pub repair_target: Option<u32>
+    pub auto_reinforcement: bool
+    pub refit_variant: Option<u64>
+    pub refit_after_repair: Option<u64>
+    pub composition: Option<Composition>
+    pub merge_after_repair: Option<u64>
+    pub repair_children: Vec<u64>
+}
+
+@derive(Eq, Default)
+pub struct Fleet {
+    pub country: Vec<u8>
+    pub automated_homebase: Option<bool>
+}
+
+@derive(Eq, Default)
+pub struct Ship {
+    pub country: Vec<u8>
+    pub refit_production_line: Option<u64>
+}
+
+@derive(Eq, Default)
+pub struct Base {
+    pub country: Vec<u8>
+    pub province: i32
+    pub priority: i32
+    pub ships: Vec<u64>
+}
+
+@derive(Eq, Default)
+pub struct Composition {
+    pub requirements: Option<Vec<Entry>>
+    pub fulfillment: Option<Vec<Entry>>
+    pub template: Option<Vec<u8>>
+}
+
+@derive(Copy, Eq, Default)
+pub struct Entry {
+    pub sub_unit: i32
+    pub role: i32
+    pub amount: i32
+}

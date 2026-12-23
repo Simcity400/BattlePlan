@@ -1,0 +1,47 @@
+namespace content.texts.scripted_localisation
+
+pub enum TextValue {
+    Key(Vec<u8>)
+    RandomList(RandomList)
+}
+
+@derive(Default)
+pub struct RandomList {
+    pub seed: Vec<content.parser.Item>
+    pub members: Vec<RandomMember>
+}
+
+pub struct LazyNames {
+    pub unknown: Vec<str>
+    pub warnings: Vec<content.map.states.Diagnostic>
+}
+
+pub struct RandomMember {
+    pub weight: i64
+    pub modifiers: Vec<content.script.triggers.Body>
+    pub key: Vec<u8>
+}
+
+pub struct Names {
+    pub entries: std.BTreeMap<Vec<u8>, Entry>
+    pub unknown: Vec<str>
+    pub warnings: Vec<content.map.states.Diagnostic>
+}
+
+@derive(Default)
+pub struct Entry {
+    pub texts: Vec<Text>
+}
+
+pub struct Text {
+    pub value: Option<TextValue>
+    pub trigger: content.script.triggers.Body
+    pub trigger_present: bool
+}
+
+pub fn names(layers: content.layers.Layers, source: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn lazy_names(layers: content.layers.Layers, trigger_source: content.script.key_names.KeyNames) -> LazyNames needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn LazyNames.uncertain(lazy_names: LazyNames, name: [u8]) -> Option<str> { sys.missing() }
+pub fn LazyNames.contains_key(lazy_names: LazyNames, name: [u8]) -> bool { sys.missing() }
+pub fn LazyNames.get(lazy_names: LazyNames, name: [u8]) -> Option<Entry> { sys.missing() }
+pub fn Names.uncertain(names: Names, name: [u8]) -> Option<str> { sys.missing() }

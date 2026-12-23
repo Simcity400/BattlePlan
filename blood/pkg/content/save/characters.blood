@@ -1,0 +1,128 @@
+namespace content.save.characters
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub portraits: std.BTreeMap<u64, [Vec<u8>; 3]>
+    pub manager: Option<Manager>
+    pub abilities: std.BTreeMap<Vec<u8>, Vec<Ability>>
+    pub appointed_advisors: std.BTreeMap<Vec<u8>, Vec<AppointedAdvisor>>
+    pub character_status: std.BTreeMap<Vec<u8>, Vec<CharacterStatus>>
+    pub retired_character_status: std.BTreeMap<Vec<u8>, Vec<CharacterStatus>>
+}
+
+@derive(Eq, Default)
+pub struct Manager {
+    pub characters: std.BTreeMap<u64, Character>
+    pub unit_leaders: std.BTreeMap<u64, UnitLeader>
+}
+
+@derive(Eq)
+pub struct Ability {
+    pub token: Vec<u8>
+    pub start_date: content.parser.GameDate
+    pub country: Option<Vec<u8>>
+    pub leader: Option<u64>
+    pub num_units: Option<i32>
+    pub strategic_region: Option<i32>
+    pub cost: Option<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct AppointedAdvisor {
+    pub slot: Vec<u8>
+    pub character: u64
+}
+
+@derive(Eq)
+pub struct CharacterStatus {
+    pub character: u64
+    pub advisor: Option<bool>
+    pub unit_leader: Option<bool>
+}
+
+@derive(Eq)
+pub struct Character {
+    pub gender: Option<Vec<u8>>
+    pub portraits: Option<Vec<Portrait>>
+    pub id: u64
+    pub roster: u8
+    pub ordinal: u32
+    pub token: Vec<u8>
+    pub template: Option<Vec<u8>>
+    pub flags: Option<Vec<content.save.intel.Flag>>
+    pub variables: Option<content.save.intel.Variables>
+    pub name: Option<Vec<u8>>
+    pub country: Option<Vec<u8>>
+    pub country_leaders: Vec<CountryLeader>
+    pub advisors: Vec<Advisor>
+    pub scientist: Option<Scientist>
+    pub operative: Option<u64>
+}
+
+@derive(Eq)
+pub struct UnitLeader {
+    pub id: u64
+    pub character: u64
+    pub category: i32
+    pub name: Option<Vec<u8>>
+    pub skill: i32
+    pub experience: content.parser.Decimal
+    pub components: [i32; 4]
+    pub traits: Vec<Vec<u8>>
+    pub trait_experience: Vec<TraitExperience>
+    pub trait_factors: Vec<TraitExperience>
+    pub timed_traits: Vec<TimedTrait>
+    pub captured: bool
+    pub government_in_exile_tag: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Portrait {
+    pub category: Vec<u8>
+    pub size: Vec<u8>
+    pub identity: Vec<u8>
+}
+
+@derive(Eq)
+pub struct CountryLeader {
+    pub ideology: Vec<u8>
+    pub id: Option<i32>
+    pub traits: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Advisor {
+    pub slot: Option<Vec<u8>>
+    pub idea: Option<Vec<u8>>
+    pub traits: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct Scientist {
+    pub active: bool
+    pub injury_days: Option<i32>
+    pub traits: Option<Vec<Vec<u8>>>
+    pub skills: Vec<ScientistSkill>
+}
+
+@derive(Eq)
+pub struct TraitExperience {
+    pub token: Vec<u8>
+    pub experience: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct TimedTrait {
+    pub token: Vec<u8>
+    pub days: i32
+}
+
+@derive(Eq)
+pub struct ScientistSkill {
+    pub name: Vec<u8>
+    pub level: Option<i32>
+    pub experience: Option<content.parser.Decimal>
+}
+
+pub fn Manager.loaded(manager: Manager) -> Manager { sys.missing() }
+pub fn Character.survives_load(character: Character) -> bool { sys.missing() }

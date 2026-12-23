@@ -1,0 +1,53 @@
+namespace content.politics.decisions
+
+@derive(Eq, Default)
+pub struct Decision {
+    pub id: Vec<u8>
+    pub name: Vec<u8>
+    pub category: Vec<u8>
+    pub cost: Vec<u8>
+    pub selectable_mission: bool
+    pub targeted: bool
+    pub state_target: bool
+    pub icons: Vec<TriggeredIcon>
+    pub icon_refusal: Option<str>
+    pub source: str
+    pub seed_component: i32
+    pub mission: bool
+    pub fixed_random_seed: bool
+    pub has_state_targets: bool
+    pub highlight_conditions: Vec<content.parser.Item>
+    pub target_root_trigger: Vec<content.parser.Item>
+    pub target_trigger: Vec<content.parser.Item>
+    pub target_arrays: Vec<Vec<u8>>
+    pub target_states: Vec<Vec<u8>>
+    pub complete_effect: Vec<content.parser.Item>
+    pub remove_effect: Vec<content.parser.Item>
+    pub cancel_effect: Vec<content.parser.Item>
+    pub timeout_effect: Vec<content.parser.Item>
+    pub days_remove: Vec<u8>
+    pub modifier: Vec<content.parser.Item>
+    pub targeted_modifier: Vec<Vec<content.parser.Item>>
+    pub power_balance: bool
+    pub refused: Option<str>
+}
+
+pub struct Database {
+    pub entries: std.BTreeMap<Vec<u8>, Decision>
+    pub categories: std.BTreeMap<Vec<u8>, Vec<u8>>
+    pub notes: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct TriggeredIcon {
+    pub text: str
+    pub trigger: Vec<content.parser.Item>
+}
+
+pub fn read_stripped(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Decision.name_key(decision: Decision, tag: str, cosmetic: str, ideology: str, defines: (str) -> bool) -> str fails { content.Refused } { sys.missing() }
+pub fn Decision.sprite_candidates(decision: Decision, selected: Option<str>) -> Vec<str> fails { content.Refused } { sys.missing() }
+pub fn Database.roster(database: Database) -> Vec<view Decision> from { database } fails { content.Refused } { sys.missing() }
+pub fn Database.category(database: Database, token: [u8]) -> Option<[u8]> from { database, token } fails { content.Refused } { sys.missing() }
+pub fn Database.decision(database: Database, token: [u8]) -> Option<view Decision> from { database, token } fails { content.Refused } { sys.missing() }

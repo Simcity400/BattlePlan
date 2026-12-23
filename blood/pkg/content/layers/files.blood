@@ -1,0 +1,13 @@
+/// Lists of script files in the orders the game loads them.
+namespace content.layers
+
+/// The files of one folder whose names end with `filter`, sorted by name.
+pub fn script_files(layers: Layers, folder: str, filter: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Whether the path is a `.txt` file of the folder, which ends with `/`.
+pub fn is_database_file(path: [u8], folder: str) -> bool { sys.missing() }
+/// The `.txt` files of a folder, sorted by the path as it is written.
+pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { content.Failure } { sys.missing() }
+/// The paths below `root` that end with `filter`: a folder's own files first, then its folders, each by name.
+pub fn load_order(root: [u8], filter: [u8], paths: [Vec<u8>]) -> Vec<Vec<u8>> { sys.missing() }
+/// The folder of a path as text.
+pub fn folder_text(path: [u8]) -> Option<str> { sys.missing() }

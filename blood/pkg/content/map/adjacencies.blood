@@ -1,0 +1,16 @@
+namespace content.map.adjacencies
+
+@derive(Eq)
+pub struct Adjacency {
+    pub r#from: u32
+    pub to: u32
+    pub kind: u8
+    pub through: i32
+    pub start: (i32, i32)
+    pub stop: (i32, i32)
+    pub rule: Option<Vec<u8>>
+}
+
+pub const IMPASSABLE: u8 = 4
+
+pub fn read(layers: content.layers.Layers) -> Vec<Adjacency> needs { content.Reading } fails { content.Failure } { sys.missing() }

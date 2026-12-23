@@ -1,0 +1,36 @@
+namespace content.military.doctrines
+
+pub struct Database {
+    pub entries: std.BTreeMap<Vec<u8>, Folder>
+    pub grand: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>
+    pub sub: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>
+    pub tracks: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>
+    pub tactic_sources: content.military.doctrines.sources.TacticSources
+    pub folder_order: Vec<content.parser.Token>
+    pub folder_presentations: std.BTreeMap<content.parser.Token, Presentation>
+    pub grand_presentations: std.BTreeMap<content.parser.Token, Presentation>
+    pub sub_presentations: std.BTreeMap<content.parser.Token, Presentation>
+    pub track_presentations: std.BTreeMap<content.parser.Token, Presentation>
+    pub technologies: Option<content.military.mio_traits.Catalog>
+    pub notes: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Folder {
+    pub name: Vec<u8>
+    pub refused: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct Presentation {
+    pub token: Vec<u8>
+    pub icon: Vec<u8>
+    pub folder: Option<content.parser.Token>
+}
+
+pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.presentation(database: Database, kind: u8, token: [u8]) -> Option<view Presentation> from { database, token } fails { content.Refused } { sys.missing() }
+pub fn Database.folder_presentation(database: Database, token: [u8]) -> Option<view Presentation> from { database, token } fails { content.Refused } { sys.missing() }
+pub fn Database.name(database: Database, kind: u8, token: [u8]) -> Option<view content.military.doctrines.names.Name> from { database, token } fails { content.Refused } { sys.missing() }
+pub fn Database.folder_exact(database: Database, token: [u8]) -> Option<view Folder> from { database, token } fails { content.Refused } { sys.missing() }
+pub fn Database.folder(database: Database, token: [u8]) -> Option<view Folder> from { database, token } fails { content.Refused } { sys.missing() }

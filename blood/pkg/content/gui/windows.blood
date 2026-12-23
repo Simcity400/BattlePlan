@@ -1,0 +1,6 @@
+namespace content.gui.native.windows
+
+pub fn window_button_tooltip(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> str fails { content.Failure } { sys.missing() }
+pub fn window_button_sprite_in_layers(layers: content.layers.Layers, window: str, button: str, mut warnings: Vec<str>) -> str needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn window_icon_sprite(guis: content.gui.native.Guis, window: str, icon: str, mut warnings: Vec<str>) -> str fails { content.Failure } { sys.missing() }
+pub fn window_icon_frame(guis: content.gui.native.Guis, window: str, containers: [str], icon: str, mut warnings: Vec<str>) -> (str, i32) fails { content.Failure } { sys.missing() }

@@ -1,0 +1,28 @@
+namespace content.map.province_graph
+
+@derive(Default)
+pub struct ProvinceGraph {
+    pub edges: std.BTreeMap<u32, Vec<(u32, Option<i64>)>>
+    pub unavailable: std.BTreeMap<(u32, u32), str>
+    pub crossings: std.BTreeMap<(u32, u32), Crossing>
+    pub rules: Vec<content.map.adjacency_rules.AdjacencyRule>
+}
+
+@derive(Copy, Eq, Hash)
+pub enum RaidPath {
+    Naval
+    Land
+}
+
+@derive(Eq, Default)
+pub struct Crossing {
+    pub kind: u8
+    pub through: i32
+    pub rule: Option<str>
+}
+
+pub fn ProvinceGraph.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ProvinceGraph.crossing(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<view Crossing> from { province_graph } { sys.missing() }
+pub fn ProvinceGraph.unavailable_reason(province_graph: ProvinceGraph, a: u32, b: u32) -> view str from { province_graph } { sys.missing() }
+pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> fails { content.Failure } { sys.missing() }
+pub fn ProvinceGraph.distance(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<i64> { sys.missing() }

@@ -1,0 +1,139 @@
+namespace content.save.combat_details
+
+@derive(Eq)
+pub struct LandDetails {
+    pub border_war: bool
+    pub terrain: Option<Vec<u8>>
+    pub sides: [LandSide; 2]
+    pub transfer_state: Option<bool>
+    pub combat_width: Option<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct NavalDetails {
+    pub day: Option<i32>
+    pub duration: Option<i32>
+    pub progress: Option<content.parser.Decimal>
+    pub leaders: [Option<u64>; 2]
+    pub recent_join_penalty: [Option<content.parser.Decimal>; 2]
+    pub escort_bonus: [Option<content.parser.Decimal>; 2]
+    pub planes: [Vec<NavalPlane>; 2]
+    pub group_counts: [u32; 2]
+    pub member_positions: [std.BTreeMap<u32, [u32; 3]>; 2]
+    pub retired: [Vec<content.save.units.NavalCombatParticipant>; 2]
+    pub retreating: [Option<bool>; 2]
+    pub original_health: [Option<content.parser.Decimal>; 2]
+    pub total_damage: [Option<content.parser.Decimal>; 2]
+    pub damage_history: [Option<Vec<content.parser.Decimal>>; 2]
+}
+
+@derive(Eq, Default)
+pub struct NavalMemberDetails {
+    pub arrival_hours: Option<i32>
+    pub last_target: Option<(bool, i32)>
+    pub criticals: Option<i32>
+    pub evacuation: Option<i32>
+    pub build_cost_ic: Option<content.parser.Decimal>
+    pub cached_strength: Option<content.parser.Decimal>
+    pub pride: Option<bool>
+    pub sunk_by: Option<Vec<u8>>
+    pub detection_state: Option<i32>
+    pub escape_progress: Option<content.parser.Decimal>
+    pub received_damage: Option<Vec<content.parser.Decimal>>
+    pub subunit_index: Option<i32>
+    pub formation_type: Option<i32>
+    pub name: Option<Vec<u8>>
+    pub type_name: Option<Vec<u8>>
+    pub sprite: Option<Vec<u8>>
+    pub variant: Option<u64>
+    pub convoy_client: Option<u64>
+    pub convoy_index: Option<i32>
+    pub owner: Option<Vec<u8>>
+    pub is_convoy: Option<bool>
+    pub hits: Vec<NavalHit>
+    pub damage_entries: Vec<NavalDamage>
+    pub air_hits: Vec<AirHit>
+}
+
+@derive(Eq)
+pub struct LandSide {
+    pub log: Option<content.save.combat_log.Observer>
+    pub committed: Vec<u64>
+    pub reserves: Vec<u64>
+    pub tactic: Option<i32>
+    pub air_counts: Vec<i32>
+    pub anti_air: Option<content.parser.Decimal>
+    pub air_kills: Option<i32>
+    pub damage: [Option<content.parser.Decimal>; 6]
+    pub organisation_loss: Option<Vec<content.parser.Decimal>>
+    pub organisation_loss_index: Option<u32>
+    pub organisation_loss_count: Option<u32>
+    pub border_country: Option<Vec<u8>>
+    pub border_state: Option<i32>
+    pub border_win_event: Option<Vec<u8>>
+    pub border_lose_event: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct NavalPlane {
+    pub source: u8
+    pub group_index: u32
+    pub index: u32
+    pub names: Vec<Vec<u8>>
+    pub carrier: Option<i32>
+    pub air_base: Option<u64>
+    pub wings: [Vec<u64>; 2]
+    pub initial: i32
+    pub current: i32
+    pub casualties: i32
+    pub time_duration: i32
+    pub country: Vec<u8>
+    pub date: content.parser.SavedDate
+    pub flags: [bool; 2]
+    pub name: Vec<u8>
+    pub damage_mult: content.parser.Decimal
+    pub naval_hits: Vec<NavalHit>
+    pub air_hits: Vec<AirHit>
+}
+
+@derive(Eq)
+pub struct NavalHit {
+    pub target: u32
+    pub name: Vec<u8>
+    pub convoy: bool
+    pub damage: content.parser.Decimal
+    pub strength: content.parser.Decimal
+    pub last_hit: bool
+}
+
+@derive(Eq)
+pub struct NavalDamage {
+    pub ship: u64
+    pub country: Vec<u8>
+    pub damage: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct AirHit {
+    pub variant: Option<u64>
+    pub country: Vec<u8>
+    pub count: i32
+}
+
+@derive(Eq, Default)
+pub struct ResultSideDetails {
+    pub leader: Option<u64>
+    pub planes: Vec<ResultPlane>
+}
+
+@derive(Eq)
+pub struct ResultPlane {
+    pub initial: i32
+    pub current: i32
+    pub lost: Option<i32>
+    pub country: Vec<u8>
+    pub variant: u64
+    pub name: Vec<u8>
+    pub naval_hits: Vec<NavalHit>
+    pub air_hits: Vec<AirHit>
+}

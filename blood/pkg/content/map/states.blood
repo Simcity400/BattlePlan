@@ -1,0 +1,48 @@
+namespace content.map.states
+
+@derive(Copy, Eq)
+pub enum MisreadCause {
+    InvalidImpassable
+    OffMapProvince
+    NonStrategicResource
+    InvalidVictoryPoints
+    NonBlockBuildings
+}
+
+@derive(Eq)
+pub struct Diagnostic {
+    pub kind: content.parser.DiagnosticKind
+    pub message: str
+    pub cause: Option<MisreadCause>
+}
+
+@derive(Eq)
+pub struct StateDefinition {
+    pub id: u32
+    pub name_key: Result<str, str>
+    pub category: Option<str>
+    pub impassable: bool
+    pub manpower: Option<i32>
+    pub provinces: Vec<u32>
+    pub resources: Result<Vec<(str, i32)>, str>
+    pub victory_points: Vec<(i32, i32)>
+    pub buildings: std.BTreeMap<str, BuildingLevel>
+    pub province_buildings: std.BTreeMap<u32, std.BTreeMap<str, BuildingLevel>>
+    pub skipped_history: Vec<str>
+}
+
+@derive(Eq)
+pub struct States {}
+
+@derive(Copy, Eq)
+pub struct BuildingLevel {
+    pub level: i32
+    pub conditional: bool
+}
+
+pub fn read<P>(layers: content.layers.Layers, defines: content.sound.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_with_diagnostics<P>(layers: content.layers.Layers, defines: content.sound.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn States.get(states: States, id: u32) -> Option<view StateDefinition> from { states } { sys.missing() }
+pub fn States.definitions(states: States) -> view std.BTreeMap<u32, StateDefinition> from { states } { sys.missing() }
+pub fn States.source(states: States, id: u32) -> Option<[u8]> from { states } { sys.missing() }
+pub fn States.diagnostics(states: States, id: u32) -> [str] from { states } { sys.missing() }

@@ -1,0 +1,206 @@
+/// The tree a script file becomes, and how the game reads single values of it.
+namespace content.parser
+
+@derive(Copy, Eq, Ord)
+pub enum DiagnosticKind { ParseFailure, Misread, Unsettled, Unsupported, Refused, Ambiguous, Fallback, Logged, Warning }
+
+/// Something a reader wants a person to know, though it could go on.
+@derive(Eq, Ord)
+pub struct Diagnostic { pub kind: DiagnosticKind, pub text: str }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Kind { Bare, Quoted, Equals, Less, Greater, Open, Close, Other, End, Comment, Code }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Operator { Equals, Less, Greater }
+
+@derive(Eq, Hash)
+pub enum Value {
+    Scalar(Vec<u8>)
+    Block(Vec<Item>)
+    Tagged { tag: Vec<u8>, items: Vec<Item> }
+}
+
+@derive(Eq, Hash)
+pub struct Item {
+    pub key: Option<Vec<u8>>
+    pub key_quoted: bool
+    pub operator: Operator
+    pub value: Value
+    pub kind: Kind
+}
+
+@derive(Eq)
+pub struct Document { pub items: Vec<Item> }
+
+/// Why a stored value is no text.
+@derive(Eq)
+pub enum NotText {
+    Block
+    NotUtf8(Vec<u8>)
+    Unkeyed
+}
+
+pub fn NotText.why(refused: NotText) -> str {
+    match refused {
+        .Block => "a block where one value is stored"
+        .NotUtf8(bytes) => "the stored text `${content.escape_ascii(bytes)}` is not UTF-8, which the port's text cannot hold"
+        .Unkeyed => "absent: the entry has no key"
+    }
+}
+
+/// The first text of a definition that could not be kept.
+@derive(Eq, Default)
+pub struct Unheld { priv cause: Option<str> }
+
+/// The text, or nothing and the reason kept.
+pub fn Unheld.keep(mut unheld: Unheld, field: str, move text: Result<str, NotText>) -> Option<str> {
+    match move text {
+        .Ok(text) => .Some(text)
+        .Err(refused) => {
+            if unheld.cause is .None { unheld.cause = .Some("$field is ${refused.why()}") }
+            .None
+        }
+    }
+}
+pub fn Unheld.cause(unheld: Unheld) -> Option<view str> from { unheld } { if unheld.cause is .Some(cause) { .Some(cause) } else { .None } }
+pub fn Unheld.absorb(mut unheld: Unheld, other: Unheld) { if unheld.cause is .None { unheld.cause = other.cause.clone() } }
+
+pub fn Operator.text(operator: Operator) -> str {
+    match operator { .Equals => "=", .Less => "<", .Greater => ">" }
+}
+
+/// What stands before the first zero: where the game's own code sees the end.
+pub fn c_string(bytes: [u8]) -> [u8] from { bytes } { bytes[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)] }
+
+pub fn text(bytes: [u8]) -> str fails { NotText } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail NotText.NotUtf8(bytes.to_vec()) }
+}
+
+/// The game stores a text that holds a line end as this.
+pub const UNREADABLE_STRING: str = "Unreadable String"
+pub fn read_string(text: [u8]) -> Vec<u8> {
+    let text = c_string(text)
+    if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { std.bytes.of_str(UNREADABLE_STRING) } else { text.to_vec() }
+}
+
+pub fn read_bool(text: [u8]) -> Option<bool> {
+    let text = c_string(text)
+    if text == b"yes" { .Some(true) } else if text == b"no" { .Some(false) } else { .None }
+}
+
+/// The last entry of the name that says yes or no.
+pub fn read_bool_field(items: [Item], key: str, default: bool) -> bool {
+    let state = default
+    for item in items {
+        if item.keyword_is(key) && item.value.scalar() is .Some(text) && read_bool(text) is .Some(said) { state = said }
+    }
+    state
+}
+
+pub fn Value.scalar(value: Value) -> Option<[u8]> from { value } {
+    match value { .Scalar(bytes) => .Some(bytes), .Block(_) => .None, .Tagged { .. } => .None }
+}
+pub fn Value.scalar_str(value: Value) -> Option<str> {
+    if value.scalar() is .Some(bytes) { (try std.text.from_utf8_slice(bytes)).ok() } else { .None }
+}
+pub fn Value.items(value: Value) -> Option<[Item]> from { value } {
+    match value { .Scalar(_) => .None, .Block(items) => .Some(items), .Tagged { items, .. } => .Some(items) }
+}
+pub fn Value.read_string(value: Value) -> Option<Vec<u8>> {
+    if value.scalar() is .Some(bytes) { .Some(content.parser.read_string(bytes)) } else { .None }
+}
+pub fn Value.read_str(value: Value) -> str fails { NotText } {
+    let .Some(bytes) = value.read_string() else { fail .Block }
+    text(bytes)?
+}
+pub fn Value.c_str(value: Value) -> str fails { NotText } {
+    let .Some(bytes) = value.scalar() else { fail .Block }
+    text(c_string(bytes))?
+}
+
+/// The key as the game looks it up: up to the first zero, and only if it is one it would look up.
+pub fn Item.keyword(item: Item) -> Option<[u8]> from { item } {
+    if item.key is .Some(key) {
+        let key = c_string(key)
+        if looked_up(key, item.key_quoted) { return .Some(key) }
+    }
+    .None
+}
+pub fn Item.keyword_is(item: Item, name: str) -> bool {
+    if item.keyword() is .Some(keyword) { same_word(keyword, name) } else { false }
+}
+pub fn Item.key_str(item: Item) -> str fails { NotText } {
+    let .Some(key) = item.key else { fail .Unkeyed }
+    text(key)?
+}
+/// Whether the entry has exactly this key.
+pub fn Item.has_key(item: Item, key: [u8]) -> bool { item.key is .Some(own) && own.view_of() == key }
+/// The value in small letters, if it is a bare word.
+pub fn Item.value_keyword(item: Item) -> Option<str> {
+    if item.kind != .Bare { return .None }
+    let .Some(bytes) = item.value.scalar() else { return .None }
+    let text = c_string(bytes)
+    if !looked_up(text, false) { return .None }
+    .Some(std.text.from_utf8_lossy(lower(text)))
+}
+pub fn Item.quoted(item: Item) -> bool { item.kind == .Quoted && item.value is .Scalar(_) }
+pub fn Item.number(item: Item) -> bool { item.kind == .Bare && item.value.scalar() is .Some(text) && number_token(text, false) }
+
+/// Equal but for the case of ASCII letters.
+pub fn same_word(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if small(a[at]) != small(b[at]) { return false } }
+    true
+}
+pub fn small(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte } }
+/// A copy with ASCII letters made small.
+pub fn lower(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    for byte in bytes { out.push(small(byte)) }
+    out
+}
+pub fn fold_token(name: str) -> str { std.text.from_utf8_lossy(lower(name)) }
+
+pub fn Document.get(document: Document, key: [u8]) -> Option<view Value> from { document } {
+    for at in 0..document.items.len() { if document.items[at].has_key(key) { return .Some(document.items[at].value) } }
+    .None
+}
+pub fn Document.get_all(document: Document, key: [u8]) -> Vec<view Value> from { document } {
+    let found: Vec<view Value> = []
+    for at in 0..document.items.len() {
+        if document.items[at].has_key(key) {
+            let value: view Value = document.items[at].value
+            found.push(value)
+        }
+    }
+    found
+}
+
+/// The game's hash of a variable's name.
+@overflow(wrap)
+pub fn variable_hash(name: [u8]) -> u32 {
+    let hash: u32 = 0x811c_9dc5
+    for byte in name { hash = (hash ^ byte.to_u32()) * 0x0100_0193 }
+    hash
+}
+@overflow(wrap)
+pub fn folded_hash(text: [u8]) -> u32 {
+    let hash: u32 = 0x811c_9dc5
+    for byte in c_string(text) { hash = (hash ^ small(byte).to_u32()) * 0x0100_0193 }
+    hash
+}
+
+/// Whether the game takes the word for the name of something.
+pub fn looked_up(key: [u8], quoted: bool) -> bool {
+    if quoted || key.len() == 0 { return false }
+    let first = key[0]
+    !(first >= '0' && first <= '9') && !(first is '-' | '=' | '<' | '>' | '{' | '}' | '(' | ')' | ',' | '?')
+}
+pub fn number_token(text: [u8], quoted: bool) -> bool {
+    if quoted || text.len() == 0 { return false }
+    if digit_or_dash(text[0]) { return true }
+    for byte in c_string(text) { if !digit_or_dash(byte) && byte != '.' { return false } }
+    true
+}
+priv fn digit_or_dash(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte == '-' }

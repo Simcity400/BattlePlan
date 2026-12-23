@@ -1,0 +1,142 @@
+namespace content.aircraft.model
+
+@derive(Eq, Ord, Hash)
+pub enum Origin {
+    Game { dlc: Option<str> }
+    Mod { id: str, name: str }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum RefusalKind {
+    Unregistered
+    Declaration
+    NoGeometry
+    OutsideReplay
+}
+
+@derive(Eq)
+pub struct AircraftEntry {
+    pub name: str
+    pub kind: AircraftKind
+    pub label: str
+    pub titles: Vec<str>
+    pub variants: Vec<str>
+    pub country: Option<str>
+    pub references: Vec<Reference>
+    pub refusal: Option<Refusal>
+    pub origin: Option<Origin>
+}
+
+@derive(Eq)
+pub struct CatalogueIndex {}
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum AircraftKind {
+    Entity
+    Mesh
+    Unregistered
+}
+
+@derive(Eq, Ord, Hash)
+pub enum Reference {
+    Pool { bucket: str, equipment: str, file: str }
+    Ladder { key: str, prefix: Option<str> }
+    Design { equipment: str }
+    CloneOf { of: str }
+    ClonedBy { by: str }
+}
+
+@derive(Eq)
+pub struct Refusal {
+    pub kind: RefusalKind
+    pub reason: str
+}
+
+@derive(Eq, Ord, Hash)
+pub struct VisualModKey {
+    pub id: str
+    pub name: str
+}
+
+@derive(Eq, Ord, Hash)
+pub enum OriginFilter {
+    Game
+    Modded
+    Mod(str)
+    Unknown
+}
+
+@derive(Eq, Ord, Hash)
+pub struct PresentationVersion {
+    pub recording_revision: str
+    pub content_stack_key: [u8; 32]
+    pub visual_mods: Vec<VisualModKey>
+    pub visual_revision: str
+    pub language: str
+}
+
+@derive(Eq)
+pub struct CatalogueQuery {
+    pub query: str
+    pub first: u32
+    pub count: u32
+    pub origin: Option<OriginFilter>
+}
+
+@derive(Eq)
+pub struct CataloguePage {
+    pub version: PresentationVersion
+    pub art_source: ArtSource
+    pub matching: u32
+    pub found: u32
+    pub flyable: u32
+    pub first: u32
+    pub entries: Vec<AircraftEntry>
+    pub refusals: Vec<RefusalCount>
+    pub origins: Vec<OriginCount>
+    pub warnings: Vec<str>
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ArtSource {
+    CurrentInstallation
+}
+
+@derive(Eq)
+pub struct RefusalCount {
+    pub kind: RefusalKind
+    pub label: str
+    pub count: u32
+}
+
+@derive(Eq)
+pub struct OriginCount {
+    pub origin: Origin
+    pub count: u32
+}
+
+@derive(Eq, Ord, Hash)
+pub struct RecordedDesign {
+    pub equipment: str
+    pub model: str
+    pub variants: Vec<str>
+}
+
+pub const UNKNOWN_ORIGIN_TOOLTIP: str = "Nogameormodfileregistersthismodel"
+
+pub fn Origin.filter(origin: Origin) -> OriginFilter { sys.missing() }
+pub fn Origin.source_text(origin: Origin) -> (view str, Option<str>) from { origin } { sys.missing() }
+pub fn RefusalKind.label(move refusal_kind: RefusalKind) -> view str from { refusal_kind } { sys.missing() }
+pub fn RefusalKind.picker_text(move refusal_kind: RefusalKind) -> view str from { refusal_kind } { sys.missing() }
+pub fn AircraftEntry.also_titles(aircraft_entry: AircraftEntry) -> [str] from { aircraft_entry } { sys.missing() }
+pub fn CatalogueIndex.new(version: PresentationVersion, entries: Vec<AircraftEntry>, available_origins: Vec<Origin>, warnings: Vec<str>) -> CatalogueIndex { sys.missing() }
+pub fn CatalogueIndex.version(catalogue_index: CatalogueIndex) -> view PresentationVersion from { catalogue_index } { sys.missing() }
+pub fn CatalogueIndex.len(catalogue_index: CatalogueIndex) -> u64 { sys.missing() }
+pub fn CatalogueIndex.is_empty(catalogue_index: CatalogueIndex) -> bool { sys.missing() }
+pub fn CatalogueIndex.origins(catalogue_index: CatalogueIndex) -> [Origin] from { catalogue_index } { sys.missing() }
+pub fn CatalogueIndex.warnings(catalogue_index: CatalogueIndex) -> [str] from { catalogue_index } { sys.missing() }
+pub fn CatalogueIndex.entry_by_name(catalogue_index: CatalogueIndex, name: str) -> Option<view AircraftEntry> from { catalogue_index, name } { sys.missing() }
+pub fn CatalogueIndex.entries(catalogue_index: CatalogueIndex) -> Vec<view AircraftEntry> from { catalogue_index } { sys.missing() }
+pub fn CatalogueIndex.page(catalogue_index: CatalogueIndex, query: CatalogueQuery) -> CataloguePage fails { content.Refused } { sys.missing() }
+pub fn CataloguePage.refused_count(catalogue_page: CataloguePage) -> u32 { sys.missing() }
+pub fn ArtSource.label(move art_source: ArtSource) -> view str from { art_source } { sys.missing() }

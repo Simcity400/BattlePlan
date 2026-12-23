@@ -1,0 +1,130 @@
+namespace content.gui.pdxshader
+
+@derive(Copy, Eq)
+pub enum Address {
+    Wrap
+    Mirror
+    Clamp
+    Border
+    MirrorOnce
+}
+
+@derive(Eq, Default)
+pub struct Stage {
+    pub samplers: Vec<SamplerRow>
+    pub constant_buffers: Vec<ConstantBuffer>
+    pub vertex_structs: Vec<VertexStruct>
+    pub main_code: Vec<(Vec<u8>, Vec<u8>)>
+    pub code: Vec<u8>
+}
+
+@derive(Eq)
+pub struct BlendState {
+    pub enable: bool
+    pub alpha_test: bool
+    pub source: u32
+    pub dest: u32
+    pub op: u32
+    pub source_alpha: u32
+    pub dest_alpha: u32
+    pub op_alpha: u32
+    pub write_mask: u32
+}
+
+@derive(Eq)
+pub struct DepthStencilState {
+    pub depth_enable: bool
+    pub depth_write_mask: u32
+    pub depth_function: u32
+    pub stencil_enable: bool
+    pub stencil_read_mask: u32
+    pub stencil_write_mask: u32
+    pub front_fail: u32
+    pub front_depth_fail: u32
+    pub front_pass: u32
+    pub front_function: u32
+    pub stencil_ref: u32
+}
+
+@derive(Eq)
+pub struct RasterizerState {
+    pub fill_mode: u32
+    pub cull_mode: u32
+    pub front_ccw: bool
+    pub depth_bias: i32
+    pub depth_bias_clamp: f32
+    pub slope_scaled_depth_bias: f32
+    pub scissor: bool
+    pub multisample: bool
+}
+
+@derive(Eq)
+pub struct SamplerRow {
+    pub name: Vec<u8>
+    pub kind: u32
+    pub index: u32
+    pub lod_bias: f32
+    pub min_lod: i32
+    pub max_lod: i32
+    pub max_anisotropy: i32
+    pub mag: Filter
+    pub min: Filter
+    pub mip: Filter
+    pub address_u: Address
+    pub address_v: Address
+}
+
+@derive(Eq)
+pub struct ConstantBuffer {
+    pub arguments: [u32; 2]
+    pub members: Vec<(Vec<u8>, Vec<u8>, i32)>
+}
+
+@derive(Eq, Default)
+pub struct VertexStruct {
+    pub name: Vec<u8>
+    pub members: Vec<Member>
+}
+
+@derive(Eq)
+pub struct Effect {
+    pub path: str
+    pub identity: [u8; 32]
+    pub includes: Vec<(str, Option<[u8; 32]>)>
+    pub stages: [Stage; 3]
+    pub techniques: Vec<Technique>
+    pub blend_states: Vec<(Vec<u8>, BlendState)>
+    pub depth_stencil_states: Vec<(Vec<u8>, DepthStencilState)>
+    pub rasterizer_states: Vec<(Vec<u8>, RasterizerState)>
+}
+
+@derive(Copy, Eq)
+pub enum Filter {
+    None
+    Point
+    Linear
+    Anisotropic
+}
+
+@derive(Eq, Default)
+pub struct Member {
+    pub directive: Vec<u8>
+    pub kind: Vec<u8>
+    pub name: Vec<u8>
+    pub semantic: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Technique {
+    pub name: Vec<u8>
+    pub vertex_shader: Vec<u8>
+    pub pixel_shader: Vec<u8>
+    pub blend_state: Vec<u8>
+    pub depth_stencil_state: Vec<u8>
+    pub rasterizer_state: Vec<u8>
+    pub defines: Vec<Vec<u8>>
+}
+
+pub fn load(layers: content.layers.Layers, effect: [u8]) -> Option<Effect> needs { content.Reading } { sys.missing() }
+pub fn Effect.technique(effect: Effect, name: [u8]) -> Option<view Technique> from { effect, name } { sys.missing() }
+pub fn Effect.blend(effect: Effect, technique: Technique) -> BlendState { sys.missing() }

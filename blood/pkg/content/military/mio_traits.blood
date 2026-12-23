@@ -1,0 +1,61 @@
+namespace content.military.mio_traits
+
+@derive(Eq)
+pub struct TraitName {
+    pub token: str
+    pub name: str
+    pub icon: str
+    pub position: Option<[i32; 2]>
+    pub relative_position: Option<str>
+    pub parents: Vec<ParentGroup>
+    pub mutually_exclusive: Vec<str>
+    pub equipment_types: Vec<Vec<u8>>
+    pub special_background: bool
+    pub bonuses: Vec<Bonus>
+    pub organisation_modifiers: content.script.modifiers.Modifiers
+}
+
+pub struct Tree {
+    pub available: Vec<content.parser.Item>
+    pub visible: Vec<content.parser.Item>
+    pub equipment_types: Vec<Vec<u8>>
+    pub research_categories: Vec<Vec<u8>>
+    pub background: Option<str>
+    pub icon: Option<str>
+    pub tree_header_texts: Vec<TreeHeaderText>
+    pub initial: Option<TraitName>
+    pub traits: Vec<TraitName>
+}
+
+@derive(Eq)
+pub struct Bonus {
+    pub name: str
+    pub value: i64
+}
+
+pub struct Catalog {
+    pub refusals: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct ParentGroup {
+    pub traits: Vec<str>
+    pub required: i32
+}
+
+@derive(Eq, Default)
+pub struct TreeHeaderText {
+    pub text: str
+    pub x: i32
+}
+
+pub fn is_production_stat(name: str) -> bool { sys.missing() }
+pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn TraitName.resolved_organisation_modifiers(trait_name: TraitName, eligible: (str) -> bool fails E) -> content.script.modifiers.Modifiers fails { content.Refused, E } { sys.missing() }
+pub fn TraitName.available(trait_name: TraitName) -> [content.parser.Item] from { trait_name } { sys.missing() }
+pub fn TraitName.visible(trait_name: TraitName) -> [content.parser.Item] from { trait_name } { sys.missing() }
+pub fn TraitName.name_candidates(trait_name: TraitName, organisation: str, trait_token: str, owner: Option<str>) -> Vec<str> { sys.missing() }
+pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> fails { content.Refused } { sys.missing() }
+pub fn Catalog.position(catalog: Catalog, organisation: str, token: str) -> Option<[i32; 2]> from { catalog, organisation, token } fails { content.Refused } { sys.missing() }
+pub fn Catalog.trait_definition(catalog: Catalog, organisation: str, token: str) -> Option<view TraitName> from { catalog, organisation, token } fails { content.Refused } { sys.missing() }

@@ -1,0 +1,96 @@
+/// What a reader can ask of the layers. Paths are bytes with `/`, below the top of a layer.
+namespace content.layers
+
+/// The whole file, from the topmost layer that has it. Fails for a file that the recording's identity
+/// does not cover, unless the mount reports such reads.
+pub fn Layers.read(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// As `read`, also for a file that the identity does not cover; the read is noted.
+pub fn Layers.read_uncovered(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// `.None` for a file that is not there.
+pub fn Layers.open_request(layers: Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The first bytes, and how long the file is.
+pub fn Layers.read_prefix(layers: Layers, path: [u8], limit: u64) -> (Vec<u8>, u64) needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Hands a large file on piece by piece.
+pub fn Layers.read_pieces(layers: Layers, path: [u8], piece: ([u8]) -> () fails E) needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+/// Several files at once, in the order asked.
+pub fn Layers.read_paths(layers: Layers, paths: [Vec<u8>]) -> Vec<Result<Vec<u8>, content.Failure>> needs { content.Reading } { sys.missing() }
+/// Reads several files at once and hands each to `f`; the answers keep the order asked. `uncovered`
+/// allows files that the identity does not cover.
+pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], uncovered: bool, f: (u64, [u8]) -> T) -> Vec<T> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// A file of one layer although another may cover it.
+pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// A file of a layer that the game did not prove it loaded.
+pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+pub fn Layers.has(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The layer that answers for the path, counted from the bottom.
+pub fn Layers.layer_index(layers: Layers, path: [u8]) -> Option<u64> needs { content.Reading } { sys.missing() }
+pub fn Layers.locate_uncovered(layers: Layers, path: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.uncovered_from_base(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Whether the hash of the file that answers is part of the recording's identity, name included.
+pub fn Layers.stamped(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// Where artwork comes from. A layer that is not installed may have had the file: then nobody knows.
+@derive(Eq)
+pub enum ArtFileSource {
+    Mounted { layer: u64, path: Vec<u8> }
+    Unmounted { layer: u64, reason: str }
+    Missing
+}
+@derive(Eq)
+pub enum ArtFileRead {
+    Mounted { layer: u64, path: Vec<u8>, bytes: Vec<u8> }
+    Unmounted { layer: u64, reason: str }
+    Missing
+}
+pub fn Layers.art_file_source(layers: Layers, path: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.read_art_file(layers: Layers, path: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// Every file a reader can see, sorted by its path in small letters, with the layer that answers.
+pub fn Layers.effective_paths(layers: Layers) -> Vec<(view Vec<u8>, u64)> from { layers } fails { content.Failure } { sys.missing() }
+/// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
+pub fn Layers.art_paths(layers: Layers) -> Vec<view Vec<u8>> from { layers } { sys.missing() }
+/// The files whose path begins with `prefix` and ends with `suffix`, sorted. Letters may differ in case.
+pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The files below a folder with one of these endings (`.gfx`), lower layers first, then by path: the
+/// order in which the game reads its descriptors.
+pub fn Layers.descriptor_paths(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The files of one folder, not of those in it, sorted by name.
+pub fn Layers.directory_files(layers: Layers, folder: [u8], suffix: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+pub fn Layers.count(layers: Layers) -> u64 { sys.missing() }
+pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { sys.missing() }
+pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { sys.missing() }
+pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The language the recording was made in, if it carries its game files.
+pub fn Layers.recorded_language(layers: Layers) -> Option<view str> from { layers } { sys.missing() }
+pub fn Layers.shows_visual_mods(layers: Layers) -> bool { sys.missing() }
+pub fn Layers.supplied_by_visual_mod(layers: Layers, path: [u8]) -> bool needs { content.Reading } { sys.missing() }
+pub fn Layers.is_overlay_layer(layers: Layers, layer: u64) -> bool { sys.missing() }
+pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> { sys.missing() }
+pub fn Layers.reads_visual_defines(layers: Layers) -> bool { sys.missing() }
+/// Every layer's facts come from the recording itself, not from an installation.
+pub fn Layers.all_carried(layers: Layers) -> bool { sys.missing() }
+
+/// Names everything these layers can answer: equal digests, equal answers.
+pub fn Layers.context_digest(layers: Layers) -> [u8; 32] { sys.missing() }
+/// As `context_digest`, and which artwork is shown and named.
+pub fn Layers.art_stack_key(layers: Layers) -> [u8; 32] needs { content.Reading } { sys.missing() }
+
+/// Why the game did not prove that it loaded the layer.
+pub fn Layers.unproven_layer(layers: Layers, layer: u64) -> Option<view str> from { layers } { sys.missing() }
+pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> { sys.missing() }
+pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> needs { content.Reading } { sys.missing() }
+
+/// Fails if somebody asked these reads to stop.
+pub fn Layers.check_stop(layers: Layers) fails { content.Failure } { if layers.stop is .Some(stop) { stop.check()? } }
+
+/// Artwork that a visual mod may spoil: reads it with the mods and, if that fails, from the recorded
+/// files, and notes that.
+pub fn Layers.artwork<T>(layers: Layers, name: str, load: (Layers) -> T fails E) -> T needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+
+/// The key of something that is not shown at all, with nothing to put in its place.
+pub fn Layers.note_refused(layers: Layers, move key: str) { layers.notes.add { mut notes => let _ = notes.refused.insert(key.clone()) } }
+/// Artwork of a visual mod that is not shown, so that the recorded one is.
+pub fn Layers.note_overlay_refusal(layers: Layers, move refusal: str) { layers.notes.add { mut notes => let _ = notes.fallbacks.insert(refusal.clone()) } }
+pub fn Layers.note_shader_warning(layers: Layers, move warning: str) { layers.notes.add { mut notes => let _ = notes.shaders.insert(warning.clone()) } }

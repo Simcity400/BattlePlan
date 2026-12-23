@@ -1,0 +1,179 @@
+namespace content.save.governance
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub tech_sharing: Vec<TechSharing>
+    pub power_balances: Option<Vec<PowerBalance>>
+    pub doctrine: Option<Vec<DoctrineStatus>>
+}
+
+@derive(Eq, Default)
+pub struct Country {
+    pub capital: Option<i32>
+    pub original_capital: Option<i32>
+    pub politics: Option<Politics>
+    pub focus_tree: Option<Vec<u8>>
+    pub focus: Option<Focus>
+    pub research: Option<Research>
+    pub decisions: Option<Decisions>
+    pub dynamic_modifiers: Vec<DynamicModifier>
+    pub preferred_tactic: Option<i32>
+}
+
+@derive(Eq)
+pub enum Target {
+    Country(Vec<u8>)
+    Numeric(u32)
+}
+
+@derive(Eq)
+pub struct DynamicModifier {
+    pub token: Vec<u8>
+    pub scope_country: Option<Vec<u8>>
+    pub scope_state: Option<i32>
+    pub days: Option<i32>
+    pub enabled: bool
+    pub values: Vec<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct TechSharing {
+    pub token: Vec<u8>
+    pub countries: Vec<Vec<u8>>
+    pub bonuses: Vec<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct PowerBalance {
+    pub template: Vec<u8>
+    pub value: content.parser.Decimal
+    pub left: Vec<u8>
+    pub right: Vec<u8>
+    pub trending: Vec<u8>
+    pub countries: Vec<Vec<u8>>
+    pub overrides: Vec<PowerBalanceOverride>
+    pub modifiers: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct DoctrineStatus {
+    pub country: Option<Vec<u8>>
+    pub enable_tactic: Vec<i32>
+    pub folders: Vec<content.save.governance.doctrine.DoctrineFolder>
+    pub cost_reductions: Vec<Option<content.save.governance.doctrine.DoctrineCostReduction>>
+    pub daily_mastery: Vec<Option<content.save.governance.doctrine.DoctrineMasteryGrant>>
+    pub equipment_bonuses: Vec<content.save.governance.doctrine.DoctrineEquipmentBonus>
+}
+
+@derive(Eq)
+pub struct Politics {
+    pub parties: std.BTreeMap<Vec<u8>, content.parser.Decimal>
+    pub leaders: std.BTreeMap<Vec<u8>, Vec<PartyLeader>>
+    pub names: std.BTreeMap<Vec<u8>, PartyName>
+    pub ideas: Vec<Vec<u8>>
+    pub timed_ideas: Vec<TimedIdea>
+    pub ruling_party: Option<Vec<u8>>
+    pub last_election: Option<content.parser.SavedDate>
+    pub election_frequency: Option<i32>
+    pub elections_allowed: Option<bool>
+}
+
+@derive(Eq)
+pub struct Focus {
+    pub current: Option<Vec<u8>>
+    pub continuous: Option<Vec<u8>>
+    pub progress: Option<content.parser.Decimal>
+    pub paused: Option<bool>
+    pub completed: Vec<CompletedFocus>
+}
+
+@derive(Eq)
+pub struct Research {
+    pub technologies: Vec<(Vec<u8>, Technology)>
+    pub slots: Vec<ResearchSlot>
+    pub next_bonus_id: Option<i32>
+    pub grants: Vec<ResearchGrant>
+}
+
+@derive(Eq)
+pub struct Decisions {
+    pub taken: Vec<Vec<u8>>
+    pub containers: [Vec<Decision>; 5]
+    pub random_items: Vec<DecisionRandomItem>
+}
+
+@derive(Eq)
+pub struct PowerBalanceOverride {
+    pub side: Vec<u8>
+    pub gfx: Vec<u8>
+}
+
+@derive(Eq)
+pub struct PartyLeader {
+    pub ideology: Vec<u8>
+    pub character: (u32, u32)
+}
+
+@derive(Eq, Default)
+pub struct PartyName {
+    pub default: Option<bool>
+    pub keys: Option<(Vec<u8>, Vec<u8>)>
+}
+
+@derive(Eq)
+pub struct TimedIdea {
+    pub token: Vec<u8>
+    pub days: i32
+}
+
+@derive(Eq)
+pub struct CompletedFocus {
+    pub token: Vec<u8>
+    pub originator: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Technology {
+    pub level: Option<i32>
+    pub progress: Option<content.parser.Decimal>
+    pub ahead_reduction: Option<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct ResearchSlot {
+    pub technology: Vec<u8>
+    pub points: Option<content.parser.Decimal>
+    pub used_saved_points: Option<content.parser.Decimal>
+    pub points_factor: Option<content.parser.Decimal>
+}
+
+@derive(Eq, Default)
+pub struct ResearchGrant {
+    pub cost: bool
+    pub id: i32
+    pub name: Vec<u8>
+    pub uses: i32
+    pub claims: i32
+    pub speed_raw: i64
+    pub ahead_raw: i64
+    pub cost_raw: i64
+    pub technologies: Vec<Vec<u8>>
+    pub categories: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Decision {
+    pub token: Vec<u8>
+    pub days: i32
+    pub lifecycle: Option<i32>
+    pub target: Option<Target>
+    pub ignore: Option<bool>
+}
+
+@derive(Eq)
+pub struct DecisionRandomItem {
+    pub token: Vec<u8>
+    pub count: i32
+    pub target: i32
+}

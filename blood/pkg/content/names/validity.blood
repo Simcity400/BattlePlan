@@ -1,0 +1,40 @@
+namespace content.names.equipment.validity
+
+@derive(Eq)
+pub enum CountKey {
+    Category(Vec<u8>)
+    Module(Vec<u8>)
+}
+
+@derive(Eq)
+pub struct ModuleCountLimit {
+    pub key: CountKey
+    pub operator: content.parser.Operator
+    pub count: i32
+}
+
+pub struct Assignment {
+    pub slot: Vec<u8>
+    pub module: Vec<u8>
+    pub active: bool
+}
+
+@derive(Eq, Default)
+pub struct ModuleValidity {
+    pub failures: Vec<str>
+    pub problems: Vec<ModuleProblem>
+}
+
+@derive(Eq)
+pub enum ModuleProblem {
+    RequiredEmpty { slot: Vec<u8> }
+    ForbiddenBy { slot: Vec<u8>, category: Vec<u8>, module: Vec<u8> }
+    NotAllowedInSlot { slot: Vec<u8>, category: Vec<u8> }
+    MissingDependency { slot: Vec<u8>, category: Vec<u8>, providers: Vec<(Vec<u8>, Vec<u8>)> }
+    Count { limit: ModuleCountLimit, actual: i32 }
+}
+
+pub fn Database.role_permitted(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, assignments: [Assignment], role: u64) -> bool fails { content.Refused } { sys.missing() }
+pub fn Database.default_modules(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment) -> Vec<([u8], [u8])> from { database, equipment } fails { content.Refused } { sys.missing() }
+pub fn Database.lineage(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment) -> Vec<view content.names.equipment.Equipment> from { database, equipment } fails { content.Refused } { sys.missing() }
+pub fn Database.validate_modules(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, assignments: [Assignment]) -> ModuleValidity fails { content.Refused } { sys.missing() }

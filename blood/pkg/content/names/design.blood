@@ -1,0 +1,154 @@
+namespace content.names.equipment.design
+
+@derive(Eq)
+pub struct UpgradeDesign {
+    pub currency: UpgradeCurrency
+    pub r#linear: Option<[Result<i64, str>; 2]>
+    pub resource_thresholds: Vec<(u8, Vec<(Vec<u8>, Result<i64, str>)>)>
+    pub max_level: Option<u8>
+    pub level_requirements: Vec<(u8, Result<Vec<Vec<u8>>, str>)>
+}
+
+@derive(Eq)
+pub struct UpgradeXpRules {
+    pub base: [i32; 3]
+    pub ramp: [i32; 3]
+    pub licensed_factor: i64
+}
+
+@derive(Eq, Default)
+pub struct ModuleDesign {
+    pub category: Vec<u8>
+    pub parent: Vec<u8>
+    pub gui_category: Vec<u8>
+    pub gfx: Vec<u8>
+    pub xp_cost: Option<Result<i64, str>>
+    pub dismantle_cost_ic: Option<Result<i64, str>>
+    pub build_resources: Vec<(Vec<u8>, Result<i64, str>)>
+    pub dismantle_resources: Vec<(Vec<u8>, Result<i64, str>)>
+    pub conversions: Vec<ModuleConversion>
+    pub allow_types: u64
+    pub forbid_types: u64
+    pub forbid_exact_types: u64
+    pub forbid_exact_for_category: Vec<(Vec<u8>, u64)>
+    pub allowed_module_categories: Vec<(Vec<u8>, Vec<u8>)>
+    pub forbidden_categories: Vec<Vec<u8>>
+    pub mission_terms: Vec<(Vec<Vec<u8>>, StatGroup)>
+    pub allow_missions: Vec<Vec<u8>>
+    pub manpower: Option<Result<i64, str>>
+}
+
+@derive(Eq)
+pub struct ModuleXpRules {
+    pub add: i64
+    pub replace: i64
+    pub convert: i64
+    pub remove: i64
+}
+
+@derive(Eq)
+pub struct StatValue {
+    pub index: u64
+    pub value: i64
+}
+
+@derive(Eq, Default)
+pub struct StatGroup {
+    pub add: Vec<StatValue>
+    pub average: Vec<StatValue>
+    pub multiply: Vec<StatValue>
+    pub unread: Vec<(u64, str)>
+}
+
+@derive(Eq, Hash, Default)
+pub struct StatContribution {
+    pub additive: i64
+    pub average_sum: i64
+    pub average_count: i32
+    pub multiplier: i64
+}
+
+pub struct DesignParts {
+    pub equipment: content.names.equipment.Equipment
+    pub stat_count: u64
+    pub bonuses: Vec<Vec<(u64, i64)>>
+    pub organisation: Vec<(u64, i64)>
+    pub upgrades: Vec<(StatGroup, u8)>
+    pub modules: Vec<StatGroup>
+    pub plane: bool
+    pub modular_plane: Option<ModularPlane>
+    pub committed: bool
+}
+
+@derive(Eq)
+pub struct StatComponents {
+    pub values: [StatContribution; 78]
+}
+
+@derive(Copy, Eq)
+pub enum UpgradeCurrency {
+    Land
+    Naval
+    Air
+}
+
+@derive(Eq)
+pub struct ModuleConversion {
+    pub module: Vec<u8>
+    pub category: Vec<u8>
+    pub cost_ic: Result<i64, str>
+    pub resources: Vec<(Vec<u8>, Result<i64, str>)>
+}
+
+pub struct ModularPlane {
+    pub thrust_agility: i64
+    pub single_naval_armament: bool
+    pub missions: Vec<MissionTerm>
+}
+
+pub struct MissionTerm {
+    pub module: Vec<u8>
+    pub category: Vec<u8>
+    pub mask: u32
+    pub group: StatGroup
+}
+
+@derive(Copy, Eq, Hash)
+pub enum StatSource {
+    Equipment
+    Bonus(u64)
+    DesignTeam
+    Upgrade(u64)
+    Module(u64)
+    Reliability
+}
+
+@derive(Eq)
+pub struct ComposedStats {
+    pub stats: Vec<i64>
+    pub missions: Vec<MissionGroup>
+    pub excluded: Vec<(Vec<u8>, u32)>
+}
+
+@derive(Eq, Default)
+pub struct MissionGroup {
+    pub mask: u32
+    pub stats: Vec<(u64, i64)>
+}
+
+pub fn finished_stat(index: u64, parts: [StatContribution]) -> i64 { sys.missing() }
+pub fn ranked_lines(index: u64, positive: bool, sources: Vec<(str, StatContribution)>, after: Vec<(str, i64)>) -> Vec<(str, i64)> { sys.missing() }
+pub fn UpgradeXpRules.load(defines: content.defines_values.Defines) -> UpgradeXpRules fails { content.Failure } { sys.missing() }
+pub fn UpgradeXpRules.change(upgrade_xp_rules: UpgradeXpRules, definition: UpgradeDesign, source: u8, target: u8, licensed: bool) -> Result<i64, str> { sys.missing() }
+pub fn UpgradeXpRules.finish(upgrade_xp_rules: UpgradeXpRules, raw: i64, common: i64, family: i64, archetype: i64, licensed: bool) -> i64 { sys.missing() }
+pub fn ModuleDesign.conversion_from(module_design: ModuleDesign, source_name: [u8], source: ModuleDesign) -> Option<view ModuleConversion> from { module_design, source_name, source } { sys.missing() }
+pub fn ModuleXpRules.load(defines: content.defines_values.Defines) -> ModuleXpRules fails { content.Failure } { sys.missing() }
+pub fn ModuleXpRules.slot(module_xp_rules: ModuleXpRules, target: Option<(Vec<u8>, ModuleDesign)>, source: Option<(Vec<u8>, ModuleDesign)>, source_active: bool, module_modifier: i64) -> Result<i64, str> { sys.missing() }
+pub fn StatComponents.base(values: [i64; 78]) -> StatComponents { sys.missing() }
+pub fn StatComponents.applied(mut stat_components: StatComponents, additive: bool, index: u64, value: i64) fails { content.Refused } { sys.missing() }
+pub fn StatComponents.apply(mut stat_components: StatComponents, group: StatGroup, scale: i64) fails { content.Refused } { sys.missing() }
+pub fn StatComponents.apply_module(mut stat_components: StatComponents, group: StatGroup, equipment: content.names.equipment.Equipment) fails { content.Refused } { sys.missing() }
+pub fn StatComponents.finish_for(stat_components: StatComponents, equipment: content.names.equipment.Equipment) -> [i64; 78] fails { content.Refused } { sys.missing() }
+pub fn StatComponents.sources(parts: DesignParts, index: u64) -> Vec<(StatSource, StatContribution)> fails { content.Refused } { sys.missing() }
+pub fn StatComponents.compose(parts: DesignParts) -> ComposedStats fails { content.Refused } { sys.missing() }
+pub fn StatComponents.finish(stat_components: StatComponents) -> [i64; 78] { sys.missing() }

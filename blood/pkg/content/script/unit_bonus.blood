@@ -1,0 +1,10 @@
+namespace content.script.effect_keys.key_readers.unit_bonus
+
+@derive(Copy)
+pub enum Node {
+    Bonus
+    Stats
+    Adjuster
+    EquipmentPool
+    SupportMultiplier
+}

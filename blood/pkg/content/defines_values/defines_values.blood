@@ -1,0 +1,220 @@
+/// The game's own numbers (`common/defines`), as its Lua files give them. Once the scripts have run
+/// nothing of Lua is left: the table is a plain value that any thread may read.
+namespace content.defines_values
+
+/// What a script left in a variable. `Other` names a kind that defines never hold.
+pub enum Value {
+    Nil
+    Boolean(bool)
+    Integer(i64)
+    Number(f64)
+    Text(Vec<u8>)
+    /// The entries in the order in which Lua walks them.
+    Table(Vec<Entry>)
+    Other(str)
+}
+pub struct Entry { pub key: Value, pub value: Value }
+
+/// `NDefines` after all scripts.
+pub struct Defines { priv root: Value }
+
+pub fn Defines.from_table(move root: Value) -> Defines { Defines { root } }
+
+priv const NIL: Value = Value.Nil
+
+priv fn Value.field(table: Value, name: str) -> Option<view Value> from { table } {
+    match table {
+        .Table(entries) => {
+            for at in 0..entries.len() { if entries[at].key is .Text(key) && same_text(key, name) { return .Some(entries[at].value) } }
+            .None
+        }
+        _ => .None
+    }
+}
+priv fn Value.entries(value: Value) -> Option<[Entry]> from { value } { match value { .Table(entries) => .Some(entries), _ => .None } }
+priv fn same_text(a: [u8], b: [u8]) -> bool { a == b }
+priv fn Value.number(value: Value) -> Option<f64> { match value { .Number(x) => .Some(x), .Integer(x) => .Some(x.to_f64()), _ => .None } }
+
+priv fn Defines.value(defines: Defines, section: str, name: str) -> Option<view Value> from { defines } fails { content.Failure } {
+    if defines.root.field(section) is .Some(table) && table is .Table(_) { return table.field(name) }
+    fail content.Failure.content("missing NDefines.$section.$name")
+}
+
+pub fn Defines.number(defines: Defines, section: str, name: str) -> f64 fails { content.Failure } {
+    if defines.value(section, name)? is .Some(value) && value.number() is .Some(number) { return number }
+    fail content.Failure.content("NDefines.$section.$name is not a number")
+}
+/// As the game reads a whole number: a missing one is 0, and one out of range keeps its low half.
+pub fn Defines.int32(defines: Defines, section: str, name: str) -> i32 fails { content.Failure } {
+    if defines.value(section, name)? is .Some(value) && value.number() is .Some(number) {
+        let whole = number.trunc()
+        let wide = if whole >= -9223372036854775808.0 && whole < 9223372036854775808.0 { whole.to_i64() } else { std.i64.MIN }
+        return wide.to_i32()
+    }
+    0
+}
+pub fn Defines.boolean(defines: Defines, section: str, name: str) -> bool fails { content.Failure } {
+    if defines.value(section, name)? is .Some(value) && value is .Boolean(said) { return said }
+    fail content.Failure.content("NDefines.$section.$name is not a boolean")
+}
+pub fn Defines.text(defines: Defines, section: str, name: str) -> str fails { content.Failure } {
+    if defines.value(section, name)? is .Some(value) && value is .Text(text) { return utf8(text)? }
+    fail content.Failure.content("NDefines.$section.$name is not a string")
+}
+priv fn utf8(text: [u8]) -> str fails { content.Failure } {
+    std.text.from_utf8_slice(text) catch { std.Malformed {} => fail content.Failure.content("error converting Lua string to &str (invalid utf-8 sequence)") }
+}
+
+priv fn Defines.entries(defines: Defines, section: str, name: str) -> [Entry] from { defines } fails { content.Failure } {
+    let .Some(value) = defines.value(section, name)? else { fail content.Failure.content("NDefines.$section.$name is not a table") }
+    let .Some(entries) = value.entries() else { fail content.Failure.content("NDefines.$section.$name is not a table") }
+    entries
+}
+pub fn Defines.numbers(defines: Defines, section: str, name: str) -> Vec<f64> fails { content.Failure } { numbers_of(defines.entries(section, name)?, section, name)? }
+priv fn numbers_of(entries: [Entry], section: str, name: str) -> Vec<f64> fails { content.Failure } {
+    let out: Vec<f64> = []
+    for entry in entries {
+        let .Some(number) = entry.value.number() else { fail content.Failure.content("NDefines.$section.$name holds a non-number") }
+        out.push(number)
+    }
+    out
+}
+pub fn Defines.number_lists(defines: Defines, section: str, name: str) -> Vec<Vec<f64>> fails { content.Failure } {
+    let out: Vec<Vec<f64>> = []
+    for entry in defines.entries(section, name)? {
+        match entry.value {
+            .Table(inner) => out.push(numbers_of(inner, section, name)?)
+            _ => fail content.Failure.content("NDefines.$section.$name holds a non-table")
+        }
+    }
+    out
+}
+pub fn Defines.strings(defines: Defines, section: str, name: str) -> Vec<str> fails { content.Failure } {
+    let out: Vec<str> = []
+    for entry in defines.entries(section, name)? {
+        match entry.value {
+            .Text(text) => out.push(utf8(text)?)
+            _ => fail content.Failure.content("NDefines.$section.$name holds a non-string")
+        }
+    }
+    out
+}
+pub fn Defines.fixed5(defines: Defines, section: str, name: str) -> i64 fails { content.Failure } { named(content.defines_values.fixed5(defines.number(section, name)?), section, name)? }
+pub fn Defines.fixed5_array(defines: Defines, section: str, name: str) -> Vec<i64> fails { content.Failure } {
+    let out: Vec<i64> = []
+    for number in defines.numbers(section, name)? { out.push(named(content.defines_values.fixed5(number), section, name)?) }
+    out
+}
+priv fn named(value: Option<i64>, section: str, name: str) -> i64 fails { content.Failure } {
+    let .Some(value) = value else { fail content.Failure.content("NDefines.$section.$name: numeric define is outside signed fixed5 range") }
+    value
+}
+
+/// How the game makes one of its fixed numbers of a define; nothing for one that is out of range.
+pub fn fixed5(value: f64) -> Option<i64> {
+    let value = value.to_f32()
+    let sign = if value >= 0.0f32 { 1.0f32 } else { 0.0f32 }
+    let rounded = sign + value * 100000.0f32 - 0.5f32
+    if rounded >= -9223372036854775808.0f32 && rounded < 9223372036854775808.0f32 { .Some(rounded.to_i64()) } else { .None }
+}
+
+/// The sections that only say how the game looks: a visual mod may change these.
+pub const GRAPHICS_SECTIONS: [str; 6] = ["NGraphics", "NAirGfx", "NInterface", "NFrontend", "NMapMode", "NMapIcons"]
+
+/// These defines with the graphics sections of `shown`, and what of `shown` was not taken because it
+/// is missing there or of another kind.
+pub fn Defines.with_graphics_of(defines: Defines, shown: Defines) -> (Defines, Vec<str>) fails { content.Failure } {
+    refuse_others(defines.root)?
+    let into: Vec<Entry> = if defines.root is .Table(entries) { entries.clone() } else { [] }
+    let kept: Vec<str> = []
+    for name in GRAPHICS_SECTIONS {
+        let ours: Option<Value> = if defines.root.field(name) is .Some(section) && section is .Table(_) { .Some(section.to_owned()) } else { .None }
+        let theirs = shown.root.field(name)
+        if theirs is .Some(section) && section is .Table(entries) {
+            let target: Vec<Entry> = if ours is .Some(own) && own is .Table(own) { own.clone() } else { [] }
+            for entry in entries {
+                let recorded: Value = if ours is .Some(own) && own.at(entry.key) is .Some(value) { value.to_owned() } else { .Nil }
+                if !(recorded is .Nil) && recorded.kind() != entry.value.kind() {
+                    kept.push("NDefines.$name.${entry.key.text()} (${change(entry.value, recorded)})")
+                    continue
+                }
+                refuse_others(entry.key)?
+                refuse_others(entry.value)?
+                put(mut target, entry.key, entry.value)
+            }
+            if ours is .Some(own) && own is .Table(own) {
+                for entry in own { if section.at(entry.key) is .None { kept.push("NDefines.$name.${entry.key.text()} (${change(NIL, entry.value)})") } }
+            }
+            put(mut into, Value.Text(std.bytes.of_str(name)), Value.Table(target))
+        } else if theirs is .Some(other) && !(other is .Nil) || ours is .Some(_) {
+            let other: Value = if theirs is .Some(value) { value.to_owned() } else { .Nil }
+            let recorded: Value = if defines.root.field(name) is .Some(value) { value.to_owned() } else { .Nil }
+            kept.push("NDefines.$name (${change(other, recorded)})")
+        }
+    }
+    kept.sort()
+    (Defines { root: .Table(into) }, kept)
+}
+
+priv fn put(mut entries: Vec<Entry>, key: Value, value: Value) {
+    for at in 0..entries.len() {
+        if entries[at].key.same(key) {
+            entries[at].value = value.clone()
+            return
+        }
+    }
+    entries.push(Entry { key: key.clone(), value: value.clone() })
+}
+priv fn Value.at(table: Value, key: Value) -> Option<view Value> from { table } {
+    match table {
+        .Table(entries) => {
+            for at in 0..entries.len() { if entries[at].key.same(key) { return .Some(entries[at].value) } }
+            .None
+        }
+        _ => .None
+    }
+}
+/// Whether two keys of a table are the same key. Lua keeps a whole number as one, however it was written.
+priv fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .Text(a) => b is .Text(b) && a.view_of() == b.view_of()
+        .Integer(a) => b is .Integer(b) && a == b
+        .Number(a) => b is .Number(b) && a == b
+        .Boolean(a) => b is .Boolean(b) && a == b
+        _ => false
+    }
+}
+priv fn refuse_others(value: Value) fails { content.Failure } {
+    match value {
+        .Other(kind) => fail content.Failure.content("unsupported NDefines $kind")
+        .Table(entries) => for entry in entries {
+            refuse_others(entry.key)?
+            refuse_others(entry.value)?
+        }
+        _ => ()
+    }
+}
+priv fn Value.kind(value: Value) -> str {
+    match value {
+        .Nil => "nil"
+        .Boolean(_) => "boolean"
+        .Integer(_) => "number"
+        .Number(_) => "number"
+        .Text(_) => "string"
+        .Table(_) => "table"
+        .Other(kind) => kind.clone()
+    }
+}
+priv fn Value.text(key: Value) -> str {
+    match key {
+        .Text(text) => std.text.from_utf8_lossy(text)
+        .Integer(x) => "$x"
+        .Number(x) => {
+            let out = ""
+            game.text.push_display(mut out, x)
+            out
+        }
+        _ => key.kind()
+    }
+}
+priv fn change(theirs: Value, ours: Value) -> str { if theirs is .Nil { "deleted where the recording has ${ours.kind()}" } else { "${theirs.kind()} where the recording has ${ours.kind()}" } }

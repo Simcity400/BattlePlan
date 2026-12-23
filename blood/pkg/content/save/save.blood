@@ -1,0 +1,253 @@
+namespace content.save
+
+@derive(Eq, Default)
+pub struct Country {
+    pub tag: Vec<u8>
+    pub major: bool
+    pub cosmetic_tag: Option<Vec<u8>>
+    pub original_tag: Option<Vec<u8>>
+    pub political_power: Option<content.parser.Decimal>
+    pub command_power: Option<content.parser.Decimal>
+    pub stability: Option<content.parser.Decimal>
+    pub war_support: Option<content.parser.Decimal>
+    pub manpower_residual: i32
+    pub recruitment_ratio: Option<i64>
+    pub exile_manpower: Option<i32>
+    pub exile_manpower_cap: Option<i32>
+    pub convoy_equipment: Option<Vec<EquipmentAmount>>
+    pub instances_counter: Option<u32>
+    pub volunteer_permissions: Vec<VolunteerPermission>
+    pub naval_mines: Option<std.BTreeMap<u32, content.parser.Decimal>>
+    pub naval_region_access: Option<Vec<(u32, u8)>>
+    pub regional_convoy_efficiency: Option<std.BTreeMap<u32, content.parser.Decimal>>
+    pub stability_terms: StabilityTerms
+    pub refresh: Option<u32>
+    pub cores: Vec<u32>
+    pub claims: Vec<u32>
+    pub civil_war_targets: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct State {
+    pub id: u32
+    pub owner: Option<Vec<u8>>
+    pub controller: Option<Vec<u8>>
+    pub demilitarized: Option<bool>
+    pub is_border_conflict: Option<bool>
+    pub manpower_available: Option<i32>
+    pub manpower_locked: Option<i32>
+    pub population: Option<Option<i32>>
+    pub category: Option<Vec<u8>>
+    pub name: Option<Vec<u8>>
+    pub strategic_locations: Vec<(Vec<u8>, u32)>
+    pub contested_owners: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct ProvinceOverride {
+    pub id: u32
+    pub name: Option<Vec<u8>>
+    pub owner: Option<Vec<u8>>
+    pub controller: Option<Vec<u8>>
+    pub victory_points: Option<i32>
+    pub strategic_locations: Vec<Vec<u8>>
+}
+
+@derive(Copy, Eq, Default)
+pub struct CountryIntelRecord {
+    pub civilian: i64
+    pub army: i64
+    pub navy: i64
+    pub air: i64
+}
+
+@derive(Eq)
+pub struct Faction {
+    pub goals: content.save.faction_goals.Status
+    pub companions: content.save.faction_companions.Snapshot
+    pub id: u64
+    pub name: Option<Vec<u8>>
+    pub members: Vec<Vec<u8>>
+    pub icon: Option<Vec<u8>>
+    pub template: Option<Vec<u8>>
+    pub color: Option<Vec<i64>>
+    pub color_overridden: Option<bool>
+    pub theatres: Vec<FactionTheatre>
+    pub advisor_slots: Vec<Option<Vec<u8>>>
+}
+
+@derive(Eq)
+pub struct Player {
+    pub country: Vec<u8>
+    pub country_leader: bool
+    pub id: i32
+}
+
+@derive(Eq)
+pub struct Save {
+    pub date: content.parser.GameDate
+    pub campaign_id: Vec<u8>
+    pub version: Vec<u8>
+    pub seed: i32
+    pub counters: AllocationCounters
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub country_emissions: Option<Vec<content.save.countries.SavedCountryEmission>>
+    pub states: std.BTreeMap<u32, State>
+    pub provinces: std.BTreeMap<u32, ProvinceOverride>
+    pub divisions: std.BTreeMap<u64, content.save.units.Division>
+    pub railway_guns: std.BTreeMap<u64, content.save.units.RailwayGun>
+    pub division_templates: std.BTreeMap<u64, content.save.units.DivisionTemplate>
+    pub division_template_owners: std.BTreeMap<u64, Vec<u8>>
+    pub war_relations: Vec<WarRelation>
+    pub war_goals: std.BTreeMap<u64, content.save.war_goals.WarGoal>
+    pub wargoal_countries: std.BTreeMap<Vec<u8>, content.save.war_goals.CountryInventory>
+    pub relation_opinions: Vec<RelationOpinion>
+    pub war_delivery_histories: Vec<content.save.war_participation.DeliveryHistory>
+    pub relation_tuples: Vec<RelationTuple>
+    pub country_intel: std.BTreeMap<Vec<u8>, Vec<CountryIntelRecord>>
+    pub country_naval_launch: Vec<content.save.naval_launch.CountryNavalLaunchOccurrence>
+    pub factions: std.BTreeMap<u64, Faction>
+    pub faction_accounts: Option<content.save.faction_accounts.Accounts>
+    pub player: Option<Vec<u8>>
+    pub players: Vec<Player>
+    pub land_combats: std.BTreeMap<u64, content.save.units.LandCombat>
+    pub fleets: std.BTreeMap<u64, content.save.units.Fleet>
+    pub naval_management: content.save.naval_management.Pack
+    pub task_forces: std.BTreeMap<u64, content.save.units.TaskForce>
+    pub ships: std.BTreeMap<u64, content.save.units.Ship>
+    pub army_orders: std.BTreeMap<(u64, u32), content.save.units.ArmyOrder>
+    pub plans: content.save.plans.Tables
+    pub air_wings: std.BTreeMap<u64, content.save.units.AirWing>
+    pub naval_combats: std.BTreeMap<u64, content.save.units.NavalCombat>
+    pub naval_combat_participants: std.BTreeMap<(u64, u8, u32), content.save.units.NavalCombatParticipant>
+    pub equipment_definitions: std.BTreeMap<(u32, u32), Vec<u8>>
+    pub saved_event_targets: Vec<content.save.saved_event_targets.Target>
+    pub air: content.save.air.Pack
+    pub characters: content.save.characters.Pack
+    pub combat_log: content.save.combat_log.Pack
+    pub construction: content.save.construction.Pack
+    pub economy: content.save.economy.Pack
+    pub governance: content.save.governance.Pack
+    pub intel: content.save.intel.Pack
+    pub naval_history: content.save.naval_history.Pack
+    pub production: content.save.production.Pack
+    pub projects: content.save.projects.Pack
+    pub session: content.save.session.Pack
+    pub weather: content.save.weather.Pack
+    pub counter_inputs: content.save.counter_inputs.Pack
+    pub country_rosters: content.save.country_rosters.Pack
+    pub naval_missions: content.save.naval_missions.Pack
+}
+
+@derive(Eq)
+pub enum ProvinceMembership {
+    Known(Option<u32>)
+    Unknown(std.BTreeSet<u32>)
+}
+
+@derive(Eq, Default)
+pub struct PartialMapMembership {
+    pub provinces: std.BTreeMap<u32, ProvinceMembership>
+    pub known_states: std.BTreeSet<u32>
+    pub excluded_states: std.BTreeMap<u32, ExcludedState>
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub struct EquipmentAmount {
+    pub id: u32
+    pub id_type: u32
+    pub amount: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct VolunteerPermission {
+    pub tag: Vec<u8>
+    pub count: i32
+}
+
+@derive(Eq, Default)
+pub struct StabilityTerms {
+    pub propaganda_stability_penalty: Option<content.parser.Decimal>
+    pub coastal_protection_ratio: Option<content.parser.Decimal>
+    pub being_bombed_support_penalty: Option<content.parser.Decimal>
+    pub heroes_dying_war_support_penalty: Option<content.parser.Decimal>
+    pub convoy_raiding_war_support_penalty: Option<content.parser.Decimal>
+    pub propaganda_war_support_penalty: Option<content.parser.Decimal>
+}
+
+@derive(Eq, Default)
+pub struct FactionTheatre {
+    pub name: Option<Vec<u8>>
+    pub tag: Option<Vec<u8>>
+    pub commander: Option<u64>
+    pub regions: Vec<u32>
+    pub countries: Vec<Vec<u8>>
+    pub hidden: Vec<Vec<u8>>
+}
+
+@derive(Copy, Eq, Default)
+pub struct AllocationCounters {
+    pub debug_current_ref_id: u32
+    pub unit: i32
+    pub order_index: i32
+    pub front_index: i32
+    pub theatre_index: i32
+    pub theater_group_index: i32
+    pub military_deployment_line_index: i32
+    pub military_deployment_conveyor_index: i32
+    pub equipment_variant_index: i32
+    pub country_leader_index: i32
+    pub navy_id: i32
+    pub land_combat_id: i32
+    pub multiplayer_random_count: i32
+}
+
+@derive(Eq)
+pub struct WarRelation {
+    pub participation: [Option<content.save.war_participation.Ledger>; 2]
+    pub first_goals: Vec<u64>
+    pub second_goals: Vec<u64>
+    pub roster_owner: Vec<u8>
+    pub target: Vec<u8>
+    pub first: Vec<u8>
+    pub second: Vec<u8>
+    pub start_date: Option<content.parser.GameDate>
+    pub end_date: Option<content.parser.GameDate>
+    pub cancel: bool
+    pub first_casualties: i64
+    pub second_casualties: i64
+    pub first_unknown_casualties: i64
+    pub second_unknown_casualties: i64
+    pub first_was_instigator: bool
+}
+
+@derive(Eq)
+pub struct RelationOpinion {
+    pub owner: Vec<u8>
+    pub target: Vec<u8>
+    pub cached_sum: i32
+}
+
+@derive(Eq)
+pub struct RelationTuple {
+    pub owner: Vec<u8>
+    pub target: Vec<u8>
+    pub kind: Vec<u8>
+    pub ordinal: u32
+    pub first: Vec<u8>
+    pub second: Vec<u8>
+    pub start_date: Option<content.parser.GameDate>
+    pub end_date: Option<content.parser.GameDate>
+    pub cancel: bool
+}
+
+@derive(Eq)
+pub struct ExcludedState {
+    pub file: str
+    pub reasons: Vec<str>
+}
+
+pub fn parse(input: [u8]) -> Save fails { content.Failure } { sys.missing() }
+pub fn PartialMapMembership.state_is_excluded(partial_map_membership: PartialMapMembership, id: u32) -> bool { sys.missing() }
+pub fn PartialMapMembership.contains_province(partial_map_membership: PartialMapMembership, id: u32) -> bool { sys.missing() }

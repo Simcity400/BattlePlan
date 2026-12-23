@@ -1,0 +1,21 @@
+namespace content.names.equipment.families
+
+@derive(Copy, Eq)
+pub struct CategoryFamilies {
+    pub land: u64
+    pub air: u64
+    pub naval: u64
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ModularDesigner {
+    Ship
+    Tank
+    Plane
+}
+
+pub fn category_families() -> CategoryFamilies fails { content.Refused } { sys.missing() }
+pub fn modular_categories(dlc_mask: u32) -> u64 fails { content.Refused } { sys.missing() }
+pub fn CategoryFamilies.modular_categories(category_families: CategoryFamilies, dlc_mask: u32) -> u64 { sys.missing() }
+pub fn CategoryFamilies.modular_designer(category_families: CategoryFamilies, category: u64, dlc_mask: u32) -> Option<ModularDesigner> { sys.missing() }
+pub fn CategoryFamilies.has_modular_designer(category_families: CategoryFamilies, category: u64) -> bool { sys.missing() }

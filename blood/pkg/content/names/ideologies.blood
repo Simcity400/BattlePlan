@@ -1,0 +1,17 @@
+namespace content.names.ideologies
+
+@derive(Eq)
+pub struct Ideologies {}
+
+@derive(Eq)
+pub struct Ideology {
+    pub token: str
+    pub color: Result<[f32; 4], str>
+    pub types: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> (Ideologies, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Ideologies.get(ideologies: Ideologies, token: str) -> Option<view Ideology> from { ideologies, token } fails { content.parser.Gap } { sys.missing() }
+pub fn Ideologies.group_of(ideologies: Ideologies, sub_ideology: str) -> Option<view Ideology> from { ideologies, sub_ideology } fails { content.parser.Gap } { sys.missing() }
+pub fn Ideologies.frame(ideologies: Ideologies, token: str) -> Option<u32> fails { content.Refused } { sys.missing() }
+pub fn Ideologies.groups(ideologies: Ideologies) -> ([Ideology], Option<view content.parser.Gap>) from { ideologies } { sys.missing() }

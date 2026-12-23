@@ -1,0 +1,18 @@
+namespace content.gui.flags
+
+@derive(Copy, Eq)
+pub enum FlagSet {
+    Normal
+    Medium
+    Small
+}
+
+@derive(Copy, Eq)
+pub enum DecodeFailure {
+    EngineRefused
+    Truncated
+}
+
+pub fn decode_checked(bytes: [u8], cell: [u32; 2]) -> content.image.Rgba fails { DecodeFailure } { sys.missing() }
+pub fn FlagSet.directory(move flag_set: FlagSet) -> view str from { flag_set } { sys.missing() }
+pub fn FlagSet.cell(move flag_set: FlagSet, defines: content.defines_values.Defines) -> [u32; 2] fails { content.Failure } { sys.missing() }

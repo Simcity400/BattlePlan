@@ -1,0 +1,6 @@
+namespace content.graphics.equipment_graphics.context
+
+pub struct Content {}
+
+pub fn Content.state_continent(content: Content, state: u32) -> Option<str> fails { content.Refused } { sys.missing() }
+pub fn Content.load(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, provinces: std.BTreeMap<u32, content.map.ProvinceDefinition>, defines: content.sound.Defines) -> Content needs { content.Reading } fails { content.Failure } { sys.missing() }

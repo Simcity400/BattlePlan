@@ -1,0 +1,64 @@
+/// The game's files as one stack of layers: the game, its DLC and the mods, a later layer over an
+/// earlier one. A `Mount` owns the stack; a `Layers` is the small value everybody reads through.
+namespace content.layers
+
+/// Where the game, the player's own folder and the app's cache lie. An empty folder means none.
+@derive(Eq, Default)
+pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str }
+
+@derive(Copy, Eq, Show)
+pub enum LayerRole { Vanilla, Builtin, UserDirectory, Dlc, Mod, AboveMods, Visual }
+
+@derive(Eq)
+pub enum LayerSource { Folder(str), Archive(str) }
+
+/// Which of the mounted layers a reader sees.
+@derive(Copy, Eq)
+pub enum Sees {
+    /// The recorded layers; artwork may come from the visual mods.
+    Recorded
+    /// The recorded layers and nothing else, also for artwork.
+    RecordedOnly
+    /// With the visual mods.
+    Presentation
+    /// With the visual mods and their defines.
+    PresentationDefines
+    /// The game without DLC and mods.
+    Base
+}
+
+/// Reads through a mount. Copy it, pass it on, use it from any thread.
+@derive(Copy)
+pub struct Layers {
+    pub mount: view Mount
+    pub sees: Sees
+    /// Collects what a person should hear about these reads.
+    pub notes: view Notebook
+    /// Collects every read, for whoever wants to know what a result was made from.
+    pub reads: Option<view ReadLog>
+    pub stop: Option<view Stop>
+    /// A visual mod's broken file is a failure, not a reason to show the recorded one.
+    pub strict: bool
+}
+
+pub fn Mount.layers(mount: Mount) -> Layers from { mount } { Layers { mount, sees: .Recorded, notes: mount.notes, reads: .None, stop: .None, strict: false } }
+pub fn Layers.noting(layers: Layers, notes: Notebook) -> Layers from { layers, notes } { Layers { mount: layers.mount, sees: layers.sees, notes, reads: layers.reads, stop: layers.stop, strict: layers.strict } }
+pub fn Layers.logging(layers: Layers, reads: ReadLog) -> Layers from { layers, reads } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: .Some(reads), stop: layers.stop, strict: layers.strict } }
+pub fn Layers.stopped_by(layers: Layers, stop: Stop) -> Layers from { layers, stop } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: layers.reads, stop: .Some(stop), strict: layers.strict } }
+pub fn Layers.strictly(layers: Layers) -> Layers from { layers } { Layers { strict: true, ..layers } }
+
+/// The stack artwork is read from: with the visual mods, if any are shown.
+pub fn Layers.presentation(layers: Layers) -> Layers from { layers } {
+    if layers.sees == .Recorded && layers.mount.shown is .Some(_) { Layers { sees: .Presentation, ..layers } } else { layers }
+}
+pub fn Layers.presentation_defines(layers: Layers) -> Option<Layers> from { layers } {
+    if layers.sees == .Recorded && layers.mount.shown_defines is .Some(_) { .Some(Layers { sees: .PresentationDefines, ..layers }) } else { .None }
+}
+pub fn Layers.recorded_only(layers: Layers) -> Layers from { layers } {
+    if layers.sees == .Recorded { Layers { sees: .RecordedOnly, ..layers } } else { layers }
+}
+/// The recorded layers below the visual mods, if this stack shows any.
+pub fn Layers.without_overlays(layers: Layers) -> Option<Layers> from { layers } {
+    if layers.shows_visual_mods() { .Some(Layers { sees: .RecordedOnly, ..layers }) } else { .None }
+}
+pub fn Layers.base_only(layers: Layers) -> Layers from { layers } { Layers { sees: .Base, ..layers } }

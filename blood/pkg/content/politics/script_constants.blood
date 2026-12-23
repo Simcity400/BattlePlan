@@ -1,0 +1,3 @@
+namespace content.politics.script_constants
+
+pub fn read(layers: content.layers.Layers) -> content.script.script_constants.Constants needs { content.Reading } fails { content.Failure } { sys.missing() }

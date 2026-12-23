@@ -1,0 +1,6 @@
+namespace content.script.effect_keys.key_readers.ai_strategy
+
+pub enum Node {
+    Strategy
+    Trigger(content.script.trigger_grammar.Node)
+}

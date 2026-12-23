@@ -1,0 +1,256 @@
+namespace content.save.production
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub variants: Option<std.BTreeMap<u64, Variant>>
+    pub divisions: Option<std.BTreeMap<u64, Division>>
+    pub countries: Option<std.BTreeMap<Vec<u8>, Country>>
+    pub template_states: std.BTreeMap<Vec<u8>, TemplateState>
+    pub unit_bonuses: std.BTreeMap<Vec<u8>, Result<Vec<content.save.production.unit_bonuses.UnitBonus>, str>>
+}
+
+@derive(Eq)
+pub struct Country {
+    pub production: Option<Production>
+    pub deployment: Option<Vec<Conveyor>>
+}
+
+@derive(Eq)
+pub struct Division {
+    pub id: u64
+    pub roster_owner: Vec<u8>
+    pub equipment: Option<Pool>
+    pub upgrades: Option<ArmyUpgrades>
+}
+
+@derive(Eq)
+pub struct Equipment {
+    pub variant: u64
+    pub amount: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct Variant {
+    pub id: u64
+    pub definition: Vec<u8>
+    pub display_name: Option<Vec<u8>>
+    pub variant_name: Option<Vec<u8>>
+    pub append_variant_name: Option<bool>
+    pub obsolete: Option<bool>
+    pub creator: Option<Vec<u8>>
+    pub origin: Option<Vec<u8>>
+    pub override_model: Option<Vec<u8>>
+    pub override_sprite: Option<Vec<u8>>
+    pub modules: Option<Vec<Module>>
+    pub upgrades: Option<Vec<Upgrade>>
+    pub version: Option<u8>
+    pub organisation_marker: Option<i32>
+    pub organisation: Option<u64>
+    pub organisation_bonuses: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub design: DesignState
+}
+
+@derive(Eq, Default)
+pub struct TemplateState {
+    pub garrison_priority: Option<i32>
+    pub selected_staff: Option<Option<u64>>
+    pub next_hq_order: Option<i32>
+    pub lock_all: bool
+    pub garrisons: Option<std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>>>
+}
+
+@derive(Eq)
+pub struct Production {
+    pub lines: Vec<Line>
+    pub stockpile: Option<Pool>
+    pub licenses: Option<Vec<u64>>
+    pub license_records: Option<Vec<LicenseRecord>>
+    pub available_variants: Option<Vec<u64>>
+    pub foreign_lease_variants: Vec<u64>
+    pub dirty: Option<bool>
+    pub organisations: Vec<Organisation>
+    pub policies: Vec<Policy>
+    pub design_templates: Vec<DesignTemplate>
+    pub project_modules: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Conveyor {
+    pub id: u64
+    pub template: u64
+    pub name: Vec<u8>
+    pub amount: i32
+    pub location: u32
+    pub priority: u32
+    pub role: Option<Vec<u8>>
+    pub closed: Option<bool>
+    pub government_in_exile_tag: Option<Vec<u8>>
+    pub lines: Vec<DeploymentLine>
+}
+
+@derive(Eq)
+pub struct Pool {
+    pub equipment: Vec<Equipment>
+    pub allow_zero_entries: Option<bool>
+}
+
+@derive(Eq)
+pub struct ArmyUpgrades {
+    pub priority: Option<u32>
+    pub requests: Vec<UpgradeRequest>
+    pub deliveries: Vec<Delivery>
+}
+
+@derive(Eq)
+pub struct Module {
+    pub slot: Vec<u8>
+    pub definition: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Upgrade {
+    pub definition: Vec<u8>
+    pub level: u8
+}
+
+@derive(Eq)
+pub struct DesignState {
+    pub parent: Option<u64>
+    pub max_version: Option<u8>
+    pub is_frame: Option<bool>
+    pub auto_upgraded: Option<bool>
+    pub highlight: Option<bool>
+    pub can_upgrade_type: Option<bool>
+    pub can_upgrade_variant: Option<bool>
+    pub can_upgrade_modules: Option<bool>
+    pub manpower: Option<i32>
+    pub role_icon_index: Option<i32>
+    pub division_names_group: Option<Vec<u8>>
+    pub named_bonuses: Option<Vec<u32>>
+    pub ideas: Option<Vec<Vec<u8>>>
+    pub design_team: Option<u64>
+    pub design_team_bonus: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+}
+
+@derive(Eq)
+pub struct Line {
+    pub base: LineBase
+    pub kind: u8
+    pub variant: u64
+    pub mio: Option<u64>
+    pub requested_factories: i32
+    pub factory_efficiencies: Vec<i64>
+    pub converting: bool
+}
+
+@derive(Eq)
+pub struct LicenseRecord {
+    pub lended_cic: i32
+    pub required_cic: i32
+    pub owner: Vec<u8>
+    pub giver: Vec<u8>
+    pub start_date: content.parser.GameDate
+    pub parent: u64
+    pub equipment: Vec<u64>
+}
+
+@derive(Eq)
+pub struct Organisation {
+    pub key: Vec<u8>
+    pub id: u64
+    pub name: Option<Vec<u8>>
+    pub icon: Option<Vec<u8>>
+    pub history: Vec<OrganisationHistory>
+    pub details: OrganisationDetails
+}
+
+@derive(Eq)
+pub struct Policy {
+    pub key: Vec<u8>
+    pub cost: i32
+    pub cooldown_days: i32
+}
+
+@derive(Eq)
+pub struct DesignTemplate {
+    pub uses: i32
+    pub factor: content.parser.Decimal
+    pub equipment: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct DeploymentLine {
+    pub id: u64
+    pub name_order: Option<i32>
+    pub name_type: Option<i32>
+    pub name_ordered: Option<bool>
+    pub name_override: Option<Vec<u8>>
+    pub name_override_programmatic: Option<bool>
+    pub amount: Option<i32>
+    pub deployment: Option<Deployment>
+}
+
+@derive(Eq)
+pub struct UpgradeRequest {
+    pub equipment: Option<u64>
+    pub request: content.parser.Decimal
+    pub total: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct Delivery {
+    pub status: Option<u32>
+    pub progress: Option<content.parser.Decimal>
+    pub total_progress: Option<content.parser.Decimal>
+    pub produced: Pool
+}
+
+@derive(Eq)
+pub struct LineBase {
+    pub id: u64
+    pub cost: content.parser.Decimal
+    pub speed: Option<content.parser.Decimal>
+    pub produced: Option<content.parser.Decimal>
+    pub active_factories: Option<i32>
+    pub priority: i32
+    pub amount: i32
+}
+
+@derive(Eq)
+pub struct OrganisationHistory {
+    pub variant: u64
+    pub units: i32
+    pub design_date: Option<content.parser.GameDate>
+}
+
+@derive(Eq, Default)
+pub struct OrganisationDetails {
+    pub fixed: std.BTreeMap<Vec<u8>, content.parser.Decimal>
+    pub integers: std.BTreeMap<Vec<u8>, i32>
+    pub upgrades: Option<bool>
+    pub unlocked: Vec<Vec<u8>>
+    pub queued: Vec<Vec<u8>>
+    pub allowed_policies: Vec<Vec<u8>>
+    pub policy: Option<Vec<u8>>
+    pub cooldown: Option<content.parser.GameDate>
+    pub variables: Option<content.save.intel.Variables>
+    pub flags: Option<Vec<content.save.intel.Flag>>
+}
+
+@derive(Eq)
+pub struct Deployment {
+    pub training: Option<content.parser.Decimal>
+    pub max_training: Option<content.parser.Decimal>
+    pub max_manpower: Option<i32>
+    pub manpower_have: Option<Vec<ManpowerValue>>
+    pub manpower_need: Option<Vec<ManpowerValue>>
+    pub equipment: Option<Pool>
+    pub halting_reason: Option<i32>
+    pub priority: Option<i32>
+}
+
+@derive(Eq)
+pub struct ManpowerValue {
+    pub tag: Vec<u8>
+    pub value: i32
+}

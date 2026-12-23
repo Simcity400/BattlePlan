@@ -1,0 +1,23 @@
+namespace content.politics.faction_goals
+
+@derive(Default)
+pub struct Definition {
+    pub name: content.script.localization_binding.BoundLocalization
+    pub description: content.script.localization_binding.BoundLocalization
+    pub category: Option<Vec<u8>>
+    pub group: Option<Vec<u8>>
+    pub progress_inputs: Vec<content.parser.Item>
+    pub progress_sections: Vec<Vec<content.parser.Item>>
+    pub progress_section_keys: Vec<Option<Vec<u8>>>
+    pub conditions: std.BTreeMap<str, Vec<content.parser.Item>>
+    pub effects: std.BTreeMap<str, Vec<content.parser.Item>>
+    pub flags: std.BTreeMap<str, Result<bool, str>>
+}
+
+pub struct Catalog {
+    pub warnings: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Catalog.definitions(catalog: Catalog) -> Vec<(view content.parser.Token, view Definition)> from { catalog } { sys.missing() }
+pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view Definition> from { catalog, name } fails { content.Refused } { sys.missing() }
