@@ -1,0 +1,31 @@
+/// BMP, ICO, PNG and TGA files as the `image` crate 0.25.10 reads them, refusals included.
+namespace codec.picture
+
+/// The kinds of file whose first bytes the crate knows. Only the first four can be read here.
+@derive(Copy, Eq)
+pub enum Format { Bmp, Ico, Png, Tga, Jpeg, Gif, WebP, Pnm, Tiff, Dds, Hdr, OpenExr, Farbfeld, Avif, Qoi, Pcx }
+
+/// The name in the app's refusals.
+pub fn Format.name(format: Format) -> view str from {} { sys.missing() }
+
+/// The kind of file by its first bytes. TGA files have no such mark.
+pub fn guess(bytes: [u8]) -> Option<Format> { sys.missing() }
+
+/// Why a file can't be read. `Limits` is one that would take too much memory.
+@derive(Eq)
+pub enum Fault { Limits(str), Other(str) }
+
+/// A file whose header has been read.
+pub struct Opened {
+    pub width: u32
+    pub height: u32
+    /// The pixels are eight-bit RGBA in the file already.
+    pub rgba8: bool
+    /// Bytes of the pixels as the file has them.
+    pub total_bytes: u64
+}
+
+pub fn open(bytes: [u8], format: Format) -> Opened fails { Fault } { sys.missing() }
+
+/// The pixels as eight-bit RGBA. `bytes` are those that `open` got.
+pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } { sys.missing() }

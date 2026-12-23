@@ -1,0 +1,5 @@
+namespace codec
+
+/// Why bytes can't be read or written, in the words that the Rust app shows.
+@derive(Eq)
+pub struct Refused { pub why: str }
