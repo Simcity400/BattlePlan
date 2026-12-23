@@ -1,13 +1,48 @@
+/// The two kinds of bonus that a country can spend on a technology: `CLimitedUseTechBonus` makes the research faster,
+/// `CLimitedUseTechCostReduction` makes it cheaper.
 namespace engine.research
 
 @derive(Copy)
 pub struct LimitedUseTechBonus {}
 
-pub const LimitedUseTechBonus.AHEAD_REDUCTION: engine.memory.Field<LimitedUseTechBonus, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
-pub const LimitedUseTechBonus.ID: engine.memory.Field<LimitedUseTechBonus, i32> = engine.memory.Field { offset: 0x30 }
-pub const LimitedUseTechBonus.NAME: engine.memory.Field<LimitedUseTechBonus, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
-pub const LimitedUseTechBonus.SPEED_BONUS: engine.memory.Field<LimitedUseTechBonus, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
 pub const LimitedUseTechBonus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1918 }
+const LimitedUseTechBonus.USES: engine.memory.Field<LimitedUseTechBonus, i32> = engine.memory.Field { offset: 0x8 }
+const LimitedUseTechBonus.CLAIMS: engine.memory.Field<LimitedUseTechBonus, i32> = engine.memory.Field { offset: 0xc }
+pub const LimitedUseTechBonus.NAME: engine.memory.Field<LimitedUseTechBonus, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+pub const LimitedUseTechBonus.ID: engine.memory.Field<LimitedUseTechBonus, i32> = engine.memory.Field { offset: 0x30 }
+const LimitedUseTechBonus.TECHNOLOGIES: engine.memory.Field<LimitedUseTechBonus, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+const LimitedUseTechBonus.CATEGORIES: engine.memory.Field<LimitedUseTechBonus, engine.memory.List> = engine.memory.Field { offset: 0x50 }
+pub const LimitedUseTechBonus.AHEAD_REDUCTION: engine.memory.Field<LimitedUseTechBonus, i64> = engine.memory.Field { offset: 0x68 }
+pub const LimitedUseTechBonus.SPEED_BONUS: engine.memory.Field<LimitedUseTechBonus, i64> = engine.memory.Field { offset: 0x70 }
 
+@derive(Copy)
+struct LimitedUseTechCostReduction {}
+
+const LimitedUseTechCostReduction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1968 }
+const LimitedUseTechCostReduction.REDUCTION: engine.memory.Field<LimitedUseTechCostReduction, i64> = engine.memory.Field { offset: 0x8 }
+const LimitedUseTechCostReduction.TECHNOLOGIES: engine.memory.Field<LimitedUseTechCostReduction, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+const LimitedUseTechCostReduction.USES: engine.memory.Field<LimitedUseTechCostReduction, i32> = engine.memory.Field { offset: 0x28 }
+const LimitedUseTechCostReduction.NAME: engine.memory.Field<LimitedUseTechCostReduction, engine.memory.Text> = engine.memory.Field { offset: 0x30 }
+const LimitedUseTechCostReduction.ID: engine.memory.Field<LimitedUseTechCostReduction, i32> = engine.memory.Field { offset: 0x50 }
+const LimitedUseTechCostReduction.CATEGORIES: engine.memory.Field<LimitedUseTechCostReduction, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+
+/// Both numbers are 0 for a cost reduction.
 @derive(Eq)
-pub struct LimitedUseTechBonusValue { pub id: i32, pub name: ResearchInputsText, pub ahead_reduction_raw: i64, pub speed_bonus_raw: i64 }
+pub struct LimitedUseTechBonusValue { pub id: i32, pub name: Vec<u8>, pub ahead_reduction_raw: i64, pub speed_bonus_raw: i64 }
+
+priv fn speed_bonus_value(pointer: u64, id: i32) -> LimitedUseTechBonusValue needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bonus = object<LimitedUseTechBonus>(pointer)
+    let name = text_at(bonus.address_of(LimitedUseTechBonus.NAME))?
+    let unreadable = "research bonus values unreadable"
+    let ahead_reduction_raw = bonus.expect(LimitedUseTechBonus.AHEAD_REDUCTION, unreadable)?
+    let speed_bonus_raw = bonus.expect(LimitedUseTechBonus.SPEED_BONUS, unreadable)?
+    LimitedUseTechBonusValue { id, name: move name, ahead_reduction_raw, speed_bonus_raw }
+}
+
+/// The value, and by how much it makes research cheaper.
+priv fn cost_reduction_value(pointer: u64, id: i32) -> (LimitedUseTechBonusValue, i64) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bonus = object<LimitedUseTechCostReduction>(pointer)
+    let name = text_at(bonus.address_of(LimitedUseTechCostReduction.NAME))?
+    let reduction = bonus.expect(LimitedUseTechCostReduction.REDUCTION, "cost reduction unreadable")?
+    (LimitedUseTechBonusValue { id, name: move name, ahead_reduction_raw: 0, speed_bonus_raw: 0 }, reduction)
+}

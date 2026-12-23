@@ -1,16 +1,55 @@
+/// Countries that share what they research, `CTechnologySharingGroup`.
 namespace engine.research
 
 @derive(Copy)
 pub struct TechnologySharingGroup {}
 
-@derive(Copy, Eq)
-pub struct MemberRow { pub group: u32, pub ordinal: u32, pub country: u32, pub bonus: i64 }
+const TechnologySharingGroup.VTABLE_RVA: exe.Rva = engine.parts.TechnologySharingGroup.VTABLE_RVA
+const TechnologySharingGroup.ID: engine.memory.Field<TechnologySharingGroup, u32> = engine.memory.Field { offset: 0x8 }
+const TechnologySharingGroup.BASE_BONUS: engine.memory.Field<TechnologySharingGroup, i64> = engine.memory.Field { offset: 0x10 }
+const TechnologySharingGroup.MEMBERS: engine.memory.Field<TechnologySharingGroup, engine.memory.List> = engine.memory.Field { offset: engine.parts.TechnologySharingGroup.MEMBERS.offset }
+/// One for each member, in the same order.
+const TechnologySharingGroup.BONUSES: engine.memory.Field<TechnologySharingGroup, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+const TechnologySharingGroup.TEMPLATE: engine.memory.Field<TechnologySharingGroup, u64> = engine.memory.Field { offset: 0x48 }
 
 @derive(Copy, Eq)
 pub struct TechnologySharingGroupRow { pub id: u32, pub base_bonus: i64, pub member_count: u32 }
 
-@derive(Eq)
-pub struct TechnologySharingGroupWalk { pub groups: engine.memory.Outcome, pub members: engine.memory.Outcome }
+/// `country` is the number that the group knows the member by.
+@derive(Copy, Eq)
+pub struct MemberRow { pub group: u32, pub ordinal: u32, pub country: u32, pub bonus: i64 }
 
-pub fn TechnologySharingGroup.count(game_state: u64) -> TechnologySharingGroupWalk needs { engine.memory.Game } { sys.missing() }
-pub fn TechnologySharingGroup.walk(game_state: u64, mut groups: Vec<TechnologySharingGroupRow>, mut members: Vec<MemberRow>) -> TechnologySharingGroupWalk needs { engine.memory.Game } { sys.missing() }
+/// Reads all groups and their members, or fails for both.
+pub fn TechnologySharingGroup.walk(game_state: u64, mut groups: Vec<TechnologySharingGroupRow>, mut members: Vec<MemberRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<engine.world.GameState>(game_state).address_of(engine.world.GameState.TECH_SHARING_GROUPS)
+    let list = need(engine.memory.List.read(at, 8), "technology-sharing group array unreadable or invalid")?
+    if list.count == 0 { return }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let before = groups.len()
+    let missing = "technology-sharing group pointer unreadable or null"
+    list.pointers(missing) { _, pointer =>
+        if pointer == 0 { return refused(missing)? }
+        let group = object<TechnologySharingGroup>(pointer)
+        let (row, numbers, bonuses) = read_group(group)?
+        for i in before..groups.len() { if groups[i].id == row.id { return refused("duplicate technology-sharing group identity")? } }
+        groups.push(row)
+        for ordinal in 0..numbers.count {
+            let country = need(engine.memory.read<u32>(numbers.data + ordinal.to_u64() * 4), "technology-sharing member unreadable")?
+            let _ = countries.resolve(country)?
+            let bonus = need(engine.memory.read<i64>(bonuses.data + ordinal.to_u64() * 8), "technology-sharing member bonus unreadable")?
+            members.push(MemberRow { group: row.id, ordinal, country, bonus })
+        }
+    }?
+}
+
+/// The group, its members and their bonuses.
+priv fn read_group(group: engine.memory.Object<TechnologySharingGroup>) -> (TechnologySharingGroupRow, engine.memory.List, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(group.address) != .Some(site(TechnologySharingGroup.VTABLE_RVA, NO_MODULE)?) { return refused("technology-sharing group vtable mismatch")? }
+    let id = group.read(TechnologySharingGroup.ID) ?? 0
+    if id == 0 || id > 0x7fff_ffff { return refused("technology-sharing group identity unreadable or invalid")? }
+    let base_bonus = group.expect(TechnologySharingGroup.BASE_BONUS, "technology-sharing base bonus unreadable")?
+    let members = need(group.list(TechnologySharingGroup.MEMBERS, 4), "technology-sharing member array unreadable or invalid")?
+    let bonuses = need(group.list(TechnologySharingGroup.BONUSES, 8), "technology-sharing bonus array unreadable or invalid")?
+    if members.count != bonuses.count { return refused("technology-sharing member and bonus counts differ")? }
+    (TechnologySharingGroupRow { id, base_bonus, member_count: members.count }, members, bonuses)
+}

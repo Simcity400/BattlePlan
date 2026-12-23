@@ -1,0 +1,56 @@
+/// The steps that the readers of this folder are made of.
+namespace engine.research
+
+priv const NO_MODULE: str = "module address overflow"
+
+/// Ends a reader.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// What an earlier reading came to, as if it were read now.
+priv fn settled<T: std.Copy>(kept: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match kept {
+        .Ok(value) => value
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+
+/// The game object of a class at an address.
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// The address of a place in the program.
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(place), why)? }
+
+/// The pointer at an address. `why` is for one that is missing or null.
+priv fn target(address: u64, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(address) ?? 0
+    if pointer == 0 { return refused(why)? }
+    pointer
+}
+
+/// A text of the game.
+priv fn text_at(address: u64) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } { engine.memory.TextAt.read(address)?.bytes()? }
+
+/// Up to 64 pointers of a list from `first` on, for a walk that may end before the list does.
+priv fn pointer_page(list: engine.memory.List, first: u32, why: str) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let count = std.num.min((list.count - first).to_u64(), engine.memory.PAGE)
+    let bytes = Vec.zeroed_u8(count * 8)
+    if !engine.memory.read_bytes(list.data.wrapping_add(first.to_u64() * 8), mut bytes) { return refused(why)? }
+    [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count]
+}
+
+/// Calls `each` with the pointers of a list, up to 64 at a time, and the index of the first of them. Nothing of a page
+/// counts when some of it cannot be read.
+priv fn whole_pages(list: engine.memory.List, why: str, each: (u32, [u64]) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let first: u32 = 0
+    while first < list.count {
+        let page = pointer_page(list, first, why)?
+        each(first, page)?
+        first += page.len().to_u32()
+    }
+}

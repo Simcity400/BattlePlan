@@ -1,0 +1,148 @@
+/// The modifiers behind the speed of research: those that the country adds up, and those of its scientists.
+namespace engine.research
+
+/// The value of a key in a list of modifiers. `operands` are missing where the list does not have the key.
+@derive(Copy)
+struct FoundModifier { raw: i64, operands: Option<game.values.modifiers.Operands> }
+priv const NOTHING: FoundModifier = FoundModifier { raw: 0, operands: .None }
+
+/// The game's list of modifiers with those that it was added up from.
+priv const MODIFIER_STRIDE: u64 = 16
+priv const MODIFIER_VALUE_AT: u64 = 8
+priv const SOURCES_AT: u64 = 0x18
+priv const SOURCE_NAME_AT: u64 = 0x48
+/// Where the list of modifiers lies in a source.
+priv const SOURCE_LIST_AT: u64 = 0x10
+
+/// Looks a key up in the list of modifiers at `accumulator`, which is in the order of the keys. `operands` keeps what the
+/// key's definition says from one call to the next.
+priv fn modifier_at(accumulator: u64, key: u32, mut operands: Option<game.values.modifiers.Operands>) -> FoundModifier needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = list_at(accumulator, MODIFIER_STRIDE)?
+    let first: u32 = 0
+    let count = entries.count
+    while count != 0 {
+        let half = count / 2
+        let found = need(engine.memory.read<u32>(entries.data + (first + half).to_u64() * MODIFIER_STRIDE), "research modifier key unreadable")?
+        if found < key {
+            first += half + 1
+            count -= half + 1
+        } else { count = half }
+    }
+    if first == entries.count { return NOTHING }
+    let entry = entries.data + first.to_u64() * MODIFIER_STRIDE
+    let unreadable = "research modifier value unreadable"
+    if need(engine.memory.read<u32>(entry), unreadable)? != key { return NOTHING }
+    let raw = need(engine.memory.read<i64>(entry + MODIFIER_VALUE_AT), unreadable)?
+    if operands.is_none() { operands = .Some(engine.world.ModifierDefinition.operands(key)?) }
+    FoundModifier { raw, operands }
+}
+
+@derive(Copy)
+priv struct SourceFrame { accumulator: u64, sources: engine.memory.List, next: u32 }
+
+/// The sources of the country's research speed: every list at the end of a branch that has the key.
+priv fn push_country_sources(root: u64, mut speed: Option<game.values.modifiers.Operands>, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stack: Vec<SourceFrame> = [SourceFrame { accumulator: root, sources: list_at(root.wrapping_add(SOURCES_AT), 8)?, next: 0 }]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let sources = stack[top].sources
+        let next = stack[top].next
+        if next == sources.count {
+            stack.truncate(top)
+            continue
+        }
+        stack[top].next = next + 1
+        let source = need(engine.memory.read<u64>(sources.data + next.to_u64() * 8), NO_POINTERS)?
+        if source == 0 { return refused("research modifier pointer null")? }
+        let accumulator = source.wrapping_add(SOURCE_LIST_AT)
+        for frame in stack { if frame.accumulator == accumulator { return refused("research modifier source cycle")? } }
+        let below = list_at(accumulator.wrapping_add(SOURCES_AT), 8)?
+        if below.count != 0 {
+            stack.push(SourceFrame { accumulator, sources: below, next: 0 })
+            continue
+        }
+        let own = modifier_at(accumulator, game.values.modifier_keys.RESEARCH_SPEED_FACTOR, mut speed)?
+        if own.raw != 0 { out.push_modifier(.CountrySource, own, 0, 0, text_at(accumulator.wrapping_add(SOURCE_NAME_AT))?) }
+    }
+}
+
+/// The country's own table of what its scientists add to each category of technologies.
+@derive(Copy)
+struct ScientistMap { data: u64, mask: u32, overflow: u8 }
+priv const SCIENTIST_MAP_AT: u64 = 0x88
+priv const SCIENTIST_BUCKET: u64 = 48
+priv const SCIENTIST_MODIFIERS_AT: u64 = 0x58
+
+/// What the country's scientists add for the categories of a technology. `kept` holds the table once it has been read.
+priv fn push_scientists(country: engine.memory.Country, countries: engine.country.CountryReader, categories: engine.memory.List, mut kept: Option<ScientistMap>, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if categories.count == 0 {
+        out.push_value(.Scientist, 0)
+        return
+    }
+    if kept.is_none() { kept = .Some(scientist_map(country, countries)?) }
+    let .Some(map) = kept else { return }
+    let first: u32 = 0
+    while first < categories.count {
+        let count = std.num.min((categories.count - first).to_u64(), 128)
+        let bytes = Vec.zeroed_u8(count * 4)
+        if !engine.memory.read_bytes(categories.data + first.to_u64() * 4, mut bytes) { return refused("research scientist categories unreadable")? }
+        if first == 0 { out.push_value(.Scientist, categories.count.to_i64()) }
+        for i in 0..count { push_category(map, std.bytes.load_u32_le(bytes, i * 4), mut out)? }
+        first += count.to_u32()
+    }
+}
+
+priv fn scientist_map(country: engine.memory.Country, countries: engine.country.CountryReader) -> ScientistMap needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = engine.equipment.ProgramStatus.from_country(country, countries)?
+    let header: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(owner.wrapping_add(SCIENTIST_MAP_AT), mut header) { return refused("research scientist map unreadable")? }
+    let data = std.bytes.load_u64_le(header, 0)
+    if data == 0 { return refused(NO_POINTER)? }
+    let mask = std.bytes.load_u32_le(header, 12)
+    // One less than a power of two.
+    if mask == std.u32.MAX || (mask & (mask + 1)) != 0 { return refused("research scientist map mask invalid")? }
+    ScientistMap { data, mask, overflow: header[16] }
+}
+
+/// The game's own hash of a keyword's number. It wraps on purpose.
+@overflow(wrap)
+priv fn category_hash(category: u32) -> u32 {
+    let first = ((category >> 16) ^ category) * 0x045d_9f3b
+    let second = ((first >> 16) ^ first) * 0x045d_9f3b
+    (second >> 16) ^ second
+}
+
+priv fn push_category(map: ScientistMap, category: u32, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first = (category_hash(category) & map.mask).to_u64()
+    let end = map.mask.to_u64() + map.overflow.to_u64()
+    for distance in 1..=map.overflow.to_u64() + 1 {
+        let index = first + distance - 1
+        if index > end { break }
+        let bucket: [u8; 48] = [0; 48]
+        if !engine.memory.read_bytes(map.data.wrapping_add(index * SCIENTIST_BUCKET), mut bucket) { return refused("research scientist bucket unreadable")? }
+        // The distance from where the key belongs, plus one. 0 is an empty bucket.
+        let own_distance = bucket[4].to_u64()
+        if own_distance == 0 || (distance > 1 && distance > own_distance) { break }
+        if std.bytes.load_u32_le(bucket, 8) != category { continue }
+        out.push(.ScientistCategory, std.bytes.load_i64_le(bucket, 16), 0, 0, category, [])
+        each_linked(list_of(bucket[24..40], 8)?) { scientist => push_scientist(scientist, category, mut out)? }?
+        return
+    }
+    out.push(.ScientistCategory, 0, 0, 0, category, [])
+}
+
+priv fn push_scientist(scientist: u64, category: u32, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(scientist, mut head) { return refused("research scientist identity unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != site(engine.equipment.Scientist.VTABLE_RVA, OVERFLOW)? { return refused("research scientist identity mismatch")? }
+    let character = std.bytes.load_u64_le(head, 8)
+    if character == 0 { return refused(NO_POINTER)? }
+    let person = object<engine.equipment.Character>(character)
+    if !engine.memory.read_bytes(character, mut head) { return refused("research scientist character unreadable")? }
+    let is_character = std.bytes.load_u64_le(head, 0) == site(engine.equipment.Character.VTABLE_RVA, OVERFLOW)? && std.bytes.load_u32_le(head, engine.equipment.Character.TYPE.offset) == game.values.native.character.REFERENCE_TYPE
+    if !is_character || linked(person.address_of(engine.equipment.Character.SCIENTIST))? != scientist { return refused("research scientist character identity mismatch")? }
+    let id = std.bytes.load_u32_le(head, engine.equipment.Character.ID.offset)
+    let operands: Option<game.values.modifiers.Operands> = .None
+    let own = modifier_at(scientist.wrapping_add(SCIENTIST_MODIFIERS_AT), game.values.modifier_keys.SCIENTIST_RESEARCH_BONUS_FACTOR, mut operands)?
+    out.push_modifier(.ScientistSource, own, category, id, text_at(person.address_of(engine.equipment.Character.TOKEN))?)
+}

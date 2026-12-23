@@ -1,15 +1,27 @@
+/// A place where a country can research one technology at a time, `CResearchSlot`.
 namespace engine.research
 
 @derive(Copy)
 pub struct ResearchSlot {}
 
-pub const ResearchSlot.APPLIED_DAYS: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const ResearchSlot.BANKED_DAYS: engine.memory.Field<ResearchSlot, i64> = engine.memory.Field { offset: 0x20 }
-pub const ResearchSlot.INDEX: engine.memory.Field<ResearchSlot, u32> = engine.memory.Field { offset: 0x40 }
-pub const ResearchSlot.RESEARCH_SPEED: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
-pub const ResearchSlot.TECHNOLOGY_HANDLE: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const ResearchSlot.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1810 }
+pub const ResearchSlot.TECHNOLOGY_HANDLE: engine.memory.Field<ResearchSlot, u32> = engine.memory.Field { offset: 0x8 }
+const ResearchSlot.STATUS: engine.memory.Field<ResearchSlot, u64> = engine.memory.Field { offset: engine.parts.ResearchSlot.STATUS.offset }
+const ResearchSlot.TECHNOLOGY: engine.memory.Field<ResearchSlot, u64> = engine.memory.Field { offset: engine.parts.ResearchSlot.TECHNOLOGY.offset }
+pub const ResearchSlot.BANKED_DAYS: engine.memory.Field<ResearchSlot, i64> = engine.memory.Field { offset: 0x20 }
+pub const ResearchSlot.APPLIED_DAYS: engine.memory.Field<ResearchSlot, i64> = engine.memory.Field { offset: 0x28 }
+pub const ResearchSlot.RESEARCH_SPEED: engine.memory.Field<ResearchSlot, i64> = engine.memory.Field { offset: 0x38 }
+pub const ResearchSlot.INDEX: engine.memory.Field<ResearchSlot, u32> = engine.memory.Field { offset: 0x40 }
 
+const ResearchSlot.TABLE: engine.memory.Field<ResearchSlot, u64> = engine.memory.Field { offset: 0 }
+const ResearchSlot.FIELDS: engine.memory.Shape<ResearchSlot> = engine.memory.Shape.new([
+    ResearchSlot.TABLE.span(12)
+    ResearchSlot.STATUS.span(16)
+    ResearchSlot.RESEARCH_SPEED.span(12)
+    ResearchSlot.BANKED_DAYS.span(16)
+])
+
+/// `database_index` is 0 in a slot without a technology.
 @derive(Copy, Eq)
 pub struct ResearchSlotRow {
     pub country: u32
@@ -20,4 +32,47 @@ pub struct ResearchSlotRow {
     pub research_speed_raw: i64
     pub banked_days_raw: i64
     pub applied_days_raw: i64
+}
+
+/// The technology in a slot.
+@derive(Copy)
+struct Assigned { pointer: u64, instance: TechnologyInstance }
+
+@derive(Copy)
+struct ReadSlot { row: ResearchSlotRow, technology: Option<Assigned> }
+
+/// Reads a slot of the country's status and the technology in it. `unreadable` is for the technology.
+priv fn read_slot(pointer: u64, status: u64, country: u32, unreadable: str) -> ReadSlot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = engine.memory.gather([pointer], ResearchSlot.FIELDS)
+    if !slot.is_whole(0) { return refused("research slot fields unreadable")? }
+    let assigned = slot.get(0, ResearchSlot.TECHNOLOGY) ?? 0
+    let copies = engine.memory.gather([assigned], Technology.FIELDS)
+    if assigned != 0 && !copies.is_whole(0) { return refused(unreadable)? }
+    if slot.get(0, ResearchSlot.TABLE) != .Some(site(ResearchSlot.VTABLE_RVA, NO_MODULE)?) { return refused("research slot vtable mismatch")? }
+    if slot.get(0, ResearchSlot.STATUS) != .Some(status) { return refused("research slot status backlink mismatch")? }
+    let technology_handle = slot.get(0, ResearchSlot.TECHNOLOGY_HANDLE) ?? 0
+    let technology: Option<Assigned> = .None
+    if assigned == 0 {
+        if technology_handle != exe.sites.fixed(.IdleResearch) { return refused("idle research slot handle mismatch")? }
+    } else {
+        let instance = technology_instance(copies, 0, site(Technology.VTABLE_RVA, NO_MODULE)?, status, country)?
+        if instance.row.technology_handle != technology_handle { return refused("research slot technology handle mismatch")? }
+        technology = .Some(Assigned { pointer: assigned, instance })
+    }
+    let row = ResearchSlotRow {
+        country
+        index: slot.get(0, ResearchSlot.INDEX) ?? 0
+        technology_handle
+        database_index: 0
+        technology_present: if assigned == 0 { 0 } else { 1 }
+        research_speed_raw: slot.get(0, ResearchSlot.RESEARCH_SPEED) ?? 0
+        banked_days_raw: slot.get(0, ResearchSlot.BANKED_DAYS) ?? 0
+        applied_days_raw: slot.get(0, ResearchSlot.APPLIED_DAYS) ?? 0
+    }
+    ReadSlot { row, technology }
+}
+
+/// Fails unless the numbers of a country's slots, which are in order, all differ.
+priv fn check_slot_numbers(sorted: [u32]) fails { engine.memory.Refused } {
+    for i in 1..sorted.len() { if sorted[i - 1] == sorted[i] { return refused("duplicate research slot index")? } }
 }

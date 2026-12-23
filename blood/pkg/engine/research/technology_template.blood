@@ -1,27 +1,51 @@
+/// The definition of a technology, `CTechnologyTemplate`, and the list of all that the countries name.
 namespace engine.research
 
 @derive(Copy)
 pub struct TechnologyTemplate {}
 
 pub const TechnologyTemplate.ID: engine.memory.Field<TechnologyTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
-pub const TechnologyTemplate.MAX_LEVEL: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3dc }
-pub const TechnologyTemplate.RESEARCH_COST: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3e0 }
-pub const TechnologyTemplate.TECHNOLOGY_HANDLE: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x3c }
+const TechnologyTemplate.DATABASE_INDEX: engine.memory.Field<TechnologyTemplate, i32> = engine.memory.Field { offset: engine.parts.TechnologyTemplate.DATABASE_INDEX.offset }
+pub const TechnologyTemplate.TECHNOLOGY_HANDLE: engine.memory.Field<TechnologyTemplate, u32> = engine.memory.Field { offset: 0x3c }
 pub const TechnologyTemplate.YEAR: engine.memory.Field<TechnologyTemplate, i32> = engine.memory.Field { offset: 0x3d8 }
+pub const TechnologyTemplate.MAX_LEVEL: engine.memory.Field<TechnologyTemplate, i32> = engine.memory.Field { offset: 0x3dc }
+pub const TechnologyTemplate.RESEARCH_COST: engine.memory.Field<TechnologyTemplate, i64> = engine.memory.Field { offset: 0x3e0 }
 
-pub struct TechnologyTemplateAdmission {}
+const TechnologyTemplate.HEADER: engine.memory.Shape<TechnologyTemplate> = engine.memory.Shape.new([
+    TechnologyTemplate.ID.span(engine.memory.Text.STRIDE)
+    TechnologyTemplate.DATABASE_INDEX.span(8)
+    TechnologyTemplate.YEAR.span(16)
+])
 
-pub struct TechnologyTemplateDictionary {
-    pub entries: Vec<TechnologyTemplateEntry>
-    pub names: Vec<u8>
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub required_capacity: u64
+/// A definition whose place and name were checked. The bytes of the name lie at `id`.
+@derive(Copy)
+struct TechnologyHeader { database_index: i32, year: i32, max_level: i32, research_cost_raw: i64, id: u64, id_len: u64 }
+
+/// Reads the definition of the technology with this handle.
+priv fn technology_header(pointer: u64, handle: u32, unreadable: str) -> TechnologyHeader needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let copy = engine.memory.gather([pointer], TechnologyTemplate.HEADER)
+    let .Some(name) = copy.bytes(0, TechnologyTemplate.ID.offset, engine.memory.Text.STRIDE) else { return refused(unreadable)? }
+    if copy.get(0, TechnologyTemplate.TECHNOLOGY_HANDLE) != .Some(handle) { return refused("technology template handle mismatch")? }
+    let database_index = copy.get(0, TechnologyTemplate.DATABASE_INDEX) ?? 0
+    if database_index <= 0 { return refused("technology template database index is not positive")? }
+    let id_len = std.bytes.load_u64_le(name, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(name, engine.memory.Text.CAPACITY.offset)
+    if id_len == 0 || id_len > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("technology id string header invalid")? }
+    let is_inline = capacity == engine.memory.Text.INLINE_CAPACITY
+    let id = if is_inline { copy.object(0).address_of(TechnologyTemplate.ID) } else { std.bytes.load_u64_le(name, engine.memory.Text.DATA.offset) }
+    if id == 0 { return refused("technology id pointer invalid")? }
+    TechnologyHeader {
+        database_index
+        year: copy.get(0, TechnologyTemplate.YEAR) ?? 0
+        max_level: copy.get(0, TechnologyTemplate.MAX_LEVEL) ?? 0
+        research_cost_raw: copy.get(0, TechnologyTemplate.RESEARCH_COST) ?? 0
+        id
+        id_len
+    }
 }
 
-pub struct TechnologyTemplateEntry { pub row: TechnologyTemplateRow, pub template_pointer: u64, pub copied: bool }
-
-@derive(Copy, Eq)
+/// The name lies at `id_start` in the names of the dictionary.
+@derive(Copy, Eq, Default)
 pub struct TechnologyTemplateRow {
     pub technology_handle: u32
     pub database_index: i32
@@ -32,9 +56,131 @@ pub struct TechnologyTemplateRow {
     pub id_len: u64
 }
 
-pub fn TechnologyTemplateDictionary.new(mut entries: Vec<TechnologyTemplateEntry>, mut names: Vec<u8>) -> TechnologyTemplateDictionary { sys.missing() }
-pub fn TechnologyTemplateDictionary.outcome(dictionary: TechnologyTemplateDictionary) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyTemplateDictionary.refuse(mut dictionary: TechnologyTemplateDictionary, reason: str) { sys.missing() }
-pub fn TechnologyTemplateDictionary.instances(mut entries: Vec<TechnologyTemplateEntry>, mut names: Vec<u8>, mut admissions: Vec<TechnologyTemplateAdmission>) -> TechnologyTemplateDictionary { sys.missing() }
-pub fn TechnologyTemplateDictionary.merge_attempts(mut dictionary: TechnologyTemplateDictionary, admissions: [TechnologyTemplateAdmission]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyTemplateDictionary.entry(dictionary: TechnologyTemplateDictionary, database_index: i32) -> Option<view TechnologyTemplateEntry> from { dictionary } { sys.missing() }
+/// `template_pointer` is 0 until a country names the definition, and `copied` says that its row counts.
+@derive(Copy, Default)
+struct TechnologyTemplateEntry { row: TechnologyTemplateRow, template_pointer: u64, copied: bool, admitted_handle: u32 }
+
+/// A definition that a technology of some country names.
+@derive(Copy, Eq)
+pub struct TechnologyTemplateAdmission { priv database_index: i32, priv template: u64, priv handle: u32 }
+
+/// The definitions that the technologies of the countries name, each read once. All countries must agree on them.
+///
+/// Where the countries are split among several threads, each thread has a dictionary of `new_part`, which reads no
+/// definition and only notes which ones are named. `merge` then takes over the notes, part by part in the order of the
+/// countries.
+pub struct TechnologyTemplateDictionary {
+    /// By their place in the game's list.
+    priv entries: Vec<TechnologyTemplateEntry>
+    pub names: Vec<u8>
+    priv refusal: Option<str>
+    /// The technologies of the country at hand, with their rows.
+    priv places: Map<u64, u32>
+    priv is_part: bool
+    priv admissions: Vec<TechnologyTemplateAdmission>
+}
+
+pub fn TechnologyTemplateDictionary.new() -> TechnologyTemplateDictionary { empty_dictionary(false) }
+pub fn TechnologyTemplateDictionary.new_part() -> TechnologyTemplateDictionary { empty_dictionary(true) }
+priv fn empty_dictionary(is_part: bool) -> TechnologyTemplateDictionary {
+    TechnologyTemplateDictionary { entries: [], names: [], refusal: .None, places: Map.new(), is_part, admissions: [] }
+}
+
+/// Forgets everything but its memory, for the next hour.
+pub fn TechnologyTemplateDictionary.clear(mut dictionary: TechnologyTemplateDictionary) {
+    dictionary.entries.clear()
+    dictionary.names.clear()
+    dictionary.refusal = .None
+    dictionary.places.clear()
+    dictionary.admissions.clear()
+}
+
+/// Withholds the definitions. The first reason counts.
+pub fn TechnologyTemplateDictionary.refuse(mut dictionary: TechnologyTemplateDictionary, reason: str) {
+    if dictionary.refusal.is_none() { dictionary.refusal = .Some(reason.clone()) }
+}
+
+/// The definitions in the order of the game's list.
+pub fn TechnologyTemplateDictionary.rows(dictionary: TechnologyTemplateDictionary) -> Vec<TechnologyTemplateRow> fails { engine.memory.Refused } {
+    if dictionary.refusal is .Some(why) { return refused(why)? }
+    [entry.row for entry in dictionary.entries if entry.copied]
+}
+
+/// What a part has noted.
+pub fn TechnologyTemplateDictionary.admissions(dictionary: TechnologyTemplateDictionary) -> [TechnologyTemplateAdmission] { dictionary.admissions.view_of() }
+
+/// Takes over what a part has noted, and reads the definitions that are new.
+pub fn TechnologyTemplateDictionary.merge(mut dictionary: TechnologyTemplateDictionary, admissions: [TechnologyTemplateAdmission]) needs { engine.memory.Memory } {
+    for admission in admissions {
+        let entry = entry_of(mut dictionary, admission.database_index)
+        if entry.template_pointer == 0 {
+            admit(mut dictionary, admission.template, admission.handle, admission.database_index)
+            continue
+        }
+        if entry.copied && entry.row.technology_handle != admission.handle { dictionary.refuse(OTHER_HANDLE) }
+        if entry.template_pointer != admission.template { dictionary.refuse(OTHER_TEMPLATE) }
+    }
+}
+
+priv const OTHER_HANDLE: str = "technology template handle mismatch"
+priv const OTHER_TEMPLATE: str = "technology occurrence has inconsistent template pointers"
+
+/// The entry of a place, which there is from now on. Places count from 1.
+priv fn entry_of(mut dictionary: TechnologyTemplateDictionary, database_index: i32) -> TechnologyTemplateEntry {
+    let at = database_index.to_u64()
+    while dictionary.entries.len() <= at { dictionary.entries.push(TechnologyTemplateEntry.default()) }
+    dictionary.entries[at]
+}
+
+/// The technologies of another country follow.
+fn TechnologyTemplateDictionary.begin_roster(mut dictionary: TechnologyTemplateDictionary) { dictionary.places.clear() }
+
+/// The row of a technology of the country at hand.
+fn TechnologyTemplateDictionary.row_of(dictionary: TechnologyTemplateDictionary, technology: u64) -> Option<u32> { dictionary.places.lookup(technology) }
+
+/// Notes a technology of the country at hand with its row, and the definition that it names.
+fn TechnologyTemplateDictionary.admit_instance(mut dictionary: TechnologyTemplateDictionary, technology: u64, instance: TechnologyInstance, row: u32) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let database_index = instance.row.database_index
+    let handle = instance.row.technology_handle
+    let entry = entry_of(mut dictionary, database_index)
+    let is_new = entry.template_pointer == 0
+    if entry.copied && entry.row.technology_handle != handle { dictionary.refuse(OTHER_HANDLE) }
+    if !is_new && entry.template_pointer != instance.template { dictionary.refuse(OTHER_TEMPLATE) }
+    let is_known = !is_new && entry.template_pointer == instance.template && entry.admitted_handle == handle
+    if is_new && dictionary.places.contains(technology) { return refused(TWICE)? }
+    if dictionary.is_part && !is_known { dictionary.admissions.push(TechnologyTemplateAdmission { database_index, template: instance.template, handle }) }
+    if !is_new && dictionary.places.contains(technology) { return refused(TWICE)? }
+    dictionary.places.insert(technology, row)
+    if !is_new { return }
+    if dictionary.is_part {
+        dictionary.entries[database_index.to_u64()].admitted_handle = handle
+        dictionary.entries[database_index.to_u64()].template_pointer = instance.template
+    } else {
+        admit(mut dictionary, instance.template, handle, database_index)
+    }
+}
+priv const TWICE: str = "duplicate technology pointer in country roster"
+
+/// Reads a definition into its entry.
+priv fn admit(mut dictionary: TechnologyTemplateDictionary, pointer: u64, handle: u32, database_index: i32) needs { engine.memory.Memory } {
+    let at = database_index.to_u64()
+    dictionary.entries[at].template_pointer = pointer
+    match (try read_definition(pointer, handle, database_index, mut dictionary.names)) {
+        .Ok(row) => {
+            dictionary.entries[at].row = row
+            dictionary.entries[at].copied = true
+        }
+        .Err(refusal) => dictionary.refuse(refusal.why)
+    }
+}
+
+/// Reads a definition and pushes its name.
+priv fn read_definition(pointer: u64, handle: u32, database_index: i32, mut names: Vec<u8>) -> TechnologyTemplateRow needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let header = technology_header(pointer, handle, "technology template fields unreadable")?
+    if header.database_index != database_index { return refused("technology template index disagrees with country roster")? }
+    if header.id_len > std.u64.MAX - header.id { return refused("technology id address overflow")? }
+    if engine.memory.read<u8>(header.id + header.id_len) != .Some(0) { return refused("technology id terminator invalid")? }
+    let id_start = names.len()
+    engine.memory.push_bytes(header.id, header.id_len, mut names, "technology id bytes unreadable")?
+    TechnologyTemplateRow { technology_handle: handle, database_index, year: header.year, max_level: header.max_level, research_cost_raw: header.research_cost_raw, id_start, id_len: header.id_len }
+}

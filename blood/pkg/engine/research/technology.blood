@@ -1,20 +1,28 @@
+/// A technology of a country, the game's `CTechnology`: how far it is researched.
 namespace engine.research
 
 @derive(Copy)
 pub struct Technology {}
 
+pub const Technology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
+/// The number of the game's keyword for it.
+pub const Technology.DEFINITION_INDEX: engine.memory.Field<Technology, u32> = engine.memory.Field { offset: 0x8 }
+const Technology.STATUS: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: engine.parts.Technology.STATUS.offset }
+const Technology.TEMPLATE: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: engine.parts.Technology.TEMPLATE.offset }
+pub const Technology.CLASSIFIER: engine.memory.Field<Technology, u32> = engine.memory.Field { offset: 0x170 }
+pub const Technology.LEVEL: engine.memory.Field<Technology, i32> = engine.memory.Field { offset: 0x174 }
+pub const Technology.LIVE_PROGRESS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x198 }
 pub const Technology.AHEAD_REDUCTION_YEARS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x1c0 }
-pub const Technology.APPLIED_BONUS_IDS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1d0 }
-pub const Technology.APPLIED_SPEED_BONUS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1c8 }
+pub const Technology.APPLIED_SPEED_BONUS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x1c8 }
+pub const Technology.APPLIED_BONUS_IDS: engine.memory.Field<Technology, engine.memory.List> = engine.memory.Field { offset: 0x1d0 }
+const Technology.APPLIED_BONUS_COUNT: engine.memory.Field<Technology, i32> = engine.memory.Field { offset: 0x1dc }
+
+pub const Technology.CLASSIFIER_ACTIVE: u32 = 5
+pub const Technology.BASE_COST_DEBUG_FLAG_RVA: exe.Rva = exe.Rva { at: 0x33ddad1 }
 pub const Technology.BASE_COST_SCALE_RVA: exe.Rva = exe.Rva { at: 0x33e41e0 }
 pub const Technology.BASE_YEAR_AHEAD_PENALTY_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e4138 }
-pub const Technology.CLASSIFIER: engine.memory.Field<Technology, u32> = engine.memory.Field { offset: 0x170 }
-pub const Technology.CLASSIFIER_ACTIVE: u32 = 5
-pub const Technology.DEFINITION_INDEX: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const Technology.LEVEL: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x174 }
-pub const Technology.LIVE_PROGRESS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x198 }
-pub const Technology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
 
+/// `database_index` is its place in the game's list of technologies, from 1 on.
 @derive(Copy, Eq)
 pub struct TechnologyRow {
     pub country: u32
@@ -26,4 +34,47 @@ pub struct TechnologyRow {
     pub researched: u8
     pub progress_raw: i64
     pub ahead_reduction_years_raw: i64
+}
+
+/// What a technology says of itself, once it is seen to be one of its country.
+@derive(Copy)
+struct TechnologyInstance { row: TechnologyRow, template: u64 }
+
+const Technology.TABLE: engine.memory.Field<Technology, u64> = engine.memory.Field { offset: 0 }
+const Technology.IDENTITY: engine.memory.Shape<Technology> = engine.memory.Shape.new([Technology.TABLE.span(12), Technology.STATUS.span(16)])
+const Technology.FIELDS: engine.memory.Shape<Technology> = engine.memory.Shape.new([
+    Technology.TABLE.span(12)
+    Technology.STATUS.span(16)
+    Technology.CLASSIFIER.span(8)
+    Technology.LIVE_PROGRESS.part()
+    Technology.AHEAD_REDUCTION_YEARS.part()
+    Technology.APPLIED_BONUS_COUNT.part()
+])
+
+/// The handle and the definition of a copied technology. `table` is where the method table of a technology lies.
+priv fn technology_identity(copies: engine.memory.Gathered<Technology>, row: u64, table: u64, status: u64) -> (u32, u64) fails { engine.memory.Refused } {
+    if copies.get(row, Technology.TABLE) != .Some(table) { return refused("technology vtable mismatch")? }
+    if copies.get(row, Technology.STATUS) != .Some(status) { return refused("technology status backlink mismatch")? }
+    let template = copies.get(row, Technology.TEMPLATE) ?? 0
+    if template == 0 { return refused("technology template is null")? }
+    (copies.get(row, Technology.DEFINITION_INDEX) ?? 0, template)
+}
+
+/// Its place in the game's list is not in the object: `database_index` stays 0.
+priv fn technology_instance(copies: engine.memory.Gathered<Technology>, row: u64, table: u64, status: u64, country: u32) -> TechnologyInstance fails { engine.memory.Refused } {
+    let (technology_handle, template) = technology_identity(copies, row, table, status)?
+    TechnologyInstance {
+        row: TechnologyRow {
+            country
+            technology_handle
+            database_index: 0
+            applied_bonus_count: copies.get(row, Technology.APPLIED_BONUS_COUNT) ?? 0
+            classifier: copies.get(row, Technology.CLASSIFIER) ?? 0
+            level: copies.get(row, Technology.LEVEL) ?? 0
+            researched: 0
+            progress_raw: copies.get(row, Technology.LIVE_PROGRESS) ?? 0
+            ahead_reduction_years_raw: copies.get(row, Technology.AHEAD_REDUCTION_YEARS) ?? 0
+        }
+        template
+    }
 }

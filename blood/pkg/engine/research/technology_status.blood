@@ -1,18 +1,112 @@
+/// What a country has researched and is researching, `CTechnologyStatus`.
 namespace engine.research
 
 @derive(Copy)
 pub struct TechnologyStatus {}
 
-pub const TechnologyStatus.LIMITED_BONUSES: engine.memory.Field<TechnologyStatus, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
-pub const TechnologyStatus.RESEARCHED_DATA: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 pub const TechnologyStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1860 }
+/// The technologies that are researched, in the order of their handles.
+pub const TechnologyStatus.RESEARCHED_DATA: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+/// All technologies by their place in the game's list. One that the country does not have is null.
+const TechnologyStatus.TECHNOLOGIES: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.TechnologyStatus.TECHNOLOGIES_DATA.offset }
+const TechnologyStatus.RESEARCH_SLOTS: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset }
+pub const TechnologyStatus.LIMITED_BONUSES: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+const TechnologyStatus.COST_REDUCTIONS: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: 0x100 }
+const TechnologyStatus.SHARING_GROUPS: engine.memory.Field<TechnologyStatus, engine.memory.List> = engine.memory.Field { offset: 0x118 }
+const TechnologyStatus.COUNTRY: engine.memory.Field<TechnologyStatus, u64> = engine.memory.Field { offset: engine.parts.TechnologyStatus.COUNTRY.offset }
+const TechnologyStatus.NEXT_BONUS_ID: engine.memory.Field<TechnologyStatus, i32> = engine.memory.Field { offset: 0x13c }
+const TechnologyStatus.LAND_DOCTRINE_LEVEL: engine.memory.Field<TechnologyStatus, i32> = engine.memory.Field { offset: 0x140 }
 
-@derive(Copy)
-pub struct StatusRaw { pub pointer: u64, pub vtable: [u8; 8], pub backlink: [u8; 8], pub scattered: u64 }
+/// Where the status of the country at `country` lies, once it is seen to be that country's.
+pub fn TechnologyStatus.of_country(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = target(object<engine.country.Country>(country).address_of(engine.country.Country.TECHNOLOGY_STATUS), "country technology status unreadable or null")?
+    let unreadable = "technology status identity unreadable"
+    let table = need(engine.memory.read<u64>(pointer), unreadable)?
+    let owner = object<TechnologyStatus>(pointer).expect(TechnologyStatus.COUNTRY, unreadable)?
+    if table != site(TechnologyStatus.VTABLE_RVA, NO_MODULE)? { return refused("technology status vtable mismatch")? }
+    if owner != country { return refused("technology status country backlink mismatch")? }
+    pointer
+}
 
-pub fn TechnologyStatus.copy_status(country: u64) -> StatusRaw needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyStatus.count_slots(country_pointer: u64, country: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyStatus.decode_status(country: u64, raw: StatusRaw) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyStatus.land_doctrine_level(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyStatus.walk_slots_buffer(country_pointer: u64, country: u32, mut output: Vec<ResearchSlotRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TechnologyStatus.walk_technologies(country_pointer: u64, country: u32, output: (view Vec<TechnologyRow>, view Vec<u64>), start: u64, mut definitions: TechnologyTemplateDictionary) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn TechnologyStatus.land_doctrine_level(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    object<TechnologyStatus>(TechnologyStatus.of_country(country)?).expect(TechnologyStatus.LAND_DOCTRINE_LEVEL, "land doctrine level unreadable")?
+}
+
+/// Reads all technologies of a country into `rows`, and where each lies into `pointers`.
+pub fn TechnologyStatus.walk_technologies(country_pointer: u64, country: u32, mut rows: Vec<TechnologyRow>, mut pointers: Vec<u64>, mut definitions: TechnologyTemplateDictionary) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<TechnologyStatus>(TechnologyStatus.of_country(country_pointer)?)
+    let roster = need(status.list(TechnologyStatus.TECHNOLOGIES, 8), "technology roster header invalid")?
+    let first = rows.len()
+    definitions.begin_roster()
+    whole_pages(roster, "technology roster pointers unreadable") { at, page => push_technologies(at, page, status.address, country, first, mut rows, mut pointers, mut definitions)? }?
+    let researched = need(status.list(TechnologyStatus.RESEARCHED_DATA, 8), "researched roster header invalid")?
+    if researched.count > roster.count { return refused("researched roster exceeds all-technology roster")? }
+    let previous: Option<i32> = .None
+    whole_pages(researched, "researched technology pointers unreadable") { _, page => mark_researched(page, status.address, mut previous, first, mut rows, definitions)? }?
+}
+
+/// `at` is the place of the page's first technology in the game's list, from 0 on. The country's rows begin at `first`.
+priv fn push_technologies(at: u32, page: [u64], status: u64, country: u32, first: u64, mut rows: Vec<TechnologyRow>, mut pointers: Vec<u64>, mut definitions: TechnologyTemplateDictionary) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let live = [i for i in 0..page.len() if page[i] != 0]
+    if live.len() == 0 { return }
+    let copies = engine.memory.gather([page[i] for i in live], Technology.FIELDS)
+    for i in 0..copies.len() { if !copies.is_whole(i) { return refused("technology fields unreadable")? } }
+    let table = site(Technology.VTABLE_RVA, NO_MODULE)?
+    for i in 0..copies.len() {
+        let instance = technology_instance(copies, i, table, status, country)?
+        instance.row.database_index = (at.to_u64() + live[i] + 1).to_i32()
+        let pointer = copies.object(i).address
+        definitions.admit_instance(pointer, instance, (rows.len() - first).to_u32())?
+        rows.push(instance.row)
+        pointers.push(pointer)
+    }
+}
+
+/// `previous` is the handle of the researched technology before these. The game compares them as signed numbers.
+priv fn mark_researched(page: [u64], status: u64, mut previous: Option<i32>, first: u64, mut rows: Vec<TechnologyRow>, definitions: TechnologyTemplateDictionary) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for pointer in page { if pointer == 0 { return refused("researched technology pointer unreadable or null")? } }
+    // The country's own list has them all. One that it lacks is read to say what is wrong, and ends the walk.
+    let strangers = engine.memory.gather([pointer for pointer in page if definitions.row_of(pointer).is_none()], Technology.IDENTITY)
+    for i in 0..strangers.len() { if !strangers.is_whole(i) { return refused("technology fields unreadable")? } }
+    let table = site(Technology.VTABLE_RVA, NO_MODULE)?
+    for pointer in page {
+        let known = definitions.row_of(pointer)
+        let handle = if known is .Some(row) { rows[first + row.to_u64()].technology_handle } else { technology_identity(strangers, 0, table, status)?.0 }
+        if previous is .Some(before) && before >= handle.to_i32() { return refused("researched technology roster is not strictly ordered")? }
+        previous = .Some(handle.to_i32())
+        let .Some(row) = known else {
+            for i in first..rows.len() { if rows[i].technology_handle == handle { return refused("researched technology pointer disagrees with country roster")? } }
+            return refused("researched technology missing from country roster")?
+        }
+        rows[first + row.to_u64()].researched = 1
+    }
+}
+
+/// Reads the research slots of a country in the order of their numbers.
+pub fn TechnologyStatus.walk_slots(country_pointer: u64, country: u32, mut output: Vec<ResearchSlotRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<TechnologyStatus>(TechnologyStatus.of_country(country_pointer)?)
+    let slots = need(status.list(TechnologyStatus.RESEARCH_SLOTS, 8), "research slots header invalid")?
+    let rows: Vec<ResearchSlotRow> = []
+    let missing = "research slot pointer unreadable or null"
+    slots.pointers(missing) { _, pointer =>
+        if pointer == 0 { return refused(missing)? }
+        let slot = read_slot(pointer, status.address, country, "technology fields unreadable")?
+        if slot.technology is .Some(assigned) { slot.row.database_index = assigned_index(assigned.instance)? }
+        if slot.row.index >= slots.count { return refused("research slot index outside roster")? }
+        rows.push(slot.row)
+    }?
+    rows.sort_by { a, b => a.index.cmp(b.index) }
+    let numbers = [row.index for row in rows]
+    check_slot_numbers(numbers)?
+    output.append_copy(rows)
+}
+
+/// The place in the game's list of a technology in a slot.
+priv fn assigned_index(instance: TechnologyInstance) -> i32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let template = object<TechnologyTemplate>(instance.template)
+    let unreadable = "research slot template identity unreadable"
+    let index = template.expect(TechnologyTemplate.DATABASE_INDEX, unreadable)?
+    let handle = template.expect(TechnologyTemplate.TECHNOLOGY_HANDLE, unreadable)?
+    if index <= 0 || handle != instance.row.technology_handle { return refused("research slot template identity mismatch")? }
+    index
+}

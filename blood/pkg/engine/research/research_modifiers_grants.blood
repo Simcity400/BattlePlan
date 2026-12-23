@@ -1,8 +1,83 @@
+/// The bonuses that a country still holds and has not spent, behind the modifiers of its research.
 namespace engine.research
 
 @derive(Copy)
 pub struct ResearchModifiersGrants {}
 
-pub const ResearchModifiersGrants.INVENTORY_INDEX: u32 = 4294967294
-pub fn ResearchModifiersGrants.walk_country_with_applied_certified(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [ResearchInputsRow], authenticated_status: u64, applied: [BonusRow], mut output: Vec<ResearchModifiersRow>, certificate_available: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ResearchModifiersGrants.walk_country_with_applied_certified_with_witnesses(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [ResearchInputsRow], authenticated_status: u64, applied: [BonusRow], mut output: Vec<ResearchModifiersRow>, certificate_available: bool, mut witnesses: ResearchModifiersSharingWitnesses) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The `index` of these rows, which belong to no slot.
+pub const ResearchModifiersGrants.INVENTORY_INDEX: u32 = 0xffff_fffe
+
+/// The number of the keyword of a category of technologies.
+priv const CATEGORY_TOKEN_AT: u64 = 0x2c
+
+/// The modifiers of `ResearchModifiers.walk_country`, and then the bonuses. `status` is where the country's status lies, 0
+/// when nobody has looked, and `applied` are bonuses that have been read already.
+pub fn ResearchModifiersGrants.walk_country(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [ResearchInputsRow], status: u64, applied: [BonusRow], has_roster: bool, mut witnesses: ResearchModifiersSharingWitnesses, mut output: Vec<ResearchModifiersRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    ResearchModifiers.walk_country(countries, country, context, inputs, has_roster, mut witnesses, mut output)?
+    let own = object<TechnologyStatus>(
+        if status != 0 { status }
+        else if inputs.len() > 0 && inputs[0].status_pointer != 0 { inputs[0].status_pointer }
+        else { TechnologyStatus.of_country(country.pointer)? }
+    )
+    let out = modifier_rows(country.id, ResearchModifiersGrants.INVENTORY_INDEX)
+    out.push_value(.GrantCounter, own.expect(TechnologyStatus.NEXT_BONUS_ID, "research grant counter unreadable")?.to_i64())
+    let place: u32 = 0
+    each_linked(list_at(own.address_of(TechnologyStatus.LIMITED_BONUSES), 8)?) { bonus =>
+        push_speed_grant(bonus, place, applied, mut out)?
+        place += 1
+    }?
+    place = 0
+    each_linked(list_at(own.address_of(TechnologyStatus.COST_REDUCTIONS), 8)?) { bonus =>
+        push_cost_grant(bonus, place, applied, mut out)?
+        place += 1
+    }?
+    output.append_move(move out.rows)
+}
+
+/// A bonus that was read when it was spent.
+priv fn applied_at(applied: [BonusRow], pointer: u64, is_cost: bool) -> Option<BonusRow> {
+    for row in applied { if row.resolved != 0 && row.source_pointer == pointer && row.cost_reduction_raw.is_some() == is_cost { return .Some(row.clone()) } }
+    .None
+}
+
+priv const GRANT_TABLE: str = "research grant vtable mismatch"
+priv const GRANT_ID: str = "research grant ID unreadable"
+priv const GRANT_USES: str = "research grant uses unreadable"
+
+priv fn push_speed_grant(pointer: u64, place: u32, applied: [BonusRow], mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bonus = object<LimitedUseTechBonus>(pointer)
+    let value = if applied_at(applied, pointer, false) is .Some(row) { row.value.clone() } else {
+        if engine.memory.read<u64>(pointer) != .Some(site(LimitedUseTechBonus.VTABLE_RVA, OVERFLOW)?) { return refused(GRANT_TABLE)? }
+        speed_bonus_value(pointer, bonus.expect(LimitedUseTechBonus.ID, GRANT_ID)?)?
+    }
+    let id = value.id.to_u32()
+    out.push(.SpeedGrant, value.speed_bonus_raw, value.ahead_reduction_raw, place, id, value.name.clone())
+    let uses = bonus.expect(LimitedUseTechBonus.USES, GRANT_USES)?
+    let claims = bonus.expect(LimitedUseTechBonus.CLAIMS, "research grant claims unreadable")?
+    out.push(.GrantUses, uses.to_i64(), claims.to_i64(), 0, id, [])
+    push_restrictions(bonus.address_of(LimitedUseTechBonus.TECHNOLOGIES), bonus.address_of(LimitedUseTechBonus.CATEGORIES), 0, id, mut out)?
+}
+
+priv fn push_cost_grant(pointer: u64, place: u32, applied: [BonusRow], mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bonus = object<LimitedUseTechCostReduction>(pointer)
+    let (value, reduction) = if applied_at(applied, pointer, true) is .Some(row) { (row.value.clone(), row.cost_reduction_raw ?? 0) } else {
+        if engine.memory.read<u64>(pointer) != .Some(site(LimitedUseTechCostReduction.VTABLE_RVA, OVERFLOW)?) { return refused(GRANT_TABLE)? }
+        cost_reduction_value(pointer, bonus.expect(LimitedUseTechCostReduction.ID, GRANT_ID)?)?
+    }
+    let id = value.id.to_u32()
+    out.push(.CostGrant, reduction, value.ahead_reduction_raw, place, id, value.name.clone())
+    out.push(.GrantUses, bonus.expect(LimitedUseTechCostReduction.USES, GRANT_USES)?.to_i64(), 0, 1, id, [])
+    push_restrictions(bonus.address_of(LimitedUseTechCostReduction.TECHNOLOGIES), bonus.address_of(LimitedUseTechCostReduction.CATEGORIES), 1, id, mut out)?
+}
+
+/// What a bonus can be spent on. Both lists lie at an address; `kind` is 1 for a cost reduction.
+priv fn push_restrictions(technologies: u64, categories: u64, kind: u32, id: u32, mut out: ModifierRows) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let unreadable = "research grant restriction identity unreadable"
+    each_linked(list_at(technologies, 8)?) { definition =>
+        let template = object<TechnologyTemplate>(definition)
+        let handle = template.expect(TechnologyTemplate.TECHNOLOGY_HANDLE, unreadable)?
+        let index = template.expect(TechnologyTemplate.DATABASE_INDEX, "research grant technology index unreadable")?
+        out.push(.GrantTechnology, handle.to_i64(), index.to_i64(), kind, id, [])
+    }?
+    each_linked(list_at(categories, 8)?) { category => out.push(.GrantCategory, need(engine.memory.read<u32>(category.wrapping_add(CATEGORY_TOKEN_AT)), unreadable)?.to_i64(), 0, kind, id, []) }?
+}
