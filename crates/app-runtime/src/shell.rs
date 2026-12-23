@@ -792,10 +792,7 @@ fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
         let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
         for _ in 0..pool.threads() {
             let gate = Arc::clone(&gate);
-            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                released(&gate);
-                Done::Held
-            }, |_| Done::Held);
+            pool.run_each(HELD_BY_SCRIPT.to_owned(), move |_| released(&gate));
         }
         *holding = Some(gate);
     }
