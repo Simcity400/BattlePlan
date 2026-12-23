@@ -67,7 +67,7 @@ priv fn Database.add_file(mut database: Database, words: content.script.Vocabula
             let .Some(fields) = item.value.items() else { continue }
             for field in fields {
                 if !field.keyword_is("color") { continue }
-                let reads = database.colors[at].clone() ?? content.script.color_reads.ColorReads.new()
+                let reads = database.colors[at] ?? content.script.color_reads.ColorReads.new()
                 reads.read(field)
                 database.colors[at] = .Some(reads)
             }

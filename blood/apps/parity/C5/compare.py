@@ -104,7 +104,7 @@ def main():
         shutil.copytree(args.names / "stacks", args.work / "stacks")
     made_stack(args.work)
     # The app's own folders lie below the work folder, so that nothing here can touch the user's.
-    environment = {**os.environ, "LOCALAPPDATA": str((args.work / "local").resolve()), "APPDATA": str((args.work / "config").resolve())}
+    environment = {**os.environ, "LOCALAPPDATA": str((args.work / "local").resolve()), "APPDATA": str((args.work / "config").resolve()), "BATTLEPLAN_CACHE": str((args.work / "local/cache").resolve())}
     if not (args.work / "settings.bin").exists():
         subprocess.run([rust, "inputs", args.work, args.game, args.work / "inputs.txt"], check=True, env=environment)
     failed = 0

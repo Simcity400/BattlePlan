@@ -282,7 +282,7 @@ priv fn title_of(texts: content.texts.localisation.Localisation, key: str) -> Op
     if texts.get(key) is .None { return .None }
     let raw = texts.localise(key) catch {
         content.texts.localisation.Unlocalised { cause: .Withheld(_), .. } => return .Some(content.texts.localisation.WITHHELD_TEXT.clone())
-        _ => return .None
+        content.texts.localisation.Unlocalised { .. } => return .None
     }
     let plain = content.texts.localisation.plain_text(raw) catch { content.Refused { .. } => return .None }
     if game.text.trim(plain).len() == 0 { .None } else { .Some(plain) }
