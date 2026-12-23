@@ -254,3 +254,384 @@ pub struct ManpowerValue {
     pub tag: Vec<u8>
     pub value: i32
 }
+
+/// The pool of equipment in the field `key`.
+pub fn pool(items: content.save.Fields, key: str) -> Option<Pool> fails { content.Failure } {
+    if items.block(key)? is .Some(inside) { .Some(parse_pool(inside)?) } else { .None }
+}
+pub fn parse_pool(items: content.save.Fields) -> Pool fails { content.Failure } {
+    let equipment: Vec<Equipment> = []
+    for at in items.places("equipment") {
+        let fields = items.inside(at)?
+        let variant = fields.required_handle("id", "saved equipment pool entry lacks its typed id")?
+        equipment.push(Equipment { variant, amount: fields.required_decimal("amount")? })
+    }
+    Pool { equipment, allow_zero_entries: items.boolean("allow_zero_entries")? }
+}
+
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let variants: Option<std.BTreeMap<u64, Variant>> = .None
+    if root.block("equipments")? is .Some(saved) {
+        let all: std.BTreeMap<u64, Variant> = std.BTreeMap.new()
+        for at in 0..saved.len() {
+            let definition = saved.filled_key_at(at, "saved equipment has no definition key")?
+            let fields = saved.inside(at)?
+            let id = fields.required_handle("id", "saved equipment lacks its typed id")?
+            content.save.insert_unique(mut all, id, parse_variant(id, definition, fields)?, "duplicate full saved equipment handle")?
+        }
+        variants = .Some(all)
+    }
+    let template_states: std.BTreeMap<Vec<u8>, TemplateState> = std.BTreeMap.new()
+    let unit_bonuses: std.BTreeMap<Vec<u8>, Result<Vec<content.save.production.unit_bonuses.UnitBonus>, str>> = std.BTreeMap.new()
+    if !countries.is_present() { return Pack { variants, divisions: .None, countries: .None, template_states, unit_bonuses } }
+    let divisions: std.BTreeMap<u64, Division> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "saved country has no tag")?
+        let country = content.save.block_of(countries.at(index).value)?
+        let .Some(units) = country.block("units")? else { continue }
+        for at in units.places("division") {
+            let fields = units.inside(at)?
+            let id = fields.object_id()?
+            let equipment = pool(fields, "equipment")?
+            let upgrades: Option<ArmyUpgrades> = .None
+            if fields.block("requests")? is .Some(requests) && requests.block("upgrades")? is .Some(inside) { upgrades = .Some(army_upgrades(inside)?) }
+            content.save.insert_unique(mut divisions, id, Division { id, roster_owner: tag.to_vec(), equipment, upgrades }, "duplicate full division equipment parent handle")?
+        }
+    }
+    let productions: std.BTreeMap<Vec<u8>, Country> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "country has no tag")?
+        let fields = content.save.block_of(countries.at(index).value)?
+        let production: Option<Production> = .None
+        if fields.block("production")? is .Some(inside) { production = .Some(parse_production(inside)?) }
+        let deployment: Option<Vec<Conveyor>> = .None
+        if fields.block("deployment")? is .Some(inside) { deployment = .Some(conveyors(inside)?) }
+        template_states.insert(tag.to_vec(), template_state(fields)?)
+        let bonuses = try country_bonuses(fields)
+        unit_bonuses.insert(tag.to_vec(), match move bonuses { .Ok(list) => .Ok(list), .Err(failure) => .Err(failure.why) })
+        content.save.insert_unique(mut productions, tag.to_vec(), Country { production, deployment }, "duplicate production country tag")?
+    }
+    Pack { variants, divisions: .Some(divisions), countries: .Some(productions), template_states, unit_bonuses }
+}
+priv fn country_bonuses(country: content.save.Fields) -> Vec<content.save.production.unit_bonuses.UnitBonus> fails { content.Failure } {
+    if country.block("deployment")? is .Some(deployment) { content.save.production.unit_bonuses.read(deployment)? } else { [] }
+}
+priv fn template_state(country: content.save.Fields) -> TemplateState fails { content.Failure } {
+    let deployment = country.block("deployment")?
+    let selected_staff: Option<Option<u64>> = .None
+    if deployment is .Some(inside) { selected_staff = .Some(inside.handle("default_hq_template")?) }
+    let occupation = country.block("occupation_status")?
+    let garrison_priority: Option<i32> = .None
+    if occupation is .Some(status) { garrison_priority = .Some(status.int("priority")? ?? 1) }
+    let next_hq_order: Option<i32> = .None
+    if deployment is .Some(inside) { next_hq_order = inside.int("hq_next_deploy_order")? }
+    let garrisons: Option<std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>>> = .None
+    if occupation is .Some(status) { garrisons = .Some(garrison_templates(status)?) }
+    TemplateState { garrison_priority, selected_staff, next_hq_order, lock_all: country.flag("templates_locked")?, garrisons }
+}
+/// Which division template keeps order: the country's own choice, that for an occupied country, that for one of its states.
+priv fn garrison_templates(items: content.save.Fields) -> std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>> fails { content.Failure } {
+    let chosen: std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>> = std.BTreeMap.new()
+    chosen.insert((.None, .None), items.handle("division_template_id")?)
+    let .Some(occupation) = items.block("occupation")? else { return chosen }
+    for at in 0..occupation.len() {
+        let tag = occupation.filled_key_at(at, "garrison group has no country")?
+        let fields = occupation.inside(at)?
+        content.save.insert_unique(mut chosen, (.Some(tag.to_vec()), .None), fields.handle("division_template_id")?, "duplicate garrison country selection")?
+        if fields.block("garrison_template_by_state")? is .Some(states) {
+            for place in 0..states.len() {
+                let id: u32 = content.save.integer(states.key_at(place, "garrison state selection has no state")?)?
+                content.save.insert_unique(mut chosen, (.Some(tag.to_vec()), .Some(id)), .Some(states.handle_at(place)?), "duplicate garrison state selection")?
+            }
+        }
+    }
+    chosen
+}
+
+priv fn scalars(items: content.save.Fields) -> Vec<Vec<u8>> fails { content.Failure } {
+    let list: Vec<Vec<u8>> = []
+    for at in 0..items.len() { list.push(items.scalar_at(at)?.to_vec()) }
+    list
+}
+/// Amounts by name.
+priv fn named(items: Option<content.save.Fields>, why: str) -> Option<Vec<(Vec<u8>, content.parser.Decimal)>> fails { content.Failure } {
+    let .Some(items) = items else { return .None }
+    let list: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..items.len() {
+        let name = items.key_at(at, why)?.to_vec()
+        list.push((name, items.decimal_at(at)?))
+    }
+    .Some(list)
+}
+priv fn equipment_roster(items: content.save.Fields, key: str) -> Option<Vec<u64>> fails { content.Failure } {
+    if items.value(key)? is .Some(value) { .Some(content.save.economy.equipment_roster(value)?) } else { .None }
+}
+
+priv fn parse_production(items: content.save.Fields) -> Production fails { content.Failure } {
+    let container = items.block("production_licenses")?
+    if container is .Some(inside) {
+        for item in inside.items {
+            if item.key is .Some(key) && key.view_of() != b"available" && key.view_of() != b"owned_license" {
+                fail content.save.invalid("saved licence container holds unmodelled key ${std.text.from_utf8_lossy(key)}")
+            }
+        }
+    }
+    let lines: Vec<Line> = []
+    for at in 0..items.len() {
+        let item = items.items[at]
+        let kind: u8 = if item.has_key(b"military_lines") { 0 } else if item.has_key(b"naval_lines") { 1 } else if item.has_key(b"ship_refit_lines") { 2 } else if item.has_key(b"railway_gun_lines") { 3 } else { continue }
+        lines.push(parse_line(kind, items.inside(at)?)?)
+    }
+    let design_templates: Vec<DesignTemplate> = []
+    if items.block("discount")? is .Some(inside) {
+        for at in 0..inside.len() {
+            let fields = inside.inside(at)?
+            let uses: i32 = fields.required_int("uses")?
+            let factor = fields.required_decimal("discount")?
+            design_templates.push(DesignTemplate { uses, factor, equipment: scalars(fields.required_block("types")?)? })
+        }
+    }
+    let project_modules: Vec<Vec<u8>> = if items.block("enable_equipment_modules")? is .Some(inside) { scalars(inside)? } else { [] }
+    let stockpile = pool(items, "equipments")?
+    let licenses: Option<Vec<u64>> = .None
+    let license_records: Option<Vec<LicenseRecord>> = .None
+    if container is .Some(inside) {
+        licenses = .Some(inside.handles("available")?)
+        let records: Vec<LicenseRecord> = []
+        for at in inside.places("owned_license") { records.push(license_record(inside.inside(at)?)?) }
+        license_records = .Some(records)
+    }
+    let available_variants = equipment_roster(items, "available_equipments")?
+    let foreign_lease_variants = equipment_roster(items, "foreign_lease_equipments")? ?? []
+    let dirty = items.boolean("dirty")?
+    let organisations: Vec<Organisation> = []
+    if items.block("industrial_organisations")? is .Some(inside) {
+        for at in 0..inside.len() {
+            let key = inside.key_at(at, "saved organisation has no key")?
+            organisations.push(organisation(key, inside.inside(at)?)?)
+        }
+    }
+    let policies: Vec<Policy> = []
+    if items.block("policies")? is .Some(inside) {
+        for at in 0..inside.len() {
+            let fields = inside.inside(at)?
+            let key = inside.key_at(at, "saved MIO policy lacks key")?.to_vec()
+            policies.push(Policy { key, cost: fields.required_int("cost")?, cooldown_days: fields.required_int("cooldown")? })
+        }
+    }
+    Production { lines, stockpile, licenses, license_records, available_variants, foreign_lease_variants, dirty, organisations, policies, design_templates, project_modules }
+}
+
+priv fn license_record(items: content.save.Fields) -> LicenseRecord fails { content.Failure } {
+    let equipment = items.handles("equipment")?
+    LicenseRecord {
+        lended_cic: items.required_int("lended_cic")?
+        required_cic: items.required_int("required_cic")?
+        owner: items.required("owner")?
+        giver: items.required("giver")?
+        start_date: items.required_date("start_date")?
+        parent: items.required_handle("parent", "saved licence record lacks its parent variant")?
+        equipment
+    }
+}
+priv fn conveyors(items: content.save.Fields) -> Vec<Conveyor> fails { content.Failure } {
+    let list: Vec<Conveyor> = []
+    for at in items.places("military_deployment_conveyor") {
+        let fields = items.inside(at)?
+        let lines: Vec<DeploymentLine> = []
+        for place in fields.places("military_deployment_line") { lines.push(deployment_line(fields.inside(place)?)?) }
+        list.push(Conveyor {
+            id: fields.object_id()?
+            template: fields.required_handle("division_template_id", "saved conveyor lacks its division template")?
+            name: content.save.needed(fields.bytes("name")?, "deployment conveyor lacks its unconditional name field")?
+            amount: fields.required_int("amount")?
+            location: fields.required_int("location")?
+            priority: fields.required_int("priority")?
+            role: fields.bytes("role")?
+            closed: fields.boolean("closed")?
+            government_in_exile_tag: fields.bytes("government_in_exile_tag")?
+            lines
+        })
+    }
+    list
+}
+priv fn deployment_line(items: content.save.Fields) -> DeploymentLine fails { content.Failure } {
+    let name = items.block("division_name")? ?? content.save.Fields { items: [] }
+    let id = items.object_id()?
+    let name_order: Option<i32> = name.int("name_order")?
+    let name_type: Option<i32> = name.int("type")?
+    let name_ordered = name.boolean("is_name_ordered")?
+    let name_override = name.bytes("override")?
+    let name_override_programmatic = name.boolean("override_set_programmatically")?
+    let amount: Option<i32> = items.int("amount")?
+    let deployment: Option<Deployment> = .None
+    if items.block("military_deployment")? is .Some(fields) {
+        deployment = .Some(Deployment {
+            training: fields.decimal("training")?
+            max_training: fields.decimal("max_training")?
+            max_manpower: fields.int("max_manpower")?
+            manpower_have: manpower(fields, "army_manpower_value")?
+            manpower_need: manpower(fields, "army_manpower_need")?
+            equipment: pool(fields, "equipment")?
+            halting_reason: fields.int("halting_reason")?
+            priority: fields.int("priority")?
+        })
+    }
+    DeploymentLine { id, name_order, name_type, name_ordered, name_override, name_override_programmatic, amount, deployment }
+}
+priv fn manpower(items: content.save.Fields, key: str) -> Option<Vec<ManpowerValue>> fails { content.Failure } {
+    let .Some(inside) = items.block(key)? else { return .None }
+    let values: Vec<ManpowerValue> = []
+    for at in 0..inside.len() {
+        if !inside.items[at].has_key(b"value") { fail content.save.invalid("saved manpower container holds a foreign key") }
+        let entry = inside.inside(at)?
+        values.push(ManpowerValue { tag: entry.required("tag")?, value: entry.required_int("value")? })
+    }
+    .Some(values)
+}
+
+priv fn parse_variant(id: u64, definition: [u8], items: content.save.Fields) -> Variant fails { content.Failure } {
+    let modules: Option<Vec<Module>> = .None
+    if items.block("modules")? is .Some(inside) {
+        let list: Vec<Module> = []
+        for at in 0..inside.len() {
+            let slot = inside.key_at(at, "saved variant module has no slot")?.to_vec()
+            list.push(Module { slot, definition: inside.scalar_at(at)?.to_vec() })
+        }
+        modules = .Some(list)
+    }
+    let upgrades: Option<Vec<Upgrade>> = .None
+    if items.block("upgrades")? is .Some(outer) {
+        let inside = outer.required_block("upgrades")?
+        let list: Vec<Upgrade> = []
+        for at in 0..inside.len() {
+            inside.unnamed(at, "saved variant upgrade is not an anonymous pair")?
+            let pair = inside.inside(at)?
+            if pair.len() != 2 || pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("saved variant upgrade must contain definition and level") }
+            let upgrade = pair.scalar_at(0)?.to_vec()
+            list.push(Upgrade { definition: upgrade, level: pair.int_at(1)? })
+        }
+        upgrades = .Some(list)
+    }
+    let display_name = items.bytes("name")?
+    let variant_name = items.bytes("position")?
+    let append_variant_name = items.boolean("show_position")?
+    let obsolete = items.boolean("obsolete")?
+    let creator = items.bytes("creator")?
+    let origin = items.bytes("origin")?
+    let override_model = items.bytes("override_model")?
+    let override_sprite = items.bytes("override_sprite")?
+    let version: Option<u8> = items.int("version")?
+    let design = design_state(items)?
+    let organisation_marker: Option<i32> = items.int("number_of_design_team_traits")?
+    Variant {
+        id
+        definition: definition.to_vec()
+        display_name
+        variant_name
+        append_variant_name
+        obsolete
+        creator
+        origin
+        override_model
+        override_sprite
+        modules
+        upgrades
+        version
+        organisation_marker
+        organisation: items.handle("design_team")?
+        organisation_bonuses: named(items.block("design_team_bonus")?, "design bonus lacks token")? ?? []
+        design
+    }
+}
+priv fn design_state(items: content.save.Fields) -> DesignState fails { content.Failure } {
+    let parent = items.handle("parent_id")?
+    let max_version: Option<u8> = items.int("max_version")?
+    let is_frame = items.boolean("is_frame")?
+    let auto_upgraded = items.boolean("auto_upgraded")?
+    let highlight = items.boolean("highlight")?
+    let can_upgrade_type = items.boolean("can_upgrade_type")?
+    let can_upgrade_variant = items.boolean("can_upgrade_variant")?
+    let can_upgrade_modules = items.boolean("can_upgrade_modules")?
+    let manpower: Option<i32> = items.int("manpower")?
+    let role_icon_index: Option<i32> = items.int("role_icon_index")?
+    let division_names_group = items.bytes("division_names_group")?
+    let named_bonuses: Option<Vec<u32>> = .None
+    if items.block("named_equipment_bonuses")? is .Some(inside) {
+        let list: Vec<u32> = []
+        for at in 0..inside.len() { list.push(inside.int_at(at)?) }
+        named_bonuses = .Some(list)
+    }
+    let ideas: Option<Vec<Vec<u8>>> = .None
+    if items.block("ideas")? is .Some(inside) { ideas = .Some(scalars(inside)?) }
+    DesignState {
+        parent
+        max_version
+        is_frame
+        auto_upgraded
+        highlight
+        can_upgrade_type
+        can_upgrade_variant
+        can_upgrade_modules
+        manpower
+        role_icon_index
+        division_names_group
+        named_bonuses
+        ideas
+        design_team: items.handle("design_team")?
+        design_team_bonus: named(items.block("design_team_bonus")?, "variant design team bonus lacks a name")?
+    }
+}
+
+priv fn signed_word(items: content.save.Fields, key: str) -> Option<u32> fails { content.Failure } {
+    let number: Option<i32> = items.int(key)?
+    if number is .Some(number) { .Some(number.to_u32()) } else { .None }
+}
+priv fn army_upgrades(items: content.save.Fields) -> ArmyUpgrades fails { content.Failure } {
+    let priority = signed_word(items, "priority")?
+    let requests: Vec<UpgradeRequest> = []
+    let deliveries: Vec<Delivery> = []
+    for at in 0..items.len() {
+        if items.items[at].has_key(b"request") {
+            let fields = items.inside(at)?
+            requests.push(UpgradeRequest { equipment: fields.handle("equipment_variant_index")?, request: fields.required_decimal("request")?, total: fields.required_decimal("total")? })
+        } else if items.items[at].has_key(b"delivery") {
+            deliveries.push(parse_delivery(items.inside(at)?)?)
+        }
+    }
+    ArmyUpgrades { priority, requests, deliveries }
+}
+pub fn parse_line(kind: u8, fields: content.save.Fields) -> Line fails { content.Failure } {
+    let base = parse_line_base(fields)?
+    let variant = fields.required_handle("equipment_variant_index", "saved production line lacks its variant handle")?
+    let mio = fields.handle("industrial_manufacturer")?
+    let requested_factories: i32 = fields.required_int("requested_factories")?
+    let factory_efficiencies: Vec<i64> = []
+    if fields.block("factory_efficiencies")? is .Some(inside) {
+        for at in 0..inside.len() {
+            inside.unnamed(at, "saved factory efficiency has a key")?
+            factory_efficiencies.push(content.save.economy.FuelQuantity.parse(inside.scalar_at(at)?)?.raw()?)
+        }
+    }
+    let converting = fields.boolean("is_converting")?
+    if converting is .Some(false) { fail content.save.invalid("saved is_converting is written only when set") }
+    Line { base, kind, variant, mio, requested_factories, factory_efficiencies, converting: converting is .Some(_) }
+}
+pub fn parse_line_base(items: content.save.Fields) -> LineBase fails { content.Failure } {
+    LineBase {
+        id: items.object_id()?
+        cost: items.required_decimal("cost")?
+        speed: items.decimal("speed")?
+        produced: items.decimal("produced")?
+        active_factories: items.int("active_factories")?
+        priority: items.required_int("priority")?
+        amount: items.required_int("amount")?
+    }
+}
+pub fn parse_delivery(items: content.save.Fields) -> Delivery fails { content.Failure } {
+    let status = signed_word(items, "status")?
+    let progress = items.decimal("progress")?
+    let begun = status is .Some(1)
+    if begun != progress is .Some(_) { fail content.save.invalid("saved upgrade delivery must carry progress exactly when status is 1") }
+    Delivery { status, progress, total_progress: items.decimal("total_progress")?, produced: parse_pool(items.required_block("produced")?)? }
+}

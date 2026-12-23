@@ -24,3 +24,48 @@ pub struct UnitBonusGrant {
     pub display_as_percentage: Option<bool>
     pub stats: Vec<(Vec<u8>, content.parser.Decimal)>
 }
+
+priv const ANONYMOUS: str = "unit modifier has an anonymous member"
+
+pub fn read(deployment: content.save.Fields) -> Vec<UnitBonus> fails { content.Failure } {
+    let bonuses: Vec<UnitBonus> = []
+    let .Some(list) = deployment.block("unit_modifiers")? else { return bonuses }
+    for at in 0..list.len() {
+        list.unnamed(at, "unit modifier entry is not anonymous")?
+        bonuses.push(unit_bonus(list.inside(at)?)?)
+    }
+    bonuses
+}
+priv fn unit_bonus(items: content.save.Fields) -> UnitBonus fails { content.Failure } {
+    let targets: Vec<UnitBonusTarget> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, ANONYMOUS)?
+        if items.items[at].value is .Block(_) {
+            targets.push(target(key, items.inside(at)?)?)
+        } else if key != b"type" && key != b"number" && key != b"id" && key != b"localization_key" {
+            fail content.save.invalid("unit modifier entry has an unknown field ${std.text.from_utf8_lossy(key)}")
+        }
+    }
+    UnitBonus { targets, kind: items.bytes("type")?, number: items.int("number")?, id: items.bytes("id")?, label: items.bytes("localization_key")? }
+}
+priv fn target(token: [u8], items: content.save.Fields) -> UnitBonusTarget fails { content.Failure } {
+    let stats: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    let grants: Vec<UnitBonusGrant> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, ANONYMOUS)?
+        if items.items[at].value is .Block(_) {
+            if key == b"battalion_mult" { grants.push(grant(items.inside(at)?)?) }
+        } else if key != b"combat_width" && key != b"priority" && key != b"ai_priority" && key != b"sprite" {
+            stats.push((key.to_vec(), items.decimal_at(at)?))
+        }
+    }
+    UnitBonusTarget { token: token.to_vec(), combat_width: items.decimal("combat_width")?, stats, grants }
+}
+priv fn grant(items: content.save.Fields) -> UnitBonusGrant fails { content.Failure } {
+    let stats: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, ANONYMOUS)?
+        if key != b"category" && key != b"add" && key != b"display_as_percentage" { stats.push((key.to_vec(), items.decimal_at(at)?)) }
+    }
+    UnitBonusGrant { category: items.bytes("category")?, add: items.boolean("add")?, display_as_percentage: items.boolean("display_as_percentage")?, stats }
+}

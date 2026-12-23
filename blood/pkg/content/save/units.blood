@@ -275,3 +275,482 @@ pub struct DivisionHistoryEntry {
     pub provinces: Vec<u32>
     pub sunk_ship: Option<content.save.naval_history.SunkShip>
 }
+
+pub const Acclimatization.OMITTED_MAXIMUM_RAW: i64 = 10_000_000
+
+pub fn parse_division_templates(root: content.save.Fields) -> std.BTreeMap<u64, DivisionTemplate> fails { content.Failure } {
+    let templates: std.BTreeMap<u64, DivisionTemplate> = std.BTreeMap.new()
+    let .Some(saved) = root.block("division_templates")? else { return templates }
+    for at in 0..saved.len() {
+        if !saved.items[at].has_key(b"division_template") { fail content.save.invalid("unexpected division template registry entry") }
+        let template = division_template(saved.inside(at)?)?
+        content.save.insert_unique(mut templates, template.template, template, "duplicate division template handle")?
+    }
+    templates
+}
+priv fn division_template(fields: content.save.Fields) -> DivisionTemplate fails { content.Failure } {
+    let template = fields.required_handle("id", "division template lacks id")?
+    let composition: std.BTreeMap<(u8, u32, u32), Vec<u8>> = std.BTreeMap.new()
+    let kinds: [str; 3] = ["regiments", "support", "regimental_support"]
+    for kind in 0u64..3 {
+        let .Some(units) = fields.block(kinds[kind])? else { continue }
+        for at in 0..units.len() {
+            let name = units.filled_key_at(at, "template subunit name absent")?
+            let position = units.inside(at)?
+            let x: u32 = position.required_int("x")?
+            let y: u32 = position.required_int("y")?
+            content.save.insert_unique(mut composition, (kind.to_u8(), x, y), name.to_vec(), "duplicate division template grid cell")?
+        }
+    }
+    let country = fields.required("country")?
+    let name = fields.bytes("name")?
+    let name_key = fields.bytes("localization_key")?
+    let origin_type = fields.bytes("origin_type")?
+    let custom_icon: i32 = fields.required_int("template_counter")?
+    let custom_icon_nato = fields.needed_flag("ingame_set_template_counter", "template lacks counter override flag")?
+    let foreign_template_tag = fields.bytes("foreign_template_tag")?
+    let names_group = fields.bytes("division_names_group")?
+    let settings = template_settings(fields)?
+    let excluded_variants: Vec<u64> = []
+    if fields.block("not_allowed_equipment")? is .Some(excluded) {
+        for at in 0..excluded.len() {
+            if !excluded.items[at].has_key(b"equipment_variant_index") { fail content.save.invalid("unexpected template equipment exclusion key") }
+            excluded_variants.push(excluded.handle_at(at)?)
+        }
+    }
+    let model_category: Option<u64> = fields.int("override_model_equipment_category_filter")?
+    let model_entity = fields.bytes("override_model")?
+    DivisionTemplate {
+        origin_type
+        template
+        country
+        name_present: name is .Some(_)
+        name: name ?? []
+        name_key_present: name_key is .Some(_)
+        name_key: name_key ?? []
+        custom_icon
+        custom_icon_nato
+        foreign_template_tag
+        composition
+        names_group
+        settings
+        excluded_variants
+        model_category
+        model_entity_present: model_entity is .Some(_)
+        model_entity: model_entity ?? []
+    }
+}
+priv fn template_settings(fields: content.save.Fields) -> DivisionTemplateSettings fails { content.Failure } {
+    let role = fields.bytes("role")?
+    let priority: Option<i32> = fields.int("priority")?
+    let is_army_hq = fields.flag("is_army_hq")?
+    let locked = fields.flag("is_locked")?
+    let obsolete = fields.flag("obsolete")?
+    let obsolete_change_date: Option<i32> = .None
+    if fields.saved_date("obsolete_change_date")? is .Some(changed) { obsolete_change_date = .Some(changed.engine_hour()?) }
+    let force_allow_recruiting = fields.flag("force_allow_recruiting")?
+    let allow_new_equipment = fields.boolean("allow_new_equipment")?
+    let allow_foreign_equipment = fields.boolean("allow_foreign_equipment")?
+    let parent = fields.handle("parent")?
+    let creator_country = fields.bytes("original_tag")?
+    let origin_type = fields.bytes("origin_type")?
+    let fake_intel = fields.flag("is_fake_intel_division")?
+    let division_cap: Option<i32> = fields.int("division_cap")?
+    let equipment_niche: Option<i32> = fields.int("equipment_niche")?
+    let forbidden_equipment: Vec<u32> = []
+    if fields.block("forbidden_equipment_types")? is .Some(tokens) {
+        for at in 0..tokens.len() {
+            if !tokens.items[at].has_key(b"token") { fail content.save.invalid("unexpected forbidden template equipment key") }
+            forbidden_equipment.push(tokens.int_at(at)?)
+        }
+    }
+    DivisionTemplateSettings {
+        priority
+        role
+        is_army_hq
+        locked
+        obsolete
+        obsolete_change_date
+        force_allow_recruiting
+        allow_new_equipment
+        allow_foreign_equipment
+        parent
+        creator_country
+        origin_type
+        fake_intel
+        division_cap
+        equipment_niche
+        forbidden_equipment
+    }
+}
+
+pub fn parse_railway_gun(roster_owner: [u8], items: content.save.Fields) -> RailwayGun fails { content.Failure } {
+    let id = items.own_handle("railway gun has conflicting repeated typed ids", "railway gun lacks its typed id")?
+    let province: Option<u32> = items.int("location")?
+    if province is .Some(0) { fail content.save.invalid("railway gun explicitly saves location zero; null location must be omitted") }
+    let combats: Vec<u64> = []
+    if items.block("combat")? is .Some(inside) {
+        for at in 0..inside.len() {
+            inside.unnamed(at, "railway gun combat list has keyed entry")?
+            combats.push(inside.handle_at(at)?)
+        }
+    }
+    RailwayGun {
+        id
+        name: items.bytes("name")?
+        roster_owner: roster_owner.to_vec()
+        logical_owner: items.required("logical_country")?
+        expeditionary_owner: items.bytes("expeditionary_owner")?
+        province
+        path: items.integers("path")?
+        support_attack: items.int("support_attack")?
+        full_path: items.integers("full_path")?
+        strategic_redeployment: items.flag("strategic_redeployment")?
+        exile: items.flag("exile")?
+        withdrawal: items.flag("withdraw")?
+        strength: items.required_decimal("strength")?
+        combats
+        country_intel: country_intel(items)?
+        queued_actions: queued_actions(items)?
+    }
+}
+pub fn parse_division(roster_owner: [u8], items: content.save.Fields) -> Division fails { content.Failure } {
+    let id = items.own_handle("division has conflicting repeated typed ids", "division lacks its typed id")?
+    let province: Option<u32> = items.int("location")?
+    if province is .Some(0) { fail content.save.invalid("division explicitly saves location zero; null location must be omitted") }
+    let disrupted_supply = items.decimal("disrupted_supply")?
+    if disrupted_supply is .Some(amount) && amount.raw <= 0 { fail content.save.invalid("division explicitly saves nonpositive disrupted_supply; the writer must omit it") }
+    Division {
+        id
+        roster_owner: roster_owner.to_vec()
+        logical_owner: items.required("logical_country")?
+        expeditionary_owner: items.bytes("expeditionary_owner")?
+        province
+        template: items.handle("division_template_id")?
+        alternate_template: items.handle("fake_intel_division_template_id")?
+        separate_counter: items.flag("leader")?
+        hit_points: items.required_decimal("strength")?
+        organisation: items.required_decimal("organisation")?
+        country_intel: country_intel(items)?
+        presentation: division_presentation(items, disrupted_supply)?
+    }
+}
+priv fn division_presentation(items: content.save.Fields, move disrupted_supply: Option<content.parser.Decimal>) -> DivisionPresentation fails { content.Failure } {
+    let experience = items.decimal("experience")?
+    let pending_template = items.handle("old_division_template_id")?
+    let history: Option<DivisionHistory> = .None
+    if items.block("army_history")? is .Some(inside) { history = .Some(division_history(inside)?) }
+    let officer_experience: Option<content.parser.Decimal> = .None
+    if items.block("held_officer")? is .Some(officer) { officer_experience = officer.decimal("experience")? }
+    let career_counter: Option<i32> = items.int("killed")?
+    let fuel_requested = items.decimal("fuel_requested")?
+    let path = items.integers("path")?
+    let support_attack: Option<u32> = items.int("support_attack")?
+    let full_path = items.integers("full_path")?
+    let previous: Option<u32> = items.int("previous")?
+    let movement_progress = items.decimal("movement_progress")?
+    let withdrawal = items.flag("withdraw")?
+    let exile = items.flag("exile")?
+    let movement_priority = movement_priority(items)?
+    let dig_in = items.decimal("dig_in")?
+    let dig_in_cap = items.decimal("dig_in_cap")?
+    let max_supply = items.decimal("max_supply")?
+    let army_current_supply_ratio = items.decimal("army_current_supply_ratio")?
+    let out_of_supply_days: Option<i32> = items.int("out_of_supply_days")?
+    let fuel = items.decimal("fuel")?
+    let strategic_redeployment = items.flag("strategic_redeployment")?
+    let named: Option<DivisionName> = .None
+    if items.block("division_name")? is .Some(inside) { named = .Some(division_name(inside)?) }
+    DivisionPresentation {
+        experience
+        history
+        pending_template
+        officer_experience
+        career_counter
+        fuel_requested
+        path
+        support_attack
+        full_path
+        previous
+        movement_progress
+        withdrawal
+        exile
+        movement_priority
+        dig_in
+        dig_in_cap
+        max_supply
+        army_current_supply_ratio
+        disrupted_supply
+        out_of_supply_days
+        fuel
+        strategic_redeployment
+        division_name: named
+        acclimatization: acclimatization(items)?
+        queued_actions: queued_actions(items)?
+    }
+}
+pub fn division_name(items: content.save.Fields) -> DivisionName fails { content.Failure } {
+    DivisionName {
+        kind: items.required_int("type")?
+        order: items.int("name_order")?
+        ordered: items.boolean("is_name_ordered")?
+        custom: items.bytes("override")?
+        programmatic: items.boolean("override_set_programmatically")?
+    }
+}
+priv fn queued_actions(items: content.save.Fields) -> u64 fails { content.Failure } {
+    let .Some(entries) = items.block("commandlist")? else { return 0 }
+    for item in entries.items { if item.key is .None { fail content.save.invalid("queued order entry lacks its type key") } }
+    entries.len()
+}
+priv fn movement_priority(items: content.save.Fields) -> Option<i32> fails { content.Failure } {
+    let .Some(name) = items.bytes("move_priority")? else { return .None }
+    let name = name.view_of()
+    if name == b"front_order" { .Some(0) } else if name == b"player_order" { .Some(2) } else if name == b"ai_player_order" { .Some(3) } else { fail content.save.invalid("unsupported saved move_priority") }
+}
+priv fn acclimatization(items: content.save.Fields) -> Option<Acclimatization> fails { content.Failure } {
+    let .Some(inside) = items.block("acclimatization")? else { return .None }
+    let read = Acclimatization { entries: [], maximum: .None }
+    for at in 0..inside.len() {
+        let key = inside.filled_key_at(at, "acclimatization entry lacks a key")?
+        if key == b"max_acclimatization" {
+            let maximum = inside.decimal_at(at)?
+            if read.maximum is .Some(_) { fail content.save.invalid("duplicate max_acclimatization") }
+            read.maximum = .Some(maximum)
+        } else if key != b"actively_gaining" && key != b"actively_gaining_speed" && key != b"other_loss" {
+            read.entries.push((key.to_vec(), inside.decimal_at(at)?))
+        }
+    }
+    .Some(read)
+}
+priv fn country_intel(items: content.save.Fields) -> Vec<IntelEntry> fails { content.Failure } {
+    let list: Vec<IntelEntry> = []
+    let .Some(entries) = items.block("country_intel")? else { return list }
+    if entries.len() == 0 || entries.len() % 3 != 0 { fail content.save.invalid("saved country_intel is empty or not a whole number of viewer triples") }
+    let words: Vec<i32> = []
+    for at in 0..entries.len() {
+        entries.unnamed(at, "saved country_intel must be an anonymous list")?
+        words.push(entries.int_at(at)?)
+    }
+    for at in 0..words.len() / 3 { list.push(IntelEntry { viewer: words[at * 3], timer_low: words[at * 3 + 1], level: words[at * 3 + 2] }) }
+    list
+}
+
+pub fn parse_land_combat(items: content.save.Fields, border_war: bool) -> LandCombat fails { content.Failure } {
+    let id = items.required_handle("id", "land combat lacks typed id")?
+    let province: i32 = items.required_int("location")?
+    LandCombat {
+        id
+        province: province.to_u32()
+        day: items.required_int("day")?
+        duration: items.required_int("duration")?
+        attackers: items.required_block("attacker")?.handles("unit")?
+        defenders: items.required_block("defender")?.handles("unit")?
+        details: content.save.combat_details.land(items, border_war)?
+    }
+}
+pub fn parse_fleet(owner: [u8], items: content.save.Fields) -> Fleet fails { content.Failure } {
+    let id = items.object_id()?
+    let name = items.bytes("name")?
+    let leader = items.handle("leader")?
+    Fleet { id, owner: owner.to_vec(), home_base: items.int("home_base")?, name, leader }
+}
+pub fn parse_task_force(owner: [u8], fleet: u64, items: content.save.Fields) -> TaskForce fails { content.Failure } {
+    let id = items.object_id()?
+    let name = items.bytes("name")?
+    let logical_owner = items.required("logical_country")?
+    let expeditionary_owner = items.bytes("expeditionary_owner")?
+    let province: Option<u32> = items.int("location")?
+    let mission: i32 = items.required_block("mission")?.required_int("mission")?
+    let country_intel = country_intel(items)?
+    let path = items.integers("path")?
+    let target: Option<i32> = items.int("support_attack")?
+    TaskForce {
+        id
+        fleet
+        name
+        roster_owner: owner.to_vec()
+        logical_owner
+        expeditionary_owner
+        province
+        mission
+        country_intel
+        path
+        target: if target is .Some(target) { .Some(target.to_u32()) } else { .None }
+        alternate_path: items.integers("full_path")?
+        movement_progress: items.decimal("movement_progress")?
+        retreat: items.flag("retreat")?
+        withdrawal: items.flag("withdraw")?
+        exile: items.flag("exile")?
+    }
+}
+priv fn ship_name(items: content.save.Fields) -> ShipName fails { content.Failure } {
+    ShipName {
+        kind: items.required_int("type")?
+        name_order: items.int("name_order")?
+        is_name_ordered: items.boolean("is_name_ordered")?
+        override_name: items.bytes("override")?
+        override_set_programmatically: items.boolean("override_set_programmatically")?
+        equipment: items.handle("equipment")?
+    }
+}
+pub fn parse_ship(task_force: u64, roster_ordinal: u32, items: content.save.Fields) -> Ship fails { content.Failure } {
+    let named: Option<ShipName> = .None
+    if items.block("ship_name")? is .Some(inside) { named = .Some(ship_name(inside)?) }
+    let manpower: Option<i32> = items.int("manpower")?
+    let max_manpower: Option<i32> = items.int("max_manpower")?
+    let has_criticals = items.block("critical_damage")? is .Some(_)
+    let id = items.object_id()?
+    Ship {
+        ship_name: named
+        manpower
+        max_manpower
+        has_criticals
+        roster_ordinal
+        id
+        task_force
+        strength: content.save.needed(items.decimal("strength")?, "ship lacks strength")?
+        organisation: content.save.needed(items.decimal("organisation")?, "ship lacks organisation")?
+        experience: items.decimal("experience")? ?? content.save.zero()
+        sunk_convoys: items.int("sunk_convoys")? ?? 0
+        equipment: content.save.production.pool(items, "equipment")?
+    }
+}
+
+pub fn parse_orders(country: [u8], items: content.save.Fields, mut orders: std.BTreeMap<(u64, u32), ArmyOrder>) fails { content.Failure } {
+    let .Some(theatres) = items.block("theatres")? else { return }
+    for at in theatres.places("theatre") {
+        let theatre = theatres.inside(at)?
+        for place in 0..theatre.len() {
+            if !theatre.items[place].has_key(b"orders_group") && !theatre.items[place].has_key(b"field_marshal_group") { continue }
+            let group = theatre.inside(place)?
+            let id = group.object_id()?
+            for index in 0..group.len() {
+                let item = group.items[index]
+                if !item.has_key(b"order_instance") && !item.has_key(b"fallback") && !item.has_key(b"virtual_fallback") { continue }
+                let order = army_order(country, id, group.inside(index)?)?
+                content.save.insert_unique(mut orders, (id, order.instance), order, "duplicate scoped army order instance in save")?
+            }
+        }
+    }
+}
+priv fn army_order(country: [u8], owner_group: u64, items: content.save.Fields) -> ArmyOrder fails { content.Failure } {
+    let instance: u32 = items.required_int("instance_id")?
+    let order_type: i32 = items.required_int("type")?
+    let active: i8 = items.int("can_execute")? ?? 0
+    let source: i32 = items.int("invasion_source")? ?? 0
+    ArmyOrder { owner_group, instance, country: country.to_vec(), order_type, active: active.to_u8(), paradrop_target: source.to_u32(), path: items.integers("path")?, target_states: items.integers("states")? }
+}
+
+pub fn parse_air_wings(root: content.save.Fields) -> std.BTreeMap<u64, AirWing> fails { content.Failure } {
+    let wings: std.BTreeMap<u64, AirWing> = std.BTreeMap.new()
+    let .Some(air) = root.block("strategic_air")? else { return wings }
+    for at in 0..air.len() {
+        let owner = air.filled_key_at(at, "strategic air country lacks tag")?
+        let pool_ordinal: u32 = 0
+        let country = air.inside(at)?
+        for place in country.places("air_wing_pool") {
+            let pool = country.inside(place)?
+            for index in pool.places("air_wings") {
+                let wing = air_wing(owner, pool, pool.inside(index)?, pool_ordinal)?
+                if pool_ordinal == std.u32.MAX { fail content.save.invalid("air wing pool ordinal exceeds u32") }
+                pool_ordinal += 1
+                content.save.insert_unique(mut wings, wing.id, wing, "duplicate full air wing handle in save")?
+            }
+        }
+    }
+    wings
+}
+priv fn air_wing(owner: [u8], pool: content.save.Fields, fields: content.save.Fields, pool_ordinal: u32) -> AirWing fails { content.Failure } {
+    let mission = fields.required_block("mission")?
+    let government_in_exile_tag = fields.bytes("government_in_exile_tag")?
+    let manpower: Option<i32> = fields.int("manpower")?
+    let id = fields.object_id()?
+    let reinforcement_setting: Option<u8> = fields.int("reinforcement_setting")?
+    let name = fields.bytes("name")?
+    let country_override = fields.required("tag")?
+    let air_base = pool.required_handle("air_base", "populated air pool lacks air_base")?
+    let planes: i32 = fields.required_int("count")?
+    let mask: i32 = mission.required_int("type")?
+    let mission_region: Option<u32> = mission.int("strategic_region")?
+    let mission_active = mission.boolean("active")?
+    let stop_training_at_max_xp = mission.flag("stop_training_at_max_xp")?
+    let penalty = mission.decimal("region_change_penalty")?
+    let progress = fields.decimal("transfer_progress")?
+    AirWing {
+        government_in_exile_tag
+        manpower
+        id
+        owner: owner.to_vec()
+        reinforcement_setting
+        name
+        country_override
+        air_base
+        planes
+        mission_mask: mask.to_u32()
+        mission_region
+        mission_active
+        stop_training_at_max_xp
+        region_change_penalty: if penalty is .Some(penalty) { .Some(penalty.raw) } else { .None }
+        transfer_progress: if progress is .Some(progress) { .Some(progress.raw) } else { .None }
+        transferring_to: fields.int("transferring_to")?
+        pool_ordinal
+    }
+}
+
+pub fn parse_naval_combat(items: content.save.Fields, mut participants: std.BTreeMap<(u64, u8, u32), NavalCombatParticipant>) -> NavalCombat fails { content.Failure } {
+    let id = items.object_id()?
+    let attacker = items.required_block("attacker")?
+    let defender = items.required_block("defender")?
+    combat_members(id, 0, attacker, mut participants)?
+    combat_members(id, 1, defender, mut participants)?
+    let province: i32 = items.required_int("location")?
+    let attackers = attacker.handles("unit")?
+    let defenders = defender.handles("unit")?
+    let attacker_positioning = attacker.required_decimal("positioning")?
+    let defender_positioning = defender.required_decimal("positioning")?
+    let attacker_anti_air = attacker.required_decimal("anti_air")?
+    let defender_anti_air = defender.required_decimal("anti_air")?
+    let details = content.save.combat_details.naval(items)?
+    let transfers: Vec<u64> = []
+    for at in items.places("naval_transport") { transfers.push(content.save.null_permitted_handle(items.items[at].value)?) }
+    NavalCombat { id, province: province.to_u32(), attackers, defenders, attacker_positioning, defender_positioning, attacker_anti_air, defender_anti_air, details, transfers }
+}
+priv fn combat_members(id: u64, side: u8, fields: content.save.Fields, mut participants: std.BTreeMap<(u64, u8, u32), NavalCombatParticipant>) fails { content.Failure } {
+    for place in fields.places("group") {
+        let group = fields.inside(place)?
+        for at in group.places("member") {
+            let row = content.save.combat_details.naval_participant(group.inside(at)?, id, side)?
+            content.save.insert_unique(mut participants, (id, side, row.battle_slot), row, "duplicate combat side battle slot in save")?
+        }
+    }
+}
+
+priv fn division_history(items: content.save.Fields) -> DivisionHistory fails { content.Failure } {
+    let medals = items.block("unit_medals")? ?? content.save.Fields { items: [] }
+    let amount: Option<i32> = medals.int("amount")?
+    let career = history_entries(items, "army_history")?
+    DivisionHistory { amount, career, awards: history_entries(medals, "history")? }
+}
+priv fn history_entries(items: content.save.Fields, key: str) -> Vec<DivisionHistoryEntry> fails { content.Failure } {
+    let entries: Vec<DivisionHistoryEntry> = []
+    let .Some(inside) = items.block(key)? else { return entries }
+    for at in inside.places("history_queue") {
+        let fields = inside.inside(at)?
+        let name = fields.bytes("army_names")?
+        let custom_name = fields.bytes("custom_lockey")?
+        let kind: i32 = fields.required_int("unique")?
+        let target_country = fields.required("target_country")?
+        let hour = fields.required_hour("date")?
+        let medal = fields.bytes("unit_medals")?
+        let medal_count = fields.required_boolean("medal_count")?
+        let inherit = fields.required_boolean("inherit")?
+        let multiplier = fields.decimal("multiplier")?
+        let orders: Option<i32> = fields.int("orders")?
+        let provinces = fields.integers("location")?
+        let sunk_ship: Option<content.save.naval_history.SunkShip> = .None
+        if fields.block("sunk_ship")? is .Some(ship) { sunk_ship = .Some(content.save.naval_history.sunk_ship(ship)?) }
+        entries.push(DivisionHistoryEntry { name, custom_name, kind, target_country, hour, medal, medal_count, inherit, multiplier, orders, provinces, sunk_ship })
+    }
+    entries
+}
