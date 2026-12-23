@@ -1,21 +1,35 @@
+/// Which equipment is for land, air or sea, and which a designer builds from modules.
 namespace content.names.equipment.families
 
-@derive(Copy, Eq)
-pub struct CategoryFamilies {
-    pub land: u64
-    pub air: u64
-    pub naval: u64
-}
-
 @derive(Copy, Eq, Hash)
-pub enum ModularDesigner {
-    Ship
-    Tank
-    Plane
+pub enum ModularDesigner { Ship, Tank, Plane }
+
+/// The designers come with these expansions.
+fn designers(families: content.script.CategoryFamilies, dlc_mask: u32) -> [(ModularDesigner, u64); 3] {
+    [
+        (.Ship, if dlc_mask & game.values.native.dlc_feature.MAN_THE_GUNS != 0 { families.ship_designer } else { 0 }),
+        (.Tank, if dlc_mask & game.values.native.dlc_feature.NO_STEP_BACK != 0 { families.tank_designer } else { 0 }),
+        (.Plane, if dlc_mask & game.values.native.dlc_feature.BY_BLOOD_ALONE != 0 { families.plane_designer } else { 0 })
+    ]
 }
 
-pub fn category_families() -> CategoryFamilies fails { content.Refused } { sys.missing() }
-pub fn modular_categories(dlc_mask: u32) -> u64 fails { content.Refused } { sys.missing() }
-pub fn CategoryFamilies.modular_categories(category_families: CategoryFamilies, dlc_mask: u32) -> u64 { sys.missing() }
-pub fn CategoryFamilies.modular_designer(category_families: CategoryFamilies, category: u64, dlc_mask: u32) -> Option<ModularDesigner> { sys.missing() }
-pub fn CategoryFamilies.has_modular_designer(category_families: CategoryFamilies, category: u64) -> bool { sys.missing() }
+pub fn category_families(words: content.script.Vocabulary) -> content.script.CategoryFamilies fails { content.Refused } {
+    match words.auxiliary.category_families { .Ok(families) => families, .Err(withheld) => fail content.script.refused(withheld.for_part("equipment category families")) }
+}
+/// The categories that are built from modules with these expansions.
+pub fn modular_categories(words: content.script.Vocabulary, dlc_mask: u32) -> u64 fails { content.Refused } {
+    if dlc_mask & (game.values.native.dlc_feature.MAN_THE_GUNS | game.values.native.dlc_feature.NO_STEP_BACK | game.values.native.dlc_feature.BY_BLOOD_ALONE) == 0 { return 0 }
+    category_families(words)?.modular_categories(dlc_mask)
+}
+namespace content.script
+
+pub fn CategoryFamilies.modular_categories(families: CategoryFamilies, dlc_mask: u32) -> u64 {
+    let mask: u64 = 0
+    for own in content.names.equipment.families.designers(families, dlc_mask) { mask = mask | own.1 }
+    mask
+}
+pub fn CategoryFamilies.modular_designer(families: CategoryFamilies, category: u64, dlc_mask: u32) -> Option<content.names.equipment.families.ModularDesigner> {
+    for own in content.names.equipment.families.designers(families, dlc_mask) { if category & own.1 != 0 { return .Some(own.0) } }
+    .None
+}
+pub fn CategoryFamilies.has_modular_designer(families: CategoryFamilies, category: u64) -> bool { category & (families.ship_designer | families.tank_designer | families.plane_designer) != 0 }

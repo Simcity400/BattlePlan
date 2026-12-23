@@ -1,4 +1,18 @@
+/// Reads the kinds of battalions, companies, ships and wings.
 namespace content.names.unit_leader.sub_units
 
-pub fn sub_units(layers: content.layers.Layers) -> content.script.sub_units.SubUnits needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn sub_unit_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub const DIRECTORIES: [str; 4] = ["common/units/unit_modifiers/", "common/unit_tags/", "common/units/critical_parts/", "common/units/"]
+
+/// The files that may say something of them, in the order in which the game loads them.
+pub fn sub_unit_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let files: Vec<Vec<u8>> = []
+    for folder in DIRECTORIES { for path in move content.layers.script_files(layers, folder, ".txt")? { files.push(path) } }
+    files
+}
+pub fn sub_units(layers: content.layers.Layers) -> content.script.sub_units.SubUnits needs { content.Reading } fails { content.Failure } {
+    let paths = sub_unit_files(layers)?
+    let bytes = layers.read_paths(paths)
+    let units = content.script.sub_units.SubUnits.default()
+    for at in 0..paths.len() { match bytes[at] { .Ok(bytes) => units.read(layers.words(), bytes, std.text.from_utf8_lossy(paths[at])), .Err(failure) => fail failure.clone() } }
+    units
+}
