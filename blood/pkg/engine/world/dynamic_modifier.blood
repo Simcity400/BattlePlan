@@ -1,12 +1,34 @@
+/// The definition of a dynamic modifier, `CDynamicModifier`.
 namespace engine.world
 
 @derive(Copy)
 pub struct DynamicModifier {}
 
+pub const DynamicModifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853e78 }
 pub const DynamicModifier.ID: engine.memory.Field<DynamicModifier, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
 pub const DynamicModifier.VALUE_COUNT: engine.memory.Field<DynamicModifier, i32> = engine.memory.Field { offset: 0x1c4 }
-pub const DynamicModifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853e78 }
 
-pub fn DynamicModifier.literal(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DynamicModifier.token(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DynamicModifier.value_count(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DynamicModifier.value_count(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = engine.memory.Object<DynamicModifier> { address: definition }.read(DynamicModifier.VALUE_COUNT) ?? -1
+    if count < 0 { fail engine.memory.Refused { why: "dynamic modifier definition value count unreadable or invalid" } }
+    count.to_u32()
+}
+
+/// Where the name of a definition lies, and its length.
+pub fn DynamicModifier.token(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(definition) != .Some(table(DynamicModifier.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "dynamic modifier definition vtable mismatch" } }
+    DynamicModifier.literal(engine.memory.Object<DynamicModifier> { address: definition }.address_of(DynamicModifier.ID))?
+}
+
+/// Where the bytes of a text of the game lie, and how many there are. An empty text is refused.
+pub fn DynamicModifier.literal(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: "definition token header unreadable" } }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length == 0 || length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail engine.memory.Refused { why: "definition token header invalid" } }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
+    if source == 0 { fail engine.memory.Refused { why: "definition token pointer invalid" } }
+    if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { fail engine.memory.Refused { why: "definition token terminator unreadable or invalid" } }
+    (source, length)
+}

@@ -1,8 +1,28 @@
+/// The kinds of terrain, `CTerrainDatabase`.
 namespace engine.world
 
 @derive(Copy)
 pub struct TerrainDatabase {}
 
 pub const TerrainDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd4f0 }
+priv const TerrainDatabase.TYPES: engine.memory.Field<TerrainDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+/// Where a kind of terrain keeps what it changes for every unit.
+priv const TYPE_ADJUSTER: u64 = 0x168
 
-pub fn TerrainDatabase.terrain_attacks(mut output: Vec<(i32, i64)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The attack that each kind of terrain adds, by its number, in place of what was there.
+pub fn TerrainDatabase.terrain_attacks(mut output: Vec<(i32, i64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.clear()
+    let database = target(pointer_at_site(TerrainDatabase.SINGLETON_RVA), "terrain database unreadable")?
+    let types = some(engine.memory.Object<TerrainDatabase> { address: database }.list(TerrainDatabase.TYPES, 8), "terrain database types unreadable")?
+    let terrain_table = table(engine.parts.TerrainType.VTABLE_RVA, NO_TABLE)?
+    let adjuster_table = table(engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, NO_TABLE)?
+    for slot in 1..std.num.max(types.count, 1) {
+        let pointer = target(engine.memory.read<u64>(types.element(slot, 8) ?? 0), "terrain type pointer unreadable")?
+        let own = some(engine.memory.read<u64>(pointer), "terrain type unreadable")?
+        if own != terrain_table || some(engine.memory.read<u64>(pointer.wrapping_add(TYPE_ADJUSTER)), "terrain type unreadable")? != adjuster_table { fail engine.memory.Refused { why: "terrain type identity mismatch" } }
+        let index = engine.memory.Object<engine.parts.TerrainType> { address: pointer }.expect(engine.parts.TerrainType.DATABASE_INDEX, "terrain type index unreadable")?
+        let attack = some(engine.memory.read<i64>(pointer.wrapping_add(TYPE_ADJUSTER + engine.army.SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset)), "terrain type unreadable")?
+        output.push((index, attack))
+    }
+    output.sort_by { a, b => a.0.cmp(b.0) }
+}

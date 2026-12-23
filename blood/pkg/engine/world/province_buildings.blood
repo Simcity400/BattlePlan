@@ -1,38 +1,285 @@
+/// The buildings of one place on the map, `CBuildingStatus`. It lies inside its state or its province.
 namespace engine.world
 
 @derive(Copy)
 pub struct ProvinceBuildings {}
 
-pub const ProvinceBuildings.ACTIVE_BUILDINGS: engine.memory.Field<ProvinceBuildings, u64> = engine.memory.Field { offset: 0x50 }
-pub const ProvinceBuildings.BUILDINGS: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x38 }
-pub const ProvinceBuildings.BUILDING_INDEX_COUNT: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x2c }
-pub const ProvinceBuildings.BUILDING_INDICES: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x20 }
-pub const ProvinceBuildings.COUNTRY: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x70 }
-pub const ProvinceBuildings.FLAGS: engine.memory.Field<ProvinceBuildings, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
-pub const ProvinceBuildings.ID: engine.memory.Field<ProvinceBuildings, u32> = engine.memory.Field { offset: 0x6c }
-pub const ProvinceBuildings.NO_BUILDING_INDEX: i32 = -1
 pub const ProvinceBuildings.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a15510 }
+priv const ProvinceBuildings.TABLE: engine.memory.Field<ProvinceBuildings, u64> = engine.memory.Field { offset: 0x0 }
+pub const ProvinceBuildings.BUILDING_INDICES: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const ProvinceBuildings.BUILDING_INDEX_COUNT: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x2c }
+pub const ProvinceBuildings.NO_BUILDING_INDEX: i32 = -1
+pub const ProvinceBuildings.BUILDINGS: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+pub const ProvinceBuildings.ACTIVE_BUILDINGS: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x50 }
+pub const ProvinceBuildings.FLAGS: engine.memory.Field<ProvinceBuildings, u32> = engine.memory.Field { offset: 0x68 }
+pub const ProvinceBuildings.ID: engine.memory.Field<ProvinceBuildings, u32> = engine.memory.Field { offset: 0x6c }
+pub const ProvinceBuildings.COUNTRY: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x70 }
 
+/// Which place it belongs to, and whether that is a state or a province.
 @derive(Copy, Eq)
 pub struct ProvinceBuildingsIdentity { pub location: u32, pub flags: u32, pub country: u32 }
 
-@derive(Eq)
+/// The buildings of one place as they were read. `header` holds the flags, number and country, and the headers of the
+/// three lists: while it stays the same, so do the lists.
+@derive(Copy, Eq)
 pub struct ProvinceBuildingsLocation { pub province: bool, pub status: u64, pub header: [u8; 60], pub buildings: u64 }
-
-pub struct ProvinceBuildingsLocations {}
 
 @derive(Eq)
 pub struct ProvinceBuildingsWalk { pub states: engine.memory.Outcome, pub provinces: engine.memory.Outcome }
 
+/// Keeps the rows of places that did not change.
 pub trait ProvinceBuildingsCarry {
+    /// A token for the place, and whether its rows are carried over.
     fn plan(mut own: Self, location: ProvinceBuildingsLocation) -> (u64, bool)
+    /// Fills the rows of a place that is carried over.
     fn carry(mut own: Self, token: u64, mut output: [BuildingRow])
+    /// Hears the rows of a place that was read.
     fn read(mut own: Self, token: u64, rows: [BuildingRow])
 }
+priv struct NoCarry {}
+impl ProvinceBuildingsCarry for NoCarry {
+    fn plan(mut _own: NoCarry, _location: ProvinceBuildingsLocation) -> (u64, bool) { (0, false) }
+    fn carry(mut _own: NoCarry, _token: u64, mut _output: [BuildingRow]) { }
+    fn read(mut _own: NoCarry, _token: u64, _rows: [BuildingRow]) { }
+}
 
-pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [ProvinceBuildingsLocation], mut output: Vec<BuildingRow>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProvinceBuildings.roots(game_state: u64) -> Option<[[u8; 16]; 2]> needs { engine.memory.Game } { sys.missing() }
-pub fn ProvinceBuildings.walk(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>) -> ProvinceBuildingsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ProvinceBuildings.walk_carried<A: ProvinceBuildingsCarry>(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>, mut carry: A) -> ProvinceBuildingsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ProvinceBuildingsLocations.new(game_state: u64) -> ProvinceBuildingsLocations needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProvinceBuildingsLocations.resolve(locations: ProvinceBuildingsLocations, status: u64) -> (ProvinceBuildingsIdentity, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the buildings of every state and of every province.
+pub fn ProvinceBuildings.walk(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>) -> ProvinceBuildingsWalk needs { engine.memory.Game } {
+    let nothing = NoCarry {}
+    ProvinceBuildings.walk_carried(game_state, mut states, mut provinces, mut nothing)
+}
+pub fn ProvinceBuildings.walk_carried<A: ProvinceBuildingsCarry>(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>, mut carry: A) -> ProvinceBuildingsWalk needs { engine.memory.Game } {
+    let state_list = engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8)
+    let province_list = engine.memory.Object<GameState> { address: game_state }.list(GameState.PROVINCES, 8)
+    let states_before = states.len()
+    let provinces_before = provinces.len()
+    let of_states = try push_buildings(state_list, state_list, false, STATE_PLACE, mut states, mut carry)
+    let of_provinces = try push_buildings(state_list, province_list, true, PROVINCE_PLACE, mut provinces, mut carry)
+    ProvinceBuildingsWalk { states: engine.memory.Outcome.of(of_states, mut states, states_before), provinces: engine.memory.Outcome.of(of_provinces, mut provinces, provinces_before) }
+}
+
+/// Where a state or a province keeps what the walk needs. `engine.memory.Place` stands for either.
+priv struct PlaceFields { table: exe.Rva, id: engine.memory.Field<engine.memory.Place, u32>, status: u64, shape: engine.memory.Shape<engine.memory.Place> }
+priv const PLACE_TABLE: engine.memory.Field<engine.memory.Place, u64> = engine.memory.Field { offset: 0 }
+priv const STATE_PLACE: PlaceFields = PlaceFields {
+    table: State.VTABLE_RVA
+    id: engine.memory.Field { offset: State.ID.offset }
+    status: State.BUILDING_STATUS.offset
+    shape: engine.memory.Shape.new([
+        PLACE_TABLE.part()
+        State.ID.part()
+        engine.memory.Part { from: State.BUILDING_STATUS.offset + ProvinceBuildings.TABLE.offset, length: 8 }
+        engine.memory.Part { from: State.BUILDING_STATUS.offset + ProvinceBuildings.FLAGS.offset, length: 12 }
+        engine.memory.Part { from: State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, length: 16 }
+        engine.memory.Part { from: State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDING_INDICES.offset, length: 16 }
+        engine.memory.Part { from: State.BUILDING_STATUS.offset + ProvinceBuildings.ACTIVE_BUILDINGS.offset, length: 16 }
+    ])
+}
+priv const PROVINCE_PLACE: PlaceFields = PlaceFields {
+    table: Province.VTABLE_RVA
+    id: engine.memory.Field { offset: Province.ID.offset }
+    status: Province.BUILDING_STATUS.offset
+    shape: engine.memory.Shape.new([
+        PLACE_TABLE.part()
+        Province.ID.part()
+        Province.STATE.part()
+        engine.memory.Part { from: Province.BUILDING_STATUS.offset + ProvinceBuildings.TABLE.offset, length: 8 }
+        engine.memory.Part { from: Province.BUILDING_STATUS.offset + ProvinceBuildings.FLAGS.offset, length: 12 }
+        engine.memory.Part { from: Province.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, length: 16 }
+        engine.memory.Part { from: Province.BUILDING_STATUS.offset + ProvinceBuildings.BUILDING_INDICES.offset, length: 16 }
+        engine.memory.Part { from: Province.BUILDING_STATUS.offset + ProvinceBuildings.ACTIVE_BUILDINGS.offset, length: 16 }
+    ])
+}
+
+/// What a walk over states or over provinces checks each of them against.
+priv struct PlaceChecks { are_provinces: bool, states: engine.memory.List, own_table: u64, state_table: u64, status_table: u64 }
+
+priv fn push_buildings<A: ProvinceBuildingsCarry>(states: Option<engine.memory.List>, places: Option<engine.memory.List>, are_provinces: bool, fields: PlaceFields, mut output: Vec<BuildingRow>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let states = some(states, "building state array unreadable or invalid")?
+    let places = some(places, "building province array unreadable or invalid")?
+    if states.count < 2 || places.count < 2 { fail engine.memory.Refused { why: "building location table has no slots" } }
+    let checks = PlaceChecks {
+        are_provinces
+        states
+        own_table: table(fields.table, NO_TABLE)?
+        state_table: table(State.VTABLE_RVA, NO_TABLE)?
+        status_table: table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+    }
+    let checked: Set<u64> = Set.new()
+    let staged: Vec<BuildingsAt> = []
+    let tokens: Vec<u64> = []
+    places.window(1, places.count - 1, 8)?.pages("building location pointer unreadable") { first, page =>
+        staged.clear()
+        tokens.clear()
+        let numbers = [first + 1 + i.to_u32() for i in 0..page.len() if page[i] != 0]
+        let records = engine.memory.gather([pointer for pointer in page if pointer != 0], fields.shape)
+        let refusal: Option<str> = .None
+        for i in 0..numbers.len() {
+            let read = try place_buildings(records, i, numbers[i], fields, checks, mut checked)
+            if read is .Err(refused) {
+                refusal = .Some(refused.why.clone())
+                break
+            }
+            if read is .Ok(place) {
+                let start = output.len()
+                for _ in 0..place.1.length { output.push(BuildingRow {}) }
+                let (token, is_carried) = ProvinceBuildingsCarry.plan(mut carry, place.0)
+                if is_carried { ProvinceBuildingsCarry.carry(mut carry, token, mut output[start..]) }
+                else {
+                    staged.push(BuildingsAt { start, ..place.1 })
+                    tokens.push(token)
+                }
+            }
+        }
+        read_building_rows(staged, mut output)?
+        for i in 0..staged.len() { ProvinceBuildingsCarry.read(mut carry, tokens[i], output[staged[i].start..staged[i].start + staged[i].length]) }
+        if refusal is .Some(why) { return refused(why)? }
+    }?
+}
+
+/// The buildings of the place in row `at`, after its checks.
+priv fn place_buildings(records: engine.memory.Gathered<engine.memory.Place>, at: u64, number: u32, fields: PlaceFields, checks: PlaceChecks, mut checked: Set<u64>) -> (ProvinceBuildingsLocation, BuildingsAt) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if records.read(at, PLACE_TABLE) != .Some(checks.own_table) { fail engine.memory.Refused { why: "building location vtable mismatch" } }
+    if records.read(at, fields.id) != .Some(number) { fail engine.memory.Refused { why: "building location id differs from slot" } }
+    if checks.are_provinces {
+        let link = engine.memory.Field<engine.memory.Place, u64> { offset: Province.STATE.offset }
+        let state = some(records.read(at, link), "building province state pointer unreadable")?
+        if state != 0 && !checked.contains(state) {
+            check_state(state, checks)?
+            let _ = checked.insert(state)
+        }
+    }
+    let status = records.object(at).address.wrapping_add(fields.status)
+    let status_field = engine.memory.Field<engine.memory.Place, u64> { offset: fields.status }
+    if some(records.read(at, status_field), "building status vtable unreadable")? != checks.status_table { fail engine.memory.Refused { why: "building status vtable mismatch" } }
+    let header: [u8; 60] = [0; 60]
+    if !copied_part(records, at, fields.status + ProvinceBuildings.FLAGS.offset, mut header[..12]) { fail engine.memory.Refused { why: "building status identity unreadable" } }
+    let identity = ProvinceBuildingsIdentity.of(header)
+    if identity.location != number || (identity.flags & game.values.native.province_buildings.PROVINCE_FLAG != 0) != checks.are_provinces { fail engine.memory.Refused { why: "building status location or scope mismatch" } }
+    let buildings = copied_list(records, at, fields.status + ProvinceBuildings.BUILDINGS.offset, 8, mut header[12..28], "building pointer vector unreadable or invalid")?
+    let indices = copied_list(records, at, fields.status + ProvinceBuildings.BUILDING_INDICES.offset, 4, mut header[28..44], "building index vector unreadable or invalid")?
+    let active = copied_list(records, at, fields.status + ProvinceBuildings.ACTIVE_BUILDINGS.offset, 8, mut header[44..60], "active building vector unreadable or invalid")?
+    let length = buildings.count.to_u64()
+    let location = ProvinceBuildingsLocation { province: checks.are_provinces, status, header, buildings: length }
+    (location, BuildingsAt { status, buildings, indices, active, seed: identity.seed(), start: 0, length })
+}
+
+/// A state that a province names has to stand in the game's list of states.
+priv fn check_state(pointer: u64, checks: PlaceChecks) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(pointer) != .Some(checks.state_table) { fail engine.memory.Refused { why: "building province state vtable mismatch" } }
+    let id = engine.memory.Object<State> { address: pointer }.read(State.ID) ?? 0
+    if id == 0 { fail engine.memory.Refused { why: "building province state id unreadable or zero" } }
+    if engine.memory.read<u64>(checks.states.element(id, 8) ?? 0) != .Some(pointer) { fail engine.memory.Refused { why: "building province state does not match state table" } }
+}
+
+/// Fills `to` with the bytes of an object from `from` on: from the copy, or from the memory where the copy lacks them.
+priv fn copied_part<T>(records: engine.memory.Gathered<T>, at: u64, from: u64, mut to: [u8]) -> bool needs { engine.memory.Game } {
+    let .Some(bytes) = records.bytes(at, from, to.len()) else { return engine.memory.read_bytes(records.object(at).address.wrapping_add(from), mut to) }
+    sys.bytes.copy(mut to, bytes)
+    true
+}
+priv fn copied_list<T>(records: engine.memory.Gathered<T>, at: u64, from: u64, stride: u64, mut header: [u8], why: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !copied_part(records, at, from, mut header) { return refused(why)? }
+    some(engine.memory.List.from_header(header, stride), why)?
+}
+
+/// From the 12 bytes at `FLAGS`.
+priv fn ProvinceBuildingsIdentity.of(fields: [u8]) -> ProvinceBuildingsIdentity {
+    ProvinceBuildingsIdentity { flags: std.bytes.load_u32_le(fields, 0), location: std.bytes.load_u32_le(fields, 4), country: std.bytes.load_u32_le(fields, 8) }
+}
+priv fn ProvinceBuildingsIdentity.seed(identity: ProvinceBuildingsIdentity) -> BuildingRow {
+    BuildingRow { location: identity.location, status_flags: identity.flags, country: identity.country }
+}
+priv fn building_identity(status: u64) -> ProvinceBuildingsIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+    if some(engine.memory.read<u64>(status), "building status vtable unreadable")? != expected { fail engine.memory.Refused { why: "building status vtable mismatch" } }
+    let fields: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(engine.memory.Object<ProvinceBuildings> { address: status }.address_of(ProvinceBuildings.FLAGS), mut fields) { fail engine.memory.Refused { why: "building status identity unreadable" } }
+    ProvinceBuildingsIdentity.of(fields)
+}
+
+/// The headers of the lists of states and of provinces.
+pub fn ProvinceBuildings.roots(game_state: u64) -> Option<[[u8; 16]; 2]> needs { engine.memory.Game } {
+    let state = engine.memory.Object<GameState> { address: game_state }
+    let states: [u8; 16] = [0; 16]
+    let provinces: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(state.address_of(GameState.STATES), mut states) || !engine.memory.read_bytes(state.address_of(GameState.PROVINCES), mut provinces) { return .None }
+    .Some([states, provinces])
+}
+
+priv const HELD_SHAPE: engine.memory.Shape<ProvinceBuildings> = engine.memory.Shape.new([
+    ProvinceBuildings.TABLE.part()
+    engine.memory.Part { from: ProvinceBuildings.FLAGS.offset, length: 12 }
+    engine.memory.Part { from: ProvinceBuildings.BUILDINGS.offset, length: 16 }
+    engine.memory.Part { from: ProvinceBuildings.BUILDING_INDICES.offset, length: 16 }
+    engine.memory.Part { from: ProvinceBuildings.ACTIVE_BUILDINGS.offset, length: 16 }
+])
+
+/// Reads the buildings of places that are known from an earlier walk, without going through the lists of the map.
+/// `fresh` gets the places as they are now. Answers how many rows were pushed.
+pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [ProvinceBuildingsLocation], mut output: Vec<BuildingRow>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    assert held.len() == fresh.len()
+    let expected = table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+    let before = output.len()
+    let first: u64 = 0
+    while first < held.len() {
+        let batch = held[first..std.num.min(first + engine.memory.PAGE, held.len())]
+        let records = engine.memory.gather([place.status for place in batch], HELD_SHAPE)
+        let staged: Vec<BuildingsAt> = []
+        for i in 0..batch.len() {
+            if records.read(i, ProvinceBuildings.TABLE) != .Some(expected) { fail engine.memory.Refused { why: "held building status vtable unreadable or changed" } }
+            let header: [u8; 60] = [0; 60]
+            let is_read = copied_part(records, i, ProvinceBuildings.FLAGS.offset, mut header[..12])
+                && copied_part(records, i, ProvinceBuildings.BUILDINGS.offset, mut header[12..28])
+                && copied_part(records, i, ProvinceBuildings.BUILDING_INDICES.offset, mut header[28..44])
+                && copied_part(records, i, ProvinceBuildings.ACTIVE_BUILDINGS.offset, mut header[44..60])
+            if !is_read || header[..12] != batch[i].header[..12] { fail engine.memory.Refused { why: "held building status differs from its held read" } }
+            let buildings = some(engine.memory.List.from_header(header[12..], 8), "held building pointer vector invalid")?
+            let indices = some(engine.memory.List.from_header(header[28..], 4), "held building index vector invalid")?
+            let active = some(engine.memory.List.from_header(header[44..], 8), "held active building vector invalid")?
+            let length = buildings.count.to_u64()
+            fresh[first + i] = ProvinceBuildingsLocation { header, buildings: length, ..batch[i] }
+            staged.push(BuildingsAt { status: batch[i].status, buildings, indices, active, seed: ProvinceBuildingsIdentity.of(header).seed(), start: output.len(), length })
+            for _ in 0..length { output.push(BuildingRow {}) }
+        }
+        read_building_rows(staged, mut output)?
+        first += batch.len()
+    }
+    output.len() - before
+}
+
+/// The states and provinces that something is built in.
+@derive(Copy)
+pub struct ProvinceBuildingsLocations { priv states: engine.memory.List, priv provinces: engine.memory.List }
+
+pub fn ProvinceBuildingsLocations.new(game_state: u64) -> ProvinceBuildingsLocations needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = engine.memory.Object<GameState> { address: game_state }
+    let states = some(state.list(GameState.STATES, 8), "construction target state array unreadable or invalid")?
+    let provinces = some(state.list(GameState.PROVINCES, 8), "construction target province array unreadable or invalid")?
+    if states.count < 2 || provinces.count < 2 { fail engine.memory.Refused { why: "construction target map has no slots" } }
+    ProvinceBuildingsLocations { states, provinces }
+}
+
+/// The place that the buildings at `status` belong to, and its state, which is 0 at sea.
+pub fn ProvinceBuildingsLocations.resolve(locations: ProvinceBuildingsLocations, status: u64) -> (ProvinceBuildingsIdentity, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let identity = building_identity(status)?
+    let is_province = identity.flags & game.values.native.province_buildings.PROVINCE_FLAG != 0
+    let list = if is_province { locations.provinces } else { locations.states }
+    let own_table = if is_province { Province.VTABLE_RVA } else { State.VTABLE_RVA }
+    let id = if is_province { Province.ID.offset } else { State.ID.offset }
+    let status_from = if is_province { Province.BUILDING_STATUS.offset } else { State.BUILDING_STATUS.offset }
+    if identity.location == 0 { fail engine.memory.Refused { why: "construction target location id is zero" } }
+    let pointer = target(engine.memory.read<u64>(list.element(identity.location, 8) ?? 0), "construction target location absent or unreadable")?
+    if engine.memory.read<u64>(pointer) != .Some(table(own_table, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target location vtable mismatch" } }
+    if pointer.wrapping_add(status_from) != status || engine.memory.read<u32>(pointer.wrapping_add(id)) != .Some(identity.location) {
+        fail engine.memory.Refused { why: "construction target status does not match map location" }
+    }
+    if !is_province { return (identity, identity.location) }
+    let state = engine.memory.Object<Province> { address: pointer }.expect(Province.STATE, "construction target province state unreadable")?
+    if state == 0 { return (identity, 0) }
+    if engine.memory.read<u64>(state) != .Some(table(State.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target state vtable mismatch" } }
+    let number = engine.memory.Object<State> { address: state }.read(State.ID) ?? 0
+    if number == 0 { fail engine.memory.Refused { why: "construction target state id unreadable or zero" } }
+    if engine.memory.read<u64>(locations.states.element(number, 8) ?? 0) != .Some(state) { fail engine.memory.Refused { why: "construction target state differs from map state" } }
+    (identity, number)
+}

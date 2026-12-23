@@ -1,9 +1,18 @@
+/// A dynamic modifier in force, `CDynamicModifierEntry`.
 namespace engine.world
 
 @derive(Copy)
 pub struct DynamicModifierEntry {}
 
 pub const DynamicModifierEntry.STRIDE: u64 = 0x40
+priv const DynamicModifierEntry.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853ec8 }
+priv const DynamicModifierEntry.SCOPE_COUNTRY: engine.memory.Field<DynamicModifierEntry, u32> = engine.memory.Field { offset: 0x08 }
+priv const DynamicModifierEntry.SCOPE_STATE: engine.memory.Field<DynamicModifierEntry, i32> = engine.memory.Field { offset: 0x0c }
+priv const DynamicModifierEntry.DAYS_REMAINING: engine.memory.Field<DynamicModifierEntry, i32> = engine.memory.Field { offset: 0x10 }
+priv const DynamicModifierEntry.DEFINITION: engine.memory.Field<DynamicModifierEntry, u64> = engine.memory.Field { offset: 0x18 }
+priv const DynamicModifierEntry.ENABLED: engine.memory.Field<DynamicModifierEntry, u8> = engine.memory.Field { offset: 0x20 }
+priv const DynamicModifierEntry.VALUES: engine.memory.Field<DynamicModifierEntry, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+priv const DynamicModifierEntry.VALUE_STRIDE: u64 = 8
 
 @derive(Copy, Eq)
 pub struct DynamicModifierEntryHeader {
@@ -15,4 +24,28 @@ pub struct DynamicModifierEntryHeader {
     pub values: engine.memory.List
 }
 
-pub fn DynamicModifierEntry.header(address: u64) -> DynamicModifierEntryHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DynamicModifierEntry.header(address: u64) -> DynamicModifierEntryHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 56] = [0; 56]
+    if !engine.memory.read_bytes(address, mut bytes) { fail engine.memory.Refused { why: "dynamic modifier entry unreadable" } }
+    if std.bytes.load_u64_le(bytes, 0) != table(DynamicModifierEntry.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "dynamic modifier entry vtable mismatch" } }
+    let definition = std.bytes.load_u64_le(bytes, DynamicModifierEntry.DEFINITION.offset)
+    let enabled = bytes[DynamicModifierEntry.ENABLED.offset]
+    if enabled > 1 || definition == 0 { fail engine.memory.Refused { why: "dynamic modifier enabled byte or definition invalid" } }
+    let values = some(engine.memory.List.from_header(bytes[DynamicModifierEntry.VALUES.offset..], DynamicModifierEntry.VALUE_STRIDE), "dynamic modifier value array invalid")?
+    DynamicModifierEntryHeader {
+        scope_country: std.bytes.load_u32_le(bytes, DynamicModifierEntry.SCOPE_COUNTRY.offset)
+        scope_state: std.bytes.load_u32_le(bytes, DynamicModifierEntry.SCOPE_STATE.offset).to_i32()
+        days_remaining: std.bytes.load_u32_le(bytes, DynamicModifierEntry.DAYS_REMAINING.offset).to_i32()
+        definition
+        enabled
+        values
+    }
+}
+
+/// Pushes the values of an entry, or answers false and pushes none.
+priv fn push_values(list: engine.memory.List, mut to: Vec<i64>) -> bool needs { engine.memory.Game } {
+    let bytes: Vec<u8> = []
+    if (try engine.memory.push_bytes(list.data, list.count.to_u64() * DynamicModifierEntry.VALUE_STRIDE, mut bytes, "")).is_err() { return false }
+    for i in 0..list.count.to_u64() { to.push(std.bytes.load_u64_le(bytes, i * DynamicModifierEntry.VALUE_STRIDE).to_i64()) }
+    true
+}

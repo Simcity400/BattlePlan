@@ -6,6 +6,7 @@ pub struct RelationSubject {}
 pub const RelationSubject.OVERLORD: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x10 }
 pub const RelationSubject.SUBJECT: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x14 }
 pub const RelationSubject.TYPE_ID: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x8 }
+pub const RelationSubject.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dd388 }
 
 @derive(Copy, Eq)
 pub struct RelationSubjectName { pub start: u64, pub len: u64 }
