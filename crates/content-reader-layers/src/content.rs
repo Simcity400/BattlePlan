@@ -7828,7 +7828,8 @@ fn gather_selected(
     let cache_path = options.cache_dir.join(HASH_CACHE);
     static UNHASHED: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let mut cache = HashCache::load(Some(&cache_path));
-    let first = cache.held.records().next().is_none().then(|| UNHASHED.lock().unwrap_or_else(|error| error.into_inner()));
+    let unread = cache.held.records().next().is_none() && cache.waiting.is_empty();
+    let first = unread.then(|| UNHASHED.lock().unwrap_or_else(|error| error.into_inner()));
     if first.is_some() {
         cache = HashCache::load(Some(&cache_path));
     }
