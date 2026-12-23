@@ -1,0 +1,640 @@
+/// The kind `scripts`: everything that is read with the game's own words and the key names of the installation.
+namespace parity_c3
+
+fn Dump.items(mut d: Dump, items: [content.parser.Item]) {
+    d.length(items.len())
+    for own in items {
+        d.flag(own.key is .Some(_))
+        if own.key is .Some(key) { d.held(key) }
+        match own.value {
+            .Scalar(text) => {
+                d.byte(0)
+                d.held(text)
+            }
+            .Block(inner) => {
+                d.byte(1)
+                d.items(inner)
+            }
+            .Tagged { tag, items: inner } => {
+                d.byte(2)
+                d.held(tag)
+                d.items(inner)
+            }
+        }
+    }
+}
+fn Dump.i64(mut d: Dump, x: i64) {
+    d.i32(x.to_i32())
+    d.i32((x >> 32).to_i32())
+}
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+fn debug(text: Option<str>) -> str { if text is .Some(own) { "Some(${game.text.quoted(own)})" } else { "None" } }
+fn debug_result(text: Result<str, str>) -> str { match text { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why)})" } }
+fn debug_list(texts: [str]) -> str { "[${std.text.join([game.text.quoted(own) for own in texts], ", ")}]" }
+fn debug_bytes(bytes: [u8]) -> str { "[${std.text.join(["$own" for own in bytes], ", ")}]" }
+fn failed(mut out: std.bytes.Bytes, name: str, failure: content.Failure) { out.push_str("$name !${one_line(failure.why)}\n") }
+fn kind_name(kind: content.parser.DiagnosticKind) -> str { match kind { .ParseFailure => "ParseFailure", .Misread => "Misread", .Unsettled => "Unsettled", .Unsupported => "Unsupported", .Refused => "Refused", .Ambiguous => "Ambiguous", .Fallback => "Fallback", .Logged => "Logged", .Warning => "Warning" } }
+fn pair_name(pair: (u32, u32)) -> str { "(${pair.0}, ${pair.1})" }
+
+fn scripts(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    let defines = content.defines.read(layers)?
+    grounds(layers, mut out)?
+    let rules = try content.map.adjacency_rules.read(layers, names)
+    match rules { .Ok(all) => for rule in all { adjacency_rule(rule, mut out) }, .Err(failure) => failed(mut out, "rules", failure) }
+    let ambient = try content.map.ambient.read(layers, names)
+    match ambient { .Ok(all) => ambient_told(all.0, all.1, mut out), .Err(failure) => failed(mut out, "ambient", failure) }
+    let cities = try content.map.cities.read(layers)
+    match cities { .Ok(all) => cities_told(all.0, all.1, mut out), .Err(failure) => failed(mut out, "cities", failure) }
+    rails(layers, mut out)
+    map_modes(layers, mut out)
+    let locations = try content.map.strategic_locations.read(layers, names)
+    match locations {
+        .Ok(all) => {
+            for (name, buildings) in all.locations { out.push_str("location ${lossy(name)} ${std.text.join([lossy(own) for own in buildings], " ")}\n") }
+            out.push_str("locations gap ${debug(all.gap)}\n")
+        }
+        .Err(failure) => failed(mut out, "locations", failure)
+    }
+    movement(layers, defines, mut out)
+    let graph = try content.map.province_graph.ProvinceGraph.read(layers, names)
+    match graph { .Ok(all) => graph_told(all.0, all.1, mut out), .Err(failure) => failed(mut out, "graph", failure) }
+    let provinces = content.map.load_definitions(layers)?
+    out.push_str("definitions ${provinces.len()}\n")
+    let colours = try content.map.read_country_colors(layers, names)
+    match colours { .Ok(all) => all.use_overlord_color.for_each { name, own => out.push_str("autonomy ${lossy(name)} $own\n") }, .Err(failure) => failed(mut out, "autonomy", failure) }
+    let states = try content.map.states.read(layers, defines, provinces, names)
+    match states { .Ok(all) => states_told(all.0, all.1, mut out), .Err(failure) => failed(mut out, "states", failure) }
+    let areas = try content.map.regions.read(layers)
+    match areas { .Ok(all) => areas_told(all, mut out), .Err(failure) => failed(mut out, "regions", failure) }
+    war_goals(layers, names, mut out)
+    let division = try content.texts.division_names.read(layers, names)
+    match division { .Ok(all) => division_names(layers, all.0, all.1, mut out)?, .Err(failure) => failed(mut out, "division names", failure) }
+    let scripted = try content.texts.scripted_localisation.names(layers, names)
+    match scripted { .Ok(all) => scripted_told(all, mut out), .Err(failure) => failed(mut out, "scripted", failure) }
+    let roster = content.map.mesh.descriptors.Roster.read(layers)?
+    weather(layers, roster, mut out)?
+    music(layers, names, mut out)?
+    roster_told(roster, mut out)
+}
+
+/// The game's tables and a stack's key names, as unit C2's comparison writes them down.
+fn words_of(work: str) -> content.script.Vocabulary needs { std.sys.Fs } fails { content.Failure } {
+    parity_c2.vocabulary("$work/names/tables.txt") catch {
+        std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path")
+        std.Malformed {} => fail content.Failure.invalid("tables.txt is not text")
+    }
+}
+fn names_of(work: str, stack: str, words: content.script.Vocabulary) -> content.script.key_names.KeyNames needs { std.sys.Fs } fails { content.Failure } {
+    parity_c2.key_names("$work/names", stack, words) catch {
+        std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path")
+        std.Malformed {} => fail content.Failure.invalid("the names of $stack are not text")
+    }
+}
+
+fn grounds(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let read = try content.map.terrain.read(layers)
+    match read {
+        .Err(failure) => failed(mut out, "terrain", failure)
+        .Ok(own) => {
+            out.push_str("terrain ${own.0.categories.len()} ${own.0.palette.len()} ${debug_list(own.0.skipped)}\n")
+            for key in ["definitions", "provinces", "terrain", "rivers", "adjacencies", "adjacency_rules", "ambient_object", "continent", "nothing"] {
+                let path = try own.1.file(key)
+                out.push_str("map file $key ${match path { .Ok(path) => path.clone(), .Err(failure) => "!${failure.why}" }}\n")
+            }
+            let path = try own.1.file("continent")
+            if path is .Ok(path) {
+                let bytes = layers.read(path)?
+                let names = try content.map.continents.names(layers.words(), bytes)
+                match names { .Ok(names) => out.push_str("continents ${debug_list(names)}\n"), .Err(failure) => failed(mut out, "continents", failure) }
+            }
+        }
+    }
+}
+fn adjacency_rule(rule: content.map.adjacency_rules.AdjacencyRule, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    for at in 0u64..4 { d.byte(rule.permissions[at]) }
+    for x in rule.required_provinces { d.u32(x) }
+    d.items(rule.is_disabled)
+    d.items(rule.is_enemy)
+    d.items(rule.is_friend)
+    d.items(rule.is_neutral)
+    d.flag(rule.disabled_reason is .Ok(_))
+    match rule.disabled_reason { .Ok(key) => d.held(key), .Err(why) => d.text(why) }
+    d.flag(rule.icon is .Ok(_))
+    match rule.icon {
+        .Ok(icon) => {
+            d.flag(icon is .Some(_))
+            if icon is .Some(place) {
+                d.u32(place.province)
+                d.floats(place.offset)
+            }
+        }
+        .Err(why) => d.text(why)
+    }
+    let passes = ""
+    for bit in [1u8, 2, 4, 8] { passes.push(if rule.permits(.None, bit) { "1" } else { "0" }) }
+    for who in [content.map.adjacency_rules.Verdict.Contested, .Enemy, .Friend, .Neutral] {
+        for bit in [1u8, 2, 4, 8] { passes.push(if rule.permits(.Some(who), bit) { "1" } else { "0" }) }
+    }
+    out.push_str("rule ${rule.name} $passes ${debug(rule.unsupported)} ${d.shown()}\n")
+}
+fn ambient_told(types: Vec<content.map.ambient.AmbientObjectType>, refused: Vec<str>, mut out: std.bytes.Bytes) {
+    for own in types {
+        let d = Dump.new()
+        d.floats([own.scale, own.duration])
+        d.flag(own.use_animation)
+        d.flag(own.always_visible)
+        d.i32(own.max_visible)
+        d.flag(own.dlc is .Some(_))
+        if own.dlc is .Some(items) { d.items(items) }
+        for x in own.objects {
+            d.text(x.name)
+            d.floats(x.position)
+            d.floats(x.rotation)
+            d.flag(x.always_queued)
+        }
+        out.push_str("ambient ${own.entity} ${own.objects.len()} ${d.shown()}\n")
+    }
+    for line in refused { out.push_str("ambient refused ${one_line(line)}\n") }
+}
+fn cities_told(all: content.map.cities.Cities, picture: content.image.Indexed, mut out: std.bytes.Bytes) {
+    out.push_str("cities ${all.types_source} ${all.pixel_step_x} ${all.pixel_step_y} ${picture.width}x${picture.height} ${sha(picture.indices)}\n")
+    for group in all.groups {
+        let density = ""
+        let raw = group.density.to_bits()
+        for at in 0u64..8 { content.push_hex_byte(mut density, (raw >> (56 - at * 8)).to_u8()) }
+        out.push_str("city ${group.color_index} $density ${std.text.join(["${own.distance}:${std.text.join(own.meshes, "+")}" for own in group.buildings], " ")}\n")
+    }
+}
+fn rails(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let read = try content.map.railways.read(layers)
+    match read {
+        .Err(failure) => failed(mut out, "railways", failure)
+        .Ok(all) => {
+            let d = Dump.new()
+            for own in all {
+                d.i32(own.level)
+                d.length(own.provinces.len())
+                for x in own.provinces { d.i32(x) }
+            }
+            out.push_str("railways ${all.len()} ${d.shown()}\n")
+        }
+    }
+    let around = try content.map.railways.RailwayAdjacency.read(layers)
+    match around {
+        .Err(failure) => failed(mut out, "railway neighbours", failure)
+        .Ok(all) => {
+            let d = Dump.new()
+            for id in 0u32..20_000 {
+                let list = all.neighbors(id)
+                d.flag(list is .Some(_))
+                if list is .Some(list) {
+                    d.length(list.len())
+                    for x in list { d.u32(x) }
+                }
+            }
+            out.push_str("railway neighbours ${d.shown()}\n")
+        }
+    }
+}
+fn layer_name(kind: content.map.scripted_map_modes.LayerType) -> str { match kind { .None => "None", .Country => "Country", .State => "State", .StateController => "StateController", .Game(layer) => "Game(${match layer { .Country => "Country", .States => "States", .Diplomacy => "Diplomacy", .Players => "Players", .Factions => "Factions", .Ideology => "Ideology" }})" } }
+fn map_modes(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let read = try content.map.scripted_map_modes.read(layers)
+    match read {
+        .Err(failure) => failed(mut out, "map modes", failure)
+        .Ok(all) => {
+            for mode in all.modes {
+                let d = Dump.new()
+                map_layer(mut d, mode.top)
+                map_layer(mut d, mode.bottom)
+                out.push_str("map mode ${mode.name} ${lossy(mode.file)} ${mode.update_daily} ${d.shown()}\n")
+            }
+            for (file, why) in all.refused { out.push_str("map mode refused ${lossy(file)} ${one_line(why)}\n") }
+            out.push_str("map mode counts [${std.text.join(["(${game.text.quoted(own.0)}, ${own.1})" for own in all.refusal_counts()], ", ")}]\n")
+        }
+    }
+}
+fn map_layer(mut d: Dump, layer: content.map.scripted_map_modes.Layer) {
+    d.text("${layer_name(layer.kind)} ${layer.thickness}")
+    d.items(layer.color)
+    d.flag(layer.targets is .Some(_))
+    if layer.targets is .Some(items) { d.items(items) }
+}
+fn movement(layers: content.layers.Layers, defines: content.defines_values.Defines, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let numbers = try content.map.movement.MovementDefines.read(defines)
+    match numbers {
+        .Err(failure) => {
+            failed(mut out, "movement map", failure)
+            return
+        }
+        .Ok(own) => out.push_str("movement ${own.embark_distance} ${own.transport_scale} ${own.invasion_speed} ${own.outer_scale} ${own.river_crossing_two} ${own.river_crossing_three}\n")
+    }
+    let read = try content.map.movement.MovementMap.read(layers, defines)
+    match read {
+        .Err(failure) => failed(mut out, "movement map", failure)
+        .Ok(map) => {
+            let first: u32 = 0
+            while first < map.records().to_u32() + 60 {
+                let d = Dump.new()
+                for id in first..first + 60 { moves_from(mut d, map, id) }
+                out.push_str("movement from $first ${d.shown()}\n")
+                if first == 0 { map.unavailable_edges().for_each { pair, why => out.push_str("unavailable ${pair_name(pair)} $why\n") } }
+                first += 60
+            }
+        }
+    }
+}
+fn moves_from(mut d: Dump, map: content.map.movement.MovementMap, id: u32) {
+    let ground = map.terrain(id)
+    d.flag(ground is .Some(_))
+    if ground is .Some(own) {
+        d.byte(own.flags)
+        d.i32(own.index)
+    }
+    let records = map.neighbour_records(id)
+    d.flag(records is .Some(_))
+    if records is .Some(all) {
+        for own in all {
+            d.u32(own.to)
+            d.flag(own.distance is .Some(_))
+            if own.distance is .Some(x) { d.i64(x) }
+            maybe_byte(mut d, own.kind)
+            d.flag(own.no_midpoint)
+            d.i32(own.crossing[0])
+            d.i32(own.crossing[1])
+            let target = map.front_border_target(id, own.to)
+            d.flag(target is .Some(_))
+            if target is .Some(x) { d.u32(x) }
+            let crossing = map.route_crossing(id, own.to)
+            d.flag(crossing is .Some(_))
+            if crossing is .Some(place) {
+                d.flag(place is .Some(_))
+                if place is .Some(x) {
+                    d.i32(x[0])
+                    d.i32(x[1])
+                }
+            }
+        }
+    }
+    for to in [id + 1, 0, 7777] {
+        let distance = map.distance(id, to)
+        d.flag(distance is .Some(_))
+        if distance is .Some(x) { d.i32(x.to_i32()) }
+        maybe_byte(mut d, map.crossing_kind(id, to))
+        let kind = try map.neighbour_kind(id, to)
+        match kind { .Ok(own) => maybe_byte(mut d, own), .Err(refused) => d.text(refused.why) }
+    }
+}
+fn maybe_byte(mut d: Dump, x: Option<u8>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.byte(own) }
+}
+fn graph_told(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    let at: u64 = 0
+    graph.edges.for_each { id, edges =>
+        d.u32(id)
+        for (to, distance) in edges {
+            d.u32(to)
+            d.flag(distance is .Some(_))
+            if distance is .Some(x) { d.i64(x) }
+        }
+        if at % 200 == 199 {
+            out.push_str("graph to $id ${d.shown()}\n")
+            d.bytes.clear()
+        }
+        at += 1
+    }
+    graph.crossings.for_each { pair, own => out.push_str("crossing ${pair_name(pair)} ${own.kind} ${own.through} ${debug(own.rule)}\n") }
+    graph.unavailable.for_each { pair, why => out.push_str("graph unavailable ${pair_name(pair)} $why\n") }
+    let ids = graph.edges.keys_cloned()
+    let random = Random { state: 31 }
+    for _ in 0..150 {
+        let a = ids[random.below(ids.len())]
+        let b = ids[random.below(ids.len())]
+        for path in [content.map.province_graph.RaidPath.Naval, .Land] {
+            let length = try content.map.province_graph.raid_distance(graph, geometry, a, b, path)
+            let shown: str = match length { .Ok(own) => "Ok(${if own is .Some(x) { "Some($x)" } else { "None" }})", .Err(refused) => "Err(${game.text.quoted(refused.why)})" }
+            let route = try content.map.province_graph.raid_route(graph, geometry, a, b, path)
+            let way: str = match route { .Ok(own) => "Ok(${if own is .Some(x) { "Some(${numbers(x.1)})" } else { "None" }})", .Err(refused) => "Err(${game.text.quoted(refused.why)})" }
+            out.push_str("raid $a $b ${match path { .Naval => "Naval", .Land => "Land" }} $shown $way\n")
+        }
+    }
+}
+fn building_levels(mut d: Dump, all: std.BTreeMap<str, content.map.states.BuildingLevel>) {
+    all.for_each { name, level =>
+        d.text(name)
+        d.i32(level.level)
+        d.flag(level.conditional)
+    }
+}
+fn states_told(states: content.map.states.States, notes: Vec<content.map.states.Diagnostic>, mut out: std.bytes.Bytes) {
+    states.definitions().for_each { id, own =>
+        let d = Dump.new()
+        for x in own.provinces { d.u32(x) }
+        d.flag(own.resources is .Ok(_))
+        match own.resources {
+            .Ok(all) => for (name, amount) in all {
+                d.text(name)
+                d.i32(amount)
+            }
+            .Err(why) => d.text(why)
+        }
+        for (a, b) in own.victory_points {
+            d.i32(a)
+            d.i32(b)
+        }
+        building_levels(mut d, own.buildings)
+        own.province_buildings.for_each { province, all =>
+            d.u32(province)
+            building_levels(mut d, all)
+        }
+        for x in own.skipped_history { d.text(x) }
+        for x in states.diagnostics(id) { d.text(x) }
+        let people: str = if own.manpower is .Some(x) { "Some($x)" } else { "None" }
+        out.push_str("state $id ${debug_result(own.name_key)} ${debug(own.category)} ${own.impassable} $people ${lossy(states.source(id) ?? [])} ${d.shown()}\n")
+    }
+    for note in notes {
+        let cause: str = if note.cause is .Some(cause) { "Some(${match cause { .InvalidImpassable => "InvalidImpassable", .OffMapProvince => "OffMapProvince", .NonStrategicResource => "NonStrategicResource", .InvalidVictoryPoints => "InvalidVictoryPoints", .NonBlockBuildings => "NonBlockBuildings" }})" } else { "None" }
+        out.push_str("state note ${kind_name(note.kind)} $cause ${one_line(note.message)}\n")
+    }
+}
+fn areas_told(all: content.map.regions.StrategicRegions, mut out: std.bytes.Bytes) {
+    all.regions.for_each { id, own =>
+        let d = Dump.new()
+        for x in own.provinces { d.u32(x) }
+        for period in own.periods { for x in [period.start, period.end, period.minimum.to_i32(), period.maximum.to_i32()] { d.i32(x) } }
+        for x in own.native_provinces({ province => province % 3 != 0 }) { d.u32(x) }
+        out.push_str("region $id ${own.name_key} ${debug(own.naval_terrain)} ${own.static_modifiers} ${debug_list(own.static_modifier_names)} ${debug(own.periods_refused)} ${d.shown()}\n")
+    }
+    for note in all.notes { out.push_str("region note ${one_line(note)}\n") }
+}
+fn war_goals(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let read = try content.texts.wargoals.read(layers, names)
+    match read {
+        .Err(failure) => failed(mut out, "war goals", failure)
+        .Ok(all) => {
+            for name in all.names {
+                let d = Dump.new()
+                let terms = try all.terms(name)
+                match terms { .Ok(own) => war_terms(mut d, own), .Err(refused) => d.text(refused.why) }
+                out.push_str("war goal ${lossy(name)} ${d.shown()}\n")
+            }
+            for note in all.notes { out.push_str("war goal note ${one_line(note)}\n") }
+            let known = try content.texts.wargoals.read_names(layers, names)
+            match known {
+                .Err(failure) => failed(mut out, "war names", failure)
+                .Ok(own) => {
+                    for name in all.names { war_name(own, lossy(name), mut out) }
+                    war_name(own, "nothing", mut out)
+                }
+            }
+        }
+    }
+}
+fn war_name(names: content.texts.wargoals.Names, name: str, mut out: std.bytes.Bytes) {
+    let prefix = try names.prefix(name)
+    out.push_str("war name $name ${match prefix { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(refused) => "Err(${game.text.quoted(refused.why)})" }}\n")
+}
+fn war_terms(mut d: Dump, own: content.texts.wargoals.Terms) {
+    d.flag(own.annex)
+    d.items(own.allowed)
+    d.items(own.available)
+    for at in 0u64..4 { d.i32(own.limits[at]) }
+    for at in 0u64..4 { d.i32(own.cost_factors[at].to_i32()) }
+    for at in 0u64..4 { d.i32(own.threat_factors[at].to_i32()) }
+    for x in own.conditions { d.items(x) }
+    for x in [own.generate_base_cost, own.generate_per_state_cost, own.expiry_days, own.threat.to_i32()] { d.i32(x) }
+}
+fn division_names(layers: content.layers.Layers, all: content.texts.division_names.Database, notes: Vec<content.parser.Diagnostic>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let keys: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for folder in content.texts.division_names.DIRECTORIES {
+        for path in content.layers.script_files(layers, folder, ".txt")? {
+            let bytes = layers.read(path)?
+            let document = try content.parser.parse(bytes)
+            if document is .Ok(own) { for item in own.items { if item.key is .Some(key) { let _ = keys.insert(key.clone()) } } }
+        }
+    }
+    let _ = keys.insert([])
+    let _ = keys.insert(b"nothing")
+    for key in keys.to_vec_cloned() {
+        let d = Dump.new()
+        for order in [-1i32, 0, 1, 2, 3, 7, 19, 44, 199, 1994, std.i32.MAX] {
+            for ordered in [false, true] {
+                d.text(or_unresolved(try all.resolve(key, order, ordered)))
+                d.text(or_unresolved(try all.resolve_any(key, order, ordered)))
+            }
+        }
+        out.push_str("names ${content.escape_ascii(key)} ${one_line(or_unresolved(try all.resolve(key, 1, true)))} ${d.shown()}\n")
+    }
+    for key in all.refused() { out.push_str("names refused ${content.escape_ascii(key)}\n") }
+    for note in notes { out.push_str("names note ${kind_name(note.kind)} ${one_line(note.text)}\n") }
+}
+fn or_unresolved(name: Result<str, content.texts.division_names.Unresolved>) -> str { match name { .Ok(own) => own.clone(), .Err(refused) => "!${refused.why()}" } }
+fn scripted_told(all: content.texts.scripted_localisation.Names, mut out: std.bytes.Bytes) {
+    all.entries.for_each { name, entry =>
+        let d = Dump.new()
+        for text in entry.texts {
+            match text.value {
+                .None => d.byte(0)
+                .Some(.Key(key)) => {
+                    d.byte(1)
+                    d.held(key)
+                }
+                .Some(.RandomList(list)) => {
+                    d.byte(2)
+                    d.items(list.seed)
+                    for own in list.members {
+                        d.i32((own.weight / 100_000).to_i32())
+                        d.held(own.key)
+                        for body in own.modifiers { d.items(body.items()) }
+                    }
+                }
+            }
+            d.items(text.trigger.items())
+            d.flag(text.trigger_present)
+        }
+        out.push_str("scripted ${content.escape_ascii(name)} ${entry.texts.len()} ${debug(all.uncertain(name))} ${d.shown()}\n")
+    }
+    for note in all.warnings { out.push_str("scripted note ${kind_name(note.kind)} ${one_line(note.message)}\n") }
+}
+fn i64_pair(x: [i64; 2]) -> str { "[${x[0]}, ${x[1]}]" }
+fn debug_options(all: Vec<Option<str>>) -> str { "[${std.text.join([debug(own) for own in all], ", ")}]" }
+fn weather(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let rules = try content.weather.province_modifier_rules(layers)
+    match rules {
+        .Err(failure) => failed(mut out, "weather", failure)
+        .Ok(own) => {
+            let t = own.temperature
+            let g = own.ground_snow
+            out.push_str("weather [${i64_pair(t[0])}, ${i64_pair(t[1])}, ${i64_pair(t[2])}, ${i64_pair(t[3])}] [${i64_pair(g[0])}, ${i64_pair(g[1])}] ${own.snow_gain_max}\n")
+            out.push_str("weather reach ${debug_options(own.reachable_temperature_modifiers())} ${debug_options(own.reachable_ground_snow_modifiers())}\n")
+        }
+    }
+    let particles = content.map.particles.Catalog.read(layers)?
+    for name in particles.objects() {
+        let read = try particles.resolve(name)
+        out.push_str("particle $name ${match read { .Ok(own) => "${lossy(own.path)} ${own.name} ${bits(own.scale)} ${own.registration}", .Err(failure) => "!${one_line(failure.why)}" }}\n")
+    }
+    for line in particles.refused() { out.push_str("particle refused ${one_line(line)}\n") }
+    out.push_str("particle files ${particles.assets().len()}\n")
+    let effects = try content.weather.effects(layers, roster, particles)
+    match effects {
+        .Err(failure) => failed(mut out, "weather effects", failure)
+        .Ok(all) => all.for_each { key, pairs =>
+            for own in pairs {
+                let d = Dump.new()
+                for x in own.entity { weather_particle(mut d, x) }
+                for x in own.fading_entity { weather_particle(mut d, x) }
+                for at in 0u64..2 {
+                    d.flag(own.parents[at] is .Some(_))
+                    if own.parents[at] is .Some(parent) {
+                        d.text(parent.name)
+                        d.f32(parent.radius)
+                        for s in parent.sounds {
+                            d.text(s.effect)
+                            d.f32(s.time)
+                        }
+                    }
+                }
+                out.push_str("effect ${key.0} ${key.1} ${own.name} ${debug(own.withheld)} ${d.shown()}\n")
+            }
+        }
+    }
+}
+fn weather_particle(mut d: Dump, x: content.weather.EffectParticle) {
+    d.text(x.particle.name)
+    d.f32(x.particle.scale)
+    d.f32(x.delay)
+}
+fn music(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let music = content.sound.music.Music.read(layers, names)?
+    for own in music.tracks { out.push_str("track ${own.name} ${own.path} ${bits(own.volume)} ${own.source} ${place(music.track(own.name))}\n") }
+    for own in music.songs {
+        let d = Dump.new()
+        d.items(own.chance)
+        out.push_str("song ${own.track} ${own.station} ${own.source} ${d.shown()}\n")
+    }
+    for line in music.notes.lines() { out.push_str("music note ${one_line(line)}\n") }
+}
+
+fn roster_told(roster: content.map.mesh.descriptors.Roster, mut out: std.bytes.Bytes) {
+    roster.mesh_definitions().for_each { name, own =>
+        let d = Dump.new()
+        d.floats([own.scale, own.cull_distance_squared])
+        for x in own.settings {
+            d.text(x.name)
+            d.i32(x.index)
+            for text in [x.diffuse.clone(), x.normal.clone(), x.specular.clone(), x.shader.clone(), x.shader_file.clone()] { maybe_text(mut d, text) }
+        }
+        for (a, b) in own.animations {
+            d.text(a)
+            d.text(b)
+        }
+        out.push_str("mesh $name ${own.file} ${d.shown()}\n")
+    }
+    roster.descriptors.animations.for_each { name, own => out.push_str("animation $name ${own.file}\n") }
+    roster.lights.for_each { name, items =>
+        let d = Dump.new()
+        d.items(items)
+        out.push_str("light $name ${d.shown()}\n")
+    }
+    let view_of = roster.lookup()
+    for own in view_of.entities() { entity_told(roster, view_of, own, mut out) }
+    for line in roster.logged { out.push_str("model logged ${one_line(line)}\n") }
+    for line in roster.unreadable { out.push_str("model unreadable ${one_line(line)}\n") }
+    roster.unreadable_names.for_each { name, file => out.push_str("model unknown ${one_line(name)} $file\n") }
+    roster.clones.for_each { name, parent => out.push_str("clone $name $parent\n") }
+}
+fn entity_told(roster: content.map.mesh.descriptors.Roster, descriptors: content.map.mesh.descriptors.DescriptorView, own: content.map.mesh.descriptors.EntityDefinition, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    entity(mut d, own)
+    if descriptors.inherit(own.name) is .Some(all) {
+        d.flag(all.mesh is .Some(_))
+        if all.mesh is .Some(x) { d.text(x) }
+        d.flag(all.default_state is .Some(_))
+        if all.default_state is .Some(x) { d.text(x) }
+        d.flag(all.cull_radius is .Some(_))
+        if all.cull_radius is .Some(x) { d.f32(x) }
+        for x in all.attachments {
+            d.text(x.handle())
+            d.text(x.entity)
+        }
+        all.states.for_each { name, variants =>
+            d.text(name)
+            d.length(variants.len())
+        }
+    }
+    let shown = descriptors.resolve_entity(own.name)
+    d.flag(shown is .Some(_))
+    if shown is .Some(x) {
+        d.text(x.definition.name)
+        d.f32(x.scale)
+        d.flag(x.animation is .Some(_))
+        if x.animation is .Some(animation) { d.text(animation.file) }
+    }
+    let unreadable = roster.unreadable_attachment(own.name)
+    let hidden: str = if unreadable is .Some(at) { "Some((${game.text.quoted(at.0)}, ${game.text.quoted(at.1)}))" } else { "None" }
+    out.push_str("entity ${own.name} ${debug(roster.refused_declaration(own.name))} $hidden ${d.shown()}\n")
+}
+fn maybe_float(mut d: Dump, x: Option<f32>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.f32(own) }
+}
+fn entity(mut d: Dump, own: content.map.mesh.descriptors.EntityDefinition) {
+    for x in [own.mesh.clone(), own.unbound_mesh.clone(), own.clone.clone(), own.default_state.clone()] { maybe_text(mut d, x) }
+    maybe_float(mut d, own.scale)
+    maybe_float(mut d, own.cull_radius)
+    for x in own.attachments {
+        d.text(x.name)
+        d.text(x.joint)
+        d.text(x.entity)
+    }
+    d.flag(own.get_state_from_parent is .Some(_))
+    if own.get_state_from_parent is .Some(x) { d.flag(x) }
+    for (name, x) in own.locators {
+        d.text(name)
+        d.transform(x.transform)
+        maybe_text(mut d, x.parent_joint)
+        maybe_text(mut d, x.origin_mesh)
+    }
+    d.flag(own.game_data is .Some(_))
+    if own.game_data is .Some(data) {
+        d.flag(data is .Ok(_))
+        match data {
+            .Ok(x) => {
+                d.f32(x.texture_anim_speed)
+                d.i32(x.atlas_size[0])
+                d.i32(x.atlas_size[1])
+            }
+            .Err(why) => d.text(why)
+        }
+    }
+    for x in own.sources { d.text(lossy(x)) }
+    for x in own.states { entity_state(mut d, x) }
+}
+fn entity_state(mut d: Dump, x: content.map.mesh.descriptors.EntityState) {
+    d.text(x.name)
+    d.text(x.animation)
+    d.flag(x.looping)
+    maybe_text(mut d, x.next_state)
+    d.floats([x.chance, x.blend, x.speed, x.start, x.random_start])
+    d.flag(x.chance_weight is .Some(_))
+    if x.chance_weight is .Some(weight) { d.i32(weight) }
+    for (a, b) in x.propagate {
+        d.text(a)
+        d.text(b)
+    }
+    for e in x.events {
+        d.f32(e.time)
+        d.text(e.node)
+        for text in [e.id.clone(), e.light.clone(), e.particle.clone(), e.sound.clone()] { maybe_text(mut d, text) }
+        d.flag(e.keep_particle)
+        d.flag(e.trigger_once)
+    }
+    for e in x.naval_hitmiss_effects {
+        d.f32(e.time)
+        d.u32(e.kind)
+    }
+    maybe_text(mut d, x.naval_hitmiss_error)
+}

@@ -8,7 +8,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     let out = std.bytes.Bytes.new()
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native } {
         let told = try answer(args, mut out)
         if told is .Err(failure) {
             std.sys.Stdio.eprintln(failure.why)
@@ -21,8 +21,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     } }
     0
 }
-fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    let words = if args[0] == "scripts" { words_of(args[3])? } else { content.script.Vocabulary.none() }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: "${args[3]}/cache", dlc_order: .None })?
+    let stack = args[2].split("/")
+    mount.words = words
     defer { let _ = mount.close() }
     let layers = mount.layers()
     match args[0] {
@@ -30,6 +33,7 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
         "provinces" => provinces(layers, mut out)?
         "sounds" => sounds(layers, mut out)?
         "texts" => texts(layers, mut out)?
+        "scripts" => scripts(layers, names_of(args[3], stack[stack.len() - 1], layers.words())?, mut out)?
         _ => fail content.Failure.invalid("no comparison called ${args[0]}")
     }
 }

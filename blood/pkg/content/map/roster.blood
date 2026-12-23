@@ -477,7 +477,7 @@ priv fn Building.finish(move building: Building) -> Roster {
     let Building { roster, entities } = move building
     let definitions: Vec<EntityDefinition> = Vec.with_capacity(entities.len())
     for (_, declared) in move entities.into_entries() { definitions.push(declared.definition) }
-    definitions.sort_by_key { own => own.name }
+    definitions.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
     roster.descriptors.entities = definitions
     let links: Map<str, Vec<str>> = Map.new()
     for own in roster.descriptors.entities {
