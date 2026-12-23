@@ -65,6 +65,36 @@ pub struct Variant<'a> {
     pub unavailable: Option<(TableId, std::ops::RangeInclusive<i32>, &'a str)>,
 }
 
+pub struct Drawn<'a> {
+    pub constants: &'a str,
+    pub inputs: &'a str,
+    pub position: &'a str,
+    pub samplers: &'a str,
+    pub colour: &'a str,
+    pub techniques: &'a [&'a str],
+}
+
+impl Drawn<'_> {
+    pub fn shader(&self) -> String {
+        let Self { constants, inputs, position, samplers, colour, techniques } = self;
+        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
+        format!(
+            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
+             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
+             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
+        )
+    }
+}
+
+pub const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
+    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
+    techniques: &["RestoreBloom"],
+};
+
 pub fn world(recording: &Path) -> synthetic_game::Built {
     world_with(recording, &Variant::default())
 }

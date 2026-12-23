@@ -670,10 +670,13 @@ impl SideThread {
         result
     }
 
-    pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
+    pub fn export(&mut self, ask: viewer_layer_core::playhead_host::fixed_turn::ExportAsk, view: &View, overlay: Option<overlay::Ask>) -> viewer_layer_core::playhead_host::fixed_turn::Exported {
         let mut held = lock(&self.shared.held);
         *lock(&self.shared.ask) = None;
-        let result = held.side.export(ask);
+        if let Some(overlay) = overlay {
+            held.side.ask_overlay(overlay);
+        }
+        let result = held.side.export(ask, view);
         if matches!(
             result,
             viewer_layer_core::playhead_host::fixed_turn::Exported::Ready(_)
