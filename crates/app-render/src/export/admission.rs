@@ -88,7 +88,7 @@ pub fn over(size: [u32; 2], media: ExportMedia, decision: &AdmissionDecision) ->
 
 pub fn fits_two_encoders(ask: &Ask) -> bool {
     ask.media().into_iter().next().is_some_and(|media| {
-        let two = estimate_export(ask.size, media, ask.renderers, ask.map_bytes(ask.size)).phases.iter().map(|phase| phase.simultaneous_total().saturating_add(phase.children_private_bytes)).max();
+        let two = estimate_export(ask.size, media, ask.renderers, ask.map_bytes(ask.size)).phases.iter().map(|phase| phase.simultaneous_total().saturating_add(phase.children_private_bytes).saturating_add(phase.host_scratch_bytes)).max();
         two.is_some_and(|bytes| bytes.saturating_add(EXPORT_HEADROOM_BYTES) <= EXPORT_MEMORY_BUDGET_BYTES)
     })
 }

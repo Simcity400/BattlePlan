@@ -1544,7 +1544,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
         (Some(started), Some(_)) => Some(started),
         (_, Some(config)) => {
             let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-            Some(start_encoder(run.recipe, &admitted, config, stage, run.worker.as_ref(), run.control)?)
+            Some(start_encoder(run.recipe, &admitted, config, stage, run.worker.as_ref(), true, run.control)?)
         }
         (_, None) => None,
     };
@@ -1609,7 +1609,9 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
                 spent.time(Part::Unpack, || unpack_rgba8(bytes, padded, format, &mut rgba)).map_err(|error| Stopped::failed(format!("{error:?}")))
             })?;
             let pixels = Arc::new(rgba);
-            buffers.push(Arc::clone(&pixels));
+            if matches!(encoding, LoopEncoding::Gif { .. }) {
+                buffers.push(Arc::clone(&pixels));
+            }
             watch.accepted(&frame.key, &pixels);
             run.control.check()?;
             if let Some(source) = &mut source {
@@ -1719,9 +1721,9 @@ struct Started {
     stage: MediaStage,
 }
 
-fn start_encoder(recipe: &Recipe, admitted: &admission::Admitted, config: &VideoConfig, stage: MediaStage, worker: Option<&WorkerCommand>, control: &Control) -> Result<Started, Stopped> {
+fn start_encoder(recipe: &Recipe, admitted: &admission::Admitted, config: &VideoConfig, stage: MediaStage, worker: Option<&WorkerCommand>, early: bool, control: &Control) -> Result<Started, Stopped> {
     let request = EncodeRequest { video: config.clone(), audio: None, worker: worker.cloned() };
-    let together = admission::fits_two_encoders(&ask(recipe));
+    let together = early && admission::fits_two_encoders(&ask(recipe));
     let opening = job_priority::below_normal(|| opening::Opening::begin(request, admitted.withheld.clone(), &stage, together, control))?;
     Ok(Started { opening, stage })
 }
@@ -1773,8 +1775,8 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, fr
             }
             let Some(opening::Opened { sink, proof, .. }) = &mut encoder else { return Err(Stopped::failed(EMPTY)) };
             if let Some(why) = proof.as_mut().and_then(opening::Proof::refused) {
-                unproven = Some(why);
-                return Err(Stopped::failed(EMPTY));
+                unproven = Some(why.clone());
+                return Err(run.control.faulted(Fault::Encoder, why));
             }
             pipeline::read(slot, device, run.control, frame.key, |planes| {
                 watch.accepted(&frame.key, planes);
@@ -1790,7 +1792,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (fps, fr
     );
     drop(opening);
     let Some(opening::Opened { selection, sink, proof }) = encoder else { return Err(encoded.err().unwrap_or_else(|| Stopped::failed(EMPTY))) };
-    let by_encoder = unproven.is_some() || matches!(encoded, Ok(()) | Err(Stopped::Failed { fault: Fault::Encoder, .. }));
+    let by_encoder = matches!(encoded, Ok(()) | Err(Stopped::Failed { fault: Fault::Encoder, .. }));
     let refused = if run.control.cancelled() { None } else { unproven.or_else(|| spent.time(Part::EncoderWait, || proof.and_then(opening::Proof::settled))) };
     if let Some(why) = refused.filter(|_| !run.control.cancelled()) {
         sink.abort();
@@ -1860,15 +1862,16 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, ca
     let size = run.recipe.size;
     let fps = config.fps;
     let mut unproven = Vec::new();
+    let mut choice = config.backend;
     let mut encoded = loop {
         match encode_video(run, plan, painter, (fps, admitted.frames_in_flight), started, frames, watch)? {
             Attempt::Encoded(encoded) => break encoded,
-            Attempt::Unproven { why, .. } if config.backend != BackendChoice::Auto => return Err(run.control.faulted(Fault::Encoder, why)),
+            Attempt::Unproven { why, .. } if choice != BackendChoice::Auto => return Err(run.control.faulted(Fault::Encoder, why)),
             Attempt::Unproven { stage, why } => {
                 unproven.push((video_export::Backend::MediaFoundation, why));
-                config.backend = BackendChoice::Ffmpeg;
+                choice = BackendChoice::Ffmpeg;
                 let withheld = admission::Admitted { withheld: unproven.clone(), ..admitted.clone() };
-                started = start_encoder(run.recipe, &withheld, &config, stage, run.worker.as_ref(), run.control)?;
+                started = start_encoder(run.recipe, &withheld, &VideoConfig { backend: choice, ..config.clone() }, stage, run.worker.as_ref(), true, run.control)?;
             }
         }
     };
@@ -1884,7 +1887,7 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, ca
             watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
             config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
             config.software = true;
-            let again = start_encoder(run.recipe, &admitted, &config, encoded.stage, run.worker.as_ref(), run.control)?;
+            let again = start_encoder(run.recipe, &admitted, &config, encoded.stage, run.worker.as_ref(), false, run.control)?;
             encoded = match encode_video(run, plan, painter, (fps, admitted.frames_in_flight), again, frames, watch)? {
                 Attempt::Encoded(encoded) => encoded,
                 Attempt::Unproven { why, .. } => return Err(run.control.faulted(Fault::Encoder, why)),
@@ -2291,7 +2294,7 @@ fn run_export_with_profile(
         let admitted = admission::admit(&ask(&recipe))?;
         if let Some(config) = video_config(&recipe, &admitted) {
             let stage = MediaStage::create(&published, &recipe.inputs.destination)?;
-            let started = start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), control)?;
+            let started = start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), true, control)?;
             *control.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
         }
     }

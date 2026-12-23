@@ -78,7 +78,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         let check = video_export::stage_sidecar(stage.path(), ".probe.mp4");
         Some(video_export::probe_encoders(&request, &check, &run.control.encoder).map_err(|refusal| run.control.faulted(Fault::Encoder, format!("{}: {refusal}", video_export::NO_CONSTANT_QUALITY)))?)
     };
-    let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let converter = (!looped).then(|| Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format)).transpose().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let device = &run.device.device;
     let quality = export_plan::quality(config.quality);
     let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
@@ -112,7 +112,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             };
             webp.push_rgba(Arc::clone(&pixels), &run.control.stop).map_err(fail)?;
             gif.push_rgba(pixels, &run.control.stop).map_err(fail)?;
-        } else {
+        } else if let Some(converter) = &converter {
             pipeline::read(slot, device, run.control, frame.key, |planes| {
                 if sink.is_none() {
                     let selected = selection.as_ref().ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
@@ -139,7 +139,10 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         }
         Ok(())
     };
-    let submit = |painter: &mut Painter, key, slot: &mut ReadbackSlot| if looped { painter.draw(run.device, key, Some(slot)) } else { draw_nv12(painter, run.device, &converter, key, slot) };
+    let submit = |painter: &mut Painter, key, slot: &mut ReadbackSlot| match &converter {
+        Some(converter) => draw_nv12(painter, run.device, converter, key, slot),
+        None => painter.draw(run.device, key, Some(slot)),
+    };
     pipeline::overlapped(&probing, &mut painter, &mut cursor, (slots, &|index| samples.iter().any(|window| window.contains(&index))), watch, submit, &mut take)?;
     run.control.check()?;
     if pixel_frames <= 0.0 {

@@ -4,7 +4,7 @@ use std::thread::JoinHandle;
 
 use dashboard_engine::live::{At, Generation};
 use dashboard_engine::{Live, Question, Reply};
-use video_plan::frame_plan::{ParticipantState, PlacementKey, PlannedFrame, PlannedParticipant};
+use video_plan::frame_plan::{EffectiveTimeMode, ParticipantState, PlacementKey, PlannedFrame, PlannedParticipant};
 
 use super::{Control, Stopped};
 
@@ -46,8 +46,8 @@ pub(super) struct Ahead {
 fn hours(planned: &PlannedParticipant) -> impl Iterator<Item = At> {
     let at = |hour| At { revision: planned.revision, line: planned.line, hour };
     match &planned.state {
-        ParticipantState::Ready(sample) => [Some(at(sample.source_hour)), sample.next_pose_hour.map(at)],
-        ParticipantState::Absent(_) => [None, None],
+        ParticipantState::Ready(sample) if planned.effective_mode == EffectiveTimeMode::Follow => [Some(at(sample.source_hour)), sample.next_pose_hour.map(at)],
+        ParticipantState::Ready(_) | ParticipantState::Absent(_) => [None, None],
     }.into_iter().flatten()
 }
 
@@ -69,8 +69,11 @@ impl Lane {
                 let live = live.apart();
                 for job in waiting {
                     match job {
-                        Job::Ask { wanted, .. } if control.cancelled() || wanted.strong_count() == 0 => {}
-                        Job::Ask { questions, answers, .. } => drop(answers.send(live.ask(&questions, &generation))),
+                        Job::Ask { questions, answers, wanted } => {
+                            let together = if questions.iter().any(|question| question.request.window.is_some()) { 1 } else { questions.len().max(1) };
+                            let wanted = |_: &&[Question]| !control.cancelled() && wanted.strong_count() > 0;
+                            drop(answers.send(questions.chunks(together).take_while(wanted).flat_map(|part| live.ask(part, &generation)).collect()));
+                        }
                         Job::Free(replies) => drop(replies),
                     }
                 }
