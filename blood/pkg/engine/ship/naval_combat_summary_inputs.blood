@@ -1,13 +1,33 @@
+/// What the game adds up when it shows who is winning a sea battle.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalCombatSummaryInputs {}
 
 pub const NavalCombatSummaryInputs.SECONDARY_COUNTRIES: engine.memory.Field<NavalCombatSummaryInputs, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+/// The number of countries lies so far behind the first of them.
+priv const COUNTRY_COUNT: u64 = engine.parts.NavalSide.COUNTRY_COUNT.offset - engine.parts.NavalSide.COUNTRIES.offset
+priv const RECENT_JOIN: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x160 }
+priv const ESCORT: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x168 }
+@derive(Copy)
+priv struct CountryNode {}
+priv const CountryNode.TAG: engine.memory.Field<CountryNode, u32> = engine.memory.Field { offset: 0 }
+priv const CountryNode.NEXT: engine.memory.Field<CountryNode, u64> = engine.memory.Field { offset: 0x10 }
 
-@derive(Copy, Eq)
+/// In rising order.
+pub const NavalCombatSummaryInputs.MODIFIER_KEYS: [u32; 5] = [
+    game.values.modifier_keys.NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK
+    game.values.modifier_keys.SCREENING_EFFICIENCY
+    game.values.modifier_keys.POSITIONING
+    game.values.modifier_keys.SCREENING_WITHOUT_SCREENS
+    game.values.modifier_keys.NAVAL_ENEMY_FLEET_SIZE_RATIO_PENALTY_FACTOR
+]
+
+@derive(Copy, Eq, Default)
 pub struct NavalCombatSummaryInputsModifier { pub raw: i64, pub present: u8 }
 
+/// `modifiers` are those of the first country, of the region, of the terrain and of both admirals, one row each with
+/// a value for each of the five keys.
 @derive(Eq)
 pub struct NavalCombatSummaryInputsRow {
     pub recent_join_penalty: i64
@@ -18,4 +38,111 @@ pub struct NavalCombatSummaryInputsRow {
     pub modifier_metadata: [[u32; 2]; 5]
     pub feature_flags: u32
     pub eligibility_callback: u8
+}
+
+priv const SUMMARY: Words = Words { withheld: "naval summary site withheld", mismatch: "naval summary commander identity mismatch" }
+priv const ABSENT: NavalCombatSummaryInputsModifier = NavalCombatSummaryInputsModifier { raw: 0, present: 0 }
+
+/// The five values of an accumulator. At address 0 there is none.
+priv fn summary_values(address: u64) -> [NavalCombatSummaryInputsModifier; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values = [ABSENT; 5]
+    if address == 0 { return values }
+    let known: u64 = 0
+    while known < 5 {
+        let .Some(kept) = engine.memory.Known.modifier(address, NavalCombatSummaryInputs.MODIFIER_KEYS[known]) else { break }
+        match kept {
+            .Ok(value) => values[known] = NavalCombatSummaryInputsModifier { raw: value.raw, present: flag(value.present) }
+            .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+        }
+        known += 1
+    }
+    if known == 5 { return values }
+    if engine.memory.List.read(address, 16).is_none() { fail engine.memory.Refused { why: "naval summary modifier array invalid" } }
+    let read = [engine.memory.ModifierValue { raw: 0, present: false }; 5]
+    engine.world.ModifierAccumulator.lookup_many_at(address, NavalCombatSummaryInputs.MODIFIER_KEYS, mut read)?
+    for i in 0u64..5 { values[i] = NavalCombatSummaryInputsModifier { raw: read[i].raw, present: flag(read[i].present) } }
+    values
+}
+
+/// Pushes the countries of a side, whose list begins at `offset`. No list is longer than the game's own of `slots`.
+priv fn push_countries(side: u64, offset: u64, slots: u32, mut to: Vec<u32>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset }
+    let number: engine.memory.Field<NavalCombatant, i32> = engine.memory.Field { offset: offset + COUNTRY_COUNT }
+    let node = naval(the<NavalCombatant>(side), first)?
+    let count = naval(the<NavalCombatant>(side), number)?
+    if count < 0 { fail engine.memory.Refused { why: "naval summary country count negative" } }
+    if count.to_u32() > slots { fail engine.memory.Refused { why: "naval summary country count exceeds the country table" } }
+    let start = to.len()
+    for _ in 0..count {
+        if node == 0 { fail engine.memory.Refused { why: "naval summary country list ended early" } }
+        to.push(naval(the<CountryNode>(node), CountryNode.TAG)?)
+        node = naval(the<CountryNode>(node), CountryNode.NEXT)?
+    }
+    if node != 0 { fail engine.memory.Refused { why: "naval summary country list exceeds native count" } }
+    [start, count.to_u64()]
+}
+
+/// Flags and feature of each of these modifiers in the game's table of definitions.
+priv fn push_metadata(keys: [u32], withheld: str, overflow: str, absent: Option<str>, each: (u64, [u32; 2]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definitions = naval(the<NavalObject>(site(engine.world.ModifierDefinition.TABLE_RVA, withheld)?), FIRST_WORD)?
+    if definitions == 0 && absent is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    let flags: engine.memory.Field<engine.world.ModifierDefinition, u32> = engine.memory.Field { offset: engine.world.ModifierDefinition.FLAGS.offset }
+    for i in 0..keys.len() {
+        let offset = keys[i].to_u64() * engine.world.ModifierDefinition.STRIDE
+        if offset > std.u64.MAX - definitions { fail engine.memory.Refused { why: overflow.clone() } }
+        let definition = the<engine.world.ModifierDefinition>(definitions + offset)
+        let first = naval(definition, flags)?
+        each(i, [first, naval(definition, engine.world.ModifierDefinition.FEATURE_SELECTOR)?])
+    }
+}
+
+/// `sides` are the side itself and the one it fights.
+priv fn summary_row(state: u64, combat: u64, sides: [u64; 2], mut countries: Vec<u32>) -> NavalCombatSummaryInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let side = the<NavalCombatant>(sides[0])
+    let count: engine.memory.Field<NavalCombatant, i32> = engine.memory.Field { offset: engine.parts.NavalSide.COUNTRY_COUNT.offset }
+    let secondary: engine.memory.Field<NavalCombatant, i32> = engine.memory.Field { offset: NavalCombatSummaryInputs.SECONDARY_COUNTRIES.offset + COUNTRY_COUNT }
+    let has_countries = naval(side, count)? > 0
+    let has_secondary = naval(side, secondary)? > 0
+    let reader: Option<engine.country.CountryReader> = .None
+    let slots: u32 = 0
+    if has_countries || has_secondary {
+        let read = engine.country.CountryReader.new(state)?
+        slots = read.count()
+        reader = .Some(move read)
+    }
+    let row = NavalCombatSummaryInputsRow {
+        recent_join_penalty: naval(side, RECENT_JOIN)?
+        escort_bonus: naval(side, ESCORT)?
+        countries: push_countries(sides[0], engine.parts.NavalSide.COUNTRIES.offset, slots, mut countries)?
+        secondary_countries: push_countries(sides[0], NavalCombatSummaryInputs.SECONDARY_COUNTRIES.offset, slots, mut countries)?
+        modifiers: [[ABSENT; 5]; 5]
+        modifier_metadata: [[0, 0]; 5]
+        feature_flags: 0
+        eligibility_callback: 0
+    }
+    push_metadata(NavalCombatSummaryInputs.MODIFIER_KEYS, SUMMARY.withheld, "naval summary address overflow", .None) { i, found => row.modifier_metadata[i] = found }?
+    let (limits, features) = modifier_features(SUMMARY.withheld, "naval summary modifier callback unsupported")?
+    row.eligibility_callback = limits
+    row.feature_flags = features
+    let leaders = [naval(side, NavalCombatant.COMMANDER)?, naval(the<NavalCombatant>(sides[1]), NavalCombatant.COMMANDER)?]
+    for i in 0u64..2 {
+        if leaders[i] == 0 { continue }
+        check_table(leaders[i], engine.parts.NavyLeader.VTABLE_RVA, SUMMARY)?
+        row.modifiers[3 + i] = summary_values(summary_part(leaders[i], ADMIRAL_MODIFIER + ACCUMULATOR)?)?
+    }
+    if has_countries && reader is .Some(read) {
+        let country = read.resolve(countries[row.countries[0]])?
+        row.modifiers[0] = summary_values(summary_part(country.pointer, COUNTRY_MODIFIER + ACCUMULATOR)?)?
+        let province = naval(the<NavalCombat>(combat), NavalCombat.PROVINCE)?
+        let (_, regional) = engine.world.WeatherManager.movement_modifiers(state, province)?
+        row.modifiers[1] = summary_values(regional)?
+        let area = naval(the<engine.world.Province>(province), engine.world.Province.STRATEGIC_REGION)?
+        let terrain = ShipModifierSources.terrain(area)?
+        row.modifiers[2] = summary_values(summary_part(terrain, TERRAIN_MODIFIER + ACCUMULATOR)?)?
+    }
+    row
+}
+priv fn summary_part(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - object { fail engine.memory.Refused { why: "naval summary address overflow" } }
+    object + offset
 }

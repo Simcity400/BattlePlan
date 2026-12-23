@@ -1,11 +1,70 @@
+/// What the name of a ship is made of, for whoever wants to work it out again, and its crew.
 namespace engine.ship
 
+/// `override_name` is the name that a player gave. `equipment` is the design that numbers the ship, if one does.
 @derive(Copy, Eq)
 pub struct NamingOperands {
     pub kind: i32
     pub order: i32
     pub ordered: u8
-    pub override_name: (u64, u64)
+    pub override_name: engine.memory.Span
     pub programmatic: u8
     pub equipment: Option<u64>
+}
+
+/// What could be read of a ship's name and of its crew, the men it has and those it wants. Each is had without the
+/// others.
+priv struct NamesAndCrew { name: Option<engine.memory.Span>, naming: Option<NamingOperands>, crew: Option<[i32; 2]> }
+
+priv const NAMING_EQUIPMENT: u64 = 0x50
+
+/// The operands from the bytes of a ship's member of its group of names. The override's text is pushed onto `overrides`.
+priv fn naming_of(member: [u8; 170], mut overrides: Vec<u8>, mut designs: Map<u64, u64>) -> NamingOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if exe.sites.at(engine.army.NameGroupMember.VTABLE_RVA) != .Some(std.bytes.load_u64_le(member, 0)) { fail engine.memory.Refused { why: "ship naming member identity invalid" } }
+    let pointer = std.bytes.load_u64_le(member, NAMING_EQUIPMENT)
+    let equipment: Option<u64> = .None
+    if pointer != 0 {
+        if !designs.contains(pointer) {
+            let identity: [u8; 16] = [0; 16]
+            if !engine.memory.read_bytes(pointer, mut identity) { fail engine.memory.Refused { why: "ship naming equipment identity unreadable" } }
+            let handle = std.bytes.load_u64_le(identity, 8)
+            if exe.sites.at(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA) != .Some(std.bytes.load_u64_le(identity, 0)) || handle.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE {
+                fail engine.memory.Refused { why: "ship naming equipment identity invalid" }
+            }
+            designs.insert(pointer, handle)
+        }
+        equipment = designs.lookup(pointer)
+    }
+    let override_name = engine.army.NameGroupMember.override_of(member, mut overrides)?
+    NamingOperands {
+        kind: std.bytes.load_i32_le(member, engine.army.NameGroupMember.TYPE.offset)
+        order: std.bytes.load_i32_le(member, engine.army.NameGroupMember.ORDER.offset)
+        ordered: member[engine.army.NameGroupMember.FLAG_A.offset]
+        override_name
+        programmatic: member[engine.army.NameGroupMember.FLAG_B.offset]
+        equipment
+    }
+}
+
+/// Reads the name, its operands and the crew of a ship whose reference is `handle`. `quiet` answers the game's count of
+/// writes to crews, and nothing while such a write may be going on. A crew that changed while it was read is left out.
+priv fn names_and_crew(pointer: u64, handle: u64, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) -> NamesAndCrew needs { engine.memory.Game } {
+    let ship = the<Ship>(pointer)
+    let found = NamesAndCrew { name: .None, naming: .None, crew: .None }
+    let before = quiet()
+    if before.is_some() {
+        let crew: [u8; 8] = [0; 8]
+        let is_read = engine.memory.read_bytes(ship.address_of(behind_strength(Ship.ACQUIRED_MANPOWER)), mut crew)
+        if is_read && quiet() == before { found.crew = .Some([std.bytes.load_i32_le(crew, 0), std.bytes.load_i32_le(crew, 4)]) }
+    }
+    let member_at = (try name_member(pointer, handle)).ok() ?? 0
+    if member_at == 0 { return found }
+    let read = try engine.army.NameGroupMember.member(member_at)
+    let .Ok(member) = read else {
+        found.name = (try engine.army.NameGroupMember.cached_name(member_at, mut naming.ship_names)).ok()
+        return found
+    }
+    found.name = (try engine.army.NameGroupMember.cached_name_of(member, mut naming.ship_names)).ok()
+    found.naming = (try naming_of(member, mut naming.ship_overrides, mut naming.designs)).ok()
+    found
 }

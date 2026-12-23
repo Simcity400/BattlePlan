@@ -7,6 +7,7 @@ pub const Fleet.HANDLE: engine.memory.Field<Fleet, u64> = engine.memory.Field { 
 pub const Fleet.HANDLE_TYPE: u32 = 61
 pub const Fleet.MISSION_REGION_COUNT: engine.memory.Field<Fleet, engine.memory.Place> = engine.memory.Field { offset: 0x54 }
 pub const Fleet.NAME: engine.memory.Field<Fleet, engine.memory.Text> = engine.memory.Field { offset: 0xe0 }
+pub const Fleet.LEADER: engine.memory.Field<Fleet, u64> = engine.memory.Field { offset: 0xb0 }
 pub const Fleet.OWNER: engine.memory.Field<Fleet, u64> = engine.memory.Field { offset: 0xa8 }
 pub const Fleet.TASK_FORCES: engine.memory.Field<Fleet, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
 pub const Fleet.TASK_FORCE_COUNT: engine.memory.Field<Fleet, u32> = engine.memory.Field { offset: 0xc4 }
@@ -39,15 +40,8 @@ pub struct FleetRow {
     pub name_known: bool
 }
 
-pub struct FleetShipNaming {
-    pub ship_names: Vec<u8>
-    pub name_len: u64
-    pub name_required: u64
-    pub ship_overrides: Vec<u8>
-    pub override_len: u64
-    pub override_required: u64
-    pub quiet: fn() -> Option<(u64, u64)>
-}
+/// The names of ships and the names that players gave them, one behind the other.
+pub struct FleetShipNaming { pub ship_names: Vec<u8> = [], pub ship_overrides: Vec<u8> = [], priv designs: Map<u64, u64> = Map.new() }
 
 @derive(Eq)
 pub struct FleetTimedCapture { pub capture: FleetCapture, pub read_ticks: [u64; 3] }

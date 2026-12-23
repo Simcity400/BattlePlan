@@ -1,8 +1,10 @@
+/// Everything the game knows of the sea battles that are being fought: both sides, their planes, and each ship.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalCombatDetails {}
 
+/// `custom_sea` are the modifiers of the region's own sea. Why they could not be had stands in `custom_sea_error`.
 @derive(Eq)
 pub struct NavalCombatDetailsRow {
     pub combat: u64
@@ -16,5 +18,188 @@ pub struct NavalCombatDetailsRow {
     pub custom_sea_error: Option<str>
 }
 
-pub fn NavalCombatDetails.walk_details_timed(game_state: u64, mut details: Vec<NavalCombatDetailsRow>, mut ships: Vec<NavalMemberDetailsRow>, mut groups: Vec<u64>, mut buffers: DetailBuffers, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
-pub fn NavalCombatDetailsRow.allocated_bytes(row: NavalCombatDetailsRow) -> u64 { sys.missing() }
+/// The planes of a group, and those it has lost.
+priv const GROUP_PLANES: [u64; 2] = [0x58, 0x88]
+/// The ships of a group that are gone.
+priv const GROUP_LOST_MEMBERS: engine.memory.Field<engine.parts.FexGroup, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+priv const COMBAT_DAY: engine.memory.Field<NavalCombat, i32> = engine.memory.Field { offset: engine.army.LandCombat.DAY.offset }
+priv const COMBAT_DURATION: engine.memory.Field<NavalCombat, i32> = engine.memory.Field { offset: engine.army.LandCombat.DURATION.offset }
+priv const COMBAT_PROGRESS: engine.memory.Field<NavalCombat, i64> = engine.memory.Field { offset: 0x118 }
+
+/// Reads every sea battle and every ship in it. The buffers are emptied first: the rows of this walk point into them.
+/// `now(0)` and `now(1)` are asked for the time before and after the ships of each battle.
+pub fn NavalCombatDetails.walk_details_timed(game_state: u64, mut details: Vec<NavalCombatDetailsRow>, mut ships: Vec<NavalMemberDetailsRow>, mut buffers: DetailBuffers, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } {
+    let start = now(0)
+    let ticks: u64 = 0
+    buffers.clear()
+    let ends = Ends { combats: .None, participants: .None }
+    let before = (details.len(), ships.len())
+    let walked = try walk_details(game_state, mut details, mut ships, mut buffers, mut ends, mut ticks, now)
+    if walked is .Err(refused) { ends = Ends { combats: .Some(refused.why.clone()), participants: .Some(refused.why.clone()) } }
+    let capture = NavalCombatCapture {
+        combats: ended(ends.combats, mut details, before.0)
+        participants: ended(ends.participants, mut ships, before.1)
+    }
+    let total = now(0).saturating_sub(start)
+    NavalCombatTimedCapture { capture, read_ticks: [total.saturating_sub(ticks), ticks] }
+}
+
+priv fn walk_details(state: u64, mut details: Vec<NavalCombatDetailsRow>, mut ships: Vec<NavalMemberDetailsRow>, mut buffers: DetailBuffers, mut ends: Ends, mut ticks: u64, now: (u64) -> u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = combat_list(state) else { fail engine.memory.Refused { why: "naval details registry invalid" } }
+    for index in 0..list.count {
+        let body = naval_pointer(list, index)?
+        let table = table_of(body)?
+        if table != site(NavalCombat.VTABLE_RVA, "naval details module overflow")? {
+            if exe.sites.at(engine.army.LandCombat.VTABLE_RVA) == .Some(table) || exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA) == .Some(table) { continue }
+            fail engine.memory.Refused { why: "naval details unclassified combat" }
+        }
+        let battle = the<NavalCombat>(body)
+        let combat = naval(battle, NavalCombat.HANDLE)?
+        if combat == 0 { fail engine.memory.Refused { why: "naval details null reference" } }
+        let roots = [naval(battle, NavalCombat.ATTACKER)?, naval(battle, NavalCombat.DEFENDER)?]
+        if roots[0] == roots[1] { fail engine.memory.Refused { why: "naval details side alias" } }
+        for side in 0u64..2 { let _ = NavalCombatant.side(roots[side], body, false)? }
+        if ends.combats.is_none() {
+            let row = try battle_details(state, body, combat, roots, mut buffers)
+            match move row {
+                .Ok(read) => details.push(move read)
+                .Err(refused) => ends.combats = .Some(refused.why.clone())
+            }
+        }
+        if ends.participants.is_none() {
+            let from = now(1)
+            let read = try push_member_details(state, combat, roots, mut ships, mut buffers)
+            ticks = ticks.saturating_add(now(0).saturating_sub(from))
+            if read is .Err(refused) { ends.participants = .Some(refused.why.clone()) }
+        }
+    }
+}
+
+priv fn battle_details(state: u64, body: u64, combat: u64, roots: [u64; 2], mut buffers: DetailBuffers) -> NavalCombatDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let battle = the<NavalCombat>(body)
+    let province = naval(battle, NavalCombat.PROVINCE)?
+    if table_of(province)? != site(engine.world.Province.VTABLE_RVA, "naval details province overflow")? { fail engine.memory.Refused { why: "naval details province identity mismatch" } }
+    let attacker = side_details(state, body, roots, mut buffers)?
+    let defender = side_details(state, body, [roots[1], roots[0]], mut buffers)?
+    let before = buffers.custom_sea.len()
+    let sea = try push_custom_sea(state, province, mut buffers.custom_sea)
+    if sea.is_err() { buffers.custom_sea.truncate(before) }
+    let why: Option<str> = if sea is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    let row = NavalCombatDetailsRow {
+        combat, native_combat: body
+        province: naval(the<engine.world.Province>(province), engine.world.Province.ID)?
+        day: naval(battle, COMBAT_DAY)?
+        duration: naval(battle, COMBAT_DURATION)?
+        progress: naval(battle, COMBAT_PROGRESS)?
+        sides: [attacker, defender]
+        custom_sea: if sea is .Ok(span) { .Some(span) } else { .None }
+        custom_sea_error: why
+    }
+    for side in 0u64..2 {
+        row.sides[side].commander_inputs = commander_row(row.sides[side].commander, mut buffers)?
+        row.sides[side].planes = side_planes(state, body, [roots[side], roots[1 - side]], mut buffers)?
+    }
+    row
+}
+
+/// Pushes the modifiers of the sea in the province's strategic region, if it has its own.
+priv fn push_custom_sea(state: u64, province: u64, mut to: Vec<i16>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let area = naval(the<engine.world.Province>(province), engine.world.Province.STRATEGIC_REGION)?
+    if area == 0 { return [to.len(), 0] }
+    let .Some(id) = engine.world.StrategicRegion.id(area)? else { fail engine.memory.Refused { why: "naval strategic region absent" } }
+    let template = naval(the<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.TEMPLATE)?
+    if table_of(template)? != site(engine.world.StrategicRegion.TEMPLATE_VTABLE_RVA, "naval strategic template module overflow")? { fail engine.memory.Refused { why: "naval strategic template identity mismatch" } }
+    let kept = the<engine.world.StrategicRegion>(template)
+    let capacity = naval(kept, engine.world.StrategicRegion.TEMPLATE_MODIFIERS_CAPACITY)?
+    let count = naval(kept, engine.world.StrategicRegion.TEMPLATE_MODIFIERS_COUNT)?
+    if capacity < 0 || count < 0 || count > capacity { fail engine.memory.Refused { why: "naval custom sea modifier vector invalid" } }
+    let start = to.len()
+    if count > 0 {
+        let sea = engine.world.WeatherManagerReader.new(state)?.custom_sea(id.to_i32(), count.to_u32())?
+        for value in sea { to.push(value) }
+    }
+    [start, count.to_u64()]
+}
+
+/// The place of the admiral's row among the buffers. An admiral who leads in two battles has one row.
+priv fn commander_row(handle: u64, mut buffers: DetailBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if handle == 0 { return [0, 0] }
+    for i in 0..buffers.commander_inputs.len() { if buffers.commander_inputs[i].commander == handle { return [i, 1] } }
+    let row = NavalCommanderInputs.capture(handle, mut buffers.commander_timed_traits)?
+    buffers.commander_inputs.push(move row)
+    [buffers.commander_inputs.len() - 1, 1]
+}
+
+/// Checks a group that a side lists or that fights one of its groups, and answers whose it is.
+priv fn group_owner(group: u64, roots: [u64; 2], words: [str; 3]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if table_of(group)? != site(engine.parts.FexGroup.VTABLE_RVA, words[0])? { fail engine.memory.Refused { why: words[1].clone() } }
+    let owner = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
+    if owner != roots[0] && owner != roots[1] { fail engine.memory.Refused { why: words[2].clone() } }
+    owner
+}
+priv fn opponent_of(group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.OPPONENT_GROUP)? }
+
+/// Pushes the planes of the first side of `roots`: those of its groups, then those that fly for the whole side.
+priv fn side_planes(state: u64, combat: u64, roots: [u64; 2], mut buffers: DetailBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = buffers.planes.len()
+    let words = ["naval plane group module overflow", "naval plane group identity mismatch", "naval plane group belongs to another combat"]
+    let groups: Set<u64> = Set.new()
+    for root in roots {
+        let .Some(listed) = the<NavalCombatant>(root).list(NavalCombatant.GROUPS, 8) else { fail engine.memory.Refused { why: "naval plane group array invalid" } }
+        for index in 0..listed.count {
+            let first = naval_pointer(listed, index)?
+            for group in [first, opponent_of(first)?] {
+                if group == 0 || groups.contains(group) || group_owner(group, roots, words)? != roots[0] { continue }
+                let _ = groups.insert(group)
+            }
+        }
+    }
+    let none: Set<u64> = Set.new()
+    let of_groups = groups.items_view()
+    for i in 0..of_groups.len() {
+        for lane in 0u64..2 { push_planes(state, combat, of_groups[i].wrapping_add(GROUP_PLANES[lane]), .Some(of_groups[i]), none, lane.to_u8(), i.to_u32(), mut buffers)? }
+    }
+    push_planes(state, combat, the<NavalCombatant>(roots[0]).address_of(SIDE_PLANES), .None, groups, 2, 0, mut buffers)?
+    [start, buffers.planes.len() - start]
+}
+
+/// What `group_index` says of a group that its own side does not list.
+priv const UNLISTED: u32 = 0xffff_ffff
+
+/// Pushes the ships of every group of both sides, each group once, with the group's place in the list of its side.
+priv fn push_member_details(state: u64, combat: u64, roots: [u64; 2], mut ships: Vec<NavalMemberDetailsRow>, mut buffers: DetailBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words = ["naval details group module overflow", "naval details group vtable mismatch", "naval details group belongs to another combat"]
+    let groups: Set<u64> = Set.new()
+    // By side and group. A group that a side lists twice has no place.
+    let places: Map<(u64, u64), Option<u32>> = Map.new()
+    for side in 0u64..2 {
+        let listed = groups_of(roots[side])?
+        for index in 0..listed.count {
+            let first = naval_pointer(listed, index)?
+            let place: Option<u32> = if places.contains((side, first)) { .None } else { .Some(index) }
+            let _ = places.insert((side, first), place)
+            for group in [first, opponent_of(first)?] {
+                if group == 0 || groups.contains(group) { continue }
+                let _ = group_owner(group, roots, words)?
+                let _ = groups.insert(group)
+            }
+        }
+    }
+    for group in groups.items_view() {
+        let object = the<engine.parts.FexGroup>(group)
+        let side: u8 = flag(naval(object, engine.parts.FexGroup.SIDE)? == roots[1])
+        let place = places.lookup((side.to_u64(), group)) ?? .Some(UNLISTED)
+        let .Some(group_index) = place else { fail engine.memory.Refused { why: "naval duplicate forward group" } }
+        for lane in 0u64..2 {
+            let members = if lane == 0 { object.list(engine.parts.FexGroup.MEMBERS, 8) } else { object.list(GROUP_LOST_MEMBERS, 8) }
+            let .Some(listed) = members else { fail engine.memory.Refused { why: "naval details member array invalid" } }
+            for index in 0..listed.count {
+                let row = member_details(naval_pointer(listed, index)?, group, combat, side, state, mut buffers)?
+                row.member_source = lane.to_u8()
+                row.group_index = group_index
+                row.member_index = index
+                ships.push(move row)
+            }
+        }
+    }
+}

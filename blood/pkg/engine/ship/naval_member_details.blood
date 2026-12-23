@@ -1,59 +1,65 @@
 namespace engine.ship
 
+/// What the rows of sea battles point into: the first of their entries here, and how many they have.
 pub struct DetailBuffers {
     pub damage: Vec<engine.army.FexDamageEntryRow>
     pub air_hits: Vec<NavalCombatAirHitRow>
     pub naval_hits: Vec<NavalCombatHitRow>
-    pub lengths: [u64; 3]
-    pub required: [u64; 3]
     pub planes: Vec<NavalAirDetailsRow>
-    pub planes_len: u64
-    pub planes_required: u64
     pub plane_air_hits: Vec<NavalCombatAirHitRow>
     pub plane_naval_hits: Vec<NavalCombatHitRow>
-    pub plane_hit_lengths: [u64; 2]
-    pub plane_hit_required: [u64; 2]
     pub plane_kills: Vec<WingKill>
-    pub plane_kills_len: u64
-    pub plane_kills_required: u64
-    pub weapon_sources: Vec<SourceRow>
-    pub weapon_terms: Vec<ModifierTerm>
-    pub weapon_lengths: [u64; 2]
-    pub weapon_required: [u64; 2]
-    pub doctrine_keys: engine.memory.Recent<u32, [u32; 2]>
-    pub term_metadata: TermMetadata
-    pub source_memo: Option<SourceMemo>
-    pub commander_inputs: Vec<NavalCommanderInputsRow>
-    pub commander_inputs_len: u64
-    pub commander_inputs_required: u64
-    pub commander_timed_traits: Vec<engine.army.TimedTrait>
-    pub commander_timed_traits_len: u64
-    pub side_units: Vec<u64>
-    pub side_units_len: u64
-    pub side_units_required: u64
-    pub summary_countries: Vec<u32>
-    pub summary_countries_len: u64
-    pub custom_sea: Vec<i16>
-    pub custom_sea_len: u64
-    pub custom_sea_required: u64
-    pub damage_sources: Vec<(u32, i64)>
-    pub damage_sources_len: u64
-    pub damage_sources_required: u64
-    pub wing_types: Vec<u32>
-    pub wing_types_len: u64
-    pub wing_types_required: u64
     pub plane_wings: Vec<u64>
-    pub plane_wings_len: u64
-    pub plane_wings_required: u64
+    pub wing_types: Vec<u32>
+    pub weapons: InfluenceBuffers
+    pub commander_inputs: Vec<NavalCommanderInputsRow>
+    pub commander_timed_traits: Vec<engine.army.TimedTrait>
+    pub side_units: Vec<u64>
+    pub summary_countries: Vec<u32>
+    pub custom_sea: Vec<i16>
+    pub damage_sources: Vec<(u32, i64)>
+    priv memo: SourceMemo
 }
 
+pub fn DetailBuffers.new() -> DetailBuffers {
+    DetailBuffers {
+        damage: [], air_hits: [], naval_hits: [], planes: [], plane_air_hits: [], plane_naval_hits: [], plane_kills: [], plane_wings: [], wing_types: []
+        weapons: InfluenceBuffers { sources: [], terms: [] }, commander_inputs: [], commander_timed_traits: [], side_units: [], summary_countries: []
+        custom_sea: [], damage_sources: [], memo: new_memo()
+    }
+}
+/// Empties every list and keeps its memory. Nothing that was read for one hour may be used for the next.
+pub fn DetailBuffers.clear(mut buffers: DetailBuffers) {
+    buffers.damage.clear()
+    buffers.air_hits.clear()
+    buffers.naval_hits.clear()
+    buffers.planes.clear()
+    buffers.plane_air_hits.clear()
+    buffers.plane_naval_hits.clear()
+    buffers.plane_kills.clear()
+    buffers.plane_wings.clear()
+    buffers.wing_types.clear()
+    buffers.weapons.sources.clear()
+    buffers.weapons.terms.clear()
+    buffers.commander_inputs.clear()
+    buffers.commander_timed_traits.clear()
+    buffers.side_units.clear()
+    buffers.summary_countries.clear()
+    buffers.custom_sea.clear()
+    buffers.damage_sources.clear()
+    buffers.memo = new_memo()
+}
+
+/// A ship or convoy in a sea battle. Pairs like `damage_entries` are the first entry in the list of the buffers and the
+/// number of them.
 @derive(Eq)
 pub struct NavalMemberDetailsRow {
     pub native_group: u64
     pub member: NavalCombatantRow
-    pub member_source: u8
-    pub group_index: u32
-    pub member_index: u32
+    /// 1 for a ship that has left its group.
+    pub member_source: u8 = 0
+    pub group_index: u32 = 0
+    pub member_index: u32 = 0
     pub convoy: u64
     pub subunit_index: i32
     pub formation_type: i32
@@ -71,20 +77,128 @@ pub struct NavalMemberDetailsRow {
     pub evacuation_state: i32
     pub detection_state: i32
     pub escape_progress: i64
-    pub escape_speed_base: i64
+    pub escape_speed_base: i64 = 0
     pub last_target: engine.equipment.LastTargetInfoRow
     pub received_damage: [i64; 6]
-    pub live_ship: u8
-    pub live_convoy: u8
-    pub strength: i64
-    pub organisation: i64
-    pub base_organisation: i64
-    pub maximum_hit_points: i64
-    pub formation_flags: u64
-    pub weapon_context: ContextRow
-    pub damage_entries: [u64; 2]
-    pub air_hits: [[u64; 2]; 2]
-    pub naval_hits: [u64; 2]
+    pub live_ship: u8 = 0
+    pub live_convoy: u8 = 0
+    pub strength: i64 = 0
+    pub organisation: i64 = 0
+    pub base_organisation: i64 = 0
+    pub maximum_hit_points: i64 = 0
+    pub formation_flags: u64 = 0
+    pub weapon_context: ContextRow = ContextRow {}
+    pub damage_entries: [u64; 2] = [0, 0]
+    pub air_hits: [[u64; 2]; 2] = [[0, 0], [0, 0]]
+    pub naval_hits: [u64; 2] = [0, 0]
 }
 
-pub fn NavalMemberDetailsRow.allocated_bytes(row: NavalMemberDetailsRow) -> u64 { sys.missing() }
+priv const MEMBER_SUBUNIT: engine.memory.Field<engine.army.FexMember, i32> = engine.memory.Field { offset: 0x24 }
+priv const MEMBER_FORMATION: engine.memory.Field<engine.army.FexMember, i32> = engine.memory.Field { offset: 0x28 }
+priv const MEMBER_PRIDE: engine.memory.Field<engine.army.FexMember, u8> = engine.memory.Field { offset: 0x40 }
+priv const MEMBER_IS_CONVOY: engine.memory.Field<engine.army.FexMember, u8> = engine.memory.Field { offset: 0x41 }
+priv const MEMBER_NAME: u64 = 0x48
+priv const MEMBER_TYPE_NAME: u64 = 0x68
+priv const MEMBER_SPRITE: u64 = 0x88
+priv const MEMBER_VARIANT: engine.memory.Field<engine.army.FexMember, u64> = engine.memory.Field { offset: 0xc8 }
+priv const MEMBER_LAST_TARGET: u64 = 0x138
+/// What aircraft did to the ship, in two lists, and what other ships did.
+priv const MEMBER_AIR_HITS: [u64; 2] = [0x150, 0x168]
+priv const MEMBER_NAVAL_HITS: u64 = 0x180
+priv const MEMBER_LENGTH: u64 = 0x1c8
+priv const DAMAGE_ENTRY: u64 = 0x20
+/// The state of a ship that runs away. Only then its speed matters.
+priv const ESCAPING: u32 = 8
+
+priv const DETAIL_TEXT: str = "naval detail text invalid or unreadable"
+
+/// Pushes what the pointers of a list lead to.
+priv fn push_entries<T>(entries: engine.memory.List, mut to: Vec<T>, read: u64 -> T from {} fails E) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let start = to.len()
+    entries.pointers("naval detail nested pointer unreadable") { _, entry => to.push(read(entry)?) }?
+    [start, entries.count.to_u64()]
+}
+
+/// A list of a ship or a plane in battle.
+priv fn detail_list(object: u64, offset: u64, stride: u64, invalid: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(object.wrapping_add(offset), stride) else { fail engine.memory.Refused { why: invalid.clone() } }
+    list
+}
+
+/// `slot` is the member's row in its list, `side` 0 for the attacker and 1 for the defender.
+priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u64, mut buffers: DetailBuffers) -> NavalMemberDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
+    let object = the<engine.army.FexMember>(pointer)
+    let member = member_row(pointer, group, combat, side)?
+    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES.offset, DAMAGE_ENTRY, "naval detail nested array invalid")?
+    let air = [
+        detail_list(pointer, MEMBER_AIR_HITS[0], 8, "naval detail nested array invalid")?
+        detail_list(pointer, MEMBER_AIR_HITS[1], 8, "naval detail nested array invalid")?
+    ]
+    let hits = detail_list(pointer, MEMBER_NAVAL_HITS, 8, "naval detail nested array invalid")?
+    let row = NavalMemberDetailsRow {
+        native_group: group
+        member
+        convoy: naval(object, engine.army.FexMember.CONVOY_HANDLE)?
+        subunit_index: naval(object, MEMBER_SUBUNIT)?
+        formation_type: naval(object, MEMBER_FORMATION)?
+        build_cost_ic: naval(object, engine.army.FexMember.BUILD_COST_IC)?
+        cached_strength_ratio: naval(object, engine.army.FexMember.CACHED_STRENGTH)?
+        pride: naval(object, MEMBER_PRIDE)?
+        is_convoy: naval(object, MEMBER_IS_CONVOY)?
+        name: text_or(pointer.wrapping_add(MEMBER_NAME), DETAIL_TEXT)?
+        type_name: text_or(pointer.wrapping_add(MEMBER_TYPE_NAME), DETAIL_TEXT)?
+        sprite: text_or(pointer.wrapping_add(MEMBER_SPRITE), DETAIL_TEXT)?
+        sunk_by: text_or(object.address_of(engine.army.FexMember.ATTRIBUTION_NAME), DETAIL_TEXT)?
+        variant: naval(object, MEMBER_VARIANT)?
+        arrival_hours: naval(object, engine.army.FexMember.ARRIVAL_HOURS)?.to_i32()
+        received_criticals: naval(object, engine.army.FexMember.RECEIVED_CRITICALS)?.to_i32()
+        evacuation_state: naval(object, engine.army.FexMember.EVACUATION_STATE)?.to_i32()
+        detection_state: naval(object, engine.army.FexMember.DETECTION_STATE)?.to_i32()
+        escape_progress: naval(object, engine.army.FexMember.ESCAPE_PROGRESS)?
+        last_target: engine.equipment.LastTargetInfo.read(pointer.wrapping_add(MEMBER_LAST_TARGET))?
+        received_damage: [0, 0, 0, 0, 0, 0]
+    }
+    let received: [u8; 48] = [0; 48]
+    naval_bytes(object, engine.army.FexMember.RECEIVED_DAMAGE, mut received)?
+    for i in 0u64..6 { row.received_damage[i] = std.bytes.load_u64_le(received, i * 8).to_i64() }
+    row.damage_entries = [buffers.damage.len(), damage.count.to_u64()]
+    for index in 0..damage.count {
+        let entry = element_or(damage, index, DAMAGE_ENTRY, "naval detail nested element overflow")?
+        buffers.damage.push(engine.army.FexDamageEntry.read(entry)?)
+    }
+    for i in 0u64..2 { row.air_hits[i] = push_entries(air[i], mut buffers.air_hits) { hit => NavalCombatAirHit.read(hit)? }? }
+    row.naval_hits = push_entries(hits, mut buffers.naval_hits) { hit => NavalCombatHit.read(hit)? }?
+    if engine.equipment.ReferenceRegistry.resolve(member.ship)? is .Some(ship) {
+        read_live_ship(ship, group, state, mut row, mut buffers)?
+    } else if engine.equipment.ReferenceRegistry.resolve(row.convoy)? is .Some(convoy) {
+        let values = ConvoyShip.read(convoy, row.convoy, member.state == ESCAPING)?
+        row.live_convoy = 1
+        row.escape_speed_base = values.speed
+        row.strength = values.strength
+        row.organisation = values.organisation
+        row.maximum_hit_points = values.maximum_strength
+        row.base_organisation = values.maximum_organisation
+    }
+    row
+}
+
+/// The parts of a ship that the battle needs, to have them near when they are read.
+priv const SHIP_PARTS: [(u64, u64); 9] = [(0, 0x50), (0x80, 0x10), (0x1b8, 0x78), (0x270, 8), (0x300, 0x20), (0x60c, 0x28), (0x6f8, 0x40), (0x750, 16), (0x8f8, 0x38)]
+
+/// What the ship itself holds, as long as it is afloat.
+priv fn read_live_ship(ship: u64, group: u64, state: u64, mut row: NavalMemberDetailsRow, mut buffers: DetailBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0u64..9 { engine.memory.Memory.hint(ship.wrapping_add(SHIP_PARTS[i].0), SHIP_PARTS[i].1) }
+    let vessel = the<Ship>(ship)
+    let table = table_of(ship)?
+    if exe.sites.at(Ship.VTABLE_RVA) != .Some(table) || naval(vessel, Ship.HANDLE)? != row.member.ship { fail engine.memory.Refused { why: "naval detail ship identity mismatch" } }
+    row.live_ship = 1
+    if row.member.state == ESCAPING { row.escape_speed_base = naval(vessel, Ship.ESCAPE_SPEED_BASE)? }
+    row.strength = naval(vessel, behind_strength(Ship.STRENGTH))?
+    row.organisation = naval(vessel, behind_strength(Ship.ORGANISATION))?
+    row.base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
+    row.maximum_hit_points = naval(vessel, Ship.MAXIMUM_STRENGTH)?
+    row.formation_flags = naval(vessel, behind_strength(Ship.FORMATION_FLAGS))?
+    let side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
+    row.weapon_context = weapon_context(state, ship, side, mut buffers.weapons, mut buffers.memo)?
+}
