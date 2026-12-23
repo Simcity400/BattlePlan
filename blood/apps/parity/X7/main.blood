@@ -3,6 +3,7 @@
 ///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
+///   x7 tray FOLDER       puts up the icon with the pictures that `window-oracle icons FOLDER` wrote; `tray.py` clicks it
 ///   x7 drag              asks for things while Windows moves the window in a loop of its own
 ///   x7 told              as `shapes`, but prints what the package tells
 namespace parity_x7
@@ -43,13 +44,14 @@ priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write
 
 priv fn work_of(
     what: str, given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell,
-) -> u8 needs { window.System, Look, std.sys.Stdio } {
+) -> u8 needs { window.System, Look, std.sys.Fs, std.sys.Stdio } {
     match what {
         "shapes" => shapes(asks, told, bell, true, false)
         "popout" => shapes(asks, told, bell, false, false)
         "told" => shapes(asks, told, bell, true, true)
         "keys" => keys(asks, told, bell)
         "drag" => drag(asks, told, bell)
+        "tray" => tray(given[1], asks, told, bell)
         "copy" => { bell.ask(asks, .CopyFile(given[1].clone())); settle(told, true) }
         _ => say("nothing to do")
     }
@@ -114,6 +116,46 @@ priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
             .CloseAsked(_) => { say("close"); return }
             _ => {}
         }
+    }
+}
+
+priv fn tray(folder: str, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Fs, std.sys.Stdio } {
+    let (idle, recording, error) = ((std.sys.Fs.read("$folder/idle.rgba") ?? []), (std.sys.Fs.read("$folder/recording.rgba") ?? []), (std.sys.Fs.read("$folder/error.rgba") ?? []))
+    let name = "BattlePlan Recorder (Test)"
+    let long = std.text.join(["x" for _ in 0..200], "")
+    bell.ask(asks, .Tray(look(move idle, "$name\nWaiting For The Game")))
+    bell.ask(asks, .Tray(look(recording.clone(), "$name\nRecording \u{b7} Österreich \u{1f600}")))
+    bell.ask(asks, .Tray(look(move recording, long)))
+    bell.ask(asks, .Tray(look(move error, long)))
+    bell.ask(asks, .Notify { title: name, text: std.text.join(["Hours were not recorded. " for _ in 0..20], "") })
+    settle(told, false)
+    say("ready")
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            // The recorder hands out what its own code calls these; the same words here make the two comparable.
+            .Tray(.Clicked { icon, .. }) => {
+                if icon is .Some(area) { say("Toggle ${area.x},${area.y} ${area.width}x${area.height}") } else { say("Toggle without a place") }
+            }
+            .Tray(.Keyed) => say("Menu(Show)")
+            .Tray(.MessageClicked) | .Tray(.Called) => say("Open { prompted: false }")
+            .Tray(.ThemeChanged) => say("Tray")
+            .Tray(.Chosen { id }) => {
+                say("Menu(${["", "Show", "OpenBattlePlan", "Start", "Save", "Discard", "Quit"][id.to_u64()]})")
+                if id == 6 { return }
+            }
+            .Refused { ask, why } => say("refused $ask: $why")
+            _ => {}
+        }
+    }
+}
+
+priv fn look(move icon: Vec<u8>, tip: str) -> window.tray.Look {
+    window.tray.Look {
+        class: "BattlePlanRecorderTray", call: "BattlePlan.Recorder.Show", icon: move icon, tip: tip.clone()
+        menu: [
+            .Main { id: 1, text: "Show BattlePlan Recorder" }, .Item { id: 2, text: "Open BattlePlan", enabled: true }, .Line
+            .Under { text: "Stop Recording", items: [(4, "Save"), (5, "Discard")] }, .Line, .Item { id: 6, text: "Quit", enabled: true }
+        ]
     }
 }
 
