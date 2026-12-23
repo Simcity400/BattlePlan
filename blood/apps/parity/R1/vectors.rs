@@ -293,6 +293,34 @@ fn sums() -> String {
     out
 }
 
+/// Sums over the exported rows of `CountryStabilityInputs`, with the command power of the row at the same place.
+fn countries(folder: &Path) -> String {
+    use replay_data::country_stability::{Terms, max_command_power, stability, war_support};
+    use replay_data::rows::tables::{CountryCommandPower, CountryStabilityInputs};
+    let read = |table: TableId| {
+        let file = fs::read(folder.join(format!("{table:?}.rows"))).unwrap();
+        let mut input = Decoder::new(&file);
+        let count = input.u32().unwrap() as usize;
+        whole(table, count, &input.bytes().unwrap()).unwrap()
+    };
+    let (inputs, powers) = (read(TableId::CountryStabilityInputs), read(TableId::CountryCommandPower));
+    let powers = powers.rows::<CountryCommandPower>().unwrap();
+    let show = |value: Option<i64>| value.map_or("-".into(), |value: i64| value.to_string());
+    let said = |terms: Terms| terms.terms.iter().map(|(name, value)| format!("{name} {}", show(*value))).chain([show(terms.unclamped), show(terms.value)]).collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (at, row) in inputs.rows::<CountryStabilityInputs>().unwrap().iter().enumerate() {
+        writeln!(out, "{at}\t{}\t{}\t{}", said(stability(row)), said(war_support(row)), said(max_command_power(row, powers.get(at)))).unwrap();
+    }
+    let mut r = Draws(3);
+    for _ in 0..2000 {
+        let wide = (r.next() << 11 >> r.below(64)) as i64;
+        let value = if r.below(2) == 0 { wide } else { wide.wrapping_neg() };
+        use replay_data::fixed_point::*;
+        writeln!(out, "q15 {value} {} {} {}", q15_to_fixed5(value), fixed5_to_q15(value), q15_to_saved_fixed5(value)).unwrap();
+    }
+    out
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let (exported, out) = (args.next().expect("the folder of `reference rows`"), args.next().expect("the folder to write into"));
@@ -304,4 +332,5 @@ fn main() {
     fs::write(out.join("identities.rust"), identities()).unwrap();
     fs::write(out.join("witnesses.rust"), witnesses()).unwrap();
     fs::write(out.join("sums.rust"), sums()).unwrap();
+    fs::write(out.join("countries.rust"), countries(exported)).unwrap();
 }

@@ -1,0 +1,111 @@
+/// Stability, war support and the most command power a country can hold, as the game adds them up.
+namespace record.tables.country
+
+/// The parts of a sum by name, and the sum before and after it is held between its bounds. A part that is not known
+/// leaves the sum unknown.
+@derive(Eq)
+pub struct Terms { pub terms: Vec<(str, Option<i64>)>, pub unclamped: Option<i64>, pub value: Option<i64> }
+
+@overflow(wrap)
+priv fn sum(terms: [(str, Option<i64>)]) -> Option<i64> {
+    let total: i64 = 0
+    for (_, term) in terms {
+        let .Some(value) = term else { return .None }
+        total += value
+    }
+    .Some(total)
+}
+
+/// Unlike a clamp it also answers when the bounds are the wrong way round, as mods can make them.
+priv fn within(value: i64, lowest: i64, highest: i64) -> i64 { if value < lowest { lowest } else if value > highest { highest } else { value } }
+
+priv fn held(terms: Vec<(str, Option<i64>)>, lowest: i64, highest: i64) -> Terms {
+    let unclamped = sum(terms)
+    Terms { terms: terms.clone(), unclamped, value: if unclamped is .Some(value) { .Some(within(value, lowest, highest)) } else { .None } }
+}
+
+/// What the ruling party's support adds.
+@overflow(wrap)
+pub fn popularity_term(factor: i64, popularity: i64) -> i64 {
+    let product = factor * popularity / 100_000
+    // The game's own division answers this for an amount that it can't divide.
+    if product == std.i64.MAX || product <= std.i64.MIN + 1 { 0xffff_ffff } else { product * 100_000 / 10_000_000 }
+}
+
+@overflow(wrap)
+priv fn war_term(row: record.tables.domains.politics.CountryStabilityInputRow) -> Option<i64> {
+    let offensive = row.at_war != 0 && row.offensive_war != 0
+    let defensive = row.at_war != 0 && row.defensive_war != 0
+    if !offensive && !defensive { return .Some(0) }
+    let .Some(factor) = row.war_stability_factor else { return .None }
+    let war = factor + row.base_stability_war_factor
+    if offensive {
+        let .Some(more) = row.offensive_war_stability_factor else { return .None }
+        war += more
+    }
+    if defensive {
+        let .Some(more) = row.defensive_war_stability_factor else { return .None }
+        war += more
+    }
+    .Some(war)
+}
+
+pub fn stability(row: record.tables.domains.politics.CountryStabilityInputRow) -> Terms {
+    let popularity: Option<i64> = if row.party_popularity_stability_factor is .Some(factor) {
+        .Some(popularity_term(row.base_stability_party_popularity_factor.wrapping_add(factor), row.ruling_party_popularity_raw))
+    } else { .None }
+    let terms: Vec<(str, Option<i64>)> = [
+        ("base", .Some(row.stability_raw))
+        ("war", war_term(row))
+        ("popularity", popularity)
+        ("propaganda", .Some(record.tables.base.q15_to_fixed5(row.propaganda_stability_q15)))
+        ("stabilityFactor", row.stability_factor)
+        ("coastalProtection", .Some(row.coastal_protection_stability_raw))
+    ]
+    held(terms, row.min_stability, row.max_stability)
+}
+
+/// What intercepted bombers add, or let through take away.
+@overflow(wrap)
+pub fn interception_term(row: record.tables.domains.politics.CountryStabilityInputRow) -> i64 {
+    let scaled = (record.tables.base.fixed5_to_q15(row.interception_sum_raw) * row.interception_war_support_scale_q15) >> 15
+    let impact = row.interception_bombing_war_support_impact
+    within(record.tables.base.q15_to_fixed5(scaled), (0i64).wrapping_sub(impact), impact)
+}
+
+@overflow(wrap)
+pub fn war_support(row: record.tables.domains.politics.CountryStabilityInputRow) -> Terms {
+    let at_war = row.at_war != 0
+    let terms: Vec<(str, Option<i64>)> = [
+        ("base", .Some(row.war_support_raw))
+        ("offensiveWar", .Some(if at_war && row.offensive_war != 0 { row.war_support_offensive_war } else { 0 }))
+        ("defensiveWar", .Some(if at_war && row.defensive_war != 0 { row.war_support_defensive_war } else { 0 }))
+        ("tension", .Some(row.world_tension_raw * row.war_support_tension_impact / 100_000))
+        ("bombing", .Some(record.tables.base.q15_to_fixed5(row.bombing_war_support_q15)))
+        ("interception", .Some(interception_term(row)))
+        ("heroes", .Some(record.tables.base.q15_to_fixed5(row.heroes_war_support_q15)))
+        ("convoys", .Some(record.tables.base.q15_to_fixed5(row.convoys_war_support_q15)))
+        ("propaganda", .Some(record.tables.base.q15_to_fixed5(row.propaganda_war_support_q15)))
+        ("warSupportFactor", row.war_support_factor)
+    ]
+    held(terms, row.min_war_support, row.max_war_support)
+}
+
+/// `launch`: the country's row of `CountryCommandPower`, if it has one.
+@overflow(wrap)
+pub fn max_command_power(row: record.tables.domains.politics.CountryStabilityInputRow, launch: Option<record.tables.domains.politics.CountryCommandPowerRow>) -> Terms {
+    let most: Option<i64> = if launch is .Some(held) { held.max_command_power } else { .None }
+    let factor: Option<i64> = if launch is .Some(held) { held.max_command_power_factor } else { .None }
+    let allocated: Option<i64> = if launch is .Some(held) { .Some(held.allocated_command_power_raw) } else { .None }
+    let value: Option<i64> = .None
+    if most is .Some(more) && factor is .Some(share) && allocated is .Some(spent) {
+        value = .Some((share + 100_000) * (row.base_max_command_power + more) / 100_000 - spent)
+    }
+    let terms: Vec<(str, Option<i64>)> = [
+        ("baseMaxCommandPower", .Some(row.base_max_command_power))
+        ("maxCommandPower", most)
+        ("maxCommandPowerMult", factor)
+        ("allocatedCommandPower", allocated)
+    ]
+    Terms { terms, unclamped: value, value }
+}

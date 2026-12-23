@@ -19,7 +19,7 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
-    for part in ["tables", "damage", "identities", "witnesses", "sums"] {
+    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries"] {
         let text = std.sys.Fs.read_text("$folder/$part.rust") catch { _ => {
             out.push_str("$part: not there\n")
             good = false
@@ -31,7 +31,8 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
             "damage" => damage_facts(folder, lines)
             "identities" => identity_facts(lines)
             "witnesses" => witness_facts(lines)
-            _ => sum_facts(lines)
+            "sums" => sum_facts(lines)
+            _ => country_facts(folder, lines)
         }
         let same = compare_lines(part, lines, ours, mut out)
         if !same { good = false }
@@ -235,6 +236,38 @@ priv fn sum_facts(lines: Vec<str>) -> str {
         let measured = record.tables.derived.FuelDayRow.measures(raw)
         let shown = [if value is .Some(held) { "$held" } else { "-" } for value in measured]
         out.push("${fields[0]}\t${std.text.join(shown, " ")}\n")
+    }
+    out
+}
+
+priv fn shown_number(value: Option<i64>) -> str { if value is .Some(held) { "$held" } else { "-" } }
+
+priv fn shown_terms(terms: record.tables.country.Terms) -> str {
+    let out: str = ""
+    for (name, value) in terms.terms { out.push("$name ${shown_number(value)} ") }
+    "$out${shown_number(terms.unclamped)} ${shown_number(terms.value)}"
+}
+
+/// The first set of rows that the Rust side exported.
+priv fn exported<T: record.rows.Row>(folder: str, name: str) -> Vec<T> needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let given = take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)?
+    let at: u64 = 0
+    record.rows.take_rows(given.old_count, given.old, mut at)?
+}
+
+priv fn country_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = exported(folder, "CountryStabilityInputs") catch { _ => return "no rows" }
+    let powers: Vec<record.tables.domains.politics.CountryCommandPowerRow> = exported(folder, "CountryCommandPower") catch { _ => return "no rows" }
+    for at in 0..inputs.len() {
+        let row = inputs[at]
+        let launch = powers.get_cloned(at)
+        out.push("$at\t${shown_terms(record.tables.country.stability(row))}\t${shown_terms(record.tables.country.war_support(row))}\t${shown_terms(record.tables.country.max_command_power(row, launch))}\n")
+    }
+    for line in lines {
+        if !line.starts_with("q15 ") { continue }
+        let value = std.num.parse_i64(line.split(" ")[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        out.push("q15 $value ${record.tables.base.q15_to_fixed5(value)} ${record.tables.base.fixed5_to_q15(value)} ${record.tables.base.q15_to_saved_fixed5(value)}\n")
     }
     out
 }

@@ -1,0 +1,42 @@
+unit = "R1"
+folders = ["pkg/record/rows", "pkg/record/codec", "pkg/record/identity", "pkg/record/witness", "pkg/record/tables"]
+# `reference rows` of the exporter (branch blood-reference) writes ROWS. BUILD is target/release/build of that worktree.
+rust = "python blood/apps/parity/R1/reference.py BUILD ROWS OUT"
+build = "python tools/blood.py build parity_r1.main -o R1"
+blood = ["R1 rows ROWS", "R1 facts OUT", "R1 schema"]
+inputs = "made by the Rust side from the tables' own schemas; every damage, identity and sum stands in OUT/NAME.rust beside its answer"
+
+[[case]]
+kind = "bytes"
+part = "rows"
+what = "every table: its list of columns; two sets of rows whole, through their cells, as changes and read back"
+
+[[case]]
+kind = "vectors"
+part = "tables"
+what = "every table: number, name, words, key bits, when it is read, what it is recorded in, what is retired; 637 lines"
+
+[[case]]
+kind = "vectors"
+part = "damage"
+what = "48 damaged blocks of every table: refused by both, or read and written as the same bytes"
+
+[[case]]
+kind = "vectors"
+part = "identities"
+what = "3,000 stacks of DLC and mods: what is wrong with them, and what sessions that were loaded differently leave of them"
+
+[[case]]
+kind = "vectors"
+part = "witnesses"
+what = "400 last words of a collector, whole, damaged and contradicting themselves"
+
+[[case]]
+kind = "vectors"
+part = "sums"
+what = "2,000 fuel days taken apart"
+
+[[case]]
+kind = "bytes"
+part = "schema"
+what = "the list of every table and column, against crates/recording-format/schema-v1.json"

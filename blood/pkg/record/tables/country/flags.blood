@@ -1,0 +1,65 @@
+/// Which flag a country shows.
+namespace record.tables.country
+
+/// The tag that a country's flag goes by: its original one, when it has one, or its own.
+pub fn original_tag(country: record.tables.domains.world.CountryRow, appearance: record.tables.domains.presentation.CountryAppearanceRow) -> str fails { record.Invalid } {
+    original_tag_of(appearance.original_tag_reference, appearance.original_tag, country.tag)?
+}
+
+pub fn original_tag_of(reference: record.rows.Recorded<Option<i32>>, original: record.rows.Recorded<Option<Vec<u8>>>, own: [u8]) -> str fails { record.Invalid } {
+    let .Value(read) = reference else { fail record.Invalid { why: "original tag reference of country appearance not recorded" } }
+    let .Some(number) = read else { fail record.Invalid { why: "original tag reference of country appearance capture refused" } }
+    let tag = own.to_vec()
+    if number > 0 {
+        let .Value(held) = original else { fail record.Invalid { why: "original tag of country appearance not recorded" } }
+        let .Some(bytes) = held else { fail record.Invalid { why: "original tag of country appearance capture refused" } }
+        tag = bytes.clone()
+    }
+    text_of(tag, "country original-or-own tag is not UTF-8")?
+}
+
+priv fn text_of(bytes: [u8], refusal: str) -> str fails { record.Invalid } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail record.Invalid { why: refusal.clone() } }
+}
+
+/// What the flag of a country is made from.
+@derive(Eq)
+pub struct FlagOperands {
+    pub tag: str
+    pub cosmetic: str
+    /// None when the recording can't say.
+    pub original: Option<str>
+    /// The ruling party's ideology group.
+    pub group: str
+}
+
+/// The flag of the country that the recording client looks at. Later rows come first where a country has two.
+pub fn viewed_country(
+    local: [record.tables.domains.presentation.LocalPlayerRow], links: [record.tables.domains.world.CountryLinkRow]
+    countries: [record.tables.domains.world.CountryRow], appearances: [record.tables.domains.presentation.CountryAppearanceRow]
+    politics: [record.tables.domains.politics.PoliticsRow], parties: [record.tables.domains.politics.PoliticalPartyRow]
+) -> FlagOperands fails { record.Invalid } {
+    if local.len() != 1 { fail record.Invalid { why: "local player has no single row" } }
+    let .Some(raw) = local[0].viewing_country() else { fail record.Invalid { why: "the recording client views no country" } }
+    let slot = last(links, { link => link.id == raw }, "the viewed country has no country links row")?.canonical_slot
+    let country = last(countries, { country => country.canonical_slot == slot }, "the viewed country has no Countries row")?
+    if country.id.to_i32() <= 0 { fail record.Invalid { why: "the viewed country has no country object" } }
+    let owner = country.id
+    let tag = text_of(country.tag, "country tag is not UTF-8")?
+    let appearance = last(appearances, { row => row.country == owner }, "country $owner flag needs its country appearance row")?
+    let cosmetic = text_of(appearance.cosmetic_tag, "country cosmetic tag is not UTF-8")?
+    let .Some(ruling) = last(politics, { row => row.country == owner }, "country $owner flag needs its Politics row")?.ruling_party else {
+        fail record.Invalid { why: "country $owner flag has a null ruling-party pointer" }
+    }
+    let party = last(parties, { row => row.country == owner && row.id == ruling }, "country $owner flag needs political parties ruling group $ruling")?
+    FlagOperands { tag, cosmetic, original: (try original_tag(country, appearance)).ok(), group: text_of(party.token, "country $owner flag ruling group is not UTF-8")? }
+}
+
+priv fn last<T>(rows: [T], wanted: T -> bool, refusal: str) -> view T from { rows } fails { record.Invalid } {
+    let at = rows.len()
+    while at > 0 {
+        at -= 1
+        if wanted(rows[at]) { return rows[at] }
+    }
+    fail record.Invalid { why: refusal.clone() }
+}
