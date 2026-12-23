@@ -250,7 +250,7 @@ fn folded_cmp(folded: &str, key: &str) -> std::cmp::Ordering {
 #[derive(Default)]
 struct FlagState {
     cells: HashMap<String, Option<u32>>,
-    decoded: HashMap<String, Option<Rgba8Image>>,
+    decoded: HashMap<String, Rgba8Image>,
     keys: Vec<String>,
     pending: BTreeSet<String>,
     pages: Vec<usize>,
@@ -402,7 +402,7 @@ impl LazyFlags {
                 .into_iter()
                 .collect()
         };
-        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok());
+        let images = viewer_runtime::parallel::map(&keys, |key| caught(|| (self.read)(key)).ok().flatten());
         let mut state = lock(&self.state);
         for (key, image) in keys.into_iter().zip(images) {
             if let Some(image) = image.filter(|_| !state.cells.contains_key(&key)) {
@@ -462,7 +462,7 @@ impl PendingLoad for LazyFlags {
                     continue;
                 }
                 if let Some(image) = state.decoded.remove(&key) {
-                    images.insert(key, Ok(image));
+                    images.insert(key, Ok(Some(image)));
                 } else {
                     keys.push(key);
                 }

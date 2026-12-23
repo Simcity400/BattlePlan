@@ -49,6 +49,16 @@ enum Item {
     Texture(TextureFile),
 }
 
+impl Item {
+    fn whole(&self) -> bool {
+        match self {
+            Self::Sprite(sprite, _) => sprite.info.missing.is_none() && sprite.info.refusals.is_empty() && sprite.info.effect.is_ok(),
+            Self::Font(font) => font.glyphs.missing.is_empty() && font.pages.iter().all(Option::is_some) && font.refusals.is_empty(),
+            Self::Texture(texture) => matches!(texture, TextureFile::Loaded(_)),
+        }
+    }
+}
+
 type Read = (Option<Item>, Diagnostics);
 
 struct Ahead {
@@ -129,12 +139,15 @@ impl WindowArt {
     pub(super) fn load_next_ahead(&self) -> bool {
         let mut ahead = self.ahead.lock().unwrap_or_else(|err| err.into_inner());
         let Ahead { reader, left } = &mut *ahead;
-        let Some((kind, name)) = left.next() else { return false };
+        let Some((kind, name)) = left.next() else {
+            self.warn(uncovered(reader));
+            return false;
+        };
         if self.items[kind as usize][&name].ready.get().is_none() {
-            let mut warnings = Vec::new();
-            let read = self.read(reader, kind, &name, &mut warnings);
-            self.note(reader, warnings);
-            self.keep(kind, &name, read);
+            let read = self.read(reader, kind, &name, &mut Vec::new());
+            if read.0.as_ref().is_some_and(Item::whole) {
+                self.keep(kind, &name, read);
+            }
         }
         true
     }
@@ -161,21 +174,12 @@ impl WindowArt {
 
     fn keep(&self, kind: Kind, name: &[u8], (item, notes): Read) {
         if let Some(Item::Sprite(sprite, _)) = &item {
-            for effect in sprite.effects() {
-                viewer_runtime::worker_priority::raised(|| { let _ = caught(|| effect.warm()); });
-            }
+            viewer_runtime::worker_priority::raised(|| { let _ = caught(|| sprite.effects().for_each(|effect| effect.warm())); });
         }
         let _ = self.items[kind as usize][name].ready.set((item.map(Box::new), notes));
     }
 
-    fn note(&self, reader: &mut GuiResources, mut warnings: Vec<String>) {
-        warnings.extend(
-            reader
-                .missing_textures()
-                .into_iter()
-                .map(|(name, why)| format!("Map window art: {name}: {why}")),
-        );
-        warnings.extend(std::mem::take(&mut reader.uncovered).iter().map(|path| format!("Map window art: {} is outside the content coverage policy and is not hash-verified.", lossy(path))));
+    fn warn(&self, warnings: Vec<String>) {
         self.warnings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -195,7 +199,7 @@ impl WindowArt {
                     LazyTextures::schedule(&self.textures);
                 }
             });
-            if slot.ready.get().is_none() && SYNCHRONOUS.get() {
+            if SYNCHRONOUS.get() {
                 self.load_pending();
             }
         }
@@ -234,6 +238,10 @@ impl WindowArt {
             _ => None,
         }
     }
+}
+
+fn uncovered(reader: &mut GuiResources) -> Vec<String> {
+    std::mem::take(&mut reader.uncovered).iter().map(|path| format!("Map window art: {} is outside the content coverage policy and is not hash-verified.", lossy(path))).collect()
 }
 
 impl Kind {
@@ -291,7 +299,14 @@ impl PendingLoad for WindowArt {
             let read = self.read(&mut reader, kind, &name, &mut warnings);
             self.keep(kind, &name, read);
         }
-        self.note(&mut reader, warnings);
+        warnings.extend(
+            reader
+                .missing_textures()
+                .into_iter()
+                .map(|(name, why)| format!("Map window art: {name}: {why}")),
+        );
+        warnings.extend(uncovered(&mut reader));
+        self.warn(warnings);
         self.version.fetch_add(1, Ordering::Release);
         self.textures.bump();
         self.loading.fetch_sub(count, Ordering::Release);

@@ -451,16 +451,14 @@ fn camera_law(
 
 type ColdPages = (std::sync::Weak<viewer_native_gui::sprites::IconTextures>, Vec<usize>);
 
-fn load_pictures_ahead(content: &std::sync::Weak<Content>, pages: Option<ColdPages>, rows: Option<Arc<DecodedFrame>>) {
+fn load_pictures_ahead(content: &std::sync::Weak<Content>, pages: Option<ColdPages>, windows: bool, rows: Option<Arc<DecodedFrame>>) {
     if let Some((textures, pages)) = pages {
         for page in pages {
             let Some(textures) = textures.upgrade().filter(|textures| textures.failure().is_none()) else { break };
             textures.warm_pages(&[page]);
         }
     }
-    let Some(rows) = rows else { return };
-    let countries = counters::initial_flags::flags_by_country(&rows).unwrap_or_default();
-    drop(rows);
+    let countries = rows.and_then(|rows| counters::initial_flags::flags_by_country(&rows).ok()).unwrap_or_default();
     let sizes: [fn(&counters::CounterAssets) -> &Arc<viewer_native_gui::lazy_icons::LazyFlags>; 3] = [|counters| &counters.flags, |counters| &counters.medium_flags, |counters| &counters.large_flags];
     for size in sizes {
         for keys in &countries {
@@ -469,11 +467,11 @@ fn load_pictures_ahead(content: &std::sync::Weak<Content>, pages: Option<ColdPag
             flags.warm(keys.iter().find(|key| flags.contains(key)).map(String::as_str));
         }
     }
-    while content.upgrade().is_some_and(|content| content.icons.combat.gui.load_window_art_ahead() || content.icons.counters.gui.load_window_art_ahead()) {}
+    while windows && content.upgrade().is_some_and(|content| content.icons.combat.gui.load_window_art_ahead() || content.icons.counters.gui.load_window_art_ahead()) {}
 }
 
 impl Content {
-    pub fn load_ahead(content: &Arc<Self>, pages: Option<ColdPages>, rows: Option<Arc<DecodedFrame>>) -> bool {
+    pub fn load_ahead(content: &Arc<Self>, pages: Option<ColdPages>, windows: bool, rows: Option<Arc<DecodedFrame>>) -> bool {
         use std::sync::atomic::Ordering;
         if content.loading_ahead.swap(true, Ordering::AcqRel) {
             return false;
@@ -483,7 +481,7 @@ impl Content {
         let started = std::thread::Builder::new().name("map pictures ahead".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             let _entered = work.enter();
-            let _ = viewer_runtime::errors::caught(|| load_pictures_ahead(&held, pages, rows));
+            let _ = viewer_runtime::errors::caught(|| load_pictures_ahead(&held, pages, windows, rows));
             if let Some(content) = held.upgrade() {
                 content.loading_ahead.store(false, Ordering::Release);
             }

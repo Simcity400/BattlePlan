@@ -45,6 +45,7 @@ fn load_cached_gui_effect(
         hasher.update_str(g);
     }
     let key = hasher.finish();
+    let mut failed = None;
     match layers.retained_product("gui-compiled-effect-v1", 1, key.bytes(), |_| {
         let mut library = shader_pipeline::library::Library::new(Arc::clone(layers))
             .with_globals(globals.to_vec());
@@ -54,10 +55,14 @@ fn load_cached_gui_effect(
         } else {
             Vec::new()
         };
-        Ok(diagnostics::observe(|| Effect::load(&mut library, c_file, &defines)))
+        let (effect, notes) = diagnostics::observe(|| Effect::load(&mut library, c_file, &defines));
+        effect.map(|effect| (effect, notes.clone())).map_err(|why| {
+            failed = Some((why.clone(), notes));
+            io::Error::other(why)
+        })
     }) {
-        Ok(arc) => (*arc).clone(),
-        Err(error) => (Err(error.to_string()), Diagnostics::default()),
+        Ok(made) => (Ok(made.0.clone()), made.1.clone()),
+        Err(error) => failed.map_or_else(|| (Err(error.to_string()), Diagnostics::default()), |(why, notes)| (Err(why), notes)),
     }
 }
 
