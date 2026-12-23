@@ -1,3 +1,12 @@
 # What unit X6 compares. `python blood/parity/X6/compare.py` runs it: the Rust side asks the libraries iced-x86 and mlua
 # themselves, not the app, so `blood.py compare` has no program for it yet.
 folders = ["pkg/x86", "pkg/lua"]
+
+[[allowed]]
+part = "lua"
+ours = "only the script can tell what"
+reason = """
+A key that a table doesn't have, behind a metatable whose __index is a function, a text or an object of C. The Rust app
+keeps Lua and lets it answer. Ours has taken the values out by then and refuses by name. No define file of the game or
+of the mod has one."""
+agreed = "waits for the lead"
