@@ -1,0 +1,341 @@
+namespace engine.politics
+
+priv const POLITICS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// A game with one country and its politics. `party` and `leader` add to it.
+struct Politics { world: engine.country.World, country: u64, status: u64, list: u64, parties: Vec<u64>, ideologies: Vec<u64> }
+fn Politics.new() -> Politics {
+    let world = engine.country.World.new(1, 0x1800)
+    let country = world.object(1)
+    let status = world.made.alloc(0x100)
+    let list = world.made.alloc(0x40)
+    world.made.put_64(country + engine.country.Country.POLITICAL_STATUS.offset, status)
+    world.made.put_i32(country + engine.country.Country.CAPITAL.offset, -17)
+    world.made.put_table(status, engine.parts.PoliticalStatus.VTABLE_RVA)
+    world.made.put_64(status + engine.parts.PoliticalStatus.COUNTRY.offset, country)
+    world.made.put_i32(status + engine.parts.PoliticalStatus.LAST_ELECTION.offset, -400)
+    world.made.put_i32(status + engine.parts.PoliticalStatus.ELECTION_FREQUENCY.offset, 48)
+    world.made.put_8(status + engine.parts.PoliticalStatus.ELECTIONS_ALLOWED.offset, 1)
+    Politics { world, country, status, list, parties: [], ideologies: [] }
+}
+/// Adds a party. Its number is eleven times its place.
+fn Politics.party(mut politics: Politics, token: [u8]) {
+    let index = politics.parties.len()
+    let party = politics.world.made.alloc(0x100)
+    let ideology = politics.world.made.alloc(0x100)
+    let number = (index * 11).to_u32()
+    politics.world.made.put_64(politics.list + index * 8, party)
+    politics.world.made.put_table(party, engine.equipment.PoliticalParty.VTABLE_RVA)
+    politics.world.made.put_32(party + 8, number)
+    politics.world.made.put_64(party + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, ideology)
+    politics.world.made.put_i64(party + engine.equipment.PoliticalParty.POPULARITY.offset, -(1i64 << 40) + index.to_i64())
+    politics.world.made.put_32(party + engine.equipment.PoliticalParty.TAG.offset, 100 + index.to_u32())
+    politics.world.made.put_8(party + engine.equipment.PoliticalParty.NAME_DEFAULT.offset, 1)
+    politics.world.made.put_text(party + engine.equipment.PoliticalParty.NAME.offset, [])
+    politics.world.made.put_text(party + engine.equipment.PoliticalParty.LONG_NAME.offset, [])
+    politics.world.made.put_table(ideology, engine.parts.IdeologyGroup.VTABLE_RVA)
+    politics.world.made.put_32(ideology + engine.parts.IdeologyGroup.ID.offset, number)
+    politics.world.made.put_text(ideology + engine.parts.IdeologyGroup.TOKEN.offset, token)
+    politics.parties.push(party)
+    politics.ideologies.push(ideology)
+    politics.world.made.put_list(politics.status + engine.parts.PoliticalStatus.PARTIES.offset, politics.list, politics.parties.len().to_u32())
+}
+fn Politics.with_ruling(politics: Politics, party: u64) -> Politics {
+    let ruled = politics.clone()
+    ruled.world.made.put_64(ruled.status + engine.parts.PoliticalStatus.RULING_PARTY.offset, party)
+    ruled
+}
+
+/// What a country's politics answer in a memory.
+priv fn row_in(made: engine.country.Made, country: u64) -> PoliticalStatusRow fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { PoliticalStatusReader.new(country)?.row()? }
+}
+priv struct Parties { rows: Vec<PoliticalPartyRow>, text: Vec<u8> }
+priv fn parties_in(made: engine.country.Made, country: u64) -> Parties fails { engine.memory.Refused } {
+    let found = Parties { rows: [], text: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { PoliticalStatusReader.new(country)?.parties(mut found.rows, mut found.text)? }
+    found
+}
+priv struct Ideas { rows: Vec<IdeaRow>, text: Vec<u8> }
+priv fn ideas_in(made: engine.country.Made, country: u64) -> Ideas fails { engine.memory.Refused } {
+    let found = Ideas { rows: [], text: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { PoliticalStatusReader.new(country)?.ideas(mut found.rows, mut found.text)? }
+    found
+}
+priv fn leaders_in(made: engine.country.Made, country: u64) -> Vec<LeaderRow> fails { engine.memory.Refused } {
+    let rows: Vec<LeaderRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { PoliticalStatusReader.new(country)?.party_leaders(9, mut rows)? }
+    rows
+}
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+test "a country's politics are the game's own numbers" {
+    let politics = Politics.new()
+    politics.party([0x61])
+    politics.party([0x62])
+    let ruled = politics.with_ruling(politics.parties[1])
+    let expected = PoliticalStatusRow { last_election: -400, election_interval: 48, next_election_cache: .None, capital: -17, original_capital: 0, ruling_party: .Some(11), has_elections: true }
+    assert (try row_in(ruled.world.made, ruled.country)) == .Ok(expected)
+    assert (try row_in(politics.world.made, politics.country)) == .Ok(PoliticalStatusRow { ruling_party: .None, ..expected })
+}
+
+test "a country has elections when they are allowed and their interval is not 0 or less" {
+    for (interval, byte, has_elections) in [(48i32, 1u8, true), (48, 2, true), (1, 0xff, true), (48, 0, false), (0, 1, false), (-1, 1, false), (std.i32.MIN, 1, false)] {
+        let politics = Politics.new()
+        politics.world.made.put_i32(politics.status + engine.parts.PoliticalStatus.ELECTION_FREQUENCY.offset, interval)
+        politics.world.made.put_8(politics.status + engine.parts.PoliticalStatus.ELECTIONS_ALLOWED.offset, byte)
+        let row = row_in(politics.world.made, politics.country)?
+        assert (row.has_elections, row.election_interval) == (has_elections, interval)
+    }
+}
+
+test "each field of a country's politics that cannot be read has its own reason" {
+    let politics = Politics.new()
+    politics.party([0x61])
+    let ruled = politics.with_ruling(politics.parties[0])
+    for (address, length, reason) in [
+        (ruled.status + engine.parts.PoliticalStatus.LAST_ELECTION.offset, 4u64, "last election unreadable"),
+        (ruled.country + engine.country.Country.CAPITAL.offset + 7, 1, "current capital unreadable"),
+        (ruled.status + engine.parts.PoliticalStatus.ELECTIONS_ALLOWED.offset, 1, "ruling party pointer unreadable"),
+        (ruled.parties[0] + 11, 1, "political party identity unreadable"),
+        (ruled.parties[0] + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 8, "political party ideology pointer unreadable or null"),
+        (ruled.ideologies[0], 1, "ideology identity unreadable")
+    ] { assert engine.country.why(try row_in(ruled.world.made.without(address, length), ruled.country)) == reason }
+    for (address, value, reason) in [
+        (ruled.parties[0], 0u64, "political party vtable mismatch"),
+        (ruled.parties[0] + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 0, "political party ideology pointer unreadable or null"),
+        (ruled.ideologies[0], 0, "political party ideology vtable mismatch"),
+        (ruled.ideologies[0] + engine.parts.IdeologyGroup.ID.offset, 34, "political party and ideology ids differ")
+    ] { assert engine.country.why(try row_in(ruled.world.made.with_64(address, value), ruled.country)) == reason }
+}
+
+test "the game's next election is only read where its own date starts the count" {
+    for last in [engine.parts.GameDate.NULL_RAW_HOUR, 43_800_000 - 365 * 24] {
+        let politics = Politics.new()
+        let cache = politics.status + engine.parts.PoliticalStatus.NEXT_ELECTION_CACHE.offset
+        politics.world.made.put_i32(politics.status + engine.parts.PoliticalStatus.LAST_ELECTION.offset, last)
+        politics.world.made.put_i32(cache, 12345)
+        assert row_in(politics.world.made, politics.country)?.next_election_cache == .Some(12345)
+        let without = row_in(politics.world.made.without(cache, 4), politics.country)?
+        assert (without.last_election, without.next_election_cache) == (last, .None)
+        provide { engine.memory.Memory.Recorded(politics.world.made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } {
+            assert PoliticalStatusReader.new(politics.country)?.row_with_election_cache(false)?.next_election_cache == .None
+        }
+        politics.world.made.put_8(politics.status + engine.parts.PoliticalStatus.ELECTIONS_ALLOWED.offset, 0)
+        assert row_in(politics.world.made, politics.country)?.next_election_cache == .None
+    }
+}
+
+test "any number of parties keeps its order, its exact shares and its tokens" {
+    let politics = Politics.new()
+    let tokens: Vec<Vec<u8>> = [bytes("a?"), bytes("b!"), bytes("c/"), bytes("d+"), [0xff, 0, 0x81]]
+    for token in tokens { politics.party(token) }
+    let ruled = politics.with_ruling(politics.parties[4])
+    assert row_in(ruled.world.made, ruled.country)?.ruling_party == .Some(44)
+    let found = parties_in(ruled.world.made, ruled.country)?
+    assert (found.rows.len(), found.text.len()) == (5, 11)
+    for i in 0..5 {
+        let row = found.rows[i]
+        assert found.text.slice(row.token_start, row.token_start + row.token_len) == tokens[i]
+        assert row.popularity == -(1i64 << 40) + i.to_i64()
+        assert (row.id, row.tag, row.name_default) == (i.to_u32() * 11, 100 + i.to_u32(), 1)
+        assert row.is_ruling == (if i == 4 { 1u8 } else { 0 })
+        assert (row.name_len, row.long_name_len) == (0, 0)
+    }
+}
+
+test "a renamed party has its new names, of any length" {
+    let politics = Politics.new()
+    politics.party(bytes("x"))
+    politics.party(bytes("y"))
+    let long = bytes("AAA_mod_party_long_key")
+    let party = politics.parties[0]
+    let heap = politics.world.made.alloc(32)
+    politics.world.made.put_8(party + engine.equipment.PoliticalParty.NAME_DEFAULT.offset, 0)
+    politics.world.made.put_text(party + engine.equipment.PoliticalParty.NAME.offset, bytes("AAA_mod_party"))
+    politics.world.made.put(heap, long)
+    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset, heap)
+    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset + 16, long.len())
+    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset + 24, 31)
+    let found = parties_in(politics.world.made, politics.country)?
+    assert found.text.len() == 2 + 13 + long.len()
+    let renamed = found.rows[0]
+    assert renamed.name_default == 0
+    assert found.text.slice(renamed.name_start, renamed.name_start + renamed.name_len) == bytes("AAA_mod_party")
+    assert found.text.slice(renamed.long_name_start, renamed.long_name_start + renamed.long_name_len) == long
+    let other = found.rows[1]
+    assert found.text.slice(other.token_start, other.token_start + other.token_len) == bytes("y")
+    assert other.name_default == 1
+    politics.world.made.put_8(party + engine.equipment.PoliticalParty.NAME_DEFAULT.offset, 2)
+    assert engine.country.why(try parties_in(politics.world.made, politics.country)) == "political party default name flag is not a boolean"
+}
+
+test "nothing and nothing readable are two things, and one table does not touch the other" {
+    let politics = Politics.new()
+    assert parties_in(politics.world.made, politics.country)?.rows.is_empty()
+    assert ideas_in(politics.world.made, politics.country)?.rows.is_empty()
+    let unread = politics.world.made.clone()
+    unread.put_list(politics.status + engine.parts.PoliticalStatus.PARTIES.offset, politics.list, 1)
+    assert (try parties_in(unread, politics.country)) is .Err(_)
+    assert (try ideas_in(unread, politics.country)) is .Ok(_)
+    assert (try row_in(politics.world.made.with_64(politics.status + engine.parts.PoliticalStatus.COUNTRY.offset, 0), politics.country)) is .Err(_)
+}
+
+test "an idea is found through its second base, with a token of any length" {
+    let politics = Politics.new()
+    let token = bytes("arbitrary_mod_idea_with_no_fixed_buffer_limit")
+    let first = politics.world.made.alloc(0x80)
+    let second = politics.world.made.alloc(0x80)
+    let heap = politics.world.made.alloc(64)
+    for idea in [first, second] {
+        politics.world.made.put_table(idea, engine.parts.Idea.VTABLE_RVA)
+        politics.world.made.put_table(idea + engine.parts.Idea.SECONDARY_BASE.offset, engine.parts.Idea.SECONDARY_VTABLE_RVA)
+    }
+    politics.world.made.put_text(first + engine.parts.Idea.TOKEN.offset, bytes("idea_one"))
+    politics.world.made.put(heap, token)
+    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset, heap)
+    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset + 16, token.len())
+    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset + 24, 63)
+    politics.world.made.put_64(politics.list, first + engine.parts.Idea.SECONDARY_BASE.offset)
+    politics.world.made.put_64(politics.list + 8, second)
+    politics.world.made.put_list(politics.status + engine.parts.PoliticalStatus.IDEAS.offset, politics.list, 2)
+    let found = ideas_in(politics.world.made, politics.country)?
+    assert found.rows == [IdeaRow { ordinal: 0, token_start: 0, token_len: 8 }, IdeaRow { ordinal: 1, token_start: 8, token_len: token.len() }]
+    assert found.text.slice(0, 8) == bytes("idea_one")
+    assert found.text.slice(8, found.text.len()) == token
+    assert engine.country.why(try ideas_in(politics.world.made.with_64(first, 0), politics.country)) == "active idea primary vtable mismatch"
+}
+
+/// Two parties: the first with a leader who has a character and one without, the second with one leader. The first
+/// character leads two ideologies.
+priv struct Led { politics: Politics, leaders: Vec<u64>, characters: Vec<u64>, nodes: Vec<u64>, roster: u64 }
+priv fn led() -> Led {
+    let politics = Politics.new()
+    politics.party(bytes("a"))
+    politics.party(bytes("b"))
+    let roster = politics.world.made.alloc(24)
+    let leaders: Vec<u64> = []
+    for number in [-1i32, -1, 7] {
+        let leader = politics.world.made.alloc(0x150)
+        politics.world.made.put_64(roster + leaders.len() * 8, leader)
+        politics.world.made.put_table(leader, engine.parts.CountryLeader.VTABLE_RVA)
+        politics.world.made.put_i32(leader + engine.parts.CountryLeader.LEADER_ID.offset, number)
+        leaders.push(leader)
+    }
+    politics.world.made.put_list(politics.parties[0] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, roster, 2)
+    politics.world.made.put_list(politics.parties[1] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, roster + 16, 1)
+    let characters: Vec<u64> = []
+    let nodes: Vec<u64> = []
+    for (leader, number, key) in [(leaders[0], 1482u32, 5i32), (leaders[2], 1451, -11)] {
+        let character = politics.world.made.alloc(0x100)
+        politics.world.made.put_64(leader + engine.parts.CountryLeader.CHARACTER.offset, character)
+        politics.world.made.put_table(character, engine.equipment.Character.VTABLE_RVA)
+        politics.world.made.put_32(character + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+        politics.world.made.put_32(character + engine.equipment.Character.ID.offset, number)
+        let head = politics.world.made.alloc(0x40)
+        let node = politics.world.made.alloc(0x40)
+        politics.world.made.put_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head)
+        politics.world.made.put_64(character + engine.equipment.Character.LEADER_MAP_SIZE.offset, 1)
+        for offset in [0u64, 8, 16] {
+            politics.world.made.put_64(head + offset, node)
+            politics.world.made.put_64(node + offset, head)
+        }
+        politics.world.made.put_8(head + 0x19, 1)
+        politics.world.made.put_i32(node + 0x20, key)
+        politics.world.made.put_64(node + 0x28, leader)
+        characters.push(character)
+        nodes.push(head)
+        nodes.push(node)
+    }
+    let other = politics.world.made.alloc(0x40)
+    let elsewhere = politics.world.made.alloc(0x150)
+    politics.world.made.put_64(characters[0] + engine.equipment.Character.LEADER_MAP_SIZE.offset, 2)
+    politics.world.made.put_64(nodes[0], other)
+    politics.world.made.put_64(nodes[1], other)
+    politics.world.made.put_64(other, nodes[0])
+    politics.world.made.put_64(other + 8, nodes[1])
+    politics.world.made.put_64(other + 16, nodes[0])
+    politics.world.made.put_i32(other + 0x20, -17)
+    politics.world.made.put_64(other + 0x28, elsewhere)
+    nodes.push(other)
+    nodes.push(elsewhere)
+    Led { politics, leaders, characters, nodes, roster }
+}
+
+test "party leaders keep the order of the parties and of their lists, with or without a character" {
+    let led = led()
+    let made = led.politics.world.made.clone()
+    let country = led.politics.country
+    assert (try leaders_in(made, country)) == .Ok([
+        LeaderRow { country: 9, party: 0, ordinal: 0, character: .Some(1482), role: .Some(5), leader_id: -1 }
+        LeaderRow { country: 9, party: 0, ordinal: 1, character: .None, role: .None, leader_id: -1 }
+        LeaderRow { country: 9, party: 11, ordinal: 0, character: .Some(1451), role: .Some(-11), leader_id: 7 }
+    ])
+    let without_parties = made.clone()
+    without_parties.put_list(led.politics.status + engine.parts.PoliticalStatus.PARTIES.offset, 0, 0)
+    assert leaders_in(without_parties, country)?.is_empty()
+    for party in led.politics.parties { made.put_list(party + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0, 0) }
+    assert leaders_in(made, country)?.is_empty()
+}
+
+test "a leader whose objects do not agree refuses all leaders" {
+    let led = led()
+    let made = led.politics.world.made.clone()
+    for (address, value) in [
+        (led.roster + 8, 0u64), (led.leaders[2], 7), (led.characters[1], 7), (led.nodes[1] + 0x28, led.nodes[5]), (led.nodes[4] + 0x28, led.leaders[0]), (led.nodes[4] + 0x20, 6),
+        (led.nodes[4] + 8, 0x900_0000), (led.politics.parties[1], 7), (led.politics.parties[0] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0x900_0000)
+    ] { assert (try leaders_in(made.with_64(address, value), led.politics.country)) is .Err(_) }
+    assert (try leaders_in(made.with_32(led.characters[0] + engine.equipment.Character.TYPE.offset, 74), led.politics.country)) is .Err(_)
+}
+
+test "ideas for a time keep the game's days and order, however many there are" {
+    let world = engine.country.World.new(4, 0x1100)
+    let lists: Vec<u64> = []
+    let statuses: Vec<u64> = []
+    let ideas: Vec<u64> = []
+    let stride = engine.parts.PoliticalStatus.TIMED_IDEA_STRIDE
+    for country in 1u64..=4 {
+        let owner = world.object(country)
+        let status = world.made.alloc(0x100)
+        let list = world.made.alloc(stride * 2)
+        let idea = world.made.alloc(0x40)
+        world.made.put_64(owner + engine.country.Country.POLITICAL_STATUS.offset, status)
+        world.made.put_table(status, engine.parts.PoliticalStatus.VTABLE_RVA)
+        world.made.put_64(status + engine.parts.PoliticalStatus.COUNTRY.offset, owner)
+        world.made.put_list(status + engine.parts.PoliticalStatus.TIMED_IDEAS.offset, list, 2)
+        world.made.put_table(idea, engine.parts.Idea.VTABLE_RVA)
+        world.made.put_text(idea + engine.parts.Idea.TOKEN.offset, [0x69, 0x64, 0x65, 0x61, 0xff])
+        for (ordinal, days) in [(0u64, std.i32.MIN), (1, 17)] { put_timed(mut world.made, list + ordinal * stride, idea, days) }
+        lists.push(list)
+        statuses.push(status)
+        ideas.push(idea)
+    }
+    let early = timed_in(world.made)?
+    assert (early.rows.len(), early.text.len()) == (8, 40)
+    for i in 0..8 {
+        let row = early.rows[i]
+        assert (row.country, row.ordinal, row.days) == ((i / 2 + 1).to_u32(), (i % 2).to_u32(), if i % 2 == 0 { std.i32.MIN } else { 17 })
+        assert early.text.slice(row.token_start, row.token_start + row.token_len) == [0x69, 0x64, 0x65, 0x61, 0xff]
+    }
+    for i in 0..4 {
+        let list = world.made.alloc(stride * 10)
+        for ordinal in 0u64..10 { put_timed(mut world.made, list + ordinal * stride, ideas[i], -(ordinal.to_i32())) }
+        world.made.put_list(statuses[i] + engine.parts.PoliticalStatus.TIMED_IDEAS.offset, list, 10)
+        lists[i] = list
+    }
+    let late = timed_in(world.made)?
+    assert (late.rows.len(), late.text.len()) == (40, 200)
+    for i in 0..40 { assert (late.rows[i].country, late.rows[i].ordinal, late.rows[i].days) == ((i / 10 + 1).to_u32(), (i % 10).to_u32(), -((i % 10).to_i32())) }
+    assert engine.country.why(try timed_in(world.made.with_64(lists[0], 0))) == "timed idea entry vtable mismatch"
+}
+priv fn put_timed(mut made: engine.country.Made, at: u64, idea: u64, days: i32) {
+    made.put_table(at, engine.parts.PoliticalStatus.TIMED_IDEA_VTABLE_RVA)
+    made.put_64(at + 8, idea)
+    made.put_i32(at + 16, days)
+}
+priv struct Timed { rows: Vec<TimedIdeaRow>, text: Vec<u8> }
+priv fn timed_in(made: engine.country.Made) -> Timed fails { engine.memory.Refused } {
+    let found = Timed { rows: [], text: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { PoliticalStatus.walk_timed_ideas(engine.country.World.GAME_STATE, mut found.rows, mut found.text)? }
+    found
+}

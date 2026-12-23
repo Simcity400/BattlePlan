@@ -104,8 +104,8 @@ priv fn push_missions(game_state: u64, mut output: Vec<OperativeMissionsRow>, mu
     let countries = engine.country.CountryReader.new(game_state)?
     let missions = MissionTables.new()
     let warnings = (try warning_handles()).ok()
-    for found in agencies(countries)? {
-        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, found.agency.address)?
+    let cursor = AgencyCursor { ahead: 64 }
+    while next_agency(mut cursor, countries)? is .Some(found) {
         let roster = need(found.agency.list(engine.parts.IntelligenceAgency.OPERATIVES, 8), OPERATIVE_LIST)?
         let from = output.len()
         for ordinal in 0..roster.count {

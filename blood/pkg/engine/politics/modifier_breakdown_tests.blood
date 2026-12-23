@@ -1,0 +1,221 @@
+namespace engine.politics
+
+priv const TREES_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const REINFORCE: u32 = game.values.modifier_keys.LAND_REINFORCE_RATE
+priv const NODE_CHILDREN: u64 = 0x18
+priv const NODE_DISPLAY: u64 = 0x48
+
+/// Memory with a table of modifier definitions in which every modifier counts as it is.
+struct Trees { made: engine.country.Made }
+fn Trees.new() -> Trees {
+    let made = engine.country.Made.new(0x10_0000, 0)
+    let table = made.alloc(0x9000)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, table)
+    Trees { made }
+}
+fn Trees.name(mut trees: Trees, at: u64, name: [u8]) {
+    if name.len() <= 15 { trees.made.put_text(at, name) } else {
+        let heap = trees.made.alloc(name.len() + 1)
+        trees.made.put(heap, name)
+        trees.made.put_64(at, heap)
+        trees.made.put_64(at + 16, name.len())
+        trees.made.put_64(at + 24, name.len())
+    }
+}
+fn Trees.pointers(mut trees: Trees, at: u64, values: [u64]) {
+    let data = trees.made.alloc(values.len() * 8)
+    for i in 0..values.len() { trees.made.put_64(data + i * 8, values[i]) }
+    trees.made.put_list(at, data, values.len().to_u32())
+}
+/// Makes the bytes at an address a node with these modifiers and children.
+fn Trees.node(mut trees: Trees, at: u64, name: [u8], values: [(u32, i64)], children: [u64]) {
+    let entries = trees.made.alloc(values.len() * 16)
+    for i in 0..values.len() {
+        trees.made.put_32(entries + i * 16, values[i].0)
+        trees.made.put_i64(entries + i * 16 + 8, values[i].1)
+    }
+    trees.made.put_list(at, entries, values.len().to_u32())
+    let links: Vec<u64> = [child - 0x10 for child in children]
+    trees.pointers(at + NODE_CHILDREN, links)
+    trees.name(at + NODE_DISPLAY, name)
+}
+priv fn label(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv fn sources_in(made: engine.country.Made, root: u64) -> Vec<game.values.modifier_breakdown.SourceNode> fails { engine.memory.Refused } {
+    let nodes: Vec<game.values.modifier_breakdown.SourceNode> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } {
+        ModifierBreakdown.source_nodes(root) { ordinal, node =>
+            assert ordinal.to_u64() == nodes.len()
+            nodes.push(node.clone())
+        }?
+    }
+    nodes
+}
+priv fn filtered_in(made: engine.country.Made, root: u64, wanted: Option<u32>) -> Vec<game.values.modifier_breakdown.SourceNode> fails { engine.memory.Refused } {
+    let nodes: Vec<game.values.modifier_breakdown.SourceNode> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } {
+        ModifierBreakdown.source_nodes_filtered(root, { key => wanted == .Some(key) }) { ordinal, node =>
+            assert ordinal.to_u64() == nodes.len()
+            nodes.push(node.clone())
+        }?
+    }
+    nodes
+}
+priv fn tree_in(made: engine.country.Made, root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } { ModifierBreakdown.tree(root, key)? }
+}
+priv fn printed_in(made: engine.country.Made, root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } { ModifierBreakdown.printed_nodes(root, key)? }
+}
+priv fn printed_all_in(made: engine.country.Made, root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } { ModifierBreakdown.printed_keys(root, keys)? }
+}
+priv fn balance_in(made: engine.country.Made, record: u64) -> ModifierBreakdownBalance fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } { ModifierBreakdown.balance(record)? }
+}
+priv fn balance_names_in(made: engine.country.Made, record: u64) -> Vec<Vec<u8>> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(TREES_HERE), engine.memory.Known.Nothing } { ModifierBreakdown.balance_sources(record)? }
+}
+
+test "one walk over several keys gives the tree of each" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x100)
+    let leaf = trees.made.alloc(0x100)
+    trees.node(leaf, label("fixture source"), [(REINFORCE, 321), (REINFORCE + 1, -432)], [])
+    trees.node(root, [], [(REINFORCE, 321), (REINFORCE + 1, -432)], [leaf, leaf])
+    let together = printed_all_in(trees.made, root, [REINFORCE, REINFORCE + 1])?
+    assert together == [.Ok(printed_in(trees.made, root, REINFORCE)?), .Ok(printed_in(trees.made, root, REINFORCE + 1)?)]
+    let second = together[1].clone()?
+    assert (second.len(), second[2].value) == (3, -432)
+    assert second[1].name == label("fixture source")
+}
+
+test "a key whose value cannot be read costs only its own tree" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x100)
+    let leaf = trees.made.alloc(0x100)
+    trees.node(leaf, label("fixture source"), [(REINFORCE, 321), (REINFORCE + 1, -432)], [])
+    trees.node(root, [], [(REINFORCE, 321), (REINFORCE + 1, -432)], [leaf])
+    let entries = trees.made.get_64(leaf)
+    let found = printed_all_in(trees.made.without(entries + 24, 8), root, [REINFORCE, REINFORCE + 1])?
+    assert found[0] == .Ok(printed_in(trees.made, root, REINFORCE)?)
+    assert found[1] is .Err(_)
+}
+
+test "a name that cannot be read costs only the keys that need it" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x100)
+    let leaf = trees.made.alloc(0x100)
+    trees.node(leaf, label("fixture source"), [(REINFORCE, 0), (REINFORCE + 1, 1)], [])
+    trees.node(root, [], [(REINFORCE, 1), (REINFORCE + 1, 1)], [leaf])
+    let found = printed_all_in(trees.made.without(leaf + NODE_DISPLAY, 32), root, [REINFORCE, REINFORCE + 1])?
+    assert found[0].clone()?[1].value == 0
+    assert found[1] is .Err(_)
+}
+
+test "sources keep their keys, their names and children that stand there twice" {
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x200)
+    let child = trees.made.alloc(0x200)
+    trees.node(child, label("Source"), [(57, 19), (79, -31)], [])
+    trees.node(root, label("Root"), [(57, 38), (79, -62)], [child, child])
+    let nodes = sources_in(trees.made, root)?
+    assert (nodes.len(), nodes[0].children) == (3, 2)
+    assert nodes[1] == nodes[2]
+    assert nodes[1] == game.values.modifier_breakdown.SourceNode {
+        children: 0, name: label("Source"), values: [game.values.modifier_breakdown.SourceValue { key: 57, raw: 19 }, game.values.modifier_breakdown.SourceValue { key: 79, raw: -31 }]
+    }
+}
+
+test "branches without a wanted key fall away, and a node that loses all its children is still no source" {
+    let trees = Trees.new()
+    let at: Vec<u64> = []
+    for _ in 0..7 { at.push(trees.made.alloc(0x200)) }
+    let (root, dropped_branch, dropped_leaf, inner, dropped_under_inner, kept_branch, kept_leaf) = (at[0], at[1], at[2], at[3], at[4], at[5], at[6])
+    trees.node(dropped_leaf, label("drop_leaf"), [(99, 5)], [])
+    trees.node(dropped_branch, label("drop_branch"), [(99, 5)], [dropped_leaf])
+    trees.node(dropped_under_inner, label("drop_under"), [(99, 1)], [])
+    trees.node(inner, label("internal_kept"), [(57, 11), (99, 1)], [dropped_under_inner])
+    trees.node(kept_leaf, label("kept_leaf"), [(57, 7), (99, 3)], [])
+    trees.node(kept_branch, label("kept_branch"), [(99, 3)], [kept_leaf])
+    trees.node(root, label("root"), [(57, 18), (99, 9)], [dropped_branch, inner, kept_branch])
+    let kept_inner = game.values.modifier_breakdown.SourceNode { children: 1, name: label("internal_kept"), values: [game.values.modifier_breakdown.SourceValue { key: 57, raw: 11 }] }
+    let nothing = game.values.modifier_breakdown.SourceNode.default()
+    assert filtered_in(trees.made, root, .Some(57))? == [
+        game.values.modifier_breakdown.SourceNode { children: 2, name: label("root"), values: [game.values.modifier_breakdown.SourceValue { key: 57, raw: 18 }] }
+        kept_inner.clone()
+        nothing.clone()
+        game.values.modifier_breakdown.SourceNode { children: 1, name: [], values: [] }
+        game.values.modifier_breakdown.SourceNode { children: 0, name: label("kept_leaf"), values: [game.values.modifier_breakdown.SourceValue { key: 57, raw: 7 }] }
+    ]
+    assert filtered_in(trees.made, root, .None)? == [nothing.clone()]
+    assert filtered_in(trees.made, inner, .Some(57))? == [kept_inner, nothing]
+}
+
+test "the trees of a country and of a commander keep their order, their names and the game's values" {
+    let trees = Trees.new()
+    let country = trees.made.alloc(0x200)
+    let nested = trees.made.alloc(0x200)
+    let first = trees.made.alloc(0x200)
+    let second = trees.made.alloc(0x200)
+    let long = Vec.filled(600, 0x78u8)
+    trees.node(first, long, [(REINFORCE, -700)], [])
+    trees.node(second, label("zero"), [(REINFORCE, 0)], [])
+    trees.node(nested, label("nested"), [(REINFORCE, 9)], [first, second, first])
+    trees.node(country, [], [], [nested])
+    let full = tree_in(trees.made, country, REINFORCE)?
+    let shape = [(node.children, node.value) for node in full]
+    assert shape == [(1, 0), (3, 9), (0, -700), (0, 0), (0, -700)]
+    assert full[2].name == long
+    let printed = printed_in(trees.made, country, REINFORCE)?
+    assert printed.len() == full.len()
+    for i in 0..full.len() {
+        assert (printed[i].children, printed[i].value) == (full[i].children, full[i].value)
+        let is_shown = full[i].children == 0 && full[i].value != 0
+        assert printed[i].name == if is_shown { full[i].name.clone() } else { [] }
+    }
+    let commander = trees.made.alloc(0x200)
+    trees.node(commander, label("commander"), [(REINFORCE, 250)], [first])
+    let own = tree_in(trees.made, commander, REINFORCE)?
+    assert (own[0].value, own[1].value) == (250, -700)
+    assert own[0].name == label("commander")
+    trees.pointers(first + NODE_CHILDREN, [first - 0x10])
+    assert engine.country.why(try tree_in(trees.made, first, REINFORCE)) == "modifier breakdown null node or ancestor cycle"
+    assert engine.country.why(try printed_in(trees.made, first, REINFORCE)) == "modifier breakdown null node or ancestor cycle"
+    trees.pointers(first + NODE_CHILDREN, [0])
+    assert (try tree_in(trees.made, first, REINFORCE)) is .Err(_)
+}
+
+test "a balance names its cached values after its sources, in their order" {
+    let trees = Trees.new()
+    let daily = game.values.modifier_keys.POWER_BALANCE_DAILY
+    let record = trees.made.alloc(0x200)
+    let source = trees.made.alloc(0x200)
+    let empty = trees.made.alloc(0x200)
+    let tooltip = trees.made.alloc(0x200)
+    trees.node(source + 0x10, label("stored"), [(daily, 999)], [])
+    trees.name(source + engine.parts.StaticModifier.NAME.offset, label("static_key"))
+    trees.node(empty + 0x10, [], [], [])
+    trees.name(empty + engine.parts.StaticModifier.NAME.offset, label("empty_key"))
+    trees.node(tooltip + 0x10, [], [], [])
+    trees.made.put_i32(tooltip + 0x88, 1)
+    trees.name(tooltip + engine.parts.StaticModifier.NAME.offset, label("tooltip_key"))
+    let children: Vec<u64> = []
+    for i in 0i64..3 {
+        let child = trees.made.alloc(0x200)
+        trees.node(child, label("cached label"), [(daily, i - 3), (game.values.modifier_keys.POWER_BALANCE_WEEKLY, 20 + i)], [])
+        children.push(child)
+    }
+    trees.node(record + 0xc8, [], [], children)
+    trees.pointers(record + 0x50, [source, empty, source, tooltip])
+    let names: Vec<Vec<u8>> = [label("static_key"), label("empty_key"), label("static_key"), label("tooltip_key")]
+    let balance = balance_in(trees.made, record)?
+    assert balance.sources == names
+    let days = [(node.name.clone(), node.value) for node in balance.daily]
+    assert days == [([], 0), (label("static_key"), -3), (label("static_key"), -2), (label("tooltip_key"), -1)]
+    assert balance.weekly[3].value == 22
+    assert balance_names_in(trees.made, record)? == names
+    trees.pointers(record + 0xc8 + NODE_CHILDREN, [0])
+    assert (try balance_in(trees.made, record)) is .Err(_)
+    assert balance_names_in(trees.made, record)? == names
+}

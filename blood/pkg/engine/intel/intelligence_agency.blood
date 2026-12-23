@@ -53,9 +53,9 @@ priv const AGENCY_FIELD: str = "agency field unreadable"
 
 priv fn push_agencies(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog, mut capture: UpgradeCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
-    for found in agencies(countries)? {
+    let cursor = AgencyCursor { ahead: 1 }
+    while next_agency(mut cursor, countries)? is .Some(found) {
         let agency = found.agency
-        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, agency.address)?
         let current = agency.expect(engine.parts.IntelligenceAgency.CURRENT_UPGRADE, AGENCY_FIELD)?
         let upgrade = capture.take_agency(countries, found, current, mut upgrades, mut catalog)
         let name = engine.memory.Literal.read(agency.address_of(engine.parts.IntelligenceAgency.NAME))?
@@ -87,8 +87,8 @@ priv const CapturedOperative.HANDLE: u64 = 0x0c
 /// Pushes the operatives that each country has caught.
 pub fn IntelligenceAgency.walk_captured_operatives(game_state: u64, mut output: Vec<CapturedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
-    for found in agencies(countries)? {
-        let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(found.country, found.agency.address)?
+    let cursor = AgencyCursor { ahead: 64 }
+    while next_agency(mut cursor, countries)? is .Some(found) {
         let captured = need(found.agency.list(engine.parts.IntelligenceAgency.CAPTURED_OPERATIVE_REFERENCES, CapturedOperative.STRIDE), "captured operative roster unreadable or invalid")?
         for ordinal in 0..captured.count {
             let entry = need(captured.element(ordinal, CapturedOperative.STRIDE), "captured operative entry address overflow")?
