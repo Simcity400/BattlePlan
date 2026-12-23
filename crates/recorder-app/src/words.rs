@@ -31,6 +31,7 @@ pub(crate) const DISK_FULL: &str = "Disk Full";
 pub(crate) const NOT_CONNECTED: &str = "Couldn\u{2019}t Connect To The Game";
 pub(crate) const NOT_YET: &str = "Not Recording Yet";
 pub(crate) const KEEPS_TRYING: &str = "BattlePlan couldn\u{2019}t connect to the game. It keeps trying while the game runs.";
+pub(crate) const NEW_FILE: &str = "New File Started";
 pub(crate) const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
 pub(crate) const NOTHING_RECORDED: &str = "Nothing Recorded";
 pub(crate) const NAME_NOT_APPLIED: &str = "Name Not Applied";
@@ -140,6 +141,13 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
         }
     };
     notice.details(error)
+}
+
+pub(crate) fn not_continued(refused: &recorder::controller::NotContinued) -> Notice {
+    Notice::new(Tone::Quiet, NEW_FILE)
+        .problem(Problem::NewFile)
+        .reason("The earlier recording couldn\u{2019}t be continued. It is still there.")
+        .details(refused.reason.as_str())
 }
 
 pub(crate) fn never_connected(notice: &Notice) -> Notice {

@@ -15,6 +15,7 @@ pub fn is_campaign_uuid(bytes: &[u8]) -> bool {
 }
 
 pub const WITNESS_FILE_NAME: &str = "collector-failure.bin";
+pub const NOT_CONTINUED_FILE_NAME: &str = "not-continued.json";
 pub const WITNESS_BYTES: usize = 256;
 const MAGIC: &[u8; 8] = b"H4OOM\0\0\0";
 const VERSION: u16 = 1;

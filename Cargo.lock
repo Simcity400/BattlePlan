@@ -586,6 +586,7 @@ dependencies = [
  "native-research",
  "platform",
  "playback-clock",
+ "recorder",
  "recorder-derive",
  "recorder-forms",
  "recorder-platform",
