@@ -53,6 +53,7 @@ struct PoolMetadata { owner: u64, definition: u64, type_index: i32, subunit_inde
 
 /// The game's list of kinds of plane, read once when the first pool wants it.
 pub struct PoolDatabase { priv kinds: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>> = .None }
+pub fn PoolDatabase.new() -> PoolDatabase { PoolDatabase {} }
 
 fn PoolDatabase.read(mut database: PoolDatabase) -> engine.army.SubUnitDefinitionDatabase needs { engine.memory.Game } fails { engine.memory.Refused } {
     if database.kinds is .None { database.kinds = .Some(try engine.army.SubUnitDefinitionDatabase.read()) }

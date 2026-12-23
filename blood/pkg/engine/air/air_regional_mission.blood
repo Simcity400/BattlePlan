@@ -68,6 +68,7 @@ pub trait AirRegionalMissionCarry {
 }
 /// Keeps nothing.
 pub struct NoCarry { priv nothing: Vec<AirRegionalMissionRegistration> = [] }
+pub fn NoCarry.new() -> NoCarry { NoCarry {} }
 impl AirRegionalMissionCarry for NoCarry {
     fn plan(mut _own: NoCarry, _root: AirRegionalMissionRoot) -> (u64, bool) { (0, false) }
     fn held(own: NoCarry, _token: u64) -> [AirRegionalMissionRegistration] { own.nothing.view_of() }

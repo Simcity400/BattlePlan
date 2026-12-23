@@ -57,7 +57,7 @@ pub struct CarrierCapture {
 
 pub fn CarrierCapture.new(game_state: u64, countries: engine.country.CountryReader) -> CarrierCapture from { countries } needs { engine.memory.Game } {
     CarrierCapture {
-        rows: CarrierRows {}, countries, resolved: Resolved.new(), database: PoolDatabase {}
+        rows: CarrierRows {}, countries, resolved: Resolved.new(), database: PoolDatabase.new()
         references: engine.equipment.ScopedResolver.new(), fuel: AirFuelReader.new(game_state, countries)
         indexed: Map.new(), base: BaseRead {}, in_base: false, pools: []
     }

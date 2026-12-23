@@ -117,7 +117,7 @@ pub struct AirWingOperands {
 }
 
 pub fn AirWingOperands.new() -> AirWingOperands needs { exe.sites.Sites } {
-    AirWingOperands { pools: Map.new(), kinds: Map.new(), raids: Map.new(), database: PoolDatabase {}, references: engine.equipment.ScopedResolver.new(), failures: 0 }
+    AirWingOperands { pools: Map.new(), kinds: Map.new(), raids: Map.new(), database: PoolDatabase.new(), references: engine.equipment.ScopedResolver.new(), failures: 0 }
 }
 pub fn AirWingOperands.begin(mut operands: AirWingOperands) needs { exe.sites.Sites } {
     operands.pools.clear()
@@ -125,7 +125,7 @@ pub fn AirWingOperands.begin(mut operands: AirWingOperands) needs { exe.sites.Si
     let kept: Map<u64, PlaneKind> = Map.new()
     operands.kinds.for_each { address, kind => if kind.index.is_some() && kind.is_transport.is_some() { kept.insert(address, kind) } }
     operands.kinds = move kept
-    operands.database = PoolDatabase {}
+    operands.database = PoolDatabase.new()
     operands.references = engine.equipment.ScopedResolver.new()
     operands.failures = 0
 }
