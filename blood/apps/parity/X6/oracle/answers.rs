@@ -4,6 +4,7 @@
 //   answers section EXE OUT      the code section of a game build
 //   answers functions EXE OUT    the extents of its functions, as pairs of u32 counted from the section's start
 //   answers facts                what registers, sizes and mnemonics say about themselves, and the few codes with names
+//   answers test                 the digests that pkg/x86/x86_tests.blood expects
 //   answers hash|text cases|places FILE [FROM COUNT]
 //   answers hash|text walk FILE EXTENTS
 mod probe;
@@ -161,8 +162,68 @@ fn main() {
         "section" => { let b = std::fs::read(&args[1]).unwrap(); let ((from, size, _), _) = sections(&b); std::fs::write(&args[2], &b[from..from + size]).unwrap(); println!("{size} bytes"); }
         "functions" => { let b = std::fs::read(&args[1]).unwrap(); let (_, f) = sections(&b); let mut out = create(&args[2]); for (a, z) in &f { out.write_all(&a.to_le_bytes()).unwrap(); out.write_all(&z.to_le_bytes()).unwrap(); } println!("{} functions", f.len()); }
         "facts" => facts(),
+        "test" => test(),
         verb => run(verb == "text", &args[1], &args[2..]),
     }
+}
+
+/// The bytes that x86_tests.blood makes for an opcode of a space.
+fn test_bytes(space: Space, opcode: u8, random: &mut Random) -> Vec<u8> {
+    let (r, more, rest) = (random.next(), random.next(), random.next());
+    let byte = |shift: u32| (r >> shift) as u8;
+    // Most instructions want the fields for another register and for a mask empty.
+    let is_plain = r & 1 == 0;
+    let mut out = vec![];
+    match space {
+        Space::Legacy(map) => {
+            for shift in [8, 16] {
+                let prefix = [0, 0, 0, 0x66, 0xf3, 0xf2, 0x67, 0xf0][usize::from(byte(shift) & 7)];
+                if prefix != 0 { out.push(prefix) }
+            }
+            if byte(24) & 1 != 0 { out.push(0x40 | byte(32) & 15) }
+            out.extend([0x0f, [0, 0, 0x38, 0x3a][usize::from(map)]].iter().take([0, 1, 2, 2][usize::from(map)]));
+        }
+        Space::Vex(map) | Space::Xop(map) => out.extend([if matches!(space, Space::Vex(_)) { 0xc4 } else { 0x8f }, byte(8) & 0xe0 | map, if is_plain { byte(16) & 0x87 | 0x78 } else { byte(16) }]),
+        Space::Evex(map) => out.extend([0x62, byte(8) & 0xf0 | map, if is_plain { byte(16) & 0x87 | 0x7c } else { byte(16) | 4 }, if is_plain { byte(24) & 0x70 | 8 } else { byte(24) }]),
+        // The opcode stands behind the operands.
+        Space::Now => { out.extend([0x0f, 0x0f, more as u8]); out.resize(15, opcode); return out; }
+    }
+    out.push(opcode);
+    out.extend(more.to_le_bytes());
+    out.extend(rest.to_le_bytes());
+    out.truncate(15);
+    out
+}
+
+/// One number for everything `told` says but where the instruction lies. The order of what is written doesn't count.
+fn digest(told: &Told) -> u64 {
+    let fold = |values: &[u64]| values.iter().fold(0xcbf2_9ce4_8422_2325, |h, &v| mix(h, v));
+    let registers = told.registers.iter().fold(0u64, |sum, &r| sum.wrapping_add(fold(&[r])));
+    let memory = told.memory.iter().fold(0u64, |sum, m| sum.wrapping_add(fold(m)));
+    fold(&told.numbers).wrapping_add(registers).wrapping_add(memory)
+}
+
+fn test() {
+    let mut factory = InstructionInfoFactory::new();
+    for space in SPACES {
+        let mut random = Random(1);
+        let (mut sum, mut valid) = (0u64, 0);
+        for n in 0..1 << 16 {
+            let bytes = test_bytes(space, n as u8, &mut random);
+            let mut decoder = Decoder::with_ip(64, &bytes, BASE, DecoderOptions::NONE);
+            let i = decoder.decode();
+            sum = mix(sum, digest(&told(&decoder, &i, &mut factory)));
+            valid += usize::from(!i.is_invalid());
+        }
+        println!("(0x{sum:016x}, {valid})");
+    }
+    let mut sum = 0u64;
+    for r in Register::values().filter(|r| !format!("{r:?}").starts_with("DontUse")) {
+        for value in [r.size() as u64, r.number() as u64, r.full_register() as u64, r.is_gpr() as u64, r.is_gpr32() as u64, r.is_gpr64() as u64, r.is_xmm() as u64] { sum = mix(sum, value) }
+    }
+    for m in MemorySize::values() { sum = mix(sum, m.size() as u64) }
+    for m in Mnemonic::values() { for byte in format!("{m:?} ").bytes() { sum = mix(sum, u64::from(byte)) } }
+    println!("0x{sum:016x}");
 }
 
 fn facts() {

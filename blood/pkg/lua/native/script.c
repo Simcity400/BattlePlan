@@ -385,7 +385,6 @@ uint64_t bp_lua_open(uint64_t memory_bytes, uint32_t step_instructions, uint32_t
     return (uint64_t)(uintptr_t)s;
 }
 
-uint64_t bp_lua_used(uint64_t lua) { return ((Script *)(uintptr_t)lua)->used; }
 int32_t bp_lua_is_spent(uint64_t lua) { return ((Script *)(uintptr_t)lua)->is_spent; }
 uint64_t bp_lua_result_len(uint64_t lua) { return ((Script *)(uintptr_t)lua)->result_len; }
 
