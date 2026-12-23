@@ -117,9 +117,9 @@ priv fn registration_at(program: exe.program.Program, allocation: u32, target: u
         }
     }
     if !is_boundary { fail invalid("registration is not an instruction boundary") }
-    let .Some(.Number(token)) = get(state.registers, x86.Register.RDX) else { fail invalid("registration has no keyword argument") }
-    let .Some(.Object(root, by)) = get(state.registers, x86.Register.R8) else { fail invalid("registration has no entry object") }
-    let .Some(entry) = get(state.tables, (root, by)) else { fail invalid("registration has no entry identity") }
+    let .Some(.Number(token)) = exe.machine.get(state.registers, x86.Register.RDX) else { fail invalid("registration has no keyword argument") }
+    let .Some(.Object(root, by)) = exe.machine.get(state.registers, x86.Register.R8) else { fail invalid("registration has no entry object") }
+    let .Some(entry) = exe.machine.get(state.tables, (root, by)) else { fail invalid("registration has no entry identity") }
     if token > std.u32.MAX.to_u64() { fail invalid("registration keyword overflow") }
     (token.to_u32(), entry)
 }
@@ -143,23 +143,8 @@ priv struct State {
     stack_offset: i64
 }
 
-priv fn slot_for<K: std.Ord, V>(rows: [(K, V)], key: K) -> u64 {
-    let at: u64 = 0
-    while at < rows.len() && rows[at].0 < key { at += 1 }
-    at
-}
-priv fn get<K: std.Ord + std.Eq, V: std.Clone>(rows: [(K, V)], key: K) -> Option<V> {
-    let at = slot_for(rows, key)
-    if at < rows.len() && rows[at].0 == key { .Some(rows[at].1.clone()) } else { .None }
-}
-priv fn put<K: std.Ord + std.Eq + std.Copy, V: std.Copy>(mut rows: Vec<(K, V)>, key: K, value: V) {
-    let at = slot_for(rows, key)
-    if at < rows.len() && rows[at].0 == key { rows[at] = (key, value) } else { rows.insert(at, (key, value)) catch { NotFound {} => {} } }
-}
-priv fn forget<K: std.Eq, V>(mut rows: Vec<(K, V)>, key: K) { rows.retain { row => row.0 != key } }
-
 priv fn State.new() -> State { State { registers: [(x86.Register.RCX, Value.Object(0, 0))], tables: [], stack: [], stack_offset: 0 } }
-priv fn State.allocate(mut state: State, root: u32) { put(mut state.registers, x86.Register.RAX, Value.Object(root, 0)) }
+priv fn State.allocate(mut state: State, root: u32) { exe.machine.put(mut state.registers, x86.Register.RAX, Value.Object(root, 0)) }
 /// A call leaves nothing in the registers it may use.
 priv fn State.clobber(mut state: State) {
     state.registers.retain { row => !(row.0 is .RAX | .RCX | .RDX | .R8 | .R9 | .R10 | .R11) }
@@ -170,7 +155,7 @@ priv fn State.operand(state: State, instruction: x86.Instruction, n: u64) -> Opt
     match instruction.op_kind(n) {
         .Register => {
             let source = instruction.op_register(n)
-            let value = get(state.registers, source.full_register())?
+            let value = exe.machine.get(state.registers, source.full_register())?
             if value is .Number(number) {
                 let bits = source.size() * 8
                 return .Some(.Number(if bits < 64 { number & ((1u64 << bits) - 1) } else { number }))
@@ -181,7 +166,7 @@ priv fn State.operand(state: State, instruction: x86.Instruction, n: u64) -> Opt
         .Immediate8to32 => .Some(.Number(instruction.immediate(n) & 0xffffffff))
         .Memory => {
             if instruction.memory_base() != .RSP || instruction.memory_index() != .None { return .None }
-            get(state.stack, state.stack_offset + instruction.memory_displacement64().to_i64())
+            exe.machine.get(state.stack, state.stack_offset + instruction.memory_displacement64().to_i64())
         }
         _ => .None
     }
@@ -193,7 +178,7 @@ priv fn State.follow(mut state: State, program: exe.program.Program, instruction
     let mnemonic = instruction.mnemonic()
     if mnemonic is .Push | .Pop {
         state.stack_offset += if mnemonic == .Push { -8 } else { 8 }
-        if mnemonic == .Pop && instruction.op0_kind() == .Register { forget(mut state.registers, instruction.op0_register().full_register()) }
+        if mnemonic == .Pop && instruction.op0_kind() == .Register { exe.machine.forget(mut state.registers, instruction.op0_register().full_register()) }
         return
     }
     if mnemonic is .Add | .Sub && instruction.op0_kind() == .Register && instruction.op0_register() == .RSP {
@@ -208,12 +193,12 @@ priv fn State.follow(mut state: State, program: exe.program.Program, instruction
         let value = state.operand(instruction, 1)
         if instruction.memory_base() == .RSP && instruction.memory_index() == .None {
             let offset = state.stack_offset + instruction.memory_displacement64().to_i64()
-            if value is .Some(value) { put(mut state.stack, offset, value) } else { forget(mut state.stack, offset) }
+            if value is .Some(value) { exe.machine.put(mut state.stack, offset, value) } else { exe.machine.forget(mut state.stack, offset) }
         } else if instruction.memory_index() == .None && value is .Some(.Address(address)) && instruction.op1_kind() == .Register
             && instruction.op1_register().is_gpr64() && is_vtable(program, address) {
-            let .Some(.Object(root, by)) = get(state.registers, instruction.memory_base().full_register()) else { fail invalid("constructor identity has an unknown destination") }
+            let .Some(.Object(root, by)) = exe.machine.get(state.registers, instruction.memory_base().full_register()) else { fail invalid("constructor identity has an unknown destination") }
             let by = by.checked_add(instruction.memory_displacement64().to_i64()) catch { std.Overflow {} => fail invalid("constructor object offset overflow") }
-            put(mut state.tables, (root, by), program.rva_of(address)?)
+            exe.machine.put(mut state.tables, (root, by), program.rva_of(address)?)
         }
         return
     }
@@ -221,7 +206,7 @@ priv fn State.follow(mut state: State, program: exe.program.Program, instruction
     let value: Option<Value> = .None
     if mnemonic == .Lea && instruction.op1_kind() == .Memory {
         if instruction.is_ip_rel_memory_operand() { value = .Some(.Address(instruction.ip_rel_memory_address())) }
-        else if instruction.memory_index() == .None && get(state.registers, instruction.memory_base().full_register()) is .Some(.Object(root, by)) {
+        else if instruction.memory_index() == .None && exe.machine.get(state.registers, instruction.memory_base().full_register()) is .Some(.Object(root, by)) {
             if (try by.checked_add(instruction.memory_displacement64().to_i64())) is .Ok(by) { value = .Some(.Object(root, by)) }
         }
     } else if mnemonic == .Mov { value = state.operand(instruction, 1) }
@@ -229,7 +214,7 @@ priv fn State.follow(mut state: State, program: exe.program.Program, instruction
     let is_number = value is .Some(.Number(_))
     if !is_number && !instruction.op0_register().is_gpr64() { value = .None }
     let register = instruction.op0_register().full_register()
-    if value is .Some(value) { put(mut state.registers, register, value) } else { forget(mut state.registers, register) }
+    if value is .Some(value) { exe.machine.put(mut state.registers, register, value) } else { exe.machine.forget(mut state.registers, register) }
 }
 
 /// What a function leaves: the method table of the object it was given, and that of the object it returns with
@@ -311,7 +296,7 @@ priv fn index_of(instructions: [x86.Instruction], address: u64) -> Option<u64> {
 /// What a call leaves: a new object, or what the called constructor made of the one it was given.
 priv fn follow_call(program: exe.program.Program, mut factories: Factories, mut state: State, instruction: x86.Instruction, target: u32) fails { exe.Invalid } {
     let root = program.rva_of(instruction.ip())?
-    let receiver = get(state.registers, x86.Register.RCX)
+    let receiver = exe.machine.get(state.registers, x86.Register.RCX)
     if target == factories.allocation {
         state.clobber()
         state.allocate(root)
@@ -323,12 +308,12 @@ priv fn follow_call(program: exe.program.Program, mut factories: Factories, mut 
     }
     let made = summary(program, mut factories, target)?
     state.clobber()
-    if made.receiver is .Some(vtable) { put(mut state.tables, (object, 0i64), vtable) }
+    if made.receiver is .Some(vtable) { exe.machine.put(mut state.tables, (object, 0i64), vtable) }
     let .Some((vtable, is_receiver)) = made.returned else { return }
-    if is_receiver { put(mut state.registers, x86.Register.RAX, Value.Object(object, 0)) }
+    if is_receiver { exe.machine.put(mut state.registers, x86.Register.RAX, Value.Object(object, 0)) }
     else {
         state.allocate(root)
-        put(mut state.tables, (root, 0i64), vtable)
+        exe.machine.put(mut state.tables, (root, 0i64), vtable)
     }
 }
 
@@ -348,11 +333,11 @@ priv fn branch_taken(state: State, branch: x86.Instruction, previous: x86.Instru
 }
 
 priv fn note_return(state: State, mut made: Made) fails { exe.Invalid } {
-    if get(state.tables, (0u32, 0i64)) is .Some(vtable) {
+    if exe.machine.get(state.tables, (0u32, 0i64)) is .Some(vtable) {
         if made.receiver is .Some(before) && before != vtable { fail invalid("registry constructor leaves ambiguous receiver identities") }
         made.receiver = .Some(vtable)
     }
-    if get(state.registers, x86.Register.RAX) is .Some(.Object(root, by)) && get(state.tables, (root, by)) is .Some(vtable) {
+    if exe.machine.get(state.registers, x86.Register.RAX) is .Some(.Object(root, by)) && exe.machine.get(state.tables, (root, by)) is .Some(vtable) {
         let returned = (vtable, root == 0 && by == 0)
         if made.returned is .Some(before) && before != returned { fail invalid("registry factory returns ambiguous object identities") }
         made.returned = .Some(returned)

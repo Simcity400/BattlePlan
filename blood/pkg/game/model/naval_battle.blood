@@ -108,26 +108,160 @@ pub struct SinkingSummary {
 
 /// `sinking:HOUR@BORN.ID`.
 pub fn encode_sinking_subject(sink_hour: i32, occurrence: game.model.battle_link.OccurrenceId) -> str { "sinking:$sink_hour@${occurrence.born}.${occurrence.id}" }
-pub fn parse_sinking_subject(subject: str) -> Option<(i32, game.model.battle_link.OccurrenceId)> { sys.missing() }
+pub fn parse_sinking_subject(subject: str) -> Option<(i32, game.model.battle_link.OccurrenceId)> {
+    let at = (try subject.rfind("@")).ok()?
+    let head: view str = subject[..at]
+    if !head.starts_with("sinking:") { return .None }
+    let row: view str = subject[at + 1..]
+    let dot = (try row.find(".")).ok()?
+    let sink_hour = std.num.parse_i32(head[8..]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    let born = std.num.parse_i32(row[..dot]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    let id = std.num.parse_u64(row[dot + 1..]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    .Some((sink_hour, game.model.battle_link.OccurrenceId { born, id }))
+}
 
 /// The end, unless it lies after `as_of`.
 pub fn NavalBattleDetail.gated_end_hour(battle: NavalBattleDetail, as_of: i32) -> Option<i32> { if battle.end_hour is .Some(hour) && hour <= as_of { .Some(hour) } else { .None } }
 pub fn NavalBattleDetail.in_gap(battle: NavalBattleDetail, hour: i32) -> bool { battle.gaps.any({ gap => gap.contains(hour) }) }
 /// Whether the battle is over at `local_hour`, the last one of `span`.
-pub fn NavalBattleDetail.settled(battle: NavalBattleDetail, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool { sys.missing() }
+pub fn NavalBattleDetail.settled(battle: NavalBattleDetail, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool {
+    if battle.status is .Ongoing { return false }
+    let .Some(shown) = span else { return false }
+    let ended = battle.end_seen || battle.gated_end_hour(as_of) is .Some(_) || (battle.result_hour is .Some(hour) && hour <= as_of)
+    ended && local_hour >= shown.last
+}
 /// The place of the last read that counts at the hour.
-pub fn NavalBattleDetail.read_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> Option<u64> { sys.missing() }
-pub fn NavalBattleDetail.countries_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [game.model.land_battle.SideCountries; 2] { sys.missing() }
-pub fn NavalBattleDetail.figures_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [NavalSideFigures; 2] { sys.missing() }
-pub fn NavalBattleDetail.result_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> NavalResultAt { sys.missing() }
+pub fn NavalBattleDetail.read_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> Option<u64> {
+    let reach = reach_of(local_hour, settled, as_of)
+    let count: u64 = 0
+    while count < battle.reads.len() && battle.reads[count].hour <= reach { count += 1 }
+    if count > 0 { .Some(count - 1) } else { .None }
+}
+/// The last hour whose facts may be shown.
+priv fn reach_of(local_hour: i32, settled: bool, as_of: i32) -> i32 { if settled { as_of } else { std.num.min(local_hour, as_of) } }
+priv fn listed(slots: Vec<u32>, missing: Option<str>) -> game.model.land_battle.SideCountries {
+    let missing_reason: Option<str> = if missing is .Some(why) { .Some(why.clone()) } else if slots.is_empty() { .Some(game.model.land_battle.COUNTRIES_INCOMPLETE) } else { .None }
+    game.model.land_battle.SideCountries { slots: slots.clone(), missing_reason }
+}
+pub fn NavalBattleDetail.countries_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [game.model.land_battle.SideCountries; 2] {
+    if settled { return [listed(battle.final_countries[0], battle.final_countries_missing[0]), listed(battle.final_countries[1], battle.final_countries_missing[1])] }
+    if !battle.in_gap(local_hour) && battle.read_at(local_hour, false, as_of) is .Some(at) {
+        return [listed(battle.reads[at].countries[0], battle.reads[at].countries_missing[0]), listed(battle.reads[at].countries[1], battle.reads[at].countries_missing[1])]
+    }
+    let gap = game.model.land_battle.SideCountries { slots: [], missing_reason: .Some(game.model.land_battle.COUNTRIES_GAP) }
+    [gap.clone(), gap]
+}
+pub fn NavalBattleDetail.figures_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> [NavalSideFigures; 2] {
+    let read = battle.read_at(local_hour, settled, as_of)
+    let gap = !settled && battle.in_gap(local_hour)
+    [side_figures(battle, 0, read, gap, settled), side_figures(battle, 1, read, gap, settled)]
+}
+priv fn figure<T: std.Copy>(value: Option<T>, so_far: bool, missing: str) -> game.model.land_battle.Figure<T> { if value is .Some(own) { .Known { value: own.clone(), so_far } } else { .Missing(missing.clone()) } }
+priv fn side_figures(battle: NavalBattleDetail, side: u64, read: Option<u64>, gap: bool, settled: bool) -> NavalSideFigures {
+    if gap { return NavalSideFigures { ships: .Missing(NOT_AT_THIS_HOUR), convoys: .Missing(NOT_AT_THIS_HOUR), ships_sunk: .Missing(NOT_AT_THIS_HOUR), convoys_sunk: .Missing(NOT_AT_THIS_HOUR), ic_fixed5: .Missing(NOT_AT_THIS_HOUR) } }
+    let .Some(at) = read else {
+        return NavalSideFigures { ships: .Missing(SHIPS_NOT_RECORDED), convoys: .Missing(CONVOYS_NOT_RECORDED), ships_sunk: .Missing(SHIPS_SUNK_NOT_RECORDED), convoys_sunk: .Missing(CONVOYS_SUNK_NOT_RECORDED), ic_fixed5: .Missing(IC_NOT_RECORDED) }
+    }
+    let so_far = !battle.reads[at].resulted && !settled
+    NavalSideFigures {
+        ships: figure(battle.reads[at].ships[side], false, SHIPS_NOT_RECORDED)
+        convoys: figure(battle.reads[at].convoys[side], false, CONVOYS_NOT_RECORDED)
+        ships_sunk: figure(battle.reads[at].ships_sunk[side], so_far, SHIPS_SUNK_NOT_RECORDED)
+        convoys_sunk: figure(battle.reads[at].convoys_sunk[side], so_far, CONVOYS_SUNK_NOT_RECORDED)
+        ic_fixed5: figure(battle.reads[at].ic_fixed5[side], so_far, IC_NOT_RECORDED)
+    }
+}
+priv fn result_of(status: NavalBattleStatus) -> NavalResultAt {
+    match status {
+        .Ongoing => .Ongoing
+        .AttackerWon => .AttackerWon
+        .DefenderWon => .DefenderWon
+        .Unknown => .Unknown { reason: RESULT_NOT_RECORDED }
+    }
+}
+pub fn NavalBattleDetail.result_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> NavalResultAt {
+    if settled { return result_of(battle.status) }
+    if battle.in_gap(local_hour) { return .Gap { reason: game.model.land_battle.GAP_RESULT_REASON } }
+    let .Some(at) = battle.read_at(local_hour, false, as_of) else { return .Gap { reason: game.model.land_battle.GAP_RESULT_REASON } }
+    if battle.reads[at].resulted { result_of(battle.reads[at].status) } else if battle.status is .Ongoing { .Ongoing } else { .UnderWay }
+}
 /// The fleets and the hour they were read.
-pub fn NavalBattleDetail.fleets_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, [NavalFleetSide; 2]) { sys.missing() }
+pub fn NavalBattleDetail.fleets_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, [NavalFleetSide; 2]) {
+    let reach = reach_of(local_hour, settled, as_of)
+    let count: u64 = 0
+    while count < battle.fleet_reads.len() && battle.fleet_reads[count].hour <= reach { count += 1 }
+    if count == 0 { return (.None, [NavalFleetSide.unknown(FLEETS_NOT_RECORDED), NavalFleetSide.unknown(FLEETS_NOT_RECORDED)]) }
+    (.Some(battle.fleet_reads[count - 1].hour), battle.fleet_reads[count - 1].sides.clone())
+}
 /// The ships known to be sunk by then, by the hour they sank: their places in `named_ships`. And the hour of the last read.
-pub fn NavalBattleDetail.named_ships_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, Vec<u64>) { sys.missing() }
+pub fn NavalBattleDetail.named_ships_at(battle: NavalBattleDetail, local_hour: i32, settled: bool, as_of: i32) -> (Option<i32>, Vec<u64>) {
+    let reach = reach_of(local_hour, settled, as_of)
+    let ships: Vec<u64> = []
+    let known: Option<i32> = .None
+    for at in 0..battle.named_ships.len() {
+        let hour = battle.named_ships[at].known_at
+        if hour > reach { continue }
+        ships.push(at)
+        known = .Some(std.num.max(known ?? hour, hour))
+    }
+    ships.sort_by { a, b => battle.named_ships[a].sink_hour.cmp(battle.named_ships[b].sink_hour).then(by_name(battle.named_ships[a].name, battle.named_ships[b].name)) }
+    if battle.ship_read is .Some(hour) && hour <= reach { return (battle.ship_read, ships) }
+    (known, ships)
+}
+/// Ships without a name come first.
+priv fn by_name(a: Option<str>, b: Option<str>) -> Ordering {
+    match a {
+        .None => if b is .None { .Equal } else { .Less }
+        .Some(left) => if b is .Some(right) { left.cmp(right) } else { .Greater }
+    }
+}
 
 /// `fl:name;name|reason`.
-pub fn encode_fleet_side(side: NavalFleetSide) -> str { sys.missing() }
-pub fn decode_fleet_side(raw: str) -> Option<NavalFleetSide> { sys.missing() }
+pub fn encode_fleet_side(side: NavalFleetSide) -> str {
+    "fl:${std.text.join([escaped(name) for name in side.names], ";")}|${if side.unknown is .Some(why) { escaped(why) } else { "" }}"
+}
+/// The marks of this writing and line ends as `%7C`. Everything else stays as it is. (The Rust app splits letters
+/// beyond ASCII into their bytes here and shows them broken.)
+priv fn escaped(text: str) -> str { text.replace("%", "%25").replace("|", "%7C").replace(";", "%3B").replace("\n", "%0A").replace("\r", "%0D") }
+priv fn unescaped(raw: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        if raw.byte(at) != '%' {
+            bytes.push(raw.byte(at))
+            at += 1
+            continue
+        }
+        if at + 2 >= raw.len() { return .None }
+        bytes.push(hex_digit(raw.byte(at + 1))? * 16 + hex_digit(raw.byte(at + 2))?)
+        at += 3
+    }
+    (try std.text.from_utf8(bytes)).ok()
+}
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None }
+}
+/// What stands behind `prefix`, before and after the first `|`.
+priv fn halves(raw: str, prefix: str) -> Option<(str, str)> {
+    if !raw.starts_with(prefix) { return .None }
+    let body = "${raw[prefix.len()..]}"
+    let at = (try body.find("|")).ok()?
+    .Some(("${body[..at]}", "${body[at + 1..]}"))
+}
+pub fn decode_fleet_side(raw: str) -> Option<NavalFleetSide> {
+    let (listed_names, why) = halves(raw, "fl:")?
+    let names: Vec<str> = []
+    if listed_names != "" { for name in listed_names.split(";") { names.push(unescaped(name)?) } }
+    .Some(NavalFleetSide { names, unknown: if why == "" { .None } else { .Some(unescaped(why)?) } })
+}
 /// `cn:slot,slot|reason`.
-pub fn encode_country_side(slots: [u32], missing: Option<str>) -> str { sys.missing() }
-pub fn decode_country_side(raw: str) -> Option<(Vec<u32>, Option<str>)> { sys.missing() }
+pub fn encode_country_side(slots: [u32], missing: Option<str>) -> str {
+    "cn:${std.text.join(["$slot" for slot in slots], ",")}|${if missing is .Some(why) { escaped(why) } else { "" }}"
+}
+pub fn decode_country_side(raw: str) -> Option<(Vec<u32>, Option<str>)> {
+    let (listed_slots, why) = halves(raw, "cn:")?
+    let slots: Vec<u32> = []
+    if listed_slots != "" { for slot in listed_slots.split(",") { slots.push(std.num.parse_u32(slot) catch { std.Malformed { .. } | std.Overflow {} => return .None }) } }
+    let missing: Option<str> = if why == "" { .None } else { .Some(unescaped(why)?) }
+    .Some((slots, missing))
+}
