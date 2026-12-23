@@ -23,6 +23,7 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "face" if words.len() == 4 => face(words[1], number(words[2])?, words[3])?
+        "pairs" if words.len() == 5 => pairs(words[1], number(words[2])?, words[3], words[4])?
         "outlines" if words.len() == 6 => outlines(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "masks" if words.len() == 7 => masks(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
         "mask" if words.len() == 8 => mask(words[1], number(words[2])?, words[3], number(words[4])?, number(words[5])?, number(words[6])?, number(words[7])?)?
@@ -90,6 +91,24 @@ fn face(path: str, index: u32, to: str) needs { std.sys.Fs } fails { Fault, std.
     std.sys.Fs.write(to, out.into_vec())?
 }
 
+/// Looks up the pairs of a character and a selector that stand in the answers of the Rust side.
+fn pairs(path: str, index: u32, answers: str, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let font = open(file, index)?
+    let out = std.bytes.Bytes.new()
+    for line in read_text(answers)?.lines() {
+        let words = line.split(" ")
+        let (character, selector) = (hex_number(words[0]), hex_number(words[1]))
+        out.push_str("${words[0]} ${words[1]} ")
+        match font.variant(character, selector) {
+            .None => out.push_str("none")
+            .Some(.Usual) => out.push_str("usual")
+            .Some(.Own(glyph)) => out.push_str("$glyph")
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+}
 fn outlines(path: str, index: u32, size: u32, weight: u32, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
     let file = std.sys.Fs.read(path)?
     let font = open(file, index)?
@@ -262,11 +281,12 @@ fn read_text(path: str) -> str needs { std.sys.Fs } fails { Fault } {
     }
 }
 
-fn bits(word: str) -> f32 fails { Fault } {
+fn hex_number(word: str) -> u32 {
     let n: u32 = 0
     for i in 0..word.len() { n = (n << 4) | digit(word.byte(i)).to_u32() }
-    std.f32.from_bits(n)
+    n
 }
+fn bits(word: str) -> f32 { std.f32.from_bits(hex_number(word)) }
 
 fn fonts_of(kind: str) -> glyph.Fonts fails { Fault } { if kind == "bundled" { .BuiltIn } else if kind == "system" { .Installed } else { fail Fault { why: "the kind is `bundled` or `system`" } } }
 
@@ -292,7 +312,7 @@ fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8>
         let words = line.split(" ")
         let choice = choices[number(words[0])?.to_u64()]
         let style = looks[number(words[1])?.to_u64()]
-        let width: Option<f32> = if words[2] == "-" { .None } else { Option.Some(bits(words[2])?) }
+        let width: Option<f32> = if words[2] == "-" { .None } else { Option.Some(bits(words[2])) }
         let case = unhex(words[3])?
         let shaped = text.shape(choice, case, style, width)
         let digest = Digest.new()
@@ -359,5 +379,5 @@ fn families_in(line: str) -> glyph.Families {
 /// `style SIZE WEIGHT TRACKING TABULAR FAMILY`
 fn style_in(line: str) -> glyph.TypeStyle fails { Fault } {
     let words = line.split(" ")
-    glyph.TypeStyle { size: bits(words[1])?, line_height: 0.0, weight: number(words[2])?.to_u16(), tracking: bits(words[3])?, tabular: words[4] == "1", family: family_at(number(words[5])?) }
+    glyph.TypeStyle { size: bits(words[1]), line_height: 0.0, weight: number(words[2])?.to_u16(), tracking: bits(words[3]), tabular: words[4] == "1", family: family_at(number(words[5])?) }
 }

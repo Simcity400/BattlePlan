@@ -17,7 +17,7 @@
 #define HB_NO_SETLOCALE
 #define HB_NO_STYLE
 
-// Below, HarfBuzz is bent in four places to what harfrust does, which laid the text of the Rust app.
+// Below, HarfBuzz is bent to what harfrust 0.13.3 does, which laid the text of the Rust app.
 #include "hb.hh"
 
 // Forms that a font swaps in for some weights: harfrust does not look for them where every axis is at its usual place.
@@ -38,6 +38,43 @@ static void glyph_find_forms(hb_face_t *face, hb_tag_t table, const int *place, 
 #include "hb-font.hh"
 #define roundf(x) _hb_roundf(x)
 
+// The place where a mark sits on a letter also changes with the weight. HarfBuzz rounds that change by itself, harfrust only
+// the way between the two places, away from zero.
+#include "hb-ot-layout.hh"
+#include "hb-open-type.hh"
+#include "hb-set.hh"
+#include "hb-bimap.hh"
+#include "hb-cache.hh"
+#include "OT/Layout/Common/Coverage.hh"
+#include "OT/Layout/types.hh"
+struct glyph_change {
+  float exact;
+  glyph_change(float exact) : exact(exact) {}
+  operator hb_position_t() const { return (hb_position_t) (roundf)(exact); }
+};
+static float &operator+=(float &place, glyph_change change) { return place += change.exact; }
+#define hb_position_t glyph_change
+#define em_scalef_x em_fscalef_x
+#define em_scalef_y em_fscalef_y
+#include "hb-ot-layout-common.hh"
+#undef hb_position_t
+#undef em_scalef_x
+#undef em_scalef_y
+#include "hb-ot-layout-gsubgpos.hh"
+#include "OT/Layout/GPOS/Common.hh"
+#include "OT/Layout/GPOS/Anchor.hh"
+#undef roundf
+#include "OT/Layout/GPOS/MarkArray.hh"
+// The two ends of joined letters it rounds one by one.
+static void glyph_round(float *x, float *y) {
+  *x = roundf(*x);
+  *y = roundf(*y);
+}
+#define get_anchor(c, glyph, x, y) get_anchor(c, glyph, x, y); glyph_round(x, y)
+#include "OT/Layout/GPOS/CursivePosFormat1.hh"
+#undef get_anchor
+#define roundf(x) _hb_roundf(x)
+
 // harfrust leaves the order of signs in a syllable that is built on a symbol, where HarfBuzz moves its vowels to the front.
 // The list of the syllables to put in order is the only place that asks for the flag of a kind of syllable.
 #include "hb-ot-shaper-use-machine.hh"
@@ -49,7 +86,7 @@ template <typename T> static constexpr uint32_t glyph_flag(T bit) { return 1u <<
 #include "harfbuzz.cc"
 
 // The advance and the box of a glyph as harfrust takes them. A mark that the font cannot place itself goes by the box in the
-// glyph's head, and stays where it is in a font that varies or has no `glyf` table.
+// glyph's head. In a font that varies or has no `glyf` table it stays where it is, unless it or its letter draws nothing.
 struct glyph_measures {
   hb_blob_t *outlines, *places;
   bool wide_places;
@@ -79,12 +116,12 @@ static hb_bool_t glyph_box(hb_font_t *, void *data, hb_codepoint_t glyph, hb_gly
   const uint8_t *places = (const uint8_t *) hb_blob_get_data(m->places, &places_len);
   const uint8_t *outlines = (const uint8_t *) hb_blob_get_data(m->outlines, &len);
   unsigned size = m->wide_places ? 4 : 2;
-  if (m->count || !len || (uint64_t) (glyph + 2ull) * size > places_len) return false;
+  if (!len || (uint64_t) (glyph + 2ull) * size > places_len) return false;
   uint32_t from = glyph_place(places + (size_t) glyph * size, m->wide_places);
   uint32_t to = glyph_place(places + (size_t) (glyph + 1) * size, m->wide_places);
   memset(box, 0, sizeof *box);
   if (from == to) return true;
-  if (from > to || to > len || to - from < 10) return false;
+  if (m->count || from > to || to > len || to - from < 10) return false;
   const uint8_t *head = outlines + from;
   int side[4];
   for (int i = 0; i < 4; i++) side[i] = (int16_t) (head[2 + i * 2] << 8 | head[3 + i * 2]);

@@ -134,5 +134,5 @@ priv fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0
 /// leaves what could be read of it, mostly nothing.
 pub fn Font.outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) {
     path.steps.clear()
-    let _ = try true_type(font, glyph, size, place, mut path)
+    let _ = try { if font.loca.len() > 0 && font.glyf.len() > 0 { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? } }
 }
