@@ -1,4 +1,23 @@
+/// How many trains of one kind a country uses for its supply.
 namespace engine.world
 
 @derive(Copy, Eq)
 pub struct CountrySupplySystemTrainEntryRow { pub variant: u64, pub count: i32 }
+priv const TRAIN_ENTRY_STRIDE: u64 = 0x18
+
+/// Pushes the entries of a list. A variant has to be one that the game knows.
+priv fn push_train_entries(trains: engine.memory.List, mut output: Vec<CountrySupplySystemTrainEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 12] = [0; 12]
+    for i in 0..trains.count {
+        if !engine.memory.read_bytes(some(trains.element(i, TRAIN_ENTRY_STRIDE), "train array overflow")?, mut bytes) { fail engine.memory.Refused { why: "allocated train entries unreadable" } }
+        let variant = std.bytes.load_u64_le(bytes, 0)
+        if variant != 0 { check_train_variant(variant)? }
+        output.push(CountrySupplySystemTrainEntryRow { variant, count: std.bytes.load_u32_le(bytes, 8).to_i32() })
+    }
+}
+priv fn check_train_variant(variant: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if variant.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { fail engine.memory.Refused { why: "allocated train reference is not a variant" } }
+    let pointer = some(engine.equipment.ReferenceRegistry.resolve(variant)?, "allocated train variant unresolved")?
+    if engine.equipment.EquipmentVariantIdentity.identity(pointer)? != variant { fail engine.memory.Refused { why: "allocated train variant identity mismatch" } }
+    if (engine.memory.read<u64>(pointer.wrapping_add(exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.offset))) ?? 0) == 0 { fail engine.memory.Refused { why: "allocated train variant definition unreadable or null" } }
+}

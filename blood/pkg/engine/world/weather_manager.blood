@@ -1,32 +1,175 @@
+/// The weather of the game, `CWeatherManager`.
 namespace engine.world
 
 @derive(Copy)
 pub struct WeatherManager {}
 
-pub const WeatherManager.REGIONS: engine.memory.Field<WeatherManager, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
 pub const WeatherManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f4138 }
+priv const WeatherManager.PROVINCES: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const WeatherManager.REGIONS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+/// The province that is worked out next, and how many are worked out at a time.
+priv const WeatherManager.UPDATE_CURSOR: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x58 }
+priv const WeatherManager.PROVINCES_PER_UPDATE: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x2f0 }
+priv const WeatherManager.MAX_SNOW: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x1f8 }
+priv const WeatherManager.SEED: engine.memory.Field<WeatherManager, u32> = engine.memory.Field { offset: 0x308 }
+priv const WeatherManager.DISPLAY_SNOW: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x310 }
+priv const WeatherManager.DISPLAY_MUD: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x328 }
+priv const WeatherManager.SUSPEND_FLAGS: engine.memory.Field<WeatherManager, u16> = engine.memory.Field { offset: 0x349 }
+priv const WeatherManager.DAYLIGHT_DIRECTION: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x350 }
+priv const WeatherManager.PROVINCE_CLOCKS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x370 }
 
-pub struct WeatherManagerReader {}
+/// Reads one weather manager, whose method table was checked.
+@derive(Copy)
+pub struct WeatherManagerReader { pub manager: engine.memory.Object<WeatherManager> }
 
-pub fn WeatherManager.movement_modifiers(state: u64, province: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.new(game_state: u64) -> WeatherManagerReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.max_snow(reader: WeatherManagerReader) -> i64 fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.temperature_words(reader: WeatherManagerReader) -> (i32, i32, u32) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.suspend_flags(reader: WeatherManagerReader) -> [u8; 2] fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.daylight_direction(reader: WeatherManagerReader) -> [i64; 3] fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.daylight_feather(reader: WeatherManagerReader) -> [i64; 2] fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.region_count(reader: WeatherManagerReader) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.province_count(reader: WeatherManagerReader) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.regions(reader: WeatherManagerReader, mut output: Vec<WeatherManagerRegionWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.custom_sea(reader: WeatherManagerReader, region_id: i32, count: u32) -> Vec<i16> fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.display_arrays(reader: WeatherManagerReader) -> [engine.memory.List; 2] fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.province_clocks(reader: WeatherManagerReader) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.provinces(reader: WeatherManagerReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.movement_record(reader: WeatherManagerReader, id: i32, area: bool) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.manager(reader: WeatherManagerReader, mut output: Vec<ManagerRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.counts(reader: WeatherManagerReader) -> [u64; 2] { sys.missing() }
-pub fn WeatherManagerReader.sources(reader: WeatherManagerReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } { sys.missing() }
-pub fn WeatherManagerReader.count(reader: WeatherManagerReader) -> u32 { sys.missing() }
-pub fn WeatherManagerReader.country(reader: WeatherManagerReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.at(reader: WeatherManagerReader, slot: u32) -> Option<CountrySystem> fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.display_grid(reader: WeatherManagerReader) -> DisplayGrid fails { engine.memory.Refused } { sys.missing() }
+pub fn WeatherManagerReader.new(game_state: u64) -> WeatherManagerReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    WeatherManagerReader.at(target(engine.memory.Object<GameState> { address: game_state }.read(GameState.WEATHER_MANAGER), "weather manager pointer unreadable or absent")?)?
+}
+pub fn WeatherManagerReader.at(manager: u64) -> WeatherManagerReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(WeatherManager.VTABLE_RVA, "weather manager vtable withheld")?
+    if engine.memory.read<u64>(manager) != .Some(expected) { fail engine.memory.Refused { why: "weather manager vtable mismatch" } }
+    WeatherManagerReader { manager: engine.memory.Object { address: manager } }
+}
+
+pub fn WeatherManagerReader.max_snow(reader: WeatherManagerReader) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { reader.manager.expect(WeatherManager.MAX_SNOW, "weather snow ceiling unreadable")? }
+/// The cursor of the update, how many provinces it takes, and the seed.
+pub fn WeatherManagerReader.temperature_words(reader: WeatherManagerReader) -> (i32, i32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "weather temperature pass words unreadable"
+    let cursor = reader.manager.expect(WeatherManager.UPDATE_CURSOR, why)?
+    let count = reader.manager.expect(WeatherManager.PROVINCES_PER_UPDATE, why)?
+    (cursor, count, reader.manager.expect(WeatherManager.SEED, why)?)
+}
+pub fn WeatherManagerReader.suspend_flags(reader: WeatherManagerReader) -> [u8; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let flags = reader.manager.expect(WeatherManager.SUSPEND_FLAGS, "weather suspension flags unreadable")?
+    [flags.to_u8(), (flags >> 8).to_u8()]
+}
+pub fn WeatherManagerReader.daylight_direction(reader: WeatherManagerReader) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(reader.manager.address_of(WeatherManager.DAYLIGHT_DIRECTION), mut bytes) { fail engine.memory.Refused { why: "weather daylight direction unreadable" } }
+    [std.bytes.load_u64_le(bytes, 0).to_i64(), std.bytes.load_u64_le(bytes, 8).to_i64(), std.bytes.load_u64_le(bytes, 16).to_i64()]
+}
+pub fn WeatherManagerReader.daylight_feather(_reader: WeatherManagerReader) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "held weather daylight feather unreadable"
+    let subtract = some(global_i64(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA), why)?
+    [subtract, some(global_i64(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA), why)?]
+}
+
+priv fn WeatherManagerReader.region_list(reader: WeatherManagerReader) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(reader.manager.list(WeatherManager.REGIONS, WeatherManagerRegionWeather.STRIDE), "weather region array unreadable or invalid")? }
+priv fn WeatherManagerReader.province_list(reader: WeatherManagerReader) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(reader.manager.list(WeatherManager.PROVINCES, WeatherManagerProvinceWeather.STRIDE), "weather province array unreadable or invalid")? }
+pub fn WeatherManagerReader.region_count(reader: WeatherManagerReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { reader.region_list()?.count.to_u64() }
+pub fn WeatherManagerReader.province_count(reader: WeatherManagerReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { reader.province_list()?.count.to_u64() }
+
+/// The snow and the mud that the map shows, one byte for each province.
+pub fn WeatherManagerReader.display_arrays(reader: WeatherManagerReader) -> [engine.memory.List; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "weather display array unreadable or invalid"
+    let snow = some(reader.manager.list(WeatherManager.DISPLAY_SNOW, 1), why)?
+    [snow, some(reader.manager.list(WeatherManager.DISPLAY_MUD, 1), why)?]
+}
+pub fn WeatherManagerReader.province_clocks(reader: WeatherManagerReader) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    some(reader.manager.list(WeatherManager.PROVINCE_CLOCKS, WeatherManagerProvinceWeather.CLOCK_STRIDE), "weather clock array unreadable or invalid")?
+}
+
+/// Calls `decode` for every object of a list with a copy of its parts, side by side, and how many of them there are:
+/// all, 1 when only the first could be read for certain, or 0.
+priv fn dense_rows(list: engine.memory.List, stride: u64, parts: [engine.memory.Part], bytes: u64, decode: (u32, [u8], u64) -> () fails E) needs { engine.memory.Game } fails E {
+    let copy = Vec.zeroed_u8(engine.memory.PAGE * bytes)
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min((list.count - first).to_u64(), engine.memory.PAGE)
+        let from = list.data.wrapping_add(first.to_u64() * stride)
+        let objects = [from.wrapping_add(i * stride) for i in 0..count]
+        let whole = engine.memory.Memory.rows(objects, parts, bytes, mut copy[..count * bytes])
+        for i in 0..std.num.min(whole + 1, count) {
+            let copied = parts.len()
+            if i == whole { copied = if engine.memory.read_bytes(objects[i].wrapping_add(parts[0].from), mut copy[i * bytes..i * bytes + parts[0].length]) { 1 } else { 0 } }
+            decode(first + i.to_u32(), copy.view_of()[i * bytes..(i + 1) * bytes], copied)?
+        }
+        first += count.to_u32()
+    }
+}
+
+/// Pushes the weather of every region.
+pub fn WeatherManagerReader.regions(reader: WeatherManagerReader, mut output: Vec<WeatherManagerRegionWeatherRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let max_snow = reader.max_snow()?
+    let list = reader.region_list()?
+    let expected = site(WeatherManagerRegionWeather.VTABLE_RVA, NO_TABLE)?
+    dense_rows(list, WeatherManagerRegionWeather.STRIDE, WeatherManagerRegionWeather.fields(), WeatherManagerRegionWeather.RECORD_BYTES) { index, record, copied =>
+        let row = WeatherManagerRegionWeather.decode_record(index, record, copied, expected)?
+        row.max_snow = max_snow
+        output.push(row)
+    }?
+}
+
+/// Pushes the weather of every province, with what the map shows of it and its local hour.
+pub fn WeatherManagerReader.provinces(reader: WeatherManagerReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = reader.province_list()?
+    let expected = site(WeatherManagerProvinceWeather.VTABLE_RVA, NO_TABLE)?
+    let before = output.len()
+    dense_rows(list, WeatherManagerProvinceWeather.STRIDE, WeatherManagerProvinceWeather.fields(), WeatherManagerProvinceWeather.RECORD_BYTES) { index, record, copied =>
+        output.push(WeatherManagerProvinceWeather.decode_record(index, record, copied, expected)?)
+    }?
+    let display = reader.display_arrays()?
+    if display[0].count != list.count || display[1].count != list.count { fail engine.memory.Refused { why: "weather display arrays differ from the province array" } }
+    let bytes: Vec<u8> = []
+    for kind in 0..2u64 {
+        bytes.clear()
+        engine.memory.push_bytes(display[kind].data, list.count.to_u64(), mut bytes, "weather display bytes unreadable")?
+        for i in 0..bytes.len() { if kind == 0 { output[before + i].display_snow = bytes[i] } else { output[before + i].display_mud = bytes[i] } }
+    }
+    let clocks = reader.province_clocks()?
+    if clocks.count != list.count { fail engine.memory.Refused { why: "weather clock array differs from the province array" } }
+    dense_rows(clocks, WeatherManagerProvinceWeather.CLOCK_STRIDE, WeatherManagerProvinceWeather.clock_fields(), WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES) { index, record, copied =>
+        WeatherManagerProvinceWeather.fill_clock_record(record, copied, mut output[before + index.to_u64()])?
+    }?
+}
+
+priv const NO_SOURCE: str = "movement weather source absent"
+priv const NO_FIELD: str = "movement weather field unreadable"
+
+/// Where the weather of a province or of a region lies, 0 when it has none.
+pub fn WeatherManagerReader.movement_record(reader: WeatherManagerReader, id: i32, area: bool) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if id < 0 { return 0 }
+    let list = if area { reader.manager.address_of(WeatherManager.REGIONS) } else { reader.manager.address_of(WeatherManager.PROVINCES) }
+    let stride = if area { WeatherManagerRegionWeather.STRIDE } else { WeatherManagerProvinceWeather.STRIDE }
+    if id >= some(engine.memory.read<i32>(list.wrapping_add(engine.memory.List.COUNT.offset)), NO_FIELD)? { return 0 }
+    let data = some(engine.memory.read<u64>(list), NO_FIELD)?
+    if data == 0 { fail engine.memory.Refused { why: "movement weather array absent" } }
+    let offset = id.to_u64() * stride
+    if offset > std.u64.MAX - data { fail engine.memory.Refused { why: "movement weather address overflow" } }
+    let record = data + offset
+    let expected = site(if area { WeatherManagerRegionWeather.VTABLE_RVA } else { WeatherManagerProvinceWeather.VTABLE_RVA }, "movement weather vtable withheld")?
+    if some(engine.memory.read<u64>(record), NO_FIELD)? != expected { fail engine.memory.Refused { why: "movement weather row vtable mismatch" } }
+    let number = if area { WeatherManagerRegionWeather.ID.offset } else { WeatherManagerProvinceWeather.ID.offset }
+    if some(engine.memory.read<i32>(record.wrapping_add(number)), NO_FIELD)? != id { fail engine.memory.Refused { why: "movement weather row id mismatch" } }
+    record
+}
+/// The game's values for the sea of a region, `count` of them.
+pub fn WeatherManagerReader.custom_sea(reader: WeatherManagerReader, region_id: i32, count: u32) -> Vec<i16> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values: Vec<i16> = []
+    if count == 0 { return values }
+    let record = reader.movement_record(region_id, true)?
+    if record == 0 { fail engine.memory.Refused { why: "naval custom sea weather region absent" } }
+    let data = some(engine.memory.Object<WeatherManagerRegionWeather> { address: record }.read(WeatherManagerRegionWeather.CUSTOM_SEA), "naval custom sea values pointer unreadable")?
+    let bytes: Vec<u8> = []
+    let why = "naval custom sea values unreadable"
+    if data == 0 { return refused(why)? }
+    engine.memory.push_bytes(data, count.to_u64() * 2, mut bytes, why)?
+    for i in 0..count.to_u64() { values.push(std.bytes.load_u16_le(bytes, i * 2).to_i16()) }
+    values
+}
+
+/// Where the modifiers lie that the weather puts on units in a province: those of the province, and those of its
+/// region. 0 for none.
+pub fn WeatherManager.movement_modifiers(state: u64, province: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = WeatherManagerReader.new(state)?
+    if province == 0 { return refused(NO_SOURCE)? }
+    let object = engine.memory.Object<Province> { address: province }
+    let own = reader.movement_record(object.expect(Province.ID, NO_FIELD)?.to_i32(), false)?
+    let of_province = if own == 0 { 0u64 } else { own.wrapping_add(WeatherManagerProvinceWeather.MODIFIERS.offset) }
+    let area = engine.memory.Object<StrategicRegion> { address: object.expect(Province.STRATEGIC_REGION, NO_FIELD)? }
+    if area.address == 0 { return (of_province, 0) }
+    let expected = site(StrategicRegion.VTABLE_RVA, "movement region vtable withheld")?
+    if some(engine.memory.read<u64>(area.address), NO_FIELD)? != expected { fail engine.memory.Refused { why: "movement region vtable mismatch" } }
+    let record = reader.movement_record(area.expect(StrategicRegion.ID, NO_FIELD)?.to_i32(), true)?
+    (of_province, if record == 0 { 0 } else { record.wrapping_add(WeatherManagerRegionWeather.MODIFIERS.offset) })
+}

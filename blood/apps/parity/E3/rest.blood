@@ -1,0 +1,495 @@
+/// Supply, theatres, modifiers, raids and what is left.
+namespace parity_e3
+
+fn push_supply(state: u64, mut out: str) needs { engine.memory.Game } {
+    let harbors: Vec<engine.world.FloatingHarborDeployment> = []
+    let read = try engine.world.CountrySupplySystem.walk_floating_harbor_deployments(state, mut harbors)
+    say(mut out, "harbors", filled(read, harbors.len()))
+    if read.is_ok() { for r in harbors { say(mut out, "harbor", (r.country, r.ordinal, r.province, r.status)) } }
+    let nodes: Vec<engine.world.CountrySupplySystemRow> = []
+    let read = try engine.world.CountrySupplySystem.walk(state, mut nodes)
+    say(mut out, "supply", filled(read, nodes.len()))
+    if read.is_ok() { for r in nodes { say(mut out, "node", ((r.owner, r.actor, r.node_index), (r.map_entry_index, r.province, r.node_type), r.level)) } }
+    for way in 0..2 {
+        let trains = engine.world.SupplyTrains.new()
+        let read = if way == 0 { try engine.world.CountrySupplySystem.walk_trains(state, mut trains) } else { try engine.world.CountrySupplySystem.walk_trains_selected(state, mut trains) { id => id % 3 == 1 } }
+        let f = trains.vehicle_failures
+        out.push("trains")
+        add(mut out, (filled(read, trains.rows.len()), (f[0], f[1], f[2])))
+        if trains.required_trucks_withheld is .Some(why) { out.push(" !$why") } else { out.push(" -") }
+        out.push("\n")
+        if read.is_err() { continue }
+        for r in trains.rows {
+            out.push("train ${r.country} ${r.node_count} ${r.access_count}")
+            add(mut out, (r.allocated_trucks, r.required_trucks_raw, r.required_trains))
+            out.push(" ${r.entries_len} [")
+            for entry in trains.entries[r.entries_start..r.entries_start + r.entries_len] { add(mut out, (entry.variant, entry.count)) }
+            out.push(" ] ${r.runs_len} [")
+            for run in trains.runs[r.runs_start..r.runs_start + r.runs_len] { add(mut out, (run[0], run[1])) }
+            out.push(" ]")
+            put_text(mut out, trains.access[r.values_start..r.values_start + r.values_len])
+            out.push("\n")
+        }
+    }
+    say(mut out, "supply root", try engine.world.CountrySupplySystemWorld.read_root(state))
+    match (try engine.world.CountrySupplySystemWorldReader.new(state)) {
+        .Err(refused) => out.push("systems !${refused.why}\n")
+        .Ok(reader) => {
+            say(mut out, "systems", reader.count())
+            for slot in 0..reader.count() + 1 {
+                let country = try reader.country(slot)
+                match (try reader.at(slot)) {
+                    .Err(refused) => say(mut out, "system", (slot, country, Result<u64, engine.memory.Refused>.Err(engine.memory.Refused { why: refused.why.clone() })))
+                    .Ok(.None) => say(mut out, "system", (slot, country, Option<u64>.None))
+                    .Ok(.Some(system)) => say(mut out, "system", (slot, country, (system.pointer, system.country, system.companion)))
+                }
+            }
+        }
+    }
+}
+
+fn push_theatres(state: u64, mut out: str) needs { engine.memory.Game } {
+    for is_detailed in [true, false] {
+        let t = engine.world.TheatreStorage.new()
+        let walk = engine.world.Theatre.walk_buffers(state, is_detailed, mut t)
+        say(mut out, "theatres", ((walk.land.clone(), walk.land_groups.clone(), walk.land_members.clone()), (walk.air.clone(), walk.air_groups.clone(), walk.air_members.clone()), (walk.names_len, walk.names_required)))
+        for r in t.land { say(mut out, "theatre", (r.id, r.owner, r.volunteers_theatre, r.ordinal)) }
+        for r in t.land_groups { say(mut out, "theatre group", ((r.id, r.theatre), (r.ordinal, r.priority), text(t.names[r.name_start..r.name_start + r.name_len]))) }
+        for r in t.land_members { say(mut out, "theatre member", (r.orders_group, r.theater_group, r.ordinal)) }
+        for r in t.air { say(mut out, "air theatre", (r.id, r.owner, r.ordinal, text(t.names[r.name_start..r.name_start + r.name_len]))) }
+        for r in t.air_groups { say(mut out, "air group", (r.id, r.theatre, r.ordinal, text(t.names[r.name_start..r.name_start + r.name_len]))) }
+        for r in t.air_members { say(mut out, "air member", (r.wing, r.group, r.ordinal)) }
+
+        let s = engine.world.StationedStorage.new(is_detailed)
+        let walk = engine.world.Theatre.walk_stationed_buffers(state, mut s)
+        say(mut out, "stationed", (walk.areas.clone(), walk.units.clone(), walk.provinces_len, walk.required_provinces))
+        for r in s.areas { say(mut out, "stationed area", (r.theatre, r.ordinal, r.representative, every<u32>(s.area_provinces[r.provinces_start..r.provinces_start + r.provinces_len]))) }
+        for r in s.units { say(mut out, "stationed unit", (r.theatre, r.ordinal, r.unit)) }
+    }
+    let opened = try engine.country.CountryReader.new(state)
+    if opened is .Err(_) { return }
+    if opened is .Ok(reader) { push_reserved(reader, mut out) }
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    let read = try engine.army.OrdersGroup.walk_roots(mut roots)
+    say(mut out, "groups", filled(read, roots.len()))
+    if read.is_ok() {
+        for root in roots {
+            match (try engine.world.Theatre.read_orders_membership(root)) {
+                .Ok(m) => say(mut out, "membership", (root.handle, m.orders_group, m.theater_group))
+                .Err(refused) => out.push("membership ${root.handle} !${refused.why}\n")
+            }
+        }
+    }
+    let memo = engine.world.UnitTheatres.new()
+    for country in countries(state) {
+        let wanted: Vec<u64> = [0, 8]
+        let list = engine.memory.List.read(country.pointer + 0x168, 8)
+        if list is .Some(list) { for i in 0..std.num.min(list.count, 3) { wanted.push(pointer(list.data + i.to_u64() * 8)) } }
+        for theatre in wanted {
+            let own = try engine.world.Theatre.unit_theatre(country.pointer, theatre)
+            let again = try memo.handle(country.pointer, theatre)
+            say(mut out, "unit theatre", (country.id, own, again))
+        }
+    }
+    let f = engine.world.FactionTheaterManagerStorage.new()
+    let read = try engine.world.FactionTheaterManager.walk(state, mut f)
+    say(mut out, "faction theatres", filled(read, f.rows.len()))
+    if read.is_err() { return }
+    for r in f.rows {
+        let icon = text(f.icons[r.icon_start..r.icon_start + r.icon_len])
+        let name = text(f.names[r.name_start..r.name_start + r.name_len])
+        say(mut out, "faction theatre", ((r.faction, r.ordinal, move icon, move name), (r.owner, r.commander, r.country_count),
+            every<u32>(f.countries[r.countries_start..r.countries_start + r.countries_len]), every<u32>(f.regions[r.regions_start..r.regions_start + r.regions_len]), every<u32>(f.hidden[r.hidden_start..r.hidden_start + r.hidden_len])))
+    }
+}
+priv fn push_reserved(reader: engine.country.CountryReader, mut out: str) needs { engine.memory.Game } {
+    for at in 0..3 {
+        let root = if at == 0 { try reader.reserved() } else if at == 1 { Result<engine.memory.Country, engine.memory.Refused>.Err(engine.memory.Refused { why: "no reserved country" }) } else { first_country(reader) }
+        let rows: Vec<engine.world.TheatreRow> = []
+        let heard: u32 = 0
+        let walk = engine.world.Theatre.walk_reserved_land_headers(root, mut rows) { _, _ =>
+            heard += 1
+            if at == 2 && heard == 2 { Result<(), engine.memory.Refused>.Err(engine.memory.Refused { why: "heard enough" }) } else { Result<(), engine.memory.Refused>.Ok(()) }
+        }
+        say(mut out, "reserved", (walk.len.clone(), walk.native_count, heard))
+        if walk.len.is_ok() { for r in rows { say(mut out, "reserved", (r.id, r.owner, r.volunteers_theatre, r.ordinal)) } }
+    }
+}
+priv fn first_country(reader: engine.country.CountryReader) -> Result<engine.memory.Country, engine.memory.Refused> needs { engine.memory.Game } {
+    match (try reader.at(1)) {
+        .Ok(.Some(country)) => .Ok(country)
+        .Ok(.None) => .Err(engine.memory.Refused { why: "no first country" })
+        .Err(refused) => .Err(engine.memory.Refused { why: refused.why.clone() })
+    }
+}
+
+// ---- modifiers ----
+
+/// The keys that the comparison asks for: some that are used, some that are not, and some that do not exist.
+priv const KEYS: [u32; 12] = [0, 1, 2, 5, 40, 77, 140, 199, 300, 412, 777, 60_000]
+
+fn push_definitions(mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "table", try engine.world.ModifierDefinition.table())
+    let rows: Vec<engine.world.ModifierDefinitionRow> = []
+    let words: Vec<u8> = []
+    let walk = engine.world.ModifierDefinition.walk(mut rows, mut words)
+    say(mut out, "modifiers", (walk.outcome.clone(), walk.text_len, walk.text_required))
+    for r in rows {
+        out.push("modifier ${r.index} ${r.token}")
+        for span in [r.name_key, r.postfix_key, r.argument] { put_text(mut out, words[span.start..span.start + span.len]) }
+        out.push(" ${r.flags} ${r.category_mask} ${r.feature_selector} ${r.precision} ${r.eligibility}\n")
+    }
+    if kept.hours % 4 == 0 { kept.memo.clear() }
+    let keys = KEYS.to_vec()
+    for step in 0u32..31 { keys.push(3 + step * 29) }
+    for key in keys {
+        for raw in [0i64, 1, -250_000, std.i64.MAX] {
+            let one = try engine.world.ModifierDefinition.effective(key, raw)
+            let two = try engine.world.ModifierDefinition.effective_memo(key, raw, kept.memo)
+            let three = try engine.world.ModifierDefinition.effective_observed_memo(key, raw, kept.memo)
+            say(mut out, "effective", ((key, raw), one, two, three))
+        }
+        out.push("enabled $key")
+        add(mut out, (try engine.world.ModifierDefinition.enabled(key)))
+        match (try engine.world.ModifierDefinition.operands(key)) {
+            .Ok(o) => add(mut out, (o.flags, o.selector, o.eligibility_flags))
+            .Err(refused) => out.push(" !${refused.why}")
+        }
+        out.push("\n")
+    }
+    let names: Vec<Vec<u8>> = []
+    for name in ["stability_factor", "army_speed_factor", "no such modifier", "", "industrial_capacity_factory", "stability_factor"] { names.push(std.bytes.of_str(name)) }
+    match (try engine.world.ModifierDefinition.keys_by_names_at(names)) {
+        .Err(refused) => out.push("named !${refused.why}\n")
+        .Ok(found) => {
+            out.push("named")
+            all<Option<u32>>(mut out, found.0)
+            found.1.cells(mut out)
+            out.push("\n")
+        }
+    }
+    let first = try kept.key.get()
+    let second = try kept.key.get()
+    say(mut out, "named", (first, second))
+    for round in 0..4 {
+        let mask = [0u32, 1, 0x40, std.u32.MAX][round]
+        let extra: Vec<u32> = if round == 1 { [3, 60_000] } else if round == 2 { [77] } else { [] }
+        match (try engine.world.CategoryFilter.read(mask, extra)) {
+            .Err(refused) => out.push("filter $mask !${refused.why}\n")
+            .Ok(filter) => {
+                out.push("filter $mask 0\n")
+                let stays = [key for key in 0u32..2_000 if filter.keep(key)]
+                say(mut out, "filter", every<u32>(stays))
+            }
+        }
+    }
+}
+
+fn push_modifiers(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    kept.arena.clear()
+    let all_countries = countries(state)
+    for nth in 0..all_countries.len() { if nth % 9 == 0 { push_accumulator(all_countries[nth], nth, mut kept, mut out) } }
+    let rows: Vec<engine.world.DynamicModifierContainerRow> = []
+    let words: Vec<u8> = []
+    let values: Vec<i64> = []
+    for country in all_countries { push_dynamic(country, mut rows, mut words, mut values, mut out) }
+}
+priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let at = country.pointer + 0x5b8
+    let entries: Vec<(u32, i64)> = []
+    let read = try engine.world.ModifierAccumulator.entries_at(at) { key, value => entries.push((key, value)) }
+    if read.is_err() { entries.clear() }
+    say(mut out, "entries", (country.id, read, every<(u32, i64)>(entries)))
+    for key in KEYS {
+        say(mut out, "looked up", (key, try engine.world.ModifierAccumulator.lookup(country.pointer, key), try engine.world.ModifierAccumulator.lookup_at(at, key), try engine.world.ModifierAccumulator.lookup_requested_at(at, key), try engine.world.ModifierAccumulator.lookup_key_at(at, key)))
+        out.push("effect $key")
+        match (try engine.world.ModifierAccumulator.lookup_effective_at(at, key)) {
+            .Ok(v) => add(mut out, (v.raw, v.present, v.effective))
+            .Err(refused) => out.push(" !${refused.why}")
+        }
+        add(mut out, (try engine.world.ModifierAccumulator.requested_effective_at(at, key), try engine.world.ModifierAccumulator.requested_effective_memo(at, key, kept.memo)))
+        out.push("\n")
+    }
+    let sorted = KEYS[1..].to_vec()
+    let mixed = [777u32, 5, 1, 412, 140, 2, 60_000, 77]
+    for way in 0..5 {
+        let found: Vec<engine.memory.ModifierValue> = Vec.filled(if way == 2 { mixed.len() } else { sorted.len() }, engine.memory.ModifierValue { raw: 0, present: false })
+        let heard: u64 = 0
+        let read = if way == 0 { try engine.world.ModifierAccumulator.lookup_many(country.pointer, sorted, mut found) }
+            else if way == 1 { try engine.world.ModifierAccumulator.lookup_many_at(at, sorted, mut found) }
+            else if way == 2 { try engine.world.ModifierAccumulator.lookup_requested_many_at(at, mixed, mut found) }
+            else if way == 3 { try engine.world.ModifierAccumulator.lookup_many_at_keeping(at, sorted, mut found) { bytes => heard += bytes.len() } }
+            else { lookup_in(at, sorted, mut found) }
+        out.push("looked up many $way")
+        read.cells(mut out)
+        if read.is_ok() { add(mut out, (every<engine.memory.ModifierValue>(found), heard)) } else { out.push(" -") }
+        out.push("\n")
+    }
+    let scratch: Vec<u8> = []
+    let census = [1u32, 6, 9, 141, 300]
+    let skipped = [9u32]
+    let count: u64 = 0
+    let line = ""
+    engine.world.ModifierAccumulator.requested_effective_many_with_census_memo(at, KEYS, census, skipped, mut scratch, kept.memo) { key, value =>
+        count += 1
+        add(mut line, (key, value.clone()))
+    }
+    out.push("requested $count [$line ]\n")
+
+    if engine.memory.List.read(at, 16) is .Some(list) {
+        let bytes: Vec<u8> = Vec.zeroed_u8(list.count.to_u64() * 16)
+        if bytes.len() == 0 || engine.memory.read_bytes(list.data, mut bytes) {
+            let own = if entries.len() == 0 { 1u32 } else { entries[0].0 }
+            say(mut out, "snapshot", (try engine.world.ModifierAccumulator.validate_snapshot(bytes), try engine.world.ModifierAccumulator.lookup_snapshot(bytes, 77), try engine.world.ModifierAccumulator.lookup_snapshot(bytes, own)))
+        }
+    }
+    let first = try kept.arena.capture(country.pointer, 77)
+    let second = try kept.arena.capture_at(at, 5)
+    push_observation(first, kept.arena, mut out)
+    push_observation(second, kept.arena, mut out)
+    out.push("observed")
+    add(mut out, (kept.arena.existing_at(at, 1), kept.arena.existing_at(at + 8, 1)))
+    if kept.arena.observe(at) is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+    if kept.arena.observed(at + 8) is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+    out.push("\n")
+    let need = kept.arena.required_capacity()
+    if nth % 90 == 0 { say(mut out, "arena", (need.nodes, need.entries)) }
+}
+priv fn lookup_in(at: u64, sorted: [u32], mut found: [engine.memory.ModifierValue]) -> Result<(), engine.memory.Refused> needs { engine.memory.Game } {
+    let list = engine.memory.List.read(at, 16)
+    if list is .Some(list) { try engine.world.ModifierAccumulator.lookup_many_in(list, sorted, mut found) } else { .Err(engine.memory.Refused { why: "no list" }) }
+}
+priv fn push_observation(captured: Result<engine.world.SnapshotObservation, engine.memory.Refused>, arena: engine.world.SnapshotArena, mut out: str) {
+    match captured {
+        .Ok(observation) => say(mut out, "observed", try arena.value(observation))
+        .Err(refused) => out.push("observed !${refused.why}\n")
+    }
+}
+
+priv fn push_dynamic(country: engine.memory.Country, mut rows: Vec<engine.world.DynamicModifierContainerRow>, mut words: Vec<u8>, mut values: Vec<i64>, mut out: str) needs { engine.memory.Game } {
+    let (row_start, byte_start, value_start) = (rows.len(), words.len(), values.len())
+    let walk = engine.world.DynamicModifierContainer.walk(country.pointer, country.id, mut rows, row_start, mut words, byte_start, mut values, value_start)
+    say(mut out, "dynamic", (country.id, walk.outcome.clone(), walk.token_bytes, walk.values_len))
+    rows.truncate(row_start + walk.outcome.count())
+    words.truncate(byte_start + walk.token_bytes)
+    values.truncate(value_start + walk.values_len)
+    for r in rows.view_of()[row_start..] {
+        say(mut out, "dynamic row", ((r.country, r.ordinal, r.scope_country), (r.scope_state, r.days_remaining, r.enabled), text(words[r.token_start..r.token_start + r.token_len]), every<i64>(values[r.value_start..r.value_start + r.value_len])))
+    }
+    let container = country.pointer + 0xe58
+    let places: Vec<u64> = [container]
+    if engine.memory.read<u64>(container) is .Some(at) { places.push(at) }
+    for at in places {
+        let list = engine.memory.List.read(at.wrapping_add(0x28), 8)
+        let .Some(list) = list else { continue }
+        for i in 0..std.num.min(list.count, 4) {
+            let entry = engine.memory.read<u64>(list.data + i.to_u64() * 8)
+            let .Some(entry) = entry else { continue }
+            match (try engine.world.DynamicModifierEntry.header(entry)) {
+                .Err(refused) => out.push("dynamic entry !${refused.why}\n")
+                .Ok(h) => {
+                    say(mut out, "dynamic entry", ((h.scope_country, h.scope_state, h.days_remaining), h.definition, h.enabled, h.values))
+                    say(mut out, "dynamic kind", (try engine.world.DynamicModifier.value_count(h.definition), try engine.world.DynamicModifier.token(h.definition), try engine.world.DynamicModifier.literal(h.definition.wrapping_add(0x10))))
+                }
+            }
+        }
+    }
+}
+
+// ---- raids ----
+
+priv fn push_target(mut out: str, tag: str, target: Result<engine.world.RaidTargetRow, engine.memory.Refused>) {
+    match target {
+        .Err(refused) => out.push("$tag !${refused.why}\n")
+        .Ok(r) => say(mut out, tag, ((r.province, r.leader_province, r.state), (r.building_type, r.building_location, r.building_flags, r.building_country), (r.leader_reference, r.leader_country, r.leader_refused)))
+    }
+}
+
+fn push_raids(state: u64, mut out: str) needs { engine.memory.Game } {
+    let tokens = engine.world.TypeTokens.empty()
+    tokens.begin()
+    let site = exe.sites.at(engine.world.RaidDatabase.SINGLETON_RVA)
+    let database = if site is .Some(site) { pointer(site) } else { 0u64 }
+    let kinds = engine.memory.List.read(database.wrapping_add(0xb0), 8)
+    say(mut out, "raid kinds", kinds)
+    if kinds is .Some(kinds) {
+        for i in 0..std.num.min(kinds.count, 200) {
+            let kind = pointer(kinds.data.wrapping_add(i.to_u64() * 8))
+            let own = try engine.world.CountryRaidStatus.type_token(kind)
+            let again = try tokens.token(kind)
+            say(mut out, "raid kind", (kind, own, again))
+            for offset in [0xa40u64, 0xa28] { push_equipment(kind.wrapping_add(offset), i, mut out) }
+        }
+    }
+    let opened = try engine.country.CountryReader.new(state)
+    if opened is .Ok(reader) { push_raid_roster(state, reader, mut tokens, mut out) }
+}
+priv fn push_equipment(at: u64, nth: u32, mut out: str) needs { engine.memory.Game } {
+    let size: u64 = 0
+    let nodes: Vec<u64> = []
+    let read = try engine.world.RaidDatabase.equipment_map(at, "raid equipment unreadable", { count =>
+        size = count
+        if count > 100 { fail engine.memory.Refused { why: "too much equipment" } }
+    }, { node =>
+        nodes.push(node)
+        if nodes.len() == 3 && nth % 7 == 3 { fail engine.memory.Refused { why: "heard enough" } }
+    })
+    say(mut out, "raid equipment", (read, size, every<u64>(nodes)))
+}
+priv fn push_raid_roster(state: u64, reader: engine.country.CountryReader, mut tokens: engine.world.TypeTokens, mut out: str) needs { engine.memory.Game } {
+    for raw in [-1i32, 0, 1, 2, 9, 40_000] { say(mut out, "raid country", (raw, try engine.world.CountryRaidStatus.authenticate_country(reader, raw))) }
+    let system = pointer(state + 0x3f0)
+    let roster = engine.memory.List.read(system.wrapping_add(0xd8), engine.world.CountryRaidStatus.STRIDE)
+    let .Some(roster) = roster else { return }
+    say(mut out, "raid roster", roster)
+    let bytes = engine.world.CountryRaidStatus.PARENT_BYTES
+    let records: Vec<u8> = Vec.zeroed_u8(bytes * 16)
+    let first: u32 = 0
+    while first < roster.count {
+        let count = std.num.min((roster.count - first).to_u64(), 16)
+        let read = try engine.world.CountryRaidStatus.copy_parents(roster, first, count, mut records)
+        let is_read = read.is_ok()
+        say(mut out, "raid parents", (first, read))
+        if is_read {
+            for i in 0..count {
+                let ordinal = first + i.to_u32()
+                match (try engine.world.CountryRaidStatus.parse_row(records[i * bytes..(i + 1) * bytes], ordinal, reader)) {
+                    .Err(refused) => out.push("raid parent $ordinal !${refused.why}\n")
+                    .Ok(both) => push_raid_country(both.0, both.1, mut tokens, mut out)
+                }
+            }
+        }
+        first += 16
+    }
+    for one in [(true, 0u32, 0u32), (false, 5, 0), (false, 0, 9), (false, 0, 0), (true, 5, 9)] { say(mut out, "reads leader", engine.world.RaidTarget.reads_leader(one.0, one.1, one.2)) }
+    for handle in [0u64, 1, (1u64 << 32) | 71, (3u64 << 32) | 71, std.u64.MAX] {
+        let captor = engine.world.RaidTarget.leader_captor(handle)
+        if captor is .Some(country) { say(mut out, "captor", (handle, country)) } else { out.push("captor $handle !refused\n") }
+    }
+}
+priv fn push_raid_country(row: engine.world.CountryRaidStatusRow, lists: engine.world.CountryRaidStatusChildren, mut tokens: engine.world.TypeTokens, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "raid parent", ((row.canonical_slot, row.country), lists.instances, lists.eligible, lists.used, lists.cooldowns))
+    for list in [lists.eligible, lists.used] {
+        let kinds: Vec<u32> = Vec.filled(std.num.min(list.count, 4_000).to_u64(), 0u32)
+        let read = try engine.world.CountryRaidStatus.copy_type_tokens(list, mut kinds, mut tokens)
+        if read.is_ok() { say(mut out, "raid types", (read, every<u32>(kinds))) } else { say(mut out, "raid types", (read, Option<u32>.None)) }
+    }
+    let record: Vec<u8> = Vec.zeroed_u8(engine.world.CountryRaidStatus.COOLDOWN_BYTES)
+    for i in 0..std.num.min(lists.cooldowns.count, 40) {
+        let read = try engine.world.CountryRaidStatus.copy_cooldowns(lists.cooldowns, i, 1, mut record)
+        say(mut out, "raid cooldown", read)
+        if read.is_err() { continue }
+        match (try engine.world.CountryRaidStatus.parse_cooldown(record, mut tokens)) {
+            .Err(refused) => out.push("raid cooldown !${refused.why}\n")
+            .Ok(cooldown) => {
+                say(mut out, "raid cooldown", (cooldown.0, cooldown.2))
+                push_target(mut out, "raid target", .Ok(cooldown.1))
+            }
+        }
+        push_target(mut out, "raid target", try engine.world.RaidTarget.read_row(lists.cooldowns.data + i.to_u64() * 0x40 + 0x10))
+    }
+    for i in 0..std.num.min(lists.instances.count, 40) {
+        let raid = engine.memory.read<u64>(lists.instances.data + i.to_u64() * 8)
+        let .Some(raid) = raid else { continue }
+        let target = engine.memory.read<u64>(raid.wrapping_add(0xa0))
+        let .Some(target) = target else { continue }
+        for at in [raid.wrapping_add(0xa0), target] { push_target(mut out, "raid at", try engine.world.RaidTarget.read_row(at)) }
+    }
+}
+
+// ---- the rest ----
+
+fn push_small(base: u64, state: u64, places: [Place], mut out: str) needs { engine.memory.Game } {
+    let seen: u32 = 0
+    let visited = try engine.world.StrategicAir.visit(state) { root =>
+        seen += 1
+        say(mut out, "air root", (root.address, root.country, root.canonical_slot))
+        if seen == 40 { fail engine.memory.Refused { why: "heard enough" } }
+    }
+    say(mut out, "air roots", visited)
+    push_air_slots(state, mut out)
+    let regions = engine.memory.List.read(state + 0x2e0, 8)
+    if regions is .Some(regions) {
+        for i in 0..regions.count { say(mut out, "strategic region", (i, try engine.world.StrategicRegion.id(pointer(regions.data + i.to_u64() * 8)))) }
+    }
+    out.push("strategic region")
+    add(mut out, (try engine.world.StrategicRegion.id(0), try engine.world.StrategicRegion.id(base)))
+    for offset in [0u64, 0x60, 0x68, 0xe8] { add(mut out, engine.world.StrategicRegion.postern_offset(offset)) }
+    out.push("\n")
+    for i in 0..places.len() { if i % 150 == 0 { say(mut out, "blown", (places[i].id, try engine.world.WeatherManager.movement_modifiers(state, places[i].pointer))) } }
+    let attacks: Vec<(i32, i64)> = []
+    let read = try engine.world.TerrainDatabase.terrain_attacks(mut attacks)
+    if read.is_err() { attacks.clear() }
+    say(mut out, "terrain attacks", (read, every<(i32, i64)>(attacks)))
+    push_acclimatization(mut out)
+    push_pools(state, mut out)
+    push_faction_modifiers(state, mut out)
+}
+priv fn push_air_slots(state: u64, mut out: str) needs { engine.memory.Game } {
+    let seen: u64 = 0
+    let slots: u64 = 0
+    let line = ""
+    let visited = try engine.world.StrategicAir.visit_with_slots(state, { _ => seen += 1 }, { slot =>
+        slots += 1
+        match slot {
+            .Domain(count) => add(mut line, (count, Option<u32>.None))
+            .Slot { slot, root } => {
+                slot.cells(mut line)
+                if root is .Some(root) { add(mut line, (root.address, root.country, root.canonical_slot)) } else { line.push(" -") }
+            }
+        }
+    })
+    out.push("air slots")
+    add(mut out, (visited, seen, slots))
+    out.push(" [$line ]\n")
+}
+priv fn push_acclimatization(mut out: str) needs { engine.memory.Game } {
+    let categories = engine.world.AcclimatizationCategoryCategories.new()
+    let read = try categories.load()
+    let site = exe.sites.at(exe.Rva { at: 0x33de940 })
+    let registry = if site is .Some(site) { pointer(site) } else { 0u64 }
+    let list = engine.memory.List.read(registry, 8)
+    say(mut out, "acclimatization", (read, if list is .Some(list) { list.count } else { 0u32 }))
+    if list is .Some(list) { for i in 0..std.num.min(list.count, 30) { say(mut out, "acclimatization", categories.token(pointer(list.data + i.to_u64() * 8))) } }
+    say(mut out, "acclimatization", (categories.token(0), categories.token(8)))
+}
+priv fn push_pools(state: u64, mut out: str) needs { engine.memory.Game } {
+    let found = countries(state)
+    for nth in 0..found.len() {
+        if nth % 11 != 0 { continue }
+        let resources = engine.memory.read<u64>(found[nth].pointer + 0x11f8)
+        let .Some(resources) = resources else { continue }
+        for offset in [0x28u64, 0x188, 0x80] {
+            let pool = resources.wrapping_add(offset)
+            let amounts: Vec<engine.world.StoredAmount> = []
+            let read = try engine.world.StrategicResourcePool.read_into(pool, mut amounts)
+            if read.is_err() { amounts.clear() }
+            let shown = [(a.token, a.raw) for a in amounts]
+            if read.is_ok() { say(mut out, "pool", (found[nth].id, read, every<(u32, i64)>(shown))) } else { say(mut out, "pool", (found[nth].id, read, Option<u32>.None)) }
+            let header: [u8; 24] = [0; 24]
+            if !engine.memory.read_bytes(pool, mut header) { continue }
+            for count in [0u32, 6, amounts.len().to_u32()] { say(mut out, "pool header", try engine.world.StrategicResourcePool.from_header(header, count)) }
+        }
+    }
+    for token in [5u32, 6] { say(mut out, "pool record", try engine.world.StrategicResourcePool.from_record([1, 2, 3, 4, 5, 6, 7, 255, 5, 0, 0, 0], token)) }
+}
+/// How far apart the seats of a faction's advisers lie.
+priv const ADVISOR_SLOT: u64 = 0x1a8
+priv fn push_faction_modifiers(state: u64, mut out: str) needs { engine.memory.Game } {
+    let factions = engine.memory.List.read(pointer(state + 0x3f8).wrapping_add(0x20), 8)
+    say(mut out, "factions", factions)
+    let .Some(factions) = factions else { return }
+    for i in 0..factions.count {
+        let faction = pointer(factions.data + i.to_u64() * 8)
+        let slots = engine.memory.List.read(faction.wrapping_add(0x8d0), ADVISOR_SLOT)
+        let .Some(slots) = slots else { continue }
+        for slot in 0..std.num.min(slots.count, 20) {
+            for offset in [0x28u64, 0xe8] {
+                let snapshot = engine.world.ModifierSnapshot { name: [], entries: [] }
+                let read = try engine.world.Modifier.read_into(slots.data + slot.to_u64() * ADVISOR_SLOT + offset, mut snapshot)
+                let entries = [(entry.key, entry.raw) for entry in snapshot.entries]
+                if read.is_ok() { say(mut out, "faction modifier", (read, text(snapshot.name), every<(u32, i64)>(entries))) } else { say(mut out, "faction modifier", (read, Option<u32>.None)) }
+            }
+        }
+    }
+}
