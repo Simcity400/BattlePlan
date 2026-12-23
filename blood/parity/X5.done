@@ -1,0 +1,52 @@
+commit     16c9d193c4 (the programs compared were built one commit earlier; since then only comments changed)
+reference  19f46a0997, whose Cargo.lock pins lz4_flex 0.14.2, miniz_oxide 0.9.1, fdeflate 0.3.7, png 0.18.1, gif 0.14.2, weezl 0.1.12,
+           color_quant 2.0.0, image 0.25.10, webp-animation 0.10.0 with libwebp 1.5.0, zstd 1.6.0, symphonia 0.6.1
+compiler   Blood 0.0.19 without our patches; not tried with the patched one
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python compare.py x5-oracle X5 WORK lz4 inflate png encode picture jpeg wave madeogg ogg      (Blood built with BLOOD_CPU=generic)
+    lz4: 351 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    inflate: 3600 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    png: 7580 cases, 2569 of them refused, 4 where Rust stops, 0 differ
+    encode: 1200 cases, 66 of them refused, 0 where Rust stops, 0 differ
+    picture: 20980 cases, 7723 of them refused, 0 where Rust stops, 0 differ
+    jpeg: 18585 cases, 6954 of them refused, 0 where Rust stops, 0 differ
+    wave: 15096 cases, 6771 of them refused, 0 where Rust stops, 0 differ
+    madeogg: 9202 cases, 7125 of them refused, 0 where Rust stops, 0 differ
+    ogg: 1485 cases, 592 of them refused, 0 where Rust stops, 0 differ
+Among them every .tga .bmp .ico .jpg .wav and .ogg of the game's copy, but only a sample of its .png files.
+
+python compare.py x5-oracle X5 WORK zstd
+    zstd: 760 cases, 0 of them refused, 0 where Rust stops, 41 differ
+OPEN, in Z3's pkg/codec/zstd: all 41 are frames of Packer.pack_long. They unpack to the right data, but are other files than
+Rust's, because the library gets other room for its output. With Rust's rule for the room 0 of the 760 differ.
+
+"Where Rust stops": the png crate panics on a palette whose length is no multiple of three. Blood refuses the file.
+NaN: a damaged Vorbis stream can make samples that are no number. Rust leaves their bits open, so both sides write one NaN.
+
+wrong values, one put into each folder's code, and how many cases showed it
+    lz4      END 6 -> 5                             351 of 351
+    deflate  PROBES 44 -> 43 (packer)               131 of 1200 encode
+    deflate  a distance 385 -> 386 (inflater)       186 of 3600
+    png      filter > 4 -> > 5                       12 of 7580
+    gif      longer[run] != 16 -> != 15              68 of 1200 encode
+    webp     noise 50 -> 49                         174 of 1200 encode
+    picture  a 3-bit colour 146 -> 145               56 of 20980
+    jpeg     rounding 2048 -> 2047                    1 of 18585
+    sound    a Microsoft ADPCM step 307 -> 306      161 of 15096 wave
+    sound    last bit of a turn of the transform    732 of 9202 madeogg
+A first one for gif (longer[run] < 17 -> < 18) was found by nothing, because it changes nothing: only the value 16 is asked for.
+
+memory: 1,596 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
+tests:  the package's 19 pass, also with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard.
+unit tests of the old code: it has none for these parts.
+
+public functions that no case reaches: codec.sound.Pcm.frames and Pcm.frame (only the package's own test).
+not reached: codec.webp's errors after the encoder has begun (libwebp failing for want of memory).
+
+catch_unwind of the old code
+    content-reader-sound/src/ogg.rs:165 (guarded: open, decode, decode_next): every place where symphonia panics is a check that
+    fails with Fault.Panic, which becomes the app's own words "the Ogg Vorbis decoder failed on it". Reached by the cases.
+    viewer-audio/src/system.rs:502, content-art/src/equipment_icon.rs:724 and :766, app-capture/src/lib.rs:206 call these decoders
+    and belong to other units; the decoders answer them with a failure as a value.
+speed: not timed. Linux: not run.
