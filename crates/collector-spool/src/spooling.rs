@@ -1,5 +1,5 @@
 use crate::spool_writer::{Schedule, Unrestricted};
-use crate::history::PreparedCampaigns;
+use crate::history::{NotContinued, PreparedCampaigns};
 use collector_capture::pack_conversion::{HelperSplit, SpoolConversion};
 use collector_capture::sampling::{Captured, LossBatch, LostObservation};
 use collector_characters::extended::characters::{CharacterConversion, CharacterShadow};
@@ -2629,6 +2629,7 @@ pub struct Processor<S: Schedule = Unrestricted> {
     session: SessionStart,
     session_verified: bool,
     campaigns: Campaigns<S>,
+    refused: Option<NotContinued>,
     stats: Statistics,
     unknown_pending: u64,
     suppress_origin: bool,
@@ -2647,6 +2648,7 @@ pub struct Processor<S: Schedule = Unrestricted> {
     command_drain: collector_player_commands::player_commands::Drain,
     command_pending: Vec<collector_player_commands::player_commands::Drained>,
     command_contexts: std::collections::BTreeMap<u64, (String, BranchId)>,
+    command_refused: std::collections::BTreeSet<u64>,
     command_anchors: std::collections::BTreeMap<(u64, BranchId), (u64, i32, i64)>,
     command_ordinals: std::collections::BTreeMap<u64, u64>,
     command_definitions: std::collections::BTreeSet<(u64, BranchId)>,
@@ -2796,6 +2798,7 @@ impl<S: Schedule> Processor<S> {
             session,
             session_verified: false,
             campaigns: Campaigns::new(),
+            refused: None,
             stats: Statistics::default(),
             unknown_pending: 0,
             suppress_origin: false,
@@ -2814,6 +2817,7 @@ impl<S: Schedule> Processor<S> {
             command_drain: Default::default(),
             command_pending: Vec::new(),
             command_contexts: Default::default(),
+            command_refused: Default::default(),
             command_anchors: Default::default(),
             command_ordinals: Default::default(),
             command_definitions: Default::default(),
@@ -2886,6 +2890,23 @@ impl<S: Schedule> Processor<S> {
         Ok(self.campaigns.get_mut(id).unwrap())
     }
 
+    fn admits(&mut self, id: &str) -> io::Result<bool> {
+        let Err(error) = self.campaign(id) else {
+            return Ok(true);
+        };
+        let Some(refused) = NotContinued::of(&error) else {
+            return Err(error);
+        };
+        if self.refused.is_none() {
+            self.refused = Some(refused.clone());
+        }
+        Ok(false)
+    }
+
+    pub fn refused(&self) -> Option<&NotContinued> {
+        self.refused.as_ref()
+    }
+
     fn error(&mut self, error: &io::Error) {
         self.stats.errors += 1;
         self.stats
@@ -2915,7 +2936,7 @@ impl<S: Schedule> Processor<S> {
     /// # Safety
     /// Only the active spool may prepare its own capture frame. Use a frame from this session and
     /// complete preparation before recording it or returning its slot.
-    pub unsafe fn prepare(&mut self, captured: &Captured) -> io::Result<()> {
+    pub unsafe fn prepare(&mut self, captured: &Captured) -> io::Result<bool> {
         let _details = replay_data::codec::error_details_scope();
         let _phase = collector_memory::terminal::enter(collector_memory::terminal::Phase::Spool);
         if collector_memory::terminal::failed() {
@@ -2944,11 +2965,17 @@ impl<S: Schedule> Processor<S> {
                 });
                 clock.campaign_id.as_bytes()
             }));
-        let result = prepare_campaigns(ids, |id| self.campaign(id).map(|_| ()));
+        let mut recorded = true;
+        let result = prepare_campaigns(ids, |id| {
+            let admitted = self.admits(id)?;
+            recorded &= admitted
+                || clock.is_none_or(|clock| clock.campaign_id.as_bytes() != id.as_bytes());
+            Ok(())
+        });
         if let Err(error) = &result {
             self.error(error);
         }
-        result
+        result.map(|()| recorded)
     }
 
     pub fn prepare_losses(&mut self, losses: &LossBatch) -> io::Result<()> {
@@ -2968,7 +2995,7 @@ impl<S: Schedule> Processor<S> {
                 });
                 loss.campaign_id.as_bytes()
             }),
-            |id| self.campaign(id).map(|_| ()),
+            |id| self.admits(id).map(|_| ()),
         );
         if let Err(error) = &result {
             self.error(error);
@@ -3002,6 +3029,9 @@ impl<S: Schedule> Processor<S> {
                     return Err(error);
                 }
             };
+            if !self.admits(&id)? {
+                return Ok(());
+            }
             let suppress = self.suppress_origin;
             self.campaign(&id)?.lost(loss, suppress)
         })();
@@ -4325,11 +4355,19 @@ impl<S: Schedule> Processor<S> {
         let mut index = 0;
         while index < self.command_pending.len() {
             let pending = &self.command_pending[index];
-            if !self.command_contexts.contains_key(&pending.world)
+            let world = pending.world;
+            if self.command_refused.contains(&world) {
+                self.command_pending.remove(index);
+                continue;
+            }
+            if !self.command_contexts.contains_key(&world)
                 && let Some(context) = pending.context
             {
-                let world = pending.world;
                 let id = campaign_name(&context.campaign)?;
+                if !self.admits(&id)? {
+                    self.command_refused.insert(world);
+                    continue;
+                }
                 let campaign = self.campaign(&id)?;
                 let branch = if campaign
                     .world_generation
@@ -4634,7 +4672,7 @@ impl<S: Schedule> Processor<S> {
         if let Some(kind) = self.writer_error.take() {
             first_error.get_or_insert_with(|| io::Error::from(kind));
         }
-        if self.unknown_pending != 0 {
+        if self.unknown_pending != 0 && !(self.refused.is_some() && self.campaigns.is_empty()) {
             first_error
                 .get_or_insert_with(|| invalid("unattributed clock losses remain at detach"));
         }
@@ -6000,6 +6038,113 @@ mod tests {
                 );
                 assert_eq!(commands[0].events[0].qpc, 150);
                 assert_eq!(recording.branches.len(), 1);
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_campaign_that_cannot_go_on_ends_cleanly_with_its_commands_and_the_others_stay_whole() {
+        use collector_player_commands::player_commands::{Drained, WorldContext};
+        use replay_recording::command_packet::{Batch, Event, Origin};
+        const DAMAGED: &[u8; 36] = b"31b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
+        let commands = |world, campaign: Option<&[u8]>| Drained {
+            capture: 1,
+            world,
+            from: 100,
+            to: 200,
+            lost: 0,
+            context: campaign.map(|campaign| WorldContext {
+                campaign: campaign.try_into().unwrap(),
+                hour: 10,
+                load_signal: 1234,
+                qpc: 100,
+            }),
+            batch: Batch {
+                events: vec![Event {
+                    paused: true,
+                    qpc: 150,
+                    hour: 10,
+                    actor: 0,
+                    player: 1,
+                    kind: 0,
+                    command_country: None,
+                    origin: Origin::Unresolved,
+                    sequence: 1,
+                }],
+                ..Default::default()
+            },
+        };
+        for besides in [false, true] {
+            let directory = scratch_root(if besides { "refused-besides" } else { "refused-alone" });
+            fs::create_dir_all(&directory).unwrap();
+            let damaged = replay_settings::publication::unsaved_path(&directory, std::str::from_utf8(DAMAGED).unwrap());
+            fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+            fs::write(&damaged, b"these are not the bytes of a recording").unwrap();
+            let mut verified = session();
+            verified.identity.verification = replay_recording::identity::Verification::Verified {
+                launcher: Default::default(),
+                memory: Default::default(),
+            };
+            let history = PreparedCampaigns::load(&directory, &verified, |_| Ok(())).unwrap();
+            let mut processor =
+                // SAFETY: The caller owns the session or isolated fixture state required by this
+                // constructor.
+                unsafe { Processor::new(&directory, history, session()) }.unwrap();
+            processor.set_verified_session(verified).unwrap();
+            // SAFETY: This isolated spool fixture accounts for its own missing capture.
+            unsafe { processor.unknown_loss(1) };
+            if besides {
+                let mut hour = captured(10);
+                hour.world_generation = 1;
+                // SAFETY: The fixture owns this session and this frame.
+                assert!(unsafe { processor.prepare(&hour) }.unwrap());
+                // SAFETY: The fixture owns this session and this frame.
+                unsafe { processor.frame(&hour) }.unwrap();
+                processor.command_pending.push(commands(1, Some(ID)));
+            }
+            assert!(processor.refused().is_none());
+            processor.command_pending.push(commands(2, Some(DAMAGED)));
+            processor.command_pending.push(commands(2, None));
+            // SAFETY: The session's spool owns this command drain and nothing calls back.
+            unsafe { processor.flush_commands(true) }.unwrap();
+            let refused = processor.refused().expect("paused commands find the refusal too").clone();
+            assert_eq!(refused.campaign.as_bytes(), DAMAGED);
+            assert!(refused.new_file, "{refused:?}");
+            let mut hour = captured(11);
+            hour.clock.as_mut().unwrap().campaign_id = owned_text(DAMAGED);
+            // SAFETY: The fixture owns this session and this frame.
+            assert!(!unsafe { processor.prepare(&hour) }.unwrap());
+            let loss = LostObservation {
+                campaign_id: owned_text(DAMAGED),
+                count: 3,
+                first_hour: 12,
+                last_hour: 14,
+                loaded_hour: Some(10),
+                load_signal: Some(1234),
+            };
+            // SAFETY: This isolated spool fixture submits its own captured loss.
+            unsafe { processor.lost(&loss) }.unwrap();
+            processor.command_pending.push(commands(2, None));
+            // SAFETY: This spool's frame and command processing have finished before its processor
+            // is closed.
+            unsafe { processor.detach() }.unwrap();
+            assert_eq!((processor.stats.errors, &processor.stats.last_error), (0, &None));
+            assert_eq!(processor.campaigns.values().count(), usize::from(besides));
+            drop(processor);
+            assert_eq!(fs::read(&damaged).unwrap(), b"these are not the bytes of a recording");
+            assert!(!directory.join(std::str::from_utf8(DAMAGED).unwrap()).exists());
+            if besides {
+                let (mut hours, mut commands) = (0, 0);
+                for file in fs::read_dir(directory.join(std::str::from_utf8(ID).unwrap())).unwrap().flatten() {
+                    if file.file_name().to_string_lossy().starts_with("spool.") {
+                        for record in replay_capture_spool::spool::recover_prefix(&fs::read(file.path()).unwrap()).records {
+                            hours += usize::from(matches!(record, Record::Frame(_)));
+                            commands += usize::from(matches!(record, Record::Control(ControlRecord::PlayerCommands { .. })));
+                        }
+                    }
+                }
+                assert_eq!((hours, commands), (1, 1));
             }
             fs::remove_dir_all(directory).unwrap();
         }
@@ -8021,6 +8166,7 @@ mod tests {
             session: session(),
             session_verified: false,
             campaigns: Campaigns::new(),
+            refused: None,
             stats: Statistics::default(),
             unknown_pending: 0,
             suppress_origin: false,
@@ -8039,6 +8185,7 @@ mod tests {
             command_drain: Default::default(),
             command_pending: Vec::new(),
             command_contexts: Default::default(),
+            command_refused: Default::default(),
             command_anchors: Default::default(),
             command_ordinals: Default::default(),
             command_definitions: Default::default(),
