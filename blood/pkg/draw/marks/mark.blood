@@ -1,0 +1,110 @@
+/// The records the marks shader reads. Both are laid out as `marks.wgsl` expects them, byte for byte.
+namespace draw.marks
+
+/// One thing drawn: a box, a letter, a line. 64 bytes. What `a`, `f` and `b` hold depends on the kind; `f` is where a
+/// moving mark comes from.
+@repr(C) @derive(Copy)
+pub struct Mark {
+    pub a: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub f: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub b: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub color: u32 = 0
+    pub color2: u32 = 0
+    pub kind: u8 = 0
+    pub flags: u8 = 0
+    pub slot: u16 = 0
+    pub clip: u16 = 0
+    pub widget: u16 = 0
+}
+/// Equal to the last bit.
+impl Eq for Mark {
+    fn eq(x: Mark, y: Mark) -> bool {
+        for i in 0..4 { if x.a[i].to_bits() != y.a[i].to_bits() || x.f[i].to_bits() != y.f[i].to_bits() || x.b[i].to_bits() != y.b[i].to_bits() { return false } }
+        x.color == y.color && x.color2 == y.color2 && x.kind == y.kind && x.flags == y.flags && x.slot == y.slot && x.clip == y.clip && x.widget == y.widget
+    }
+}
+
+pub const RECT: u8 = 0
+pub const GLYPH: u8 = 1
+pub const ART: u8 = 2
+pub const CAPSULE: u8 = 3
+pub const TRAPEZOID: u8 = 4
+pub const SECTOR: u8 = 5
+pub const HATCH: u8 = 6
+pub const SHADOW: u8 = 7
+pub const GLASS: u8 = 8
+pub const BAND: u8 = 9
+
+/// `f` holds where the mark comes from.
+pub const TWO_STATE: u8 = 1
+pub const GRADIENT: u8 = 2
+pub const GRADIENT_HORIZONTAL: u8 = 4
+pub const RAMP: u8 = 8
+pub const SQUARE_TOP_LEFT: u8 = 16
+pub const SQUARE_TOP_RIGHT: u8 = 32
+pub const SQUARE_BOTTOM_RIGHT: u8 = 64
+pub const SQUARE_BOTTOM_LEFT: u8 = 128
+/// Areas and bands: no soft edge where the next one begins.
+pub const TILED: u8 = 16
+/// Bands: filled with lines.
+pub const HATCHED: u8 = 2
+/// Letters: not moved to whole pixels sideways, for text that slides.
+pub const HORIZONTAL_SUBPIXEL: u8 = 2
+
+/// Where a slot's marks are drawn, and how strongly. 80 bytes.
+@repr(C) @derive(Copy)
+pub struct Slot {
+    pub translate: [f32; 2] = [0.0f32, 0.0f32]
+    pub scale: [f32; 2] = [1.0f32, 1.0f32]
+    pub opacity: f32 = 1.0f32
+    pub wave: [f32; 2] = [0.0f32, 0.0f32]
+    pub phase: f32 = 0.0f32
+    pub nudge: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    pub shade: f32 = 0.0f32
+    pub tint: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    pub parent: u32 = 0
+    pub pad: [u32; 3] = [0, 0, 0]
+}
+impl Eq for Slot {
+    fn eq(x: Slot, y: Slot) -> bool {
+        for i in 0..2 { if x.translate[i].to_bits() != y.translate[i].to_bits() || x.scale[i].to_bits() != y.scale[i].to_bits() || x.wave[i].to_bits() != y.wave[i].to_bits() { return false } }
+        for i in 0..4 { if x.nudge[i].to_bits() != y.nudge[i].to_bits() { return false } }
+        for i in 0..3 { if x.tint[i].to_bits() != y.tint[i].to_bits() { return false } }
+        x.opacity.to_bits() == y.opacity.to_bits() && x.phase.to_bits() == y.phase.to_bits() && x.shade.to_bits() == y.shade.to_bits() && x.parent == y.parent
+    }
+}
+pub fn Slot.wave(slot: Slot) -> Option<Wave> { if slot.wave[1] > 0.0 { .Some(Wave { low: slot.wave[0], period: slot.wave[1], phase: slot.phase }) } else { .None } }
+/// The slot of something that moves along with `parent`.
+pub fn Slot.riding(slot: Slot, parent: Slot) -> Slot {
+    let (t, s, pt, ps) = (slot.translate, slot.scale, parent.translate, parent.scale)
+    Slot { translate: [t[0] * ps[0] + pt[0], t[1] * ps[1] + pt[1]], scale: [s[0] * ps[0], s[1] * ps[1]], opacity: slot.opacity * parent.opacity, parent: 0, ..slot }
+}
+
+// The last word of a glass mark.
+priv const MATERIAL_BIT: u32 = 0x8000_0000
+priv const LENS_BIT: u32 = 0x4000_0000
+priv const SOLID_BIT: u32 = 0x0080_0000
+priv const REFRACTS_BIT: u32 = 0x0000_0100
+
+pub fn pack_glass(window: [f32; 2], rim: f32, solid: bool, grain: f32) -> u32 {
+    let low = (window[0].clamp(0.0, 1.0) * 255.0).round().to_u32()
+    let high = (window[1].clamp(0.0, 1.0) * 255.0).round().to_u32()
+    let edge = (rim.clamp(0.0, 1.0) * 127.0).round().to_u32()
+    let noise = (grain * 16.0).round().clamp(0.0, 63.0).to_u32()
+    MATERIAL_BIT | low | high << 8 | edge << 16 | (if solid { SOLID_BIT } else { 0 }) | noise << 24
+}
+pub fn pack_lens(lens: u8, refracts: bool) -> u32 { MATERIAL_BIT | LENS_BIT | lens.to_u32() | (if refracts { REFRACTS_BIT } else { 0 }) }
+/// Which lens a packed glass is, if it is one.
+pub fn lens_of(packed: u32) -> Option<u8> { if packed & (MATERIAL_BIT | LENS_BIT) == MATERIAL_BIT | LENS_BIT { .Some((packed & 0xff).to_u8()) } else { .None } }
+/// Two numbers as half floats in one word. Too small ones are 0, and too large ones the largest.
+pub fn pack_halves(low: f32, high: f32) -> u32 { half(low) | half(high) << 16 }
+priv fn half(v: f32) -> u32 {
+    let bits = v.to_bits()
+    let sign = bits >> 16 & 0x8000
+    let exponent = (bits >> 23 & 0xff).to_i32() - 112
+    let mantissa = bits & 0x7f_ffff
+    if exponent <= 0 { return sign }
+    if exponent >= 31 { return sign | 0x7c00 }
+    let rounded = (exponent.to_u32() << 10 | mantissa >> 13) + (mantissa >> 12 & 1)
+    sign | std.num.min(rounded, 0x7bff)
+}
