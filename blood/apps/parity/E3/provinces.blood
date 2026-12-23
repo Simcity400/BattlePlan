@@ -19,7 +19,7 @@ priv fn push_rows(mut out: str, tag: str, capture: engine.world.ProvinceCapture,
 priv fn push_areas(mut out: str, nodes: engine.world.ProvinceControllerAreasOutput) {
     for node in nodes.nodes {
         out.push("area ${node.label}")
-        node.first_land.cells(mut out)
+        node.first_land.put_world(mut out)
         let near = nodes.neighbours(node)
         if near is .Some(ids) { add(mut out, every<u32>(ids)) } else { out.push(" -") }
         out.push("\n")
@@ -91,7 +91,8 @@ priv fn push_names(state: u64, mut out: str) needs { engine.memory.Game } {
     let rows: Vec<engine.world.NameRow> = []
     let bytes: Vec<u8> = []
     let names = engine.world.Province.walk_names(state, mut rows, mut bytes)
-    say(mut out, "names", (names.outcome.clone(), names.bytes_len, names.required_bytes))
+    let counted: Option<(u64, u64)> = if names.outcome is .Rows(_) { .Some((names.bytes_len, names.required_bytes)) } else { .None }
+    say(mut out, "names", (names.outcome.clone(), counted))
     for r in rows { say(mut out, "name", (r.province, text(bytes[r.start..r.start + r.len]))) }
 }
 
@@ -143,12 +144,12 @@ priv fn push_units(state: u64, mut out: str) needs { engine.memory.Game } {
 }
 
 impl Cells for engine.world.MovementProvince {
-    fn cells(value: engine.world.MovementProvince, mut out: str) {
-        value.state.cells(mut out)
-        value.controller.cells(mut out)
-        value.controller_area.cells(mut out)
-        value.strategic_region.cells(mut out)
-        value.terrain_flags.cells(mut out)
+    fn put_world(value: engine.world.MovementProvince, mut out: str) {
+        value.state.put_world(mut out)
+        value.controller.put_world(mut out)
+        value.controller_area.put_world(mut out)
+        value.strategic_region.put_world(mut out)
+        value.terrain_flags.put_world(mut out)
         add(mut out, (try value.land()))
     }
 }
@@ -277,7 +278,7 @@ fn push_buildings(base: u64, state: u64, mut kept: Kept, mut out: str) needs { e
     let roots = engine.world.ProvinceBuildings.roots(state)
     if roots is .Some(roots) {
         out.push("building roots 16")
-        for root in roots { for byte in root { byte.cells(mut out) } }
+        for root in roots { for byte in root { byte.put_world(mut out) } }
         out.push("\n")
     } else { out.push("building roots -\n") }
 

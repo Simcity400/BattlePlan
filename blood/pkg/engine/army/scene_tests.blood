@@ -1,10 +1,10 @@
 /// Made-up memory for the tests of this folder.
 namespace engine.army
 
-/// One stretch of memory from `base` on, all zeros at first.
-struct Scene { base: u64, bytes: Vec<u8> }
+/// One stretch of memory from `base` on, all zeros at first, and some globals of the program.
+struct Scene { base: u64, bytes: Vec<u8>, globals: Vec<engine.memory.Stretch> }
 
-fn Scene.new(base: u64, length: u64) -> Scene { Scene { base, bytes: Vec.zeroed_u8(length) } }
+fn Scene.new(base: u64, length: u64) -> Scene { Scene { base, bytes: Vec.zeroed_u8(length), globals: [] } }
 fn Scene.u64(mut scene: Scene, at: u64, value: u64) { scene.bytes.put_u64_le(at - scene.base, value) }
 fn Scene.i64(mut scene: Scene, at: u64, value: i64) { scene.bytes.put_u64_le(at - scene.base, value.to_u64()) }
 fn Scene.u32(mut scene: Scene, at: u64, value: u32) { scene.bytes.put_u32_le(at - scene.base, value) }
@@ -25,14 +25,30 @@ fn Scene.list(mut scene: Scene, at: u64, data: u64, count: u32) {
 /// A method table where `SITES` puts it.
 fn Scene.table(mut scene: Scene, at: u64, table: exe.Rva) { scene.u64(at, SITES.base + table.at) }
 
-fn Scene.image(scene: Scene) -> engine.memory.Image { engine.memory.Image.at(scene.base, scene.bytes.clone()) }
-/// The same memory, but the byte at each of these addresses cannot be read.
+/// The words from `rva` on, in place of those that began there.
+fn Scene.global(mut scene: Scene, rva: exe.Rva, words: [u64]) {
+    let address = SITES.base + rva.at
+    scene.globals.retain { stretch => stretch.address != address }
+    let bytes = Vec.zeroed_u8(words.len() * 8)
+    for i in 0..words.len() { bytes.put_u64_le(i * 8, words[i]) }
+    scene.globals.push(engine.memory.Stretch { address, bytes: move bytes })
+}
+
+fn Scene.image(scene: Scene) -> engine.memory.Image { scene.torn([]) }
+/// With one more stretch elsewhere.
+fn Scene.image_with(scene: Scene, more: engine.memory.Stretch) -> engine.memory.Image {
+    let other = scene.clone()
+    other.globals.push(more.clone())
+    other.image()
+}
+/// The same memory, but the byte at each of these addresses cannot be read, nor a global that begins there.
 fn Scene.torn(scene: Scene, holes: [u64]) -> engine.memory.Image {
     let sorted = holes.to_vec()
     sorted.sort()
-    let stretches: Vec<engine.memory.Stretch> = []
+    let stretches: Vec<engine.memory.Stretch> = [stretch.clone() for stretch in scene.globals if !holes.any { hole => hole == stretch.address }]
     let from: u64 = 0
     for hole in sorted {
+        if hole < scene.base || hole - scene.base >= scene.bytes.len() { continue }
         let to = hole - scene.base
         if to > from { stretches.push(engine.memory.Stretch { address: scene.base + from, bytes: scene.bytes.view_of()[from..to].to_vec() }) }
         from = to + 1

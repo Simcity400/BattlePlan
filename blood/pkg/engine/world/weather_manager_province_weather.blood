@@ -7,15 +7,15 @@ pub struct WeatherManagerProvinceWeather {}
 pub const WeatherManagerProvinceWeather.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f4098 }
 pub const WeatherManagerProvinceWeather.STRIDE: u64 = 0x180
 pub const WeatherManagerProvinceWeather.ID: engine.memory.Field<WeatherManagerProvinceWeather, u32> = engine.memory.Field { offset: 0x8 }
-priv const WeatherManagerProvinceWeather.PERMANENT_SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x30 }
-priv const WeatherManagerProvinceWeather.SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x40 }
+pub const WeatherManagerProvinceWeather.PERMANENT_SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x30 }
+pub const WeatherManagerProvinceWeather.SNOW: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x40 }
 pub const WeatherManagerProvinceWeather.MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-priv const WeatherManagerProvinceWeather.TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x118 }
-priv const WeatherManagerProvinceWeather.DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x128 }
-priv const WeatherManagerProvinceWeather.RAW_MUD: engine.memory.Field<WeatherManagerProvinceWeather, u8> = engine.memory.Field { offset: 0x130 }
+pub const WeatherManagerProvinceWeather.TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x118 }
+pub const WeatherManagerProvinceWeather.DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x128 }
+pub const WeatherManagerProvinceWeather.RAW_MUD: engine.memory.Field<WeatherManagerProvinceWeather, u8> = engine.memory.Field { offset: 0x130 }
 pub const WeatherManagerProvinceWeather.STATIC_MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.List> = engine.memory.Field { offset: 0x148 }
-priv const WeatherManagerProvinceWeather.STAGED_TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x160 }
-priv const WeatherManagerProvinceWeather.WORKING_DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x170 }
+pub const WeatherManagerProvinceWeather.STAGED_TEMPERATURE: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x160 }
+pub const WeatherManagerProvinceWeather.WORKING_DRIFT: engine.memory.Field<WeatherManagerProvinceWeather, i64> = engine.memory.Field { offset: 0x170 }
 priv const STATIC_MODIFIER_STRIDE: u64 = 0x10
 priv const STATIC_MODIFIER_DAYS: u64 = 0x8
 

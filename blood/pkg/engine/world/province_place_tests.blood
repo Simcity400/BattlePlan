@@ -1,0 +1,423 @@
+/// What provinces are to units: their areas, their order of units, their ways to each other, and the targets of raids, with
+/// the cases of the Rust tests.
+namespace engine.world
+
+// ---- the areas of the controllers ----
+
+priv fn area_province(id: u32) -> u64 { 0x10_1000 + id.to_u64() * 0x200 }
+priv fn area_definition(id: u32) -> u64 { 0x10_3000 + id.to_u64() * 0x100 }
+priv fn area_at(number: u64) -> u64 { 0x10_6000 + number * 0x200 }
+priv fn put_neighbours(mut made: Made, id: u32, neighbours: [u32]) {
+    let data = 0x10_4000 + id.to_u64() * 0x200
+    made.put_list(area_definition(id) + ProvinceDefinition.NEIGHBOURS.offset, data, neighbours.len().to_u32())
+    for i in 0..neighbours.len() { made.put_u32(data + i * engine.parts.ProvinceNeighbour.STRIDE + engine.parts.ProvinceNeighbour.PROVINCE_ID.offset, neighbours[i]) }
+}
+/// An area with its provinces, the one that stands for it, and the areas that it touches.
+priv fn put_area(mut made: Made, number: u64, members: [u32], representative: u32, contacts: [u64]) {
+    let at = area_at(number)
+    made.put_u64(at, engine.parts.ControllerArea.VTABLE_RVA.at)
+    made.put_u64(at + engine.parts.ControllerArea.REPRESENTATIVE_PROVINCE.offset, area_province(representative))
+    let data = 0x10_8000 + number * 0x100
+    made.put_list(at + engine.parts.ControllerArea.PROVINCE_DATA.offset, data, members.len().to_u32())
+    for i in 0..members.len() { made.put_u64(data + i * 8, area_province(members[i])) }
+    let nodes = 0x10_9000 + number * 0x200
+    let payloads = 0x10_b000 + number * 0x200
+    let count = contacts.len()
+    made.put_u64(at + AREA_CONTACTS, if count == 0 { 0 } else { nodes })
+    made.put_u64(at + AREA_CONTACTS + 8, if count == 0 { 0 } else { nodes + (count - 1) * 0x20 })
+    made.put_u32(at + AREA_CONTACTS + 16, count.to_u32())
+    made.put_u8(at + AREA_CONTACTS + 20, 0)
+    for i in 0..count {
+        let node = nodes + i * 0x20
+        made.put_u64(node, payloads + i * 0x10)
+        made.put_u64(node + 8, if i == 0 { 0 } else { node - 0x20 })
+        made.put_u64(node + 16, if i + 1 == count { 0 } else { node + 0x20 })
+        made.put_u8(node + 24, 0)
+        made.put_u64(payloads + i * 0x10, area_at(contacts[i]))
+        made.put_u32(payloads + i * 0x10 + 8, 1)
+    }
+}
+/// Six provinces: 2 and 3 are the area 0, 4 and 5 the area 1. The owner's areas are 1 to 3, and 4 and 5.
+priv fn area_world() -> Made {
+    let made = Made.new(0x10_0000, 0xd000)
+    for id in 1..=6u32 { made.put_u32(area_province(id) + Province.ID.offset, id) }
+    put_area(mut made, 0, [2, 3], 3, [1])
+    put_area(mut made, 1, [4, 5], 4, [0])
+    put_neighbours(mut made, 1, [2])
+    put_neighbours(mut made, 2, [1, 3, 4])
+    put_neighbours(mut made, 3, [2, 5])
+    put_neighbours(mut made, 4, [2, 5])
+    put_neighbours(mut made, 5, [3, 4, 6])
+    put_neighbours(mut made, 6, [5])
+    made
+}
+priv fn area_rows() -> Vec<ProvinceRow> { [ProvinceRow { id: i + 1, state: 0, owner: 0, controller: 0, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0 } for i in 0..6u32] }
+priv fn area_pointers() -> Vec<ProvinceControllerAreasPointers> {
+    let owners = [0x10_c800u64, 0x10_c800, 0x10_c800, 0x10_c810, 0x10_c810, 0]
+    let controllers = [0u64, area_at(0), area_at(0), area_at(1), area_at(1), 0]
+    [ProvinceControllerAreasPointers { province: area_province(i + 1), definition: area_definition(i + 1), controller: controllers[i.to_u64()], owner: owners[i.to_u64()] } for i in 0..6u32]
+}
+priv fn no_areas() -> ProvinceControllerAreasOutput { ProvinceControllerAreasOutput { nodes: [], neighbours: [] } }
+priv fn has_labels(rows: [ProvinceRow], controllers: [u32], owners: [u32], nodes: [bool]) -> bool {
+    for i in 0..rows.len() { if rows[i].controller_area != .Some(controllers[i]) || rows[i].owner_area != .Some(owners[i]) || rows[i].area_node.is_some() != nodes[i] { return false } }
+    true
+}
+priv fn node_is(output: ProvinceControllerAreasOutput, at: u64, label: u32, first_land: Option<u32>, neighbours: Option<Vec<u32>>) -> bool {
+    let node = output.nodes[at]
+    let own: Option<Vec<u32>> = if output.neighbours(node) is .Some(found) { .Some(found.to_vec()) } else { .None }
+    node.label == label && node.first_land == first_land && own == neighbours
+}
+priv const AREA_TAKE: Option<[u64; 2]> = .Some([3, 4])
+
+test "an area has the number of its smallest province, and one node" {
+    provide { engine.memory.Memory.Recorded(area_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let store = ProvinceControllerAreasStore.new()
+        let (rows, output) = (area_rows(), no_areas())
+        let counts = store.capture(mut rows, area_pointers(), mut output, AREA_TAKE)?
+        assert counts.full && !counts.quiet && counts.read == 2
+        assert has_labels(rows, [0, 2, 2, 4, 4, 0], [1, 1, 1, 4, 4, 0], [false, true, false, true, false, false])
+        assert output.nodes.len() == 2
+        assert node_is(output, 0, 2, .Some(3), .Some([4])) && node_is(output, 1, 4, .Some(4), .Some([2]))
+        assert output.nodes[rows[1].area_node ?? 9].label == 2
+    }
+}
+test "a province that changed hands gives both areas new numbers" {
+    let store = ProvinceControllerAreasStore.new()
+    let (rows, output) = (area_rows(), no_areas())
+    provide { engine.memory.Memory.Recorded(area_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { let _ = store.capture(mut rows, area_pointers(), mut output, AREA_TAKE)? }
+    let made = area_world()
+    put_area(mut made, 0, [3], 3, [1])
+    put_area(mut made, 1, [2, 4, 5], 4, [0])
+    let pointers = area_pointers()
+    pointers[1].controller = area_at(1)
+    store.marks.push(2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let counts = store.capture(mut rows, pointers, mut output, AREA_TAKE)?
+        assert !counts.full && !counts.quiet && counts.changed == 1 && counts.read == 2
+        assert has_labels(rows, [0, 2, 3, 2, 2, 0], [1, 1, 1, 4, 4, 0], [false, true, true, false, false, false])
+        assert node_is(output, 0, 2, .Some(4), .Some([3])) && node_is(output, 1, 3, .Some(3), .Some([2]))
+    }
+}
+test "a fault in an area hides only what it touches, and a short list hides all" {
+    let made = area_world()
+    made.put_u8(area_at(0) + AREA_CONTACTS + 20, 1)
+    made.put_u32(area_at(1) + engine.parts.ControllerArea.PROVINCE_DATA.offset + 12, 3)
+    let (rows, output) = (area_rows(), no_areas())
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let store = ProvinceControllerAreasStore.new()
+        let _ = store.capture(mut rows, area_pointers(), mut output, AREA_TAKE)?
+        assert node_is(output, 0, 2, .Some(3), .None) && node_is(output, 1, 4, .None, .None)
+    }
+    let made = area_world()
+    made.put_u64(0x10_b000, area_at(5))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let store = ProvinceControllerAreasStore.new()
+        let _ = store.capture(mut rows, area_pointers(), mut output, AREA_TAKE)?
+        assert node_is(output, 0, 2, .Some(3), .None)
+        let short = area_pointers()
+        short.truncate(5)
+        assert (try store.capture(mut rows, short, mut output, AREA_TAKE)).is_err()
+        for row in rows { assert row.controller_area.is_none() }
+        assert output.nodes.is_empty()
+    }
+}
+
+// ---- the order of units ----
+
+priv const ORDERED_UNITS: [u64; 3] = [0x6000, 0x7000, 0x8000]
+priv fn ordered_handle(index: u64) -> u64 { ((index + 1) << 32) | 4713 }
+/// One province at 0x2000 with a division, a task force and a railway gun in turn on land, and the task force at sea.
+priv fn ordered_world(on_land: u64, at_sea: u64) -> Made {
+    let made = Made.new(0x1000, 0x8000)
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x1800, 2)
+    made.put_u64(0x1808, 0x2000)
+    made.put_u64(0x2000, Province.VTABLE_RVA.at)
+    made.put_u32(0x2000 + Province.ID.offset, 1)
+    made.put_list(0x2000 + Province.OCCUPANTS.offset, 0x3000, on_land.to_u32())
+    made.put_list(0x2000 + Province.NAVAL_OCCUPANTS.offset, 0x3400, at_sea.to_u32())
+    for i in 0..on_land { made.put_u64(0x3000 + i * 8, ORDERED_UNITS[i % 3]) }
+    for i in 0..at_sea { made.put_u64(0x3400 + i * 8, ORDERED_UNITS[1]) }
+    made.put_u64(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0x4000)
+    let kinds = [(0u32, engine.army.Army.VTABLE_RVA), (1, engine.ship.TaskForce.VTABLE_RVA), (13, engine.parts.RailwayGun.VTABLE_RVA)]
+    for i in 0..3u64 {
+        let unit = ORDERED_UNITS[i]
+        made.put_u64(unit, kinds[i].1.at)
+        made.put_u32(unit + 8, kinds[i].0)
+        made.put_u64(unit + engine.army.Unit.HANDLE.offset, ordered_handle(i))
+        made.put_u64(unit + engine.army.Unit.LOCATION.offset, 0x2000)
+        put_bucket(mut made, ordered_handle(i), 0x4000, 0x4100, unit + 0x10, 3)
+    }
+    made
+}
+priv struct ReadOrder { walk: UnitOrderWalk, rows: Vec<UnitOrderRow>, handles: Vec<u64>, land: Vec<(u32, u64)> }
+priv fn order_of(move image: engine.memory.Image, listed: Option<[u32]>) -> ReadOrder {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<UnitOrderRow> = []
+        let handles: Vec<u64> = []
+        let land: Vec<(u32, u64)> = []
+        let walk = Province.walk_unit_order(0x1000, listed, mut rows, mut handles, { _ => .None }, { province, handle =>
+            land.push((province, handle))
+            Result<(), engine.memory.Refused>.Ok(())
+        })
+        ReadOrder { walk: move walk, rows: move rows, handles: move handles, land: move land }
+    }
+}
+
+test "units keep the game's order, and only divisions on land are heard" {
+    let read = order_of(ordered_world(67, 5).image(), .None)
+    assert read.walk == UnitOrderWalk { outcome: .Rows(1), len: 72, required: 72 }
+    assert read.rows == [UnitOrderRow { province: 1, mixed: [0, 67], naval: [67, 5] }]
+    for i in 0..72u64 { assert read.handles[i] == ordered_handle(if i < 67 { i % 3 } else { 1 }) }
+    assert read.land.len() == 23
+    for one in read.land { assert one == (1u32, ordered_handle(0)) }
+    let one: Vec<u32> = [1]
+    let listed = order_of(ordered_world(67, 5).image(), .Some(one.view_of()))
+    assert listed.walk == read.walk && listed.rows == read.rows && listed.handles == read.handles && listed.land == read.land
+    let none: Vec<u32> = []
+    let empty = order_of(ordered_world(5, 2).image_without(0x1808), .Some(none.view_of()))
+    assert empty.walk.outcome == engine.memory.Outcome.Rows(0) && empty.land.is_empty()
+    let far: Vec<u32> = [2]
+    assert order_of(ordered_world(5, 2).image(), .Some(far.view_of())).walk.outcome == unavailable("province order listed province outside census")
+}
+test "a unit that is not what its province says refuses the order by name" {
+    let cases: Vec<(u64, u64, u64, str)> = [
+        (0x6000, 7, 8, "counter unit identity invalid")
+        (0x6000 + engine.army.Unit.LOCATION.offset, 0x2001, 8, "province unit roster backlink mismatch")
+        (0x4014, 6, 4, "reference header invalid")
+        (0x2000, 7, 8, "province order identity mismatch")
+        (0x3008, 0, 8, "counter unit header unreadable")
+    ]
+    for (at, value, width, why) in cases {
+        let made = ordered_world(5, 2)
+        made.put(at, value, width)
+        let read = order_of(made.image(), .None)
+        assert read.walk.outcome == unavailable(why) && read.rows.is_empty()
+    }
+    // A division in the list of ships.
+    let made = ordered_world(5, 2)
+    made.put_u64(0x7000, engine.army.Army.VTABLE_RVA.at)
+    made.put_u32(0x7008, 0)
+    assert order_of(made.image(), .None).walk.outcome == unavailable("province unit roster backlink mismatch")
+    for (hole, why) in [(0x1808u64, "province order slot unreadable"), (0x2000 + Province.ID.offset, "province order identity mismatch"), (0x2000 + Province.NAVAL_OCCUPANTS.offset, "province order header unreadable"), (0x3018, "province order pointers unreadable")] {
+        assert order_of(ordered_world(5, 2).image_without(hole), .None).walk.outcome == unavailable(why)
+    }
+}
+
+// ---- provinces for units on the move ----
+
+priv const MOVING: u32 = 80
+priv fn moving_province(id: u32) -> u64 { 0x4000 + id.to_u64() * 0x200 }
+priv fn moving_definition(id: u32) -> u64 { 0x1_4000 + id.to_u64() * 0x100 }
+/// Eighty provinces. Those that end in 3 are not there, in 4 are of another class, in 5 have another number, and in 6 have
+/// no definition.
+priv fn moving_world() -> Made {
+    let made = Made.new(0x1000, 0x1_9000)
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x2000, MOVING - 2)
+    for id in 0..MOVING {
+        if id % 10 == 3 { continue }
+        let at = moving_province(id)
+        made.put_u64(0x2000 + id.to_u64() * 8, at)
+        made.put_u64(at, Province.VTABLE_RVA.at + (if id % 10 == 4 { 1u64 } else { 0 }))
+        made.put_u32(at + Province.ID.offset, id + (if id % 10 == 5 { 1u32 } else { 0 }))
+        made.put_u64(at + Province.STATE.offset, 0x10_0000 + id.to_u64())
+        made.put_u32(at + Province.CONTROLLER.offset, id * 3)
+        made.put_u64(at + Province.CONTROLLER_AREA.offset, 0x20_0000 + id.to_u64())
+        made.put_u64(at + Province.STRATEGIC_REGION.offset, 0x30_0000 + id.to_u64())
+        made.put_u64(at + Province.DEFINITION.offset, if id % 10 == 6 { 0 } else { moving_definition(id) })
+        made.put_u8(moving_definition(id) + ProvinceDefinition.TERRAIN_FLAGS.offset, id.to_u8())
+    }
+    made
+}
+priv fn moving_list() -> engine.memory.List { engine.memory.List { data: 0x2000, count: MOVING - 2 } }
+priv struct Moved { pointers: Vec<Option<u64>>, rows: Vec<Result<MovementProvince, engine.memory.Refused>> }
+priv fn moved(move image: engine.memory.Image, ids: [u32]) -> Moved {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let found = Moved { pointers: [], rows: [] }
+        Province.movement_provinces_with_pointers(moving_list(), ids) { _, at, row =>
+            found.pointers.push(at)
+            found.rows.push(row.clone())
+        }
+        found
+    }
+}
+
+test "a province says its state, controller, area, region and ground, each on its own" {
+    let ids = [i for i in 0..MOVING]
+    let found = moved(moving_world().image(), ids)
+    assert found.rows.len() == MOVING.to_u64()
+    assert found.rows[7] == .Ok(MovementProvince { state: .Ok(0x10_0007), controller: .Ok(21), controller_area: .Ok(0x20_0007), strategic_region: .Ok(0x30_0007), terrain_flags: .Ok(7) })
+    assert found.pointers[7] == .Some(moving_province(7))
+    for id in [73u64, 74, 75] { assert why_of(found.rows[id].clone()) == "movement province identity mismatch" }
+    assert why_of(found.rows[78].clone()) == "movement province outside the province array"
+    let .Ok(pathless) = found.rows[76].clone() else { assert false }
+    assert why_of(pathless.terrain_flags.clone()) == "movement province definition flags unreadable" && pathless.state == .Ok(0x10_004c)
+    for field in [Province.STATE.offset, Province.CONTROLLER.offset, Province.CONTROLLER_AREA.offset, Province.DEFINITION.offset] {
+        let part = moved(moving_world().image_without(moving_province(7) + field), ids)
+        let .Ok(row) = part.rows[7].clone() else { assert false }
+        assert row.strategic_region == .Ok(0x30_0007)
+        assert row.state.is_err() == (field == Province.STATE.offset) && row.controller.is_err() == (field == Province.CONTROLLER.offset)
+        assert row.controller_area.is_err() == (field == Province.CONTROLLER_AREA.offset) && row.terrain_flags.is_err() == (field == Province.DEFINITION.offset)
+        assert part.rows[8] == found.rows[8]
+    }
+}
+test "one province at a time comes to what many at once come to" {
+    let ids = [i for i in 0..MOVING]
+    for hole in [0u64, 0x2000 + 62 * 8, moving_province(1), moving_province(63) + Province.ID.offset, moving_province(64) + Province.CONTROLLER.offset, moving_definition(65) + ProvinceDefinition.TERRAIN_FLAGS.offset] {
+        let many = moved(moving_world().image_without(hole), ids)
+        for id in [0u32, 1, 6, 62, 63, 64, 65, 74, 79] {
+            let alone = moved(moving_world().image_without(hole), [id])
+            assert alone.rows[0] == many.rows[id.to_u64()] && alone.pointers[0] == many.pointers[id.to_u64()]
+        }
+    }
+}
+test "the numbers of provinces are the same one by one and in batches" {
+    for hole in [0u64, moving_province(20) + Province.ID.offset, 0x2000 + 21 * 8] {
+        provide { engine.memory.Memory.Recorded(moving_world().image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let batched = GeometryPacket.vacant()
+            let single = GeometryPacket.vacant()
+            batched.begin(0x1000)?
+            single.begin(0x1000)?
+            let pointers: Vec<u64> = [0]
+            for id in 1..70u32 { if id % 10 != 3 { pointers.push(moving_province(id)) } }
+            let first: u64 = 0
+            while first < pointers.len() {
+                let some = pointers.view_of()[first..std.num.min(first + 64, pointers.len())]
+                batched.stage_province_ids(some)
+                for pointer in some {
+                    let one = try batched.acquire_province_id(pointer)
+                    let other = try single.acquire_province_id(pointer)
+                    assert one == other
+                    if pointer == 0 { assert one == .Ok(0) }
+                    if pointer == moving_province(4) || pointer == moving_province(5) { assert one.is_err() }
+                    if pointer == moving_province(22) { assert one == .Ok(22) }
+                }
+                first += some.len()
+            }
+        }
+    }
+}
+
+// ---- the definitions of all provinces ----
+
+priv const CENSUS_PROVINCES: [u64; 2] = [0x3000, 0x4000]
+/// Two provinces with their definitions 0x800 behind them. The first has a kind of ground and two neighbours, the second
+/// none and one.
+priv fn census_world() -> Made {
+    let made = Made.new(0x1000, 0x5000)
+    made.put_u64(GameState.SINGLETON_RVA.at, 0x1000)
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x2000, 3)
+    made.put_u64(0x2100, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_u32(0x2100 + engine.parts.TerrainType.DATABASE_INDEX.offset, 7)
+    made.put_u64(0x2200, engine.parts.TerrainType.NULL_VTABLE_RVA.at)
+    for (i, terrain, flags, count) in [(0u64, 0x2100u64, 9u8, 2u32), (1, 0x2200, 16, 1)] {
+        let at = CENSUS_PROVINCES[i]
+        made.put_u64(0x2008 + i * 8, at)
+        made.put_u64(at, Province.VTABLE_RVA.at)
+        made.put_u32(at + Province.ID.offset, i.to_u32() + 1)
+        made.put_u64(at + Province.DEFINITION.offset, at + 0x800)
+        made.put_u32(at + 0x800 + ProvinceDefinition.ID.offset, i.to_u32() + 1)
+        made.put_u8(at + 0x800 + ProvinceDefinition.TERRAIN_FLAGS.offset, flags)
+        made.put_u64(at + 0x800 + ProvinceDefinition.TERRAIN.offset, terrain)
+        made.put_list(at + 0x800 + ProvinceDefinition.NEIGHBOURS.offset, at + 0xc00, count)
+        put_way(mut made, at + 0xc00, crossed_way(if i == 0 { 2 } else { 1 }))
+    }
+    put_way(mut made, 0x3c30, long_way())
+    made
+}
+priv fn crossed_way(id: u32) -> engine.parts.ProvinceNeighbourRecord { engine.parts.ProvinceNeighbourRecord { id, crossing_kind: 3, flag: 1, distance: -233_333, crossing: [-1, 0] } }
+priv fn long_way() -> engine.parts.ProvinceNeighbourRecord { engine.parts.ProvinceNeighbourRecord { id: 5, crossing_kind: 0, flag: 0, distance: 0xffff_ffff, crossing: [120, 4000] } }
+priv fn put_way(mut made: Made, at: u64, way: engine.parts.ProvinceNeighbourRecord) {
+    made.put_u64(at, 0xaaaa_aaaa_aaaa_aaaa)
+    made.put_u32(at + engine.parts.ProvinceNeighbour.PROVINCE_ID.offset, way.id)
+    made.put_u8(at + engine.parts.ProvinceNeighbour.CROSSING_KIND.offset, way.crossing_kind)
+    made.put_u8(at + engine.parts.ProvinceNeighbour.FLAG.offset, way.flag)
+    made.put_i64(at + engine.parts.ProvinceNeighbour.MOVEMENT_DISTANCE.offset, way.distance)
+    made.put_i32(at + engine.parts.ProvinceNeighbour.CROSSING_POINT.offset, way.crossing[0])
+    made.put_i32(at + engine.parts.ProvinceNeighbour.CROSSING_POINT.offset + 4, way.crossing[1])
+}
+
+test "every definition has its ground and its ways as the game keeps them" {
+    provide { engine.memory.Memory.Recorded(census_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let census = ProvinceDefinition.read_movement_census()?
+        assert census.records == 3 && census.provinces.len() == 2
+        assert census.provinces[0] == .Ok(MovementDefinition { terrain_flags: 9, terrain_index: 7, neighbours: [crossed_way(2), long_way()] })
+        assert census.provinces[1] == .Ok(MovementDefinition { terrain_flags: 16, terrain_index: 0, neighbours: [crossed_way(1)] })
+        // The same ways, asked for one by one.
+        let packet = GeometryPacket.vacant()
+        packet.begin(0x1000)?
+        assert packet.acquire_crossing(1, 2)? == .Some(3) && packet.acquire_crossing(1, 5)? == .Some(0) && packet.acquire_crossing(1, 4)?.is_none()
+        assert (try packet.acquire_crossing(3, 1)).is_err()
+    }
+}
+test "one bad definition does not hide the others" {
+    let second = CENSUS_PROVINCES[1]
+    let cases: Vec<(u64, u64, u64, str)> = [
+        (0x2010, 0, 8, "census slot null")
+        (second, 0, 8, "province identity mismatch")
+        (second + Province.ID.offset, 1, 4, "province identity mismatch")
+        (second + 0x800 + ProvinceDefinition.ID.offset, 3, 4, "definition identity mismatch")
+        (0x2200, 0, 8, "terrain vtable mismatch")
+        (second + 0x800 + ProvinceDefinition.NEIGHBOURS.offset + 8, 0, 4, "neighbour header unreadable or invalid")
+        (second + 0x800 + ProvinceDefinition.NEIGHBOURS.offset, 0x5fff, 8, "neighbour entries unreadable")
+    ]
+    for (at, value, width, why) in cases {
+        let made = census_world()
+        made.put(at, value, width)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let census = ProvinceDefinition.read_movement_census()?
+            assert census.provinces[0].is_ok() && why_of(census.provinces[1].clone()) == why
+        }
+    }
+}
+
+// ---- the targets of raids ----
+
+/// A target at 0x1100 with a building, a province and a state.
+priv fn target_world() -> Made {
+    let made = Made.new(0x1000, 0x2000)
+    made.put_u64(0x1100 + RaidTarget.BUILDING.offset, 0x1200)
+    made.put_u64(0x1100 + RaidTarget.PROVINCE_ARM.offset, 0x1500)
+    made.put_u64(0x1100 + RaidTarget.STATE_ARM.offset, 0x1700)
+    made.put_u64(0x1200, Building.VTABLE_RVA.at)
+    made.put_u32(0x1200 + Building.TYPE_ID.offset, 0x2fb6)
+    made.put_u64(0x1200 + Building.BUILDING_STATUS.offset, 0x1600)
+    made.put_u64(0x1600, ProvinceBuildings.VTABLE_RVA.at)
+    made.put_u32(0x1600 + ProvinceBuildings.ID.offset, 9421)
+    made.put_u32(0x1600 + ProvinceBuildings.FLAGS.offset, game.values.native.province_buildings.PROVINCE_FLAG)
+    made.put_u64(0x1500, Province.VTABLE_RVA.at)
+    made.put_u32(0x1500 + Province.ID.offset, 6521)
+    made.put_u64(0x1700, State.VTABLE_RVA.at)
+    made.put_u32(0x1700 + State.ID.offset, 64)
+    made
+}
+test "a raid's target names its building, province and state on their own" {
+    let made = target_world()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert RaidTarget.read_row(0x1100)? == RaidTargetRow {
+            province: 6521, leader_province: 0, state: 64, building_type: 0x2fb6, building_location: 9421, building_flags: game.values.native.province_buildings.PROVINCE_FLAG
+            building_country: 0, leader_reference: 0, leader_country: .None, leader_refused: false
+        }
+    }
+    made.put_u64(0x1100 + RaidTarget.PROVINCE_ARM.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert RaidTarget.read_row(0x1100)?.province == 0 }
+    let made = target_world()
+    made.put_u64(0x1500, 7)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try RaidTarget.read_row(0x1100)) == "raid target province unreadable or not a province" }
+}
+test "an army leader answers only when nothing else is the target" {
+    let handle = (0x55u64 << 32) | 7
+    for (own_table, has_province, country, is_refused) in [(engine.army.ArmyLeader.VTABLE_RVA, false, Option<i32>.Some(12), false), (Province.VTABLE_RVA, false, Option<i32>.None, true), (Province.VTABLE_RVA, true, Option<i32>.None, false)] {
+        let made = target_world()
+        made.put_u64(0x1100 + RaidTarget.BUILDING.offset, 0)
+        made.put_u64(0x1100 + RaidTarget.STATE_ARM.offset, 0)
+        if !has_province { made.put_u64(0x1100 + RaidTarget.PROVINCE_ARM.offset, 0) }
+        made.put_u64(0x1118, handle)
+        put_reference(mut made, handle, 0x1800, 0x1900, 0x2800)
+        made.put_u64(0x2800, own_table.at)
+        made.put_i32(0x2800 + engine.army.ArmyLeader.CAPTOR_COUNTRY.offset, 12)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let row = RaidTarget.read_row(0x1100)?
+            assert row.leader_reference == handle && row.leader_country == country && row.leader_refused == is_refused
+        }
+    }
+}

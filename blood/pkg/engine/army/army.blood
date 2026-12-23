@@ -64,6 +64,7 @@ pub struct ArmyRow {
     pub theatre: Option<u64>
 }
 
+@derive(Copy)
 priv struct ArmyTables { countries: engine.memory.List, links: engine.memory.List, provinces: engine.memory.List }
 
 /// Pushes every division of the world, by the slots of their countries and then in the order of the country's list, and

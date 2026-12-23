@@ -4,7 +4,7 @@ namespace engine.world
 @derive(Copy)
 pub struct FactionTheaterManager {}
 
-priv const FactionTheaterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a98778 }
+pub const FactionTheaterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a98778 }
 /// Where a faction keeps its icon, and its manager of theatres.
 priv const FACTION_ICON: u64 = 0x548
 priv const FACTION_THEATER_MANAGER: u64 = 0x9f8

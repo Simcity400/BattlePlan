@@ -41,7 +41,7 @@ fn push_states(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engi
     for one in found { say(mut out, "controller", (one.0, one.1.clone())) }
 
     push_infrastructure(state, census, mut rows, mut out)
-    if census is .Err(refused) { out.push("state names !${refused.why} 0 0\nkept names !${refused.why} 0\n") } else { push_state_names(state, mut rows, mut kept, mut out) }
+    if census is .Err(refused) { out.push("state names !${refused.why} 0\nkept names !${refused.why} 0\n") } else { push_state_names(state, mut rows, mut kept, mut out) }
 
     let flags: Vec<engine.world.FlagRow> = []
     let read = if census is .Err(refused) { Result<(), engine.memory.Refused>.Err(engine.memory.Refused { why: refused.why.clone() }) } else { try engine.world.State.read_flags(state, sources, mut flags) }
@@ -113,7 +113,7 @@ priv fn push_infrastructure(state: u64, census: Result<(), engine.memory.Refused
 priv fn push_state_names(state: u64, mut rows: [engine.world.StateRow], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     let bytes: Vec<u8> = []
     let walk = engine.world.State.read_names(state, mut rows, mut bytes, engine.world.KeptNames { rows: [], bytes: [] }, { _ => false }, { id => (id % 2 == 0, id % 3 == 0) })
-    say(mut out, "state names", (walk.outcome.clone(), walk.bytes_len, walk.required_bytes))
+    say(mut out, "state names", (walk.outcome.clone(), walk.bytes_len))
     let is_named = walk.outcome is .Rows(_)
     for i in 0..rows.len() {
         if !is_named {

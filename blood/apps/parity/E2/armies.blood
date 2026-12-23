@@ -196,9 +196,9 @@ priv fn status(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) need
                     for i in 0..seeds.len() { say(mut out, "maxima", plan.maxima(i)) }
                 }
             }
-            .Err(why) => say_two(mut out, "status", Result<u8, engine.memory.Refused>.Err(why.clone()), refused)
+            .Err(why) => say(mut out, "status !", hollow(why.why))
         }
-    } else if planned is .Err(why) { say_two(mut out, "status", Result<u8, engine.memory.Refused>.Err(why.clone()), 0u8) }
+    } else if planned is .Err(why) { say(mut out, "status !", hollow(why.why)) }
     let nothing: Vec<Option<i64>> = []
     let whole = try engine.army.DivisionStatus.capture(state, seeds, source, held, nothing)
     say(mut out, "whole", match whole {
@@ -206,10 +206,10 @@ priv fn status(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) need
         .Err(why) => engine.memory.Outcome.Unavailable(why.why.clone())
     })
 
-    for nobody in [false, true] {
+    for asked in 0..3 {
         let bans: Vec<engine.army.RetreatBanRow> = []
         try {
-            let commanders = engine.army.Commanders.capture(seeds, source, { owner => owner_of(owner, nobody) }, mut bans, { _ => .None })?
+            let commanders = engine.army.Commanders.capture(seeds, source, { owner => owner_of(owner, asked) }, mut bans, { _ => .None })?
             say(mut out, "bans", bans.len())
             for row in bans { say(mut out, "ban", row) }
             for held in commanders.bans() { say(mut out, "held", held) }
@@ -252,9 +252,9 @@ priv fn status(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) need
         say_two(mut out, "supplied", one, try engine.army.UnitSupplyInputs.origin_demand(seeds[i].pointer))
     }
 }
-priv fn owner_of(owner: u32, nobody: bool) -> Result<Option<u32>, engine.memory.Refused> {
-    if owner == 4 { return .Err(engine.memory.Refused { why: "nobody knows" }) }
-    if nobody || owner % 5 != 0 { .Ok(.Some(owner)) } else { .Ok(.None) }
+priv fn owner_of(owner: u32, asked: u64) -> Result<Option<u32>, engine.memory.Refused> {
+    if asked == 0 && owner == 4 { return .Err(engine.memory.Refused { why: "nobody knows" }) }
+    if asked == 1 || owner % 5 != 0 { .Ok(.Some(owner)) } else { .Ok(.None) }
 }
 
 priv fn movement(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
@@ -431,7 +431,7 @@ priv fn commander(pointer: u64, mut out: str) needs { engine.memory.Game } {
     let id: u32 = 7
     if identity is .Ok(found) {
         kind = found.0
-        id = found.1
+        id = found.2
     }
     let rows: Vec<engine.army.TraitRow> = []
     let tokens: Vec<u8> = []
