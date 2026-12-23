@@ -1,0 +1,1221 @@
+/// The details of land and naval combats: sides, commanders, modifiers and results.
+namespace record.tables.domains.land
+
+@derive(Eq)
+pub struct CombatModifierValue {
+    pub id: u32
+    pub value_a: i64
+    pub value_b: i64
+}
+
+@derive(Eq)
+pub struct LandCombatCommanderTrait {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub kind: u32
+    pub relevant: u8
+    pub token: Vec<u8>
+}
+
+priv const LAND_COMBAT_COMMANDER_TRAIT_EMPTY: str = "noncanonical empty part of a commander trait"
+
+impl record.rows.Value for LandCombatCommanderTrait {
+    fn zero() -> LandCombatCommanderTrait { LandCombatCommanderTrait { token_id: record.rows.Value.zero(), definition_ordinal: record.rows.Value.zero(), kind: record.rows.Value.zero(), relevant: record.rows.Value.zero(), token: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: LandCombatCommanderTrait, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.relevant, 0) | record.rows.flag_of(x.kind, 2) | record.rows.flag_of(x.token, 3)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.token_id, mut out)?
+        record.rows.Value.put(x.definition_ordinal, mut out)?
+        record.rows.put_held(x.kind, mut out)?
+        record.rows.put_two(x.relevant, mut out)
+        record.rows.put_held(x.token, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> LandCombatCommanderTrait fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 4 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid commander trait flags" } }
+        let token_id: i32 = record.rows.Value.take(bytes, mut at)?
+        let definition_ordinal: i32 = record.rows.Value.take(bytes, mut at)?
+        let kind: u32 = record.rows.take_held(flags, 2, bytes, mut at, LAND_COMBAT_COMMANDER_TRAIT_EMPTY)?
+        let relevant = record.rows.take_two(flags, 0, bytes, mut at, LAND_COMBAT_COMMANDER_TRAIT_EMPTY)?
+        let token: Vec<u8> = record.rows.take_held(flags, 3, bytes, mut at, LAND_COMBAT_COMMANDER_TRAIT_EMPTY)?
+        LandCombatCommanderTrait { token_id, definition_ordinal, kind, relevant, token }
+    }
+}
+
+@derive(Eq)
+pub struct LandCombatCommanderLearningTrait {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub required_experience: i32
+    pub experience: i64
+    pub token: Vec<u8>
+}
+
+impl record.rows.Value for LandCombatCommanderLearningTrait {
+    fn zero() -> LandCombatCommanderLearningTrait { LandCombatCommanderLearningTrait { token_id: record.rows.Value.zero(), definition_ordinal: record.rows.Value.zero(), required_experience: record.rows.Value.zero(), experience: record.rows.Value.zero(), token: record.rows.Value.zero() } }
+    fn least() -> u64 { 5 }
+    fn put(x: LandCombatCommanderLearningTrait, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.token_id, mut out)?
+        record.rows.Value.put(x.definition_ordinal, mut out)?
+        record.rows.Value.put(x.required_experience, mut out)?
+        record.rows.Value.put(x.experience, mut out)?
+        record.rows.Value.put(x.token, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> LandCombatCommanderLearningTrait fails { record.Invalid } {
+        let token_id: i32 = record.rows.Value.take(bytes, mut at)?
+        let definition_ordinal: i32 = record.rows.Value.take(bytes, mut at)?
+        let required_experience: i32 = record.rows.Value.take(bytes, mut at)?
+        let experience: i64 = record.rows.Value.take(bytes, mut at)?
+        let token: Vec<u8> = record.rows.Value.take(bytes, mut at)?
+        LandCombatCommanderLearningTrait { token_id, definition_ordinal, required_experience, experience, token }
+    }
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LandCombatCommanderPortraitModifier {
+    pub source: u8
+    pub id: u32
+    pub value: i64
+    pub metadata_flags: u32
+    pub category_mask: u32
+    pub feature_selector: u32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatCommanderPortraitTooltip {
+    pub source: u8
+    pub bucket: u32
+    pub key: u32
+    pub text: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CombatCommanderSkillDefinition {
+    pub present: u8
+    pub valid: u8
+    pub level: i32
+    pub required_experience: i32
+    pub category: i32
+}
+
+@derive(Eq)
+pub struct CombatCommanderPortraitEntry {
+    pub role: u32
+    pub size: u32
+    pub is_set: u8
+    pub kind: u32
+    pub text: Vec<u8>
+}
+
+priv const COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY: str = "noncanonical empty part of a commander portrait"
+
+impl record.rows.Value for CombatCommanderPortraitEntry {
+    fn zero() -> CombatCommanderPortraitEntry { CombatCommanderPortraitEntry { role: record.rows.Value.zero(), size: record.rows.Value.zero(), is_set: record.rows.Value.zero(), kind: record.rows.Value.zero(), text: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: CombatCommanderPortraitEntry, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.is_set, 0) | record.rows.flag_of(x.role, 2) | record.rows.flag_of(x.size, 3) | record.rows.flag_of(x.kind, 4)
+            | record.rows.flag_of(x.text, 5)
+        out.push_byte(flags.to_u8())
+        record.rows.put_two(x.is_set, mut out)
+        record.rows.put_held(x.role, mut out)?
+        record.rows.put_held(x.size, mut out)?
+        record.rows.put_held(x.kind, mut out)?
+        record.rows.put_held(x.text, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> CombatCommanderPortraitEntry fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 6 != 0 || flags & 3 == 3 { fail record.Invalid { why: "invalid commander portrait entry flags" } }
+        let is_set = record.rows.take_two(flags, 0, bytes, mut at, COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY)?
+        let role: u32 = record.rows.take_held(flags, 2, bytes, mut at, COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY)?
+        let size: u32 = record.rows.take_held(flags, 3, bytes, mut at, COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY)?
+        let kind: u32 = record.rows.take_held(flags, 4, bytes, mut at, COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY)?
+        let text: Vec<u8> = record.rows.take_held(flags, 5, bytes, mut at, COMBAT_COMMANDER_PORTRAIT_ENTRY_EMPTY)?
+        CombatCommanderPortraitEntry { role, size, is_set, kind, text }
+    }
+}
+
+@derive(Eq)
+pub struct CombatCommanderPresentation {
+    pub character: u64
+    pub character_state: u8
+    pub character_country: u32
+    pub character_gender: u32
+    pub character_role_leader: u64
+    pub character_fallback_leader: u64
+    pub character_role_source: u8
+    pub fallback_text: [Vec<u8>; 3]
+    pub portraits: Vec<CombatCommanderPortraitEntry>
+    pub role_traits: Vec<LandCombatCommanderTrait>
+}
+
+priv const COMBAT_COMMANDER_PRESENTATION_EMPTY: str = "noncanonical empty part of a commander presentation"
+
+impl record.rows.Value for CombatCommanderPresentation {
+    fn zero() -> CombatCommanderPresentation { CombatCommanderPresentation { character: record.rows.Value.zero(), character_state: record.rows.Value.zero(), character_country: record.rows.Value.zero(), character_gender: record.rows.Value.zero(), character_role_leader: record.rows.Value.zero(), character_fallback_leader: record.rows.Value.zero(), character_role_source: record.rows.Value.zero(), fallback_text: record.rows.Value.zero(), portraits: record.rows.Value.zero(), role_traits: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: CombatCommanderPresentation, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.character, 0) | record.rows.flag_of(x.character_state, 1) | record.rows.flag_of(x.character_country, 2)
+            | record.rows.flag_of(x.character_gender, 3) | record.rows.flag_of(x.character_role_leader, 4) | record.rows.flag_of(x.character_fallback_leader, 5)
+            | record.rows.flag_of(x.character_role_source, 6) | record.rows.flag_of(x.fallback_text[0], 7) | record.rows.flag_of(x.fallback_text[1], 8)
+            | record.rows.flag_of(x.fallback_text[2], 9) | record.rows.flag_of(x.portraits, 10) | record.rows.flag_of(x.role_traits, 11)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.put_held(x.character, mut out)?
+        record.rows.put_held(x.character_state, mut out)?
+        record.rows.put_held(x.character_country, mut out)?
+        record.rows.put_held(x.character_gender, mut out)?
+        record.rows.put_held(x.character_role_leader, mut out)?
+        record.rows.put_held(x.character_fallback_leader, mut out)?
+        record.rows.put_held(x.character_role_source, mut out)?
+        record.rows.put_held(x.fallback_text[0], mut out)?
+        record.rows.put_held(x.fallback_text[1], mut out)?
+        record.rows.put_held(x.fallback_text[2], mut out)?
+        record.rows.put_held(x.portraits, mut out)?
+        record.rows.put_held(x.role_traits, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> CombatCommanderPresentation fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 12 != 0 { fail record.Invalid { why: "invalid commander presentation flags" } }
+        let character: u64 = record.rows.take_held(flags, 0, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_state: u8 = record.rows.take_held(flags, 1, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_country: u32 = record.rows.take_held(flags, 2, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_gender: u32 = record.rows.take_held(flags, 3, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_role_leader: u64 = record.rows.take_held(flags, 4, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_fallback_leader: u64 = record.rows.take_held(flags, 5, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let character_role_source: u8 = record.rows.take_held(flags, 6, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let fallback_text_0: Vec<u8> = record.rows.take_held(flags, 7, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let fallback_text_1: Vec<u8> = record.rows.take_held(flags, 8, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let fallback_text_2: Vec<u8> = record.rows.take_held(flags, 9, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let portraits: Vec<CombatCommanderPortraitEntry> = record.rows.take_held(flags, 10, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        let role_traits: Vec<LandCombatCommanderTrait> = record.rows.take_held(flags, 11, bytes, mut at, COMBAT_COMMANDER_PRESENTATION_EMPTY)?
+        CombatCommanderPresentation { character, character_state, character_country, character_gender, character_role_leader, character_fallback_leader, character_role_source, fallback_text: [fallback_text_0, fallback_text_1, fallback_text_2], portraits, role_traits }
+    }
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalCommanderInputs {
+    pub commander: u64
+    pub country: u32
+    pub category: i32
+    pub experience: i64
+    pub skills: [i32; 5]
+    pub skill_definitions: [CombatCommanderSkillDefinition; 5]
+    pub next_skill: CombatCommanderSkillDefinition
+    pub name: Vec<u8>
+    pub description: Vec<u8>
+    pub presentation: CombatCommanderPresentation
+    pub traits: Vec<LandCombatCommanderTrait>
+    pub learning_traits: Vec<LandCombatCommanderLearningTrait>
+    pub learning_threshold: i64
+    pub modifiers: Vec<LandCombatCommanderPortraitModifier>
+    pub modifier_feature_flags: u32
+    pub modifier_callback_kind: u8
+    pub tooltips: Vec<LandCombatCommanderPortraitTooltip>
+    pub timed_traits: record.rows.Recorded<Vec<LandCombatCommanderTimedTrait>>
+}
+
+@derive(Eq)
+pub struct LandCombatSideDetails {
+    pub committed: Vec<u64>
+    pub reserves: Vec<u64>
+    pub tactic_id: i32
+    pub tactic_kind: u8
+    pub tactic_counter_id: u32
+    pub tactic_token: Vec<u8>
+    pub air_counts: Vec<i32>
+    pub anti_air_attack: record.rows.Unwritten<i64>
+    pub air_kills: u32
+    pub damage: [i64; 2]
+    pub ground_damage: record.rows.Nothing
+    pub prevented_damage: record.rows.Unwritten<[i64; 2]>
+    pub organisation_loss_sum: i64
+    pub organisation_loss_count: u32
+    pub commander: u64
+    pub commander_skill: i32
+    pub commander_category: i32
+    pub commander_country: u32
+    pub commander_experience: record.rows.Nothing
+    pub commander_name_token: Vec<u8>
+    pub commander_description_token: record.rows.Nothing
+    pub commander_formation: u64
+    pub presentation: CombatCommanderPresentation
+    pub traits: Vec<LandCombatCommanderTrait>
+    pub timed_traits: record.rows.Nothing
+    pub learning_traits: record.rows.Nothing
+}
+
+priv const LAND_COMBAT_SIDE_DETAILS_EMPTY: str = "noncanonical empty part of a land combat side"
+
+impl record.rows.Value for LandCombatSideDetails {
+    fn zero() -> LandCombatSideDetails { LandCombatSideDetails { committed: record.rows.Value.zero(), reserves: record.rows.Value.zero(), tactic_id: record.rows.Value.zero(), tactic_kind: record.rows.Value.zero(), tactic_counter_id: record.rows.Value.zero(), tactic_token: record.rows.Value.zero(), air_counts: record.rows.Value.zero(), anti_air_attack: record.rows.Value.zero(), air_kills: record.rows.Value.zero(), damage: record.rows.Value.zero(), ground_damage: record.rows.Value.zero(), prevented_damage: record.rows.Value.zero(), organisation_loss_sum: record.rows.Value.zero(), organisation_loss_count: record.rows.Value.zero(), commander: record.rows.Value.zero(), commander_skill: record.rows.Value.zero(), commander_category: record.rows.Value.zero(), commander_country: record.rows.Value.zero(), commander_experience: record.rows.Value.zero(), commander_name_token: record.rows.Value.zero(), commander_description_token: record.rows.Value.zero(), commander_formation: record.rows.Value.zero(), presentation: record.rows.Value.zero(), traits: record.rows.Value.zero(), timed_traits: record.rows.Value.zero(), learning_traits: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: LandCombatSideDetails, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let blank_presentation: CombatCommanderPresentation = record.rows.Value.zero()
+        let flags = record.rows.flag(!x.committed.is_empty(), 0) | record.rows.flag(!x.reserves.is_empty(), 1) | record.rows.flag_of(x.tactic_id, 2)
+            | record.rows.flag_of(x.tactic_kind, 3) | record.rows.flag_of(x.tactic_counter_id, 4) | record.rows.flag_of(x.tactic_token, 5)
+            | record.rows.flag_of(x.air_counts, 6) | record.rows.flag_of(x.air_kills, 7) | record.rows.flag_of(x.damage[0], 8) | record.rows.flag_of(x.damage[1], 9)
+            | record.rows.flag_of(x.organisation_loss_sum, 10) | record.rows.flag_of(x.organisation_loss_count, 11) | record.rows.flag_of(x.commander, 12)
+            | record.rows.flag_of(x.commander_skill, 13) | record.rows.flag_of(x.commander_category, 14) | record.rows.flag_of(x.commander_country, 15)
+            | record.rows.flag_of(x.commander_name_token, 16) | record.rows.flag_of(x.commander_formation, 17)
+            | record.rows.flag(x.presentation != blank_presentation, 18) | record.rows.flag_of(x.traits, 19)
+        record.codec.push_varint_u64(mut out, flags)
+        if !x.committed.is_empty() { record.codec.push_handles(mut out, x.committed)? }
+        if !x.reserves.is_empty() { record.codec.push_handles(mut out, x.reserves)? }
+        record.rows.put_held(x.tactic_id, mut out)?
+        record.rows.put_held(x.tactic_kind, mut out)?
+        record.rows.put_held(x.tactic_counter_id, mut out)?
+        record.rows.put_held(x.tactic_token, mut out)?
+        record.rows.put_held(x.air_counts, mut out)?
+        record.rows.put_held(x.air_kills, mut out)?
+        record.rows.put_held(x.damage[0], mut out)?
+        record.rows.put_held(x.damage[1], mut out)?
+        record.rows.put_held(x.organisation_loss_sum, mut out)?
+        record.rows.put_held(x.organisation_loss_count, mut out)?
+        record.rows.put_held(x.commander, mut out)?
+        record.rows.put_held(x.commander_skill, mut out)?
+        record.rows.put_held(x.commander_category, mut out)?
+        record.rows.put_held(x.commander_country, mut out)?
+        record.rows.put_held(x.commander_name_token, mut out)?
+        record.rows.put_held(x.commander_formation, mut out)?
+        if x.presentation != blank_presentation { record.rows.Value.put(x.presentation, mut out)? }
+        record.rows.put_held(x.traits, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> LandCombatSideDetails fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 20 != 0 { fail record.Invalid { why: "invalid land combat side flags" } }
+        let committed: Vec<u64> = if (flags >> 0) & 1 == 0 { [] } else { record.codec.take_handles(bytes, mut at)? }
+        if committed.is_empty() && (flags >> 0) & 1 != 0 { fail record.Invalid { why: LAND_COMBAT_SIDE_DETAILS_EMPTY } }
+        let reserves: Vec<u64> = if (flags >> 1) & 1 == 0 { [] } else { record.codec.take_handles(bytes, mut at)? }
+        if reserves.is_empty() && (flags >> 1) & 1 != 0 { fail record.Invalid { why: LAND_COMBAT_SIDE_DETAILS_EMPTY } }
+        let tactic_id: i32 = record.rows.take_held(flags, 2, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let tactic_kind: u8 = record.rows.take_held(flags, 3, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let tactic_counter_id: u32 = record.rows.take_held(flags, 4, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let tactic_token: Vec<u8> = record.rows.take_held(flags, 5, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let air_counts: Vec<i32> = record.rows.take_held(flags, 6, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let air_kills: u32 = record.rows.take_held(flags, 7, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let damage_0: i64 = record.rows.take_held(flags, 8, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let damage_1: i64 = record.rows.take_held(flags, 9, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let organisation_loss_sum: i64 = record.rows.take_held(flags, 10, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let organisation_loss_count: u32 = record.rows.take_held(flags, 11, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander: u64 = record.rows.take_held(flags, 12, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander_skill: i32 = record.rows.take_held(flags, 13, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander_category: i32 = record.rows.take_held(flags, 14, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander_country: u32 = record.rows.take_held(flags, 15, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander_name_token: Vec<u8> = record.rows.take_held(flags, 16, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let commander_formation: u64 = record.rows.take_held(flags, 17, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        let blank_presentation: CombatCommanderPresentation = record.rows.Value.zero()
+        let presentation: CombatCommanderPresentation = if (flags >> 18) & 1 == 0 { blank_presentation } else { record.rows.Value.take(bytes, mut at)? }
+        if presentation == blank_presentation && (flags >> 18) & 1 != 0 { fail record.Invalid { why: LAND_COMBAT_SIDE_DETAILS_EMPTY } }
+        let traits: Vec<LandCombatCommanderTrait> = record.rows.take_held(flags, 19, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
+        LandCombatSideDetails { committed, reserves, tactic_id, tactic_kind, tactic_counter_id, tactic_token, air_counts, anti_air_attack: record.rows.Value.zero(), air_kills, damage: [damage_0, damage_1], ground_damage: record.rows.Value.zero(), prevented_damage: record.rows.Value.zero(), organisation_loss_sum, organisation_loss_count, commander, commander_skill, commander_category, commander_country, commander_experience: record.rows.Value.zero(), commander_name_token, commander_description_token: record.rows.Value.zero(), commander_formation, presentation, traits, timed_traits: record.rows.Value.zero(), learning_traits: record.rows.Value.zero() }
+    }
+}
+
+@derive(Eq)
+pub struct LandCombatCommanderTimedTrait {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    pub remaining_days: i32
+}
+
+impl record.rows.Value for LandCombatCommanderTimedTrait {
+    fn zero() -> LandCombatCommanderTimedTrait { LandCombatCommanderTimedTrait { token_id: record.rows.Value.zero(), definition_ordinal: record.rows.Value.zero(), remaining_days: record.rows.Value.zero() } }
+    fn least() -> u64 { 3 }
+    fn put(x: LandCombatCommanderTimedTrait, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.token_id, mut out)?
+        record.rows.Value.put(x.definition_ordinal, mut out)?
+        record.rows.Value.put(x.remaining_days, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> LandCombatCommanderTimedTrait fails { record.Invalid } {
+        let token_id: i32 = record.rows.Value.take(bytes, mut at)?
+        let definition_ordinal: i32 = record.rows.Value.take(bytes, mut at)?
+        let remaining_days: i32 = record.rows.Value.take(bytes, mut at)?
+        LandCombatCommanderTimedTrait { token_id, definition_ordinal, remaining_days }
+    }
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatLearningProgress {
+    pub token_id: i32
+    pub definition_ordinal: i32
+    @record.rows.Value(step: 1000, rounding: .TowardZero) pub progress: i64
+    pub token: Vec<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatSideInputs {
+    pub anti_air_attack: i64
+    @record.rows.Value(step: 100000, rounding: .TowardZero) pub prevented_damage: [i64; 2]
+    @record.rows.Value(step: 1000, rounding: .TowardZero) pub skill_progress: i64
+    pub skill_modifiers: Option<[i64; 2]>
+    pub description_token: Vec<u8>
+    pub timed_traits: Vec<LandCombatCommanderTimedTrait>
+    pub learning_traits: Option<Vec<LandCombatLearningProgress>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LandCombatTacticCountryWeight {
+    pub country: u32
+    pub tactic_id: i32
+    pub modifier_key: u32
+    pub metadata_flags: u32
+    pub metadata_gate: i32
+    pub country_factor_raw: i64
+    pub accumulator_raw: i64
+    pub accumulator_entry_present: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatTacticInputs {
+    pub preferred_tactic_ids: [[i32; 3]; 2]
+    pub country_weights: [LandCombatTacticCountryWeight; 2]
+    pub country_weight_present: [u8; 2]
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LandDivisionModifier {
+    pub raw: i64
+    pub present: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LandDivisionWidthTerm {
+    pub subunit: u32
+    pub count: i32
+    pub width: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatExileInputs {
+    pub origin_type: i32
+    pub country: i32
+    pub country_fallback: i32
+    pub location_cores: Vec<u32>
+    pub occupiers: Vec<u32>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandDivisionContext {
+    pub template: u64
+    pub leader_modifier_kind: u8
+    pub country_modifiers: [LandDivisionModifier; 3]
+    pub leader_modifiers: [LandDivisionModifier; 3]
+    pub modifier_metadata: [[u32; 2]; 3]
+    pub feature_flags: u32
+    pub eligibility_callback: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalCombatSummaryModifier {
+    pub raw: i64
+    pub present: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalCombatSummaryInputs {
+    pub recent_join_penalty: i64
+    pub escort_bonus: i64
+    pub countries: Vec<u32>
+    pub secondary_countries: Vec<u32>
+    pub modifiers: [[NavalCombatSummaryModifier; 5]; 5]
+    pub modifier_metadata: [[u32; 2]; 5]
+    pub feature_flags: u32
+    pub eligibility_callback: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalCombatAirEfficiencyModifier {
+    pub raw: i64
+    pub present: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalCombatAirEfficiency {
+    pub source: u8
+    pub pool_type_flags: u64
+    pub mission: i32
+    pub container_present: u8
+    pub base_crowding: i64
+    pub night: i64
+    pub modifiers: [NavalCombatAirEfficiencyModifier; 3]
+    pub modifier_metadata: [[u32; 2]; 4]
+    pub feature_flags: u32
+    pub eligibility_callback: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalCombatAirWingKill {
+    pub wing: u64
+    pub index: u32
+    pub category: u64
+    pub count: i32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalCombatPlane {
+    pub wing_types: Vec<u32>
+    pub source: u8
+    pub group_index: u32
+    pub index: u32
+    pub carrier_slot: i32
+    pub carrier_member_present: u8
+    pub carrier_state: u32
+    pub air_base: u64
+    pub wings: [Vec<u64>; 2]
+    pub initial_planes: i32
+    pub current_planes: i32
+    pub casualties: i32
+    pub time_duration: i32
+    pub country: u32
+    pub date: i32
+    pub flags: [u8; 2]
+    pub variant: u64
+    pub naval_hits: Vec<NavalCombatHit>
+    pub air_hits: [Vec<NavalCombatAirHit>; 2]
+    pub kills: Vec<NavalCombatAirWingKill>
+    pub efficiency: NavalCombatAirEfficiency
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalCombatSideDetails {
+    pub damage_history: [[i64; 6]; 6]
+    pub original_health: i64
+    pub total_damage: i64
+    pub damage_by_type: Vec<NavalDamageSource>
+    pub commander: u64
+    pub engaged: u8
+    pub retreating: u8
+    pub capital_screening: i64
+    pub carrier_screening: i64
+    pub positioning: i64
+    pub anti_air: i64
+    pub planes: Vec<NavalCombatPlane>
+    pub summary: NavalCombatSummaryInputs
+    pub commander_inputs: Option<NavalCommanderInputs>
+    pub units: Vec<u64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalDamageSource {
+    pub token: u32
+    pub damage: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalCombatDamage {
+    pub source: u64
+    pub country: u32
+    pub damage: i64
+}
+
+@derive(Eq)
+pub struct NavalCombatAirHit {
+    pub variant: u64
+    pub count: i32
+    pub country: u32
+}
+
+impl record.rows.Value for NavalCombatAirHit {
+    fn zero() -> NavalCombatAirHit { NavalCombatAirHit { variant: record.rows.Value.zero(), count: record.rows.Value.zero(), country: record.rows.Value.zero() } }
+    fn least() -> u64 { 4 }
+    fn put(x: NavalCombatAirHit, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.variant, mut out)?
+        record.rows.Value.put(x.count, mut out)?
+        record.rows.Value.put(x.country, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalCombatAirHit fails { record.Invalid } {
+        let variant: u64 = record.rows.Value.take(bytes, mut at)?
+        let count: i32 = record.rows.Value.take(bytes, mut at)?
+        let country: u32 = record.rows.Value.take(bytes, mut at)?
+        NavalCombatAirHit { variant, count, country }
+    }
+}
+
+@derive(Eq)
+pub struct NavalCombatHit {
+    pub target_slot: u32
+    pub target_name: Vec<u8>
+    pub convoy: u8
+    pub damage: i64
+    pub denominator: i64
+    pub last_hit: u8
+}
+
+priv const NAVAL_COMBAT_HIT_EMPTY: str = "noncanonical empty part of a naval combat hit"
+
+impl record.rows.Value for NavalCombatHit {
+    fn zero() -> NavalCombatHit { NavalCombatHit { target_slot: record.rows.Value.zero(), target_name: record.rows.Value.zero(), convoy: record.rows.Value.zero(), damage: record.rows.Value.zero(), denominator: record.rows.Value.zero(), last_hit: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: NavalCombatHit, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.two_flags(x.convoy, 0) | record.rows.two_flags(x.last_hit, 2) | record.rows.flag_of(x.target_slot, 4) | record.rows.flag_of(x.target_name, 5)
+            | record.rows.flag_of(x.damage, 6) | record.rows.flag_of(x.denominator, 7)
+        out.push_byte(flags.to_u8())
+        record.rows.put_held(x.target_slot, mut out)?
+        record.rows.put_held(x.target_name, mut out)?
+        record.rows.put_two(x.convoy, mut out)
+        record.rows.put_held(x.damage, mut out)?
+        record.rows.put_held(x.denominator, mut out)?
+        record.rows.put_two(x.last_hit, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalCombatHit fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags & 3 == 3 || (flags >> 2) & 3 == 3 { fail record.Invalid { why: "invalid naval combat hit flags" } }
+        let target_slot: u32 = record.rows.take_held(flags, 4, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        let target_name: Vec<u8> = record.rows.take_held(flags, 5, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        let convoy = record.rows.take_two(flags, 0, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        let damage: i64 = record.rows.take_held(flags, 6, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        let denominator: i64 = record.rows.take_held(flags, 7, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        let last_hit = record.rows.take_two(flags, 2, bytes, mut at, NAVAL_COMBAT_HIT_EMPTY)?
+        NavalCombatHit { target_slot, target_name, convoy, damage, denominator, last_hit }
+    }
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalCombatLastTarget {
+    pub present: u8
+    pub is_convoy: u8
+    pub target_group_member_count: i32
+}
+
+@derive(Eq)
+pub struct NavalShipModifierTerm {
+    pub key: u32
+    pub raw: i64
+    pub metadata_flags: u32
+    pub feature_selector: u32
+}
+
+priv const NAVAL_SHIP_MODIFIER_TERM_EMPTY: str = "noncanonical empty part of a naval modifier term"
+
+impl record.rows.Value for NavalShipModifierTerm {
+    fn zero() -> NavalShipModifierTerm { NavalShipModifierTerm { key: record.rows.Value.zero(), raw: record.rows.Value.zero(), metadata_flags: record.rows.Value.zero(), feature_selector: record.rows.Value.zero() } }
+    fn least() -> u64 { 2 }
+    fn put(x: NavalShipModifierTerm, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.raw, 0) | record.rows.flag_of(x.metadata_flags, 1) | record.rows.flag_of(x.feature_selector, 2)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.key, mut out)?
+        record.rows.put_held(x.raw, mut out)?
+        record.rows.put_held(x.metadata_flags, mut out)?
+        record.rows.put_held(x.feature_selector, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalShipModifierTerm fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 3 != 0 { fail record.Invalid { why: "invalid naval modifier term flags" } }
+        let key: u32 = record.rows.Value.take(bytes, mut at)?
+        let raw: i64 = record.rows.take_held(flags, 0, bytes, mut at, NAVAL_SHIP_MODIFIER_TERM_EMPTY)?
+        let metadata_flags: u32 = record.rows.take_held(flags, 1, bytes, mut at, NAVAL_SHIP_MODIFIER_TERM_EMPTY)?
+        let feature_selector: u32 = record.rows.take_held(flags, 2, bytes, mut at, NAVAL_SHIP_MODIFIER_TERM_EMPTY)?
+        NavalShipModifierTerm { key, raw, metadata_flags, feature_selector }
+    }
+}
+
+@derive(Eq)
+pub struct NavalShipModifierSource {
+    pub r#scope: u8
+    pub index: u32
+    pub selector: u32
+    pub reference: u64
+    pub weights: [i64; 2]
+    pub movement: i64
+    pub dynamic_keys: [u32; 2]
+    pub terms: Vec<NavalShipModifierTerm>
+}
+
+priv const NAVAL_SHIP_MODIFIER_SOURCE_EMPTY: str = "noncanonical empty part of a naval modifier source"
+
+impl record.rows.Value for NavalShipModifierSource {
+    fn zero() -> NavalShipModifierSource { NavalShipModifierSource { r#scope: record.rows.Value.zero(), index: record.rows.Value.zero(), selector: record.rows.Value.zero(), reference: record.rows.Value.zero(), weights: record.rows.Value.zero(), movement: record.rows.Value.zero(), dynamic_keys: record.rows.Value.zero(), terms: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: NavalShipModifierSource, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.r#scope, 0) | record.rows.flag_of(x.index, 1) | record.rows.flag_of(x.selector, 2) | record.rows.flag_of(x.reference, 3)
+            | record.rows.flag_of(x.weights[0], 4) | record.rows.flag_of(x.weights[1], 5) | record.rows.flag_of(x.movement, 6)
+            | record.rows.flag_of(x.dynamic_keys[0], 7) | record.rows.flag_of(x.dynamic_keys[1], 8) | record.rows.flag_of(x.terms, 9)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.put_held(x.r#scope, mut out)?
+        record.rows.put_held(x.index, mut out)?
+        record.rows.put_held(x.selector, mut out)?
+        record.rows.put_held(x.reference, mut out)?
+        record.rows.put_held(x.weights[0], mut out)?
+        record.rows.put_held(x.weights[1], mut out)?
+        record.rows.put_held(x.movement, mut out)?
+        record.rows.put_held(x.dynamic_keys[0], mut out)?
+        record.rows.put_held(x.dynamic_keys[1], mut out)?
+        record.rows.put_held(x.terms, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalShipModifierSource fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 10 != 0 { fail record.Invalid { why: "invalid naval modifier source flags" } }
+        let r#scope: u8 = record.rows.take_held(flags, 0, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let index: u32 = record.rows.take_held(flags, 1, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let selector: u32 = record.rows.take_held(flags, 2, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let reference: u64 = record.rows.take_held(flags, 3, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let weights_0: i64 = record.rows.take_held(flags, 4, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let weights_1: i64 = record.rows.take_held(flags, 5, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let movement: i64 = record.rows.take_held(flags, 6, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let dynamic_keys_0: u32 = record.rows.take_held(flags, 7, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let dynamic_keys_1: u32 = record.rows.take_held(flags, 8, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        let terms: Vec<NavalShipModifierTerm> = record.rows.take_held(flags, 9, bytes, mut at, NAVAL_SHIP_MODIFIER_SOURCE_EMPTY)?
+        NavalShipModifierSource { r#scope, index, selector, reference, weights: [weights_0, weights_1], movement, dynamic_keys: [dynamic_keys_0, dynamic_keys_1], terms }
+    }
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NavalShipWeaponContext {
+    pub task_force: u64
+    pub country: u32
+    pub commander: u64
+    pub ship_class: u32
+    pub subunit: u32
+    pub weapon_bases: [i64; 5]
+    pub weather_factor: i64
+    pub fuel: [i64; 2]
+    pub night: i64
+    pub formation_flags: u64
+    pub detection_base: i64
+    pub air_base: u64
+    pub air_base_maximum: i32
+    pub air_detection_base: i64
+    pub terrain_name: Vec<u8>
+    pub sources: Vec<NavalShipModifierSource>
+}
+
+@derive(Eq)
+pub struct NavalResultShip {
+    pub member: u64
+    pub owner: u32
+    pub subunit_index: i32
+    pub formation_type: i32
+    pub build_cost_ic: i64
+    pub strength_ratio: i64
+    pub pride: u8
+    pub is_convoy: u8
+    pub name: Vec<u8>
+    pub type_name: Vec<u8>
+    pub sprite: Vec<u8>
+    pub sunk_by: Vec<u8>
+    pub variant: u64
+    pub convoy_client: u64
+    pub convoy_index: i32
+    pub naval_hits: Vec<NavalCombatHit>
+    pub air_hits: [Vec<NavalCombatAirHit>; 2]
+}
+
+priv const NAVAL_RESULT_SHIP_EMPTY: str = "noncanonical empty part of a naval result ship"
+
+impl record.rows.Value for NavalResultShip {
+    fn zero() -> NavalResultShip { NavalResultShip { member: record.rows.Value.zero(), owner: record.rows.Value.zero(), subunit_index: record.rows.Value.zero(), formation_type: record.rows.Value.zero(), build_cost_ic: record.rows.Value.zero(), strength_ratio: record.rows.Value.zero(), pride: record.rows.Value.zero(), is_convoy: record.rows.Value.zero(), name: record.rows.Value.zero(), type_name: record.rows.Value.zero(), sprite: record.rows.Value.zero(), sunk_by: record.rows.Value.zero(), variant: record.rows.Value.zero(), convoy_client: record.rows.Value.zero(), convoy_index: record.rows.Value.zero(), naval_hits: record.rows.Value.zero(), air_hits: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: NavalResultShip, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.member, 0) | record.rows.flag_of(x.owner, 1) | record.rows.flag_of(x.subunit_index, 2) | record.rows.flag_of(x.formation_type, 3)
+            | record.rows.flag_of(x.build_cost_ic, 4) | record.rows.flag_of(x.strength_ratio, 5) | record.rows.flag_of(x.pride, 6)
+            | record.rows.flag_of(x.is_convoy, 7) | record.rows.flag_of(x.name, 8) | record.rows.flag_of(x.type_name, 9) | record.rows.flag_of(x.sprite, 10)
+            | record.rows.flag_of(x.sunk_by, 11) | record.rows.flag_of(x.variant, 12) | record.rows.flag_of(x.convoy_client, 13)
+            | record.rows.flag_of(x.convoy_index, 14) | record.rows.flag_of(x.naval_hits, 15) | record.rows.flag_of(x.air_hits[0], 16)
+            | record.rows.flag_of(x.air_hits[1], 17)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.put_held(x.member, mut out)?
+        record.rows.put_held(x.owner, mut out)?
+        record.rows.put_held(x.subunit_index, mut out)?
+        record.rows.put_held(x.formation_type, mut out)?
+        record.rows.put_held(x.build_cost_ic, mut out)?
+        record.rows.put_held(x.strength_ratio, mut out)?
+        record.rows.put_held(x.pride, mut out)?
+        record.rows.put_held(x.is_convoy, mut out)?
+        record.rows.put_held(x.name, mut out)?
+        record.rows.put_held(x.type_name, mut out)?
+        record.rows.put_held(x.sprite, mut out)?
+        record.rows.put_held(x.sunk_by, mut out)?
+        record.rows.put_held(x.variant, mut out)?
+        record.rows.put_held(x.convoy_client, mut out)?
+        record.rows.put_held(x.convoy_index, mut out)?
+        record.rows.put_held(x.naval_hits, mut out)?
+        record.rows.put_held(x.air_hits[0], mut out)?
+        record.rows.put_held(x.air_hits[1], mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalResultShip fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 18 != 0 { fail record.Invalid { why: "invalid naval result ship flags" } }
+        let member: u64 = record.rows.take_held(flags, 0, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let owner: u32 = record.rows.take_held(flags, 1, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let subunit_index: i32 = record.rows.take_held(flags, 2, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let formation_type: i32 = record.rows.take_held(flags, 3, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let build_cost_ic: i64 = record.rows.take_held(flags, 4, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let strength_ratio: i64 = record.rows.take_held(flags, 5, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let pride: u8 = record.rows.take_held(flags, 6, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let is_convoy: u8 = record.rows.take_held(flags, 7, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let name: Vec<u8> = record.rows.take_held(flags, 8, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let type_name: Vec<u8> = record.rows.take_held(flags, 9, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let sprite: Vec<u8> = record.rows.take_held(flags, 10, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let sunk_by: Vec<u8> = record.rows.take_held(flags, 11, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let variant: u64 = record.rows.take_held(flags, 12, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let convoy_client: u64 = record.rows.take_held(flags, 13, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let convoy_index: i32 = record.rows.take_held(flags, 14, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let naval_hits: Vec<NavalCombatHit> = record.rows.take_held(flags, 15, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let air_hits_0: Vec<NavalCombatAirHit> = record.rows.take_held(flags, 16, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        let air_hits_1: Vec<NavalCombatAirHit> = record.rows.take_held(flags, 17, bytes, mut at, NAVAL_RESULT_SHIP_EMPTY)?
+        NavalResultShip { member, owner, subunit_index, formation_type, build_cost_ic, strength_ratio, pride, is_convoy, name, type_name, sprite, sunk_by, variant, convoy_client, convoy_index, naval_hits, air_hits: [air_hits_0, air_hits_1] }
+    }
+}
+
+@derive(Eq)
+pub struct NavalResultPlane {
+    pub variant: u64
+    pub variant_summary_inputs: [i64; 2]
+    pub initial_planes: i32
+    pub current_planes: i32
+    pub lost_planes: i32
+    pub country: u32
+    pub name: Vec<u8>
+    pub naval_hits: Vec<NavalCombatHit>
+    pub air_hits: [Vec<NavalCombatAirHit>; 2]
+}
+
+priv const NAVAL_RESULT_PLANE_EMPTY: str = "noncanonical empty part of a naval result plane"
+
+impl record.rows.Value for NavalResultPlane {
+    fn zero() -> NavalResultPlane { NavalResultPlane { variant: record.rows.Value.zero(), variant_summary_inputs: record.rows.Value.zero(), initial_planes: record.rows.Value.zero(), current_planes: record.rows.Value.zero(), lost_planes: record.rows.Value.zero(), country: record.rows.Value.zero(), name: record.rows.Value.zero(), naval_hits: record.rows.Value.zero(), air_hits: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: NavalResultPlane, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.variant, 0) | record.rows.flag_of(x.variant_summary_inputs[0], 1) | record.rows.flag_of(x.variant_summary_inputs[1], 2)
+            | record.rows.flag_of(x.initial_planes, 3) | record.rows.flag_of(x.current_planes, 4) | record.rows.flag_of(x.lost_planes, 5)
+            | record.rows.flag_of(x.country, 6) | record.rows.flag_of(x.name, 7) | record.rows.flag_of(x.naval_hits, 8) | record.rows.flag_of(x.air_hits[0], 9)
+            | record.rows.flag_of(x.air_hits[1], 10)
+        record.codec.push_varint_u64(mut out, flags)
+        record.rows.put_held(x.variant, mut out)?
+        record.rows.put_held(x.variant_summary_inputs[0], mut out)?
+        record.rows.put_held(x.variant_summary_inputs[1], mut out)?
+        record.rows.put_held(x.initial_planes, mut out)?
+        record.rows.put_held(x.current_planes, mut out)?
+        record.rows.put_held(x.lost_planes, mut out)?
+        record.rows.put_held(x.country, mut out)?
+        record.rows.put_held(x.name, mut out)?
+        record.rows.put_held(x.naval_hits, mut out)?
+        record.rows.put_held(x.air_hits[0], mut out)?
+        record.rows.put_held(x.air_hits[1], mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalResultPlane fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 11 != 0 { fail record.Invalid { why: "invalid naval result plane flags" } }
+        let variant: u64 = record.rows.take_held(flags, 0, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let variant_summary_inputs_0: i64 = record.rows.take_held(flags, 1, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let variant_summary_inputs_1: i64 = record.rows.take_held(flags, 2, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let initial_planes: i32 = record.rows.take_held(flags, 3, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let current_planes: i32 = record.rows.take_held(flags, 4, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let lost_planes: i32 = record.rows.take_held(flags, 5, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let country: u32 = record.rows.take_held(flags, 6, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let name: Vec<u8> = record.rows.take_held(flags, 7, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let naval_hits: Vec<NavalCombatHit> = record.rows.take_held(flags, 8, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let air_hits_0: Vec<NavalCombatAirHit> = record.rows.take_held(flags, 9, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        let air_hits_1: Vec<NavalCombatAirHit> = record.rows.take_held(flags, 10, bytes, mut at, NAVAL_RESULT_PLANE_EMPTY)?
+        NavalResultPlane { variant, variant_summary_inputs: [variant_summary_inputs_0, variant_summary_inputs_1], initial_planes, current_planes, lost_planes, country, name, naval_hits, air_hits: [air_hits_0, air_hits_1] }
+    }
+}
+
+@derive(Eq)
+pub struct NavalResultSideDetails {
+    pub leader: u64
+    pub hq_leader: u64
+    pub hq_influences: Vec<u64>
+    pub ships: Vec<NavalResultShip>
+    pub planes: Vec<NavalResultPlane>
+    pub hq_modifiers: Vec<NavalShipModifierSource>
+    pub commander_context: Option<NavalCommanderInputs>
+    pub hq_commander_context: Option<NavalCommanderInputs>
+}
+
+priv const NAVAL_RESULT_SIDE_DETAILS_EMPTY: str = "noncanonical empty part of a naval result side"
+
+impl record.rows.Value for NavalResultSideDetails {
+    fn zero() -> NavalResultSideDetails { NavalResultSideDetails { leader: record.rows.Value.zero(), hq_leader: record.rows.Value.zero(), hq_influences: record.rows.Value.zero(), ships: record.rows.Value.zero(), planes: record.rows.Value.zero(), hq_modifiers: record.rows.Value.zero(), commander_context: record.rows.Value.zero(), hq_commander_context: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: NavalResultSideDetails, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.leader, 0) | record.rows.flag_of(x.hq_leader, 1) | record.rows.flag(!x.hq_influences.is_empty(), 2)
+            | record.rows.flag_of(x.ships, 3) | record.rows.flag_of(x.planes, 4) | record.rows.flag_of(x.hq_modifiers, 5)
+            | record.rows.flag(x.commander_context.is_some(), 6) | record.rows.flag(x.hq_commander_context.is_some(), 7)
+        out.push_byte(flags.to_u8())
+        record.rows.put_held(x.leader, mut out)?
+        record.rows.put_held(x.hq_leader, mut out)?
+        if !x.hq_influences.is_empty() { record.codec.push_handles(mut out, x.hq_influences)? }
+        record.rows.put_held(x.ships, mut out)?
+        record.rows.put_held(x.planes, mut out)?
+        record.rows.put_held(x.hq_modifiers, mut out)?
+        record.rows.put_maybe(x.commander_context, mut out)?
+        record.rows.put_maybe(x.hq_commander_context, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> NavalResultSideDetails fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        let leader: u64 = record.rows.take_held(flags, 0, bytes, mut at, NAVAL_RESULT_SIDE_DETAILS_EMPTY)?
+        let hq_leader: u64 = record.rows.take_held(flags, 1, bytes, mut at, NAVAL_RESULT_SIDE_DETAILS_EMPTY)?
+        let hq_influences: Vec<u64> = if (flags >> 2) & 1 == 0 { [] } else { record.codec.take_handles(bytes, mut at)? }
+        if hq_influences.is_empty() && (flags >> 2) & 1 != 0 { fail record.Invalid { why: NAVAL_RESULT_SIDE_DETAILS_EMPTY } }
+        let ships: Vec<NavalResultShip> = record.rows.take_held(flags, 3, bytes, mut at, NAVAL_RESULT_SIDE_DETAILS_EMPTY)?
+        let planes: Vec<NavalResultPlane> = record.rows.take_held(flags, 4, bytes, mut at, NAVAL_RESULT_SIDE_DETAILS_EMPTY)?
+        let hq_modifiers: Vec<NavalShipModifierSource> = record.rows.take_held(flags, 5, bytes, mut at, NAVAL_RESULT_SIDE_DETAILS_EMPTY)?
+        let commander_context: Option<NavalCommanderInputs> = record.rows.take_maybe(flags, 6, bytes, mut at)?
+        let hq_commander_context: Option<NavalCommanderInputs> = record.rows.take_maybe(flags, 7, bytes, mut at)?
+        NavalResultSideDetails { leader, hq_leader, hq_influences, ships, planes, hq_modifiers, commander_context, hq_commander_context }
+    }
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandBorderWarSide {
+    pub country: i32
+    pub state: i32
+    pub win_event: Vec<u8>
+    pub lose_event: Vec<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandBorderWarInputs {
+    pub transfer_state: u8
+    pub sides: [LandBorderWarSide; 2]
+    pub combat_width: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandCombatDetailsRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub province: u32
+    pub phase: i32
+    pub width_factor: i64
+    pub attacker_bonus: i64
+    pub defender_bonus: i64
+    pub stored_terrain_valid: u8
+    pub stored_terrain_name: Vec<u8>
+    @record.rows.Row(nested: true) pub sides: [LandCombatSideDetails; 2]
+    @record.rows.Row(nested: true) pub tactic_inputs: LandCombatTacticInputs
+    @record.rows.Row(nested: true) pub border_war: record.rows.Recorded<Option<LandBorderWarInputs>>
+    @record.rows.Row(nested: true) pub side_inputs: record.rows.Recorded<[LandCombatSideInputs; 2]>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandCombatMemberValues {
+    pub naming: record.tables.base.NameOperands
+    pub strength_combat_factor: i64
+    pub fuel_inputs: [i64; 2]
+    pub stat_values: [i64; 5]
+    pub armour: i64
+    pub piercing: i64
+    pub air_attack: i64
+    pub reconnaissance: i64
+    pub initiative: i64
+    pub base_speed: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 97, check_read: record.tables.domains.land.check_land_combat_division)
+pub struct LandCombatDivisionRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub role: u8
+    pub province: u32
+    pub division: u64
+    pub commander: u64
+    @record.rows.Row(name: "scales[0]") pub scales_0: i64
+    @record.rows.Row(name: "scales[1]") pub scales_1: i64
+    @record.rows.Row(name: "scales[2]") pub scales_2: i64
+    @record.rows.Row(name: "scales[3]") pub scales_3: i64
+    @record.rows.Row(nested: true) pub context: LandDivisionContext
+    @record.rows.Row(nested: true) pub width_terms: Vec<LandDivisionWidthTerm>
+    pub direction_group: i32
+    @record.rows.Row(nested: true) pub exile: Option<LandCombatExileInputs>
+    pub categories: u64
+    pub reinforcement_speed: Option<i64>
+    @record.rows.Row(nested: true) pub own: Option<LandCombatMemberValues>
+}
+
+/// The columns `scales` as one value.
+pub fn LandCombatDivisionRow.scales(row: LandCombatDivisionRow) -> [i64; 4] {
+    [row.scales_0, row.scales_1, row.scales_2, row.scales_3]
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 65, check: record.tables.domains.land.check_land_combat_modifier)
+pub struct LandCombatModifierRow {
+    @record.rows.Row(key_shift: 1) pub combat: u64
+    @record.rows.Row(key_shift: 0) pub side: u8
+    @record.rows.Row(nested: true) pub border_values: Option<[i64; 3]>
+    @record.rows.Row(nested: true) pub divisions: record.rows.Nothing
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 97, check: record.tables.domains.land.check_land_combat_division_modifier)
+pub struct LandCombatDivisionModifierRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(nested: true) pub entries: Vec<CombatModifierValue>
+    pub division: Option<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandCombatSideRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub indicator: u8
+    @record.rows.Row(nested: true) pub flags: [u32; 2]
+    pub attacker_primary: Vec<u32>
+    pub attacker_secondary: Vec<u32>
+    pub defender_primary: Vec<u32>
+    pub defender_secondary: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 99, check_read: record.tables.domains.land.check_combat_engagement_refresh)
+pub struct CombatEngagementRefreshRow {
+    @record.rows.Row(key_shift: 97) pub kind: u8
+    @record.rows.Row(key_shift: 33) pub target: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub viewer: u32
+    pub triggers: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check_read: record.tables.domains.land.check_naval_combat_details)
+pub struct NavalCombatDetailsRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub province: u32
+    pub day: i32
+    pub duration: i32
+    pub progress: i64
+    @record.rows.Row(nested: true) pub sides: [NavalCombatSideDetails; 2]
+    @record.rows.Row(nested: true) pub custom_sea: Option<Vec<u8>>
+    pub custom_sea_error: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalCombatAirBaseWingHandlesRow {
+    @record.rows.Row(key_shift: 0) pub base: u64
+    pub wings: Vec<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 97, check: record.tables.domains.land.check_naval_combat_ship)
+pub struct NavalCombatShipRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub battle_slot: u32
+    pub ship: u64
+    pub owner: u32
+    pub state: u32
+    pub member_source: u8
+    pub group_index: u32
+    pub member_index: u32
+    pub convoy: u64
+    pub subunit_index: i32
+    pub formation_type: i32
+    pub build_cost_ic: i64
+    pub cached_strength_ratio: i64
+    pub pride: u8
+    pub is_convoy: u8
+    pub name: Vec<u8>
+    pub type_name: Vec<u8>
+    pub sprite: Vec<u8>
+    pub sunk_by: Vec<u8>
+    pub variant: u64
+    pub arrival_hours: i32
+    pub received_criticals: i32
+    pub evacuation_state: i32
+    pub detection_state: i32
+    pub escape_progress: i64
+    pub escape_speed_base: i64
+    @record.rows.Row(nested: true) pub last_target: NavalCombatLastTarget
+    @record.rows.Row(nested: true) pub received_damage: [i64; 6]
+    pub live_ship: u8
+    pub live_convoy: u8
+    pub strength: i64
+    pub organisation: i64
+    pub base_organisation: i64
+    pub maximum_hit_points: i64
+    pub formation_flags: u64
+    @record.rows.Row(nested: true) pub weapon_context: NavalShipWeaponContext
+    @record.rows.Row(nested: true) pub damage_entries: Vec<NavalCombatDamage>
+    @record.rows.Row(nested: true) pub air_hits: [Vec<NavalCombatAirHit>; 2]
+    @record.rows.Row(nested: true) pub naval_hits: Vec<NavalCombatHit>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalCombatResultDetailsRow {
+    @record.rows.Row(key_shift: 0) pub result: u64
+    @record.rows.Row(nested: true) pub sides: [NavalResultSideDetails; 2]
+}
+
+impl record.rows.Value for CombatModifierValue {
+    fn zero() -> CombatModifierValue { CombatModifierValue { id: 0, value_a: 0, value_b: 0 } }
+    fn put(x: CombatModifierValue, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        // An id below 63 stands in the flags.
+        let flags = record.rows.flag_of(x.value_a, 0) | record.rows.flag_of(x.value_b, 1) | (std.num.min(x.id, 63).to_u64() << 2)
+        out.push_byte(flags.to_u8())
+        if x.id >= 63 { record.codec.push_varint_u64(mut out, (x.id - 63).to_u64()) }
+        record.rows.put_held(x.value_a, mut out)?
+        record.rows.put_held(x.value_b, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> CombatModifierValue fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        let id = (flags >> 2).to_u32()
+        if id == 63 {
+            let more = record.codec.take_varint_u32(bytes, mut at)?
+            if more > std.u32.MAX - 63 { fail record.Invalid { why: "combat modifier id overflow" } }
+            id += more
+        }
+        let value_a: i64 = record.rows.take_held(flags, 0, bytes, mut at, "noncanonical zero combat modifier value")?
+        let value_b: i64 = record.rows.take_held(flags, 1, bytes, mut at, "noncanonical zero combat modifier value")?
+        CombatModifierValue { id, value_a, value_b }
+    }
+}
+
+/// The losses of the last 24 hours together.
+pub fn LandCombatSideDetails.loss_sum(samples: [i64; 24]) -> i64 {
+    let sum: i64 = 0
+    for sample in samples { sum = sum.wrapping_add(sample) }
+    sum
+}
+
+/// What `LandCombatSideInputs.skill_progress` says when there is none, or when it could not be read.
+pub const LandCombatSideInputs.NO_PROGRESS: i64 = std.i64.MIN
+pub const LandCombatSideInputs.UNREAD_PROGRESS: i64 = std.i64.MAX
+
+/// The inputs of a side whose commander has nothing to tell.
+pub fn LandCombatSideInputs.none() -> LandCombatSideInputs {
+    LandCombatSideInputs {
+        anti_air_attack: 0
+        prevented_damage: [0, 0]
+        skill_progress: LandCombatSideInputs.NO_PROGRESS
+        skill_modifiers: .Some([0, 0])
+        description_token: []
+        timed_traits: []
+        learning_traits: .Some([])
+    }
+}
+
+/// A side's anti-air attack and the damage it prevented, if they were recorded.
+pub fn LandCombatDetailsRow.cas_inputs(row: LandCombatDetailsRow, side: u64) -> Option<(i64, [i64; 2])> {
+    let .Value(inputs) = row.side_inputs else { return .None }
+    .Some((inputs[side].anti_air_attack, inputs[side].prevented_damage))
+}
+
+/// Where the values of a division in battle stand among its panel's stats.
+pub const LandCombatMemberValues.STATS: [u64; 5] = [11, 12, 20, 9, 10]
+pub const LandCombatMemberValues.ARMOUR: u64 = 13
+pub const LandCombatMemberValues.PIERCING: u64 = 14
+pub const LandCombatMemberValues.RECONNAISSANCE: u64 = 3
+pub const LandCombatMemberValues.INITIATIVE: u64 = 15
+
+/// The values of a division in battle from its rows in other tables.
+pub fn LandCombatMemberValues.joined(panel: DivisionPanelStatsRow, status: DivisionStatusRow, movement: DivisionMovementRow) -> Option<LandCombatMemberValues> {
+    let words = panel.panel_stats()
+    LandCombatMemberValues.joined_of({ at => words[at] }, status.naming, status.movement_stats, status.strength_factor, movement.fuel)
+}
+
+/// The same, where `word` gives one of the panel's stats.
+pub fn LandCombatMemberValues.joined_of(
+    word: u64 -> Option<i64>,
+    naming: record.rows.Recorded<Option<record.tables.base.NameOperands>>,
+    movement_stats: record.rows.Recorded<Option<record.tables.base.DivisionMovementStats>>,
+    strength_factor: i64,
+    fuel: record.rows.Recorded<Option<i64>>,
+) -> Option<LandCombatMemberValues> {
+    let .Value(name_read) = naming else { return .None }
+    let .Some(name) = name_read else { return .None }
+    let .Value(stats_read) = movement_stats else { return .None }
+    let .Some(stats) = stats_read else { return .None }
+    let .Value(fuel_read) = fuel else { return .None }
+    let own_fuel = fuel_read?
+    let stat_values: [i64; 5] = [0; 5]
+    for i in 0u64..5 { stat_values[i] = word(LandCombatMemberValues.STATS[i])? }
+    .Some(LandCombatMemberValues {
+        naming: name.clone()
+        strength_combat_factor: strength_factor
+        fuel_inputs: [own_fuel, stats.fuel_rate]
+        stat_values
+        armour: word(LandCombatMemberValues.ARMOUR)?
+        piercing: word(LandCombatMemberValues.PIERCING)?
+        air_attack: stats.air_defense
+        reconnaissance: word(LandCombatMemberValues.RECONNAISSANCE)?
+        initiative: word(LandCombatMemberValues.INITIATIVE)?
+        base_speed: word(DivisionPanelStatsRow.MAXIMUM_SPEED)?
+    })
+}
+
+/// The largest `reinforcement_speed`.
+pub const LandCombatDivisionRow.SPEED_SHARE_MAXIMUM: i64 = 200_000
+
+/// The values of each division of `members`: its own, or those of its rows in the three other tables, which are in key order.
+pub fn land_combat_member_values(members: [LandCombatDivisionRow], panels: [DivisionPanelStatsRow], statuses: [DivisionStatusRow], movements: [DivisionMovementRow]) -> Vec<Option<LandCombatMemberValues>> {
+    [member_values(member, panels, statuses, movements) for member in members]
+}
+
+priv fn member_values(member: LandCombatDivisionRow, panels: [DivisionPanelStatsRow], statuses: [DivisionStatusRow], movements: [DivisionMovementRow]) -> Option<LandCombatMemberValues> {
+    if member.own is .Some(own) { return .Some(own.clone()) }
+    let panel = panels.partition_point { row => row.division < member.division }
+    let status = statuses.partition_point { row => row.division < member.division }
+    let movement = movements.partition_point { row => row.division < member.division }
+    if panel == panels.len() || panels[panel].division != member.division { return .None }
+    if status == statuses.len() || statuses[status].division != member.division { return .None }
+    if movement == movements.len() || movements[movement].division != member.division { return .None }
+    LandCombatMemberValues.joined(panels[panel], statuses[status], movements[movement])
+}
+
+/// The division whose modifiers the row holds. `members` is the whole table of `LandCombatDivisions`, which has the same keys.
+pub fn LandCombatDivisionModifierRow.division_in(row: LandCombatDivisionModifierRow, members: [LandCombatDivisionRow]) -> Option<u64> {
+    if row.division.is_some() { return row.division }
+    if record.rows.find_row(members, record.rows.Row.key(row)) is .Ok(at) { .Some(members[at].division) } else { .None }
+}
+
+/// What `CombatEngagementRefreshRow.target` is, by its `kind`.
+pub const CombatEngagementRefreshRow.LAND_SIDE: u8 = 0
+pub const CombatEngagementRefreshRow.NAVAL_SIDE: u8 = 1
+pub const CombatEngagementRefreshRow.CONTROLLER_TARGET: u8 = 2
+pub const CombatEngagementRefreshRow.LOCAL_ALL_SIDES: u8 = 3
+/// The bits of `triggers`.
+pub const CombatEngagementRefreshRow.TRIGGER_RECORDED: u8 = 1
+pub const CombatEngagementRefreshRow.TRIGGER_UNITS: u8 = 2
+pub const CombatEngagementRefreshRow.TRIGGER_CACHE_WRITE: u8 = 4
+
+priv fn check_combat_side(side: u8) fails { record.Invalid } { if side > 1 { fail record.Invalid { why: "invalid combat side" } } }
+
+/// Whether the column `at` was read.
+priv fn was_read(read: u64, at: u64) -> bool { (read >> at) & 1 != 0 }
+
+priv fn check_land_combat_division(row: LandCombatDivisionRow, read: u64) fails { record.Invalid } {
+    check_combat_side(row.side)?
+    if was_read(read, 13) && row.reinforcement_speed is .Some(share) && (share < 0 || share > LandCombatDivisionRow.SPEED_SHARE_MAXIMUM) {
+        fail record.Invalid { why: "reserve speed share outside reinforcement bounds" }
+    }
+}
+
+priv fn check_land_combat_modifier(row: LandCombatModifierRow) fails { record.Invalid } { check_combat_side(row.side)? }
+priv fn check_land_combat_division_modifier(row: LandCombatDivisionModifierRow) fails { record.Invalid } { check_combat_side(row.side)? }
+priv fn check_naval_combat_ship(row: NavalCombatShipRow) fails { record.Invalid } { check_combat_side(row.side)? }
+
+priv fn check_combat_engagement_refresh(row: CombatEngagementRefreshRow, read: u64) fails { record.Invalid } {
+    let triggers_read = was_read(read, 0)
+    if row.kind == CombatEngagementRefreshRow.LAND_SIDE || row.kind == CombatEngagementRefreshRow.NAVAL_SIDE {
+        if row.target == 0 { fail record.Invalid { why: "invalid combat engagement refresh combat handle" } }
+        if row.side > 1 { fail record.Invalid { why: "invalid combat engagement refresh side" } }
+        if row.viewer > 0x7fff_ffff { fail record.Invalid { why: "invalid combat engagement refresh side viewer" } }
+        if triggers_read && (row.triggers == 0 || row.triggers > 3) { fail record.Invalid { why: "invalid combat engagement refresh triggers" } }
+        return
+    }
+    if row.kind > CombatEngagementRefreshRow.LOCAL_ALL_SIDES { fail record.Invalid { why: "invalid combat engagement refresh kind" } }
+    if row.side != 0 { fail record.Invalid { why: "invalid combat engagement refresh side for kind" } }
+    if row.viewer != 0 { fail record.Invalid { why: "invalid combat engagement refresh viewer for kind" } }
+    let one_target = row.kind == CombatEngagementRefreshRow.CONTROLLER_TARGET
+    if one_target && row.target == 0 || row.target > 0x7fff_ffff {
+        fail record.Invalid { why: if one_target { "invalid combat engagement refresh controller target" } else { "invalid combat engagement refresh local viewer" } }
+    }
+    let written = !one_target && row.triggers == (CombatEngagementRefreshRow.TRIGGER_RECORDED | CombatEngagementRefreshRow.TRIGGER_CACHE_WRITE)
+    if triggers_read && row.triggers != CombatEngagementRefreshRow.TRIGGER_RECORDED && !written { fail record.Invalid { why: "invalid combat engagement refresh triggers for kind" } }
+}
+
+priv fn check_naval_combat_details(row: NavalCombatDetailsRow, read: u64) fails { record.Invalid } {
+    if was_read(read, 5) && row.custom_sea is .Some(sea) && sea.len() % 2 != 0 { fail record.Invalid { why: "odd custom sea i16 bytes" } }
+    if was_read(read, 6) && row.custom_sea_error > 1 { fail record.Invalid { why: "custom sea capture status conflicts with values" } }
+    if was_read(read, 5) && was_read(read, 6) && row.custom_sea.is_some() == (row.custom_sea_error != 0) {
+        fail record.Invalid { why: "custom sea capture status conflicts with values" }
+    }
+}

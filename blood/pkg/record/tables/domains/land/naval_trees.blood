@@ -1,0 +1,41 @@
+/// Finding a tree of naval modifiers.
+namespace record.tables.domains.land
+
+/// Who owns the modifiers that a ship's weapons draw on.
+pub fn ship_source(ship: u64, context: NavalShipWeaponContext, source: NavalShipModifierSource) -> Option<game.values.naval_modifier_trees.Owner> {
+    game.values.naval_modifier_trees.ship_owner(source.scope, source.index, source.selector, game.values.naval_modifier_trees.ShipLinks {
+        reference: source.reference
+        ship
+        task_force: context.task_force
+        country: context.country
+        commander: context.commander
+        ship_class: context.ship_class
+        subunit: context.subunit
+    })
+}
+
+/// Who owns the modifiers of one side of a sea battle.
+pub fn side_source(combat: u64, side: NavalCombatSideDetails, opposing: NavalCombatSideDetails, source: game.values.naval_modifier_trees.SideSource) -> Option<game.values.naval_modifier_trees.Owner> {
+    let country: Option<u32> = if side.summary.countries.is_empty() { .None } else { .Some(side.summary.countries[0]) }
+    game.values.naval_modifier_trees.side_owner(source, combat, country, side.commander, opposing.commander)
+}
+
+/// Where a side's modifier `key` can come from.
+pub fn side_sources(key: u32) -> Vec<game.values.naval_modifier_trees.SideSource> {
+    if key == game.values.modifier_keys.SCREENING_WITHOUT_SCREENS { return [.Country] }
+    let commander: game.values.naval_modifier_trees.SideSource = if key == game.values.modifier_keys.NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK { .OpposingCommander } else { .Commander }
+    [.Country, .Weather, .Terrain, commander]
+}
+
+/// The key of an owner's row in `NavalModifierTrees`.
+pub fn naval_tree_key(owner: game.values.naval_modifier_trees.Owner) -> uint.U128 {
+    uint.U128.from_u64(owner.kind.number().to_u64()).shl(96).bit_or(uint.U128.from_u64(owner.id).shl(32)).bit_or(uint.U128.from_u64(owner.part.to_u64()))
+}
+
+/// Where the nodes of an owner's modifier stand: the row in `rows`, the whole table of `NavalModifierTrees` in key order, and the
+/// tree in the row. None when the owner has nothing to say about it, which counts as zero.
+pub fn find_naval_tree(rows: [record.tables.base.NavalModifierTreeRow], owner: game.values.naval_modifier_trees.Owner, key: u32) -> Option<(u64, u64)> {
+    let .Ok(at) = record.rows.find_row(rows, naval_tree_key(owner)) else { return .None }
+    for tree in 0..rows[at].trees.len() { if rows[at].trees[tree].key == key { return .Some((at, tree)) } }
+    .None
+}

@@ -1,0 +1,47 @@
+/// The histories of divisions, and where their panel took its numbers from.
+namespace record.tables.domains.land
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 98)
+pub struct DivisionHistoryRow {
+    @record.rows.Row(key_shift: 34) pub division: u64
+    @record.rows.Row(key_shift: 32) pub list: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub available: u8
+    pub reason: Vec<u8>
+    pub amount: i32
+    pub name: Vec<u8>
+    pub custom_name: Vec<u8>
+    pub kind: i32
+    pub target_country: u32
+    pub hour: i32
+    pub medal_token: Option<i32>
+    pub medal_definition: Option<i32>
+    pub medal_count: u8
+    pub inherit: u8
+    pub multiplier: i64
+    pub orders: i32
+    pub provinces: Vec<u32>
+    @record.rows.Row(nested: true) pub sunk_ship: Option<record.tables.base.SunkShipEntry>
+    pub medal_enabled: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct DivisionPanelSourceRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub owner: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(nested: true) pub node: Option<game.values.modifier_breakdown.SourceNode>
+    pub reason: Vec<u8>
+}
+
+/// Which list of a division's history a row belongs to.
+pub const DivisionHistoryRow.SUMMARY: u8 = 0
+pub const DivisionHistoryRow.CAREER: u8 = 1
+pub const DivisionHistoryRow.AWARDS: u8 = 2
+/// What an entry of the history was, as the game numbers it.
+pub const DivisionHistoryRow.OPERATION: i32 = 12
+pub const DivisionHistoryRow.OPERATION_EXCELLED: i32 = 13
+pub const DivisionHistoryRow.NAVAL_COMBAT: i32 = 23
+pub const DivisionHistoryRow.NAVAL_COMBAT_EXCELLED: i32 = 24

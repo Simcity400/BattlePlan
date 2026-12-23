@@ -1,0 +1,1027 @@
+/// Movement, supply, plans, fronts and theatres of the armies.
+namespace record.tables.domains.land
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct DivisionCensusRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub grouped: u32
+    pub ungrouped: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct SupplyNodeRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub index: u32
+    pub province: u32
+    pub kind: u32
+    pub flag: u8
+    pub available: i64
+    pub consumed: i64
+    pub parent: i32
+    pub route_from: u16
+    pub route_to: u16
+    pub break_after: u8
+    pub path: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TrainAllocation {
+    pub variant: u64
+    pub count: i32
+}
+
+@derive(Eq)
+pub struct SparseBytes {
+    pub len: u32
+    pub runs: Vec<ByteRun>
+}
+
+@derive(Eq)
+pub struct ByteRun {
+    pub start: u32
+    pub bytes: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TrainInventoryRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub node_count: u32
+    @record.rows.Row(nested: true) pub allocations: Vec<TrainAllocation>
+    @record.rows.Row(nested: true) pub controller_access: SparseBytes
+    pub allocated_trucks: record.rows.Recorded<Option<i32>>
+    pub required_trucks_raw: record.rows.Recorded<Option<i64>>
+    pub required_trains: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.land.check_army_order_plan)
+pub struct ArmyOrderPlanRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub front: u64
+    pub front_valid: u8
+    pub section: u32
+    pub segment_start: i32
+    pub segment_end: i32
+    pub blitz: u8
+    pub withdraw: u8
+    pub fallback: u8
+    pub virtual_order: u8
+    pub has_child: u8
+    pub owner_override: u64
+    pub assigned_divisions: Vec<u64>
+    pub predecessors: Vec<u32>
+    pub successors: Vec<u32>
+    pub name_prefix: Vec<u8>
+    pub name: Vec<u8>
+    pub name_first: Vec<u8>
+    pub name_second: Vec<u8>
+    pub name_unique: Vec<u8>
+    pub name_postfix: Vec<u8>
+    @record.rows.Row(nested: true) pub child_fronts: record.rows.Recorded<Option<OrderChildFrontInputs>>
+    pub invasion_transports: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub execution: record.rows.Recorded<Option<OrderExecutionInputs>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OrderExecutionInputs {
+    pub route_is_ok: Option<u8>
+    pub paradrop: Option<ParadropPreparationInputs>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ParadropPreparationInputs {
+    pub progress: i64
+    pub terms: Option<ParadropPreparationTerms>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ParadropPreparationTerms {
+    pub target: u32
+    pub country_term: i64
+    pub relation_term: Option<i64>
+    pub leader_term: Option<i64>
+    pub days_term: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OrderChildFrontInputs {
+    pub area_province_count: i32
+    pub count: Option<u32>
+    pub group_child_count: Option<i32>
+    pub sections: Option<Vec<OrderChildFront>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OrderChildFront {
+    pub group: u64
+    pub segment_start: i32
+    pub segment_end: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OrdersGroupPlanRow {
+    @record.rows.Row(key_shift: 0) pub group: u64
+    pub red: u32
+    pub green: u32
+    pub blue: u32
+    pub alpha: u32
+    pub primary_orders: Vec<u32>
+    pub fallback_orders: Vec<u32>
+    pub name: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.land.check_front)
+pub struct FrontRow {
+    @record.rows.Row(key_shift: 0) pub front: u64
+    pub section_ids: Vec<u32>
+    pub section_ends: Vec<u32>
+    pub province_pairs: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionTheatreRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub icon: Vec<u8>
+    pub regions: Vec<u32>
+    pub country_count: u32
+    pub hidden_for: Vec<u32>
+    pub name: record.rows.Recorded<Vec<u8>>
+    pub owner: record.rows.Recorded<u32>
+    pub commander: record.rows.Recorded<Option<u64>>
+    pub countries: record.rows.Recorded<Vec<u32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TerrainSpeed {
+    pub terrain: i32
+    pub modifier: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.land.check_division_eta_inputs)
+pub struct DivisionEtaInputsRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub speed_modifier: i64
+    pub speed_base: i64
+    pub speed_org: Option<i64>
+    pub speed_fuel: Option<i64>
+    pub current_speed: i64
+    @record.rows.Row(nested: true) pub terrain_speed: Vec<TerrainSpeed>
+    pub fort_penalty: i64
+    pub snow_penalty: i64
+    pub river_adjustment: i64
+    pub river_leader: i64
+    pub class: u32
+    pub rail_country_modifier: Option<i64>
+    pub rail_state_modifier: Option<i64>
+    pub rail_friendly_state_modifier: Option<i64>
+    @record.rows.Row(nested: true) pub leg_river_combined: Vec<i64>
+    @record.rows.Row(nested: true) pub leg_transport_speed: Vec<i64>
+    @record.rows.Row(nested: true) pub leg_rail_speed: Vec<i64>
+    pub sample_hour: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.land.check_division_movement)
+pub struct DivisionMovementRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub source: u32
+    pub target: u32
+    pub numerator: i64
+    pub retreat: u8
+    pub strategic_redeployment: u8
+    pub naval_transfer: u8
+    pub combat_count: u32
+    pub path_total: u32
+    pub path: Vec<u32>
+    pub alternate_total: u32
+    pub alternate_path: Vec<u32>
+    pub combat_role: u8
+    pub combat_province: u32
+    pub map_entity: u8
+    @record.rows.Row(nested: true) pub strategic_action: record.rows.Recorded<game.values.strategic_action.StrategicAction>
+    @record.rows.Row(nested: true) pub withdrawal: record.rows.Recorded<Option<u8>>
+    pub movement_priority: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub order_transport: record.rows.Recorded<Option<DivisionOrderTransportInputs>>
+    @record.rows.Row(nested: true) pub combat_references: record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>
+    pub fuel: record.rows.Recorded<Option<i64>>
+    pub transport_speed: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub own_base_speed: Option<Option<i64>>
+    pub queued_actions: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct DivisionOrderTransportInputs {
+    pub naval_weight: Option<i64>
+    pub paradrop_eligible: Option<u8>
+    pub paradrop_modifiers: Option<ParadropTransportModifiers>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ParadropTransportModifiers {
+    pub country_term: i64
+    pub commander_term: Option<i64>
+}
+
+@derive(Eq)
+pub struct DivisionSupplyFooter {
+    pub asked: i64
+    pub received: i64
+    pub from_state: i64
+    pub air_drops: i64
+    pub disruption: i64
+    pub division_demand: record.tables.base.UnitSupplyDemand
+    pub airplane_demand: record.tables.base.UnitSupplyDemand
+    pub ship_demand: record.tables.base.UnitSupplyDemand
+    pub origins: Option<Vec<record.tables.base.UnitSupplyOrigin>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionStatusRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub entrenchment: i64
+    pub entrenchment_cap: i64
+    @record.rows.Row(step: 1000, rounding: .TowardZero) pub supply_ratio: Option<i64>
+    pub attrition_value: i64
+    pub attrition_threshold: i64
+    pub exercising: u8
+    pub has_order: u8
+    pub invalid_orders: u8
+    pub strength_factor: i64
+    pub model_number: i32
+    pub acclimatization_maximum: Option<i64>
+    @record.rows.Row(nested: true) pub acclimatization: Vec<DivisionAcclimatization>
+    pub move_flags: u8
+    @record.rows.Row(nested: true) pub border_combat_stats: record.rows.Recorded<Option<[i64; 3]>>
+    @record.rows.Row(nested: true) pub naming: record.rows.Recorded<Option<record.tables.base.NameOperands>>
+    pub supply_grace_maximum: record.rows.Recorded<i64>
+    @record.rows.Row(step: 1000, rounding: .TowardZero) pub supply_grace_remaining: record.rows.Recorded<i64>
+    pub country_ordinal: record.rows.Recorded<Option<u32>>
+    pub invalid_orders_reason: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub supply: record.rows.Recorded<Option<DivisionSupplyFooter>>
+    pub dig_in_factor: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub attack: record.rows.Recorded<record.rows.Witnessed<record.tables.base.DivisionAttackInputs>>
+    @record.rows.Row(nested: true) pub camouflage: record.rows.Recorded<Option<DivisionCamouflage>>
+    @record.rows.Row(nested: true) pub attack_stats: record.rows.Recorded<Option<record.tables.base.DivisionAttackStats>>
+    pub weather_factor: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(nested: true) pub name_template: record.rows.Recorded<record.rows.Witnessed<u64>>
+    @record.rows.Row(nested: true) pub movement_stats: record.rows.Recorded<Option<record.tables.base.DivisionMovementStats>>
+    pub out_of_supply_days: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub commander_modifiers: record.rows.Recorded<Option<[Option<i64>; 5]>>
+    pub supply_ratio_exact: record.rows.Recorded<Option<i64>>
+    pub supply_grace_exact: record.rows.Recorded<Option<i64>>
+    pub experience: record.rows.Recorded<Option<i64>>
+    pub pending_template: record.rows.Recorded<Option<u64>>
+    pub officer_experience: record.rows.Recorded<Option<i64>>
+    pub career_counter: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub panel_source: record.rows.Recorded<Option<[u64; 3]>>
+    @record.rows.Row(nested: true) pub combat_movement: record.rows.Recorded<Option<Option<i64>>>
+    pub organisation_exact: record.rows.Recorded<Option<i64>>
+    pub maximum_organisation_exact: record.rows.Recorded<Option<i64>>
+    pub commander_width_factor: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionPanelStatsRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    @record.rows.Row(name: "panel_stats[0]") pub panel_stats_0: Option<i64>
+    @record.rows.Row(name: "panel_stats[1]") pub panel_stats_1: Option<i64>
+    @record.rows.Row(name: "panel_stats[2]") pub panel_stats_2: Option<i64>
+    @record.rows.Row(name: "panel_stats[3]") pub panel_stats_3: Option<i64>
+    @record.rows.Row(name: "panel_stats[4]") pub panel_stats_4: Option<i64>
+    @record.rows.Row(name: "panel_stats[5]") pub panel_stats_5: Option<i64>
+    @record.rows.Row(name: "panel_stats[6]") pub panel_stats_6: Option<i64>
+    @record.rows.Row(name: "panel_stats[7]") pub panel_stats_7: Option<i64>
+    @record.rows.Row(name: "panel_stats[8]") pub panel_stats_8: Option<i64>
+    @record.rows.Row(name: "panel_stats[9]") pub panel_stats_9: Option<i64>
+    @record.rows.Row(name: "panel_stats[10]") pub panel_stats_10: Option<i64>
+    @record.rows.Row(name: "panel_stats[11]") pub panel_stats_11: Option<i64>
+    @record.rows.Row(name: "panel_stats[12]") pub panel_stats_12: Option<i64>
+    @record.rows.Row(name: "panel_stats[13]") pub panel_stats_13: Option<i64>
+    @record.rows.Row(name: "panel_stats[14]") pub panel_stats_14: Option<i64>
+    @record.rows.Row(name: "panel_stats[15]") pub panel_stats_15: Option<i64>
+    @record.rows.Row(name: "panel_stats[16]") pub panel_stats_16: Option<i64>
+    @record.rows.Row(name: "panel_stats[17]") pub panel_stats_17: Option<i64>
+    @record.rows.Row(name: "panel_stats[18]") pub panel_stats_18: Option<i64>
+    @record.rows.Row(name: "panel_stats[19]") pub panel_stats_19: Option<i64>
+    @record.rows.Row(name: "panel_stats[20]") pub panel_stats_20: Option<i64>
+    @record.rows.Row(name: "panel_stats[21]") pub panel_stats_21: Option<i64>
+    pub suppression: record.rows.Recorded<Option<i64>>
+    @record.rows.Row(name: "status_maxima[0]", step: 10000, rounding: .TowardZeroNonzero) pub status_maxima_0: Option<i64>
+    @record.rows.Row(name: "status_maxima[1]", step: 10000, rounding: .TowardZeroNonzero) pub status_maxima_1: Option<i64>
+}
+
+/// The columns `panel_stats` as one value.
+pub fn DivisionPanelStatsRow.panel_stats(row: DivisionPanelStatsRow) -> [Option<i64>; 22] {
+    [row.panel_stats_0, row.panel_stats_1, row.panel_stats_2, row.panel_stats_3, row.panel_stats_4, row.panel_stats_5, row.panel_stats_6, row.panel_stats_7, row.panel_stats_8, row.panel_stats_9, row.panel_stats_10, row.panel_stats_11, row.panel_stats_12, row.panel_stats_13, row.panel_stats_14, row.panel_stats_15, row.panel_stats_16, row.panel_stats_17, row.panel_stats_18, row.panel_stats_19, row.panel_stats_20, row.panel_stats_21]
+}
+
+/// The columns `status_maxima` as one value.
+pub fn DivisionPanelStatsRow.status_maxima(row: DivisionPanelStatsRow) -> [Option<i64>; 2] {
+    [row.status_maxima_0, row.status_maxima_1]
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionModelInputRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub model_number: Option<i32>
+    @record.rows.Row(nested: true) pub camouflage: Option<DivisionCamouflage>
+    @record.rows.Row(nested: true) pub exercising: Option<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionRetreatBanRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub owner: u32
+    pub bans: u8
+}
+
+@derive(Eq)
+pub struct DivisionAcclimatization {
+    pub category: u32
+    pub weight: i64
+}
+
+impl record.rows.Value for DivisionAcclimatization {
+    fn zero() -> DivisionAcclimatization { DivisionAcclimatization { category: record.rows.Value.zero(), weight: record.rows.Value.zero() } }
+    fn least() -> u64 { 2 }
+    fn put(x: DivisionAcclimatization, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.category, mut out)?
+        record.rows.Value.put(x.weight, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionAcclimatization fails { record.Invalid } {
+        let category: u32 = record.rows.Value.take(bytes, mut at)?
+        let weight: i64 = record.rows.Value.take(bytes, mut at)?
+        DivisionAcclimatization { category, weight }
+    }
+}
+
+@derive(Eq, Copy)
+pub struct DivisionCamouflage {
+    pub category: Option<u32>
+}
+
+impl record.rows.Value for DivisionCamouflage {
+    fn zero() -> DivisionCamouflage { DivisionCamouflage { category: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: DivisionCamouflage, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.category, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionCamouflage fails { record.Invalid } {
+        let category: Option<u32> = record.rows.Value.take(bytes, mut at)?
+        DivisionCamouflage { category }
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryTemplateStateRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub selected_staff: u64
+    pub lock_all: u8
+    @record.rows.Row(nested: true) pub garrisons: record.rows.Recorded<Option<Vec<GarrisonTemplateSelection>>>
+    pub next_hq_order: i32
+    pub garrison_priority: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct GarrisonTemplateSelection {
+    pub occupied: Option<u32>
+    pub state: Option<u32>
+    pub template: Option<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandCombatProgressRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub attacker_progress: record.rows.Retired<i64>
+    pub defender_progress: record.rows.Retired<i64>
+    pub direction_attacker: record.rows.Retired<u64>
+    pub direction_province: record.rows.Retired<u32>
+    pub attacker_manpower_loss: record.rows.Recorded<i32>
+    pub defender_manpower_loss: record.rows.Recorded<i32>
+    @record.rows.Row(nested: true) pub attacker_equipment_losses: record.rows.Recorded<Vec<record.tables.base.LandEquipmentLoss>>
+    @record.rows.Row(nested: true) pub defender_equipment_losses: record.rows.Recorded<Vec<record.tables.base.LandEquipmentLoss>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct PreferredTacticRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub tactic_id: i32
+    pub token: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryTacticUnlockRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub unlocked_tactic_ids: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProvinceSupplyRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub controller_index: u16
+    pub capital_country_index: u16
+    pub supply_node_level: u8
+    pub naval_base_level: u8
+    pub flags: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct HubMotorizationRow {
+    @record.rows.Row(key_shift: 96) pub owner: u32
+    @record.rows.Row(key_shift: 64) pub province: i32
+    @record.rows.Row(key_shift: 32) pub node_type: i32
+    @record.rows.Row(key_shift: 0) pub actor: u32
+    pub node_index: u32
+    pub map_entry_index: u32
+    pub level: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct DisruptedSupplyRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 32) pub province: u32
+    @record.rows.Row(key_shift: 0) pub node_type: u32
+    pub value: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ForeignHomebaseRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub province: u32
+    pub supply: i64
+    pub start: i64
+    pub penalty: i64
+    pub added_penalty: i64
+    pub duration: i64
+    pub hours: i64
+    pub decay: i64
+    pub base: u8
+    pub source: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RailCooldownRow {
+    @record.rows.Row(key_shift: 0) pub province: u32
+    pub cooldown_ticks: i32
+    @record.rows.Row(nested: true) pub building: record.rows.Recorded<Option<game.values.railways.RailwayBuildingState>>
+    @record.rows.Row(nested: true) pub selection: record.rows.Recorded<Option<record.tables.base.RailwaySelectionInputs>>
+    pub selection_hour: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub building_bound: record.rows.Recorded<Option<bool>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RailEdgeRow {
+    @record.rows.Row(key_shift: 32) pub r#from: u32
+    @record.rows.Row(key_shift: 0) pub to: u32
+    pub level: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandTheatreRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub owner: u32
+    pub ordinal: u32
+    pub volunteers_theatre: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandTheatreGroupRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub theatre: u64
+    pub ordinal: u32
+    pub priority: i32
+    pub name: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct LandTheatreMemberRow {
+    @record.rows.Row(key_shift: 64) pub theater_group: u64
+    @record.rows.Row(key_shift: 0) pub orders_group: u64
+    pub ordinal: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct InvasionPreparationRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub progress: i64
+    pub target: u32
+    pub country_term: i64
+    pub relation_term: Option<i64>
+    pub relation_bonus: Option<i64>
+    pub leader_term: Option<i64>
+    pub leader_applies: u8
+    pub days_term: i64
+    pub unit_owner: u32
+    pub zero_war_present: record.rows.Retired<u8>
+    pub zero_war_retired: record.rows.Retired<u8>
+    pub zero_co_belligerent: record.rows.Retired<u8>
+    pub co_belligerents: record.rows.Retired<Vec<u32>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct SentVolunteerRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub division: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct VolunteerHostRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub position: u32
+    pub host: u32
+    pub deployed_divisions: i32
+    pub air_capacity_modifier: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct TheatreAreaRow {
+    @record.rows.Row(key_shift: 32) pub theatre: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub representative: Option<u32>
+    pub provinces: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct StationedUnitRow {
+    @record.rows.Row(key_shift: 32) pub theatre: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub unit: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OrdersGroupRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub country: u32
+    pub is_army_group: u8
+    pub motorization_level: u8
+    pub theatre: u64
+    pub theatre_ordinal: Option<u32>
+    pub theater_group: u64
+    pub parent: u64
+    pub leader: u64
+    pub hq_provider: u64
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct OrdersGroupMemberRow {
+    @record.rows.Row(key_shift: 32) pub group: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub unit: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyGroupMemberRow {
+    @record.rows.Row(key_shift: 32) pub group: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub child: u64
+}
+
+/// Set in `SupplyNodeRow.index` when the node is a vertex of the rail net.
+pub const SupplyNodeRow.VERTEX: u32 = 0x8000_0000
+pub fn SupplyNodeRow.is_vertex(row: SupplyNodeRow) -> bool { row.index & SupplyNodeRow.VERTEX != 0 }
+
+/// The byte at `index`. None behind the end.
+pub fn SparseBytes.get(sparse: SparseBytes, index: u32) -> Option<u8> {
+    if index >= sparse.len { return .None }
+    let after = sparse.runs.partition_point { run => run.start <= index }
+    if after == 0 { return .Some(0) }
+    let place = (index - sparse.runs[after - 1].start).to_u64()
+    if place < sparse.runs[after - 1].bytes.len() { .Some(sparse.runs[after - 1].bytes[place]) } else { .Some(0) }
+}
+
+/// The runs don't touch, hold no zero and stay inside the array.
+priv fn check_runs(sparse: SparseBytes) fails { record.Invalid } {
+    let end: u64 = 0
+    for i in 0..sparse.runs.len() {
+        let start = sparse.runs[i].start.to_u64()
+        let next = start + sparse.runs[i].bytes.len()
+        if next == start || sparse.runs[i].bytes.contains(0) || (i != 0 && start <= end) || next > sparse.len.to_u64() { fail record.Invalid { why: "sparse byte runs are not canonical" } }
+        end = next
+    }
+}
+
+impl record.rows.Value for SparseBytes {
+    fn zero() -> SparseBytes { SparseBytes { len: 0, runs: [] } }
+    fn least() -> u64 { 8 }
+    fn put(x: SparseBytes, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        check_runs(x)?
+        out.push_u32_le(x.len)
+        out.push_u32_le(record.codec.count_u32(x.runs.len())?)
+        let end: u64 = 0
+        for run in x.runs {
+            record.codec.push_varint_u64(mut out, run.start.to_u64() - end)
+            record.codec.push_varint_u64(mut out, run.bytes.len())
+            out.push_bytes(run.bytes)
+            end = run.start.to_u64() + run.bytes.len()
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> SparseBytes fails { record.Invalid } {
+        let len = record.codec.take_u32_le(bytes, mut at)?
+        let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+        if count > (bytes.len() - at) / 3 { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+        let runs: Vec<ByteRun> = Vec.with_capacity(count)
+        let end: u64 = 0
+        for i in 0..count {
+            let gap = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+            let length = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+            if (i != 0 && gap == 0) || length == 0 { fail record.Invalid { why: "sparse byte runs are not canonical" } }
+            let start = end + gap
+            end = start + length
+            if end > len.to_u64() { fail record.Invalid { why: "sparse byte run ends outside its array" } }
+            let held = record.codec.take(bytes, mut at, length)?.to_vec()
+            if held.contains(0) { fail record.Invalid { why: "sparse byte run holds a zero byte" } }
+            runs.push(ByteRun { start: start.to_u32(), bytes: held })
+        }
+        SparseBytes { len, runs }
+    }
+}
+
+/// The division's own speed, or that of its panel while it has a path.
+pub fn DivisionMovementRow.base_speed(row: DivisionMovementRow, panel: Option<DivisionPanelStatsRow>) -> Option<i64> {
+    if row.own_base_speed is .Some(own) { return own }
+    let .Some(stats) = panel else { return .None }
+    DivisionMovementRow.panel_speed(row.path_total, stats.panel_stats()[DivisionPanelStatsRow.MAXIMUM_SPEED])
+}
+
+/// The speed that a division's panel shows, for one that has a path.
+pub fn DivisionMovementRow.panel_speed(path_total: u32, maximum_speed: Option<i64>) -> Option<i64> { if path_total.to_i32() <= 0 { .None } else { maximum_speed } }
+
+priv fn check_division_movement(row: DivisionMovementRow) fails { record.Invalid } {
+    record.tables.base.check_unit_combat_references(row.combat_references, row.combat_count)?
+    let reached = row.path_total.to_i32() > 0 && row.target == 0 && row.retreat == 0 && row.strategic_redeployment != 0
+    let .Value(action) = row.strategic_action else { return }
+    let told = action != .Unreached
+    if reached && !told { fail record.Invalid { why: "strategic redeployment action operands missing" } }
+    if !reached && told { fail record.Invalid { why: "strategic redeployment action branch not reached" } }
+}
+
+priv fn check_army_order_plan(row: ArmyOrderPlanRow) fails { record.Invalid } {
+    let .Value(read) = row.child_fronts else { return }
+    let .Some(inputs) = read else { return }
+    if inputs.area_province_count <= 2 && (inputs.count.is_some() || inputs.group_child_count.is_some() || inputs.sections.is_some()) {
+        fail record.Invalid { why: "small-area child operands outside native demand" }
+    }
+    if inputs.group_child_count.is_some() && (inputs.count ?? 0) == 0 { fail record.Invalid { why: "army-group child count outside native demand" } }
+    let .Some(sections) = inputs.sections else { return }
+    let children = inputs.group_child_count ?? 0
+    // The game asks for as many sections as the smaller of both counts.
+    let asked: Option<u64> = if inputs.count is .Some(count) {
+        if count == 0 { .Some(0) } else if children > 0 { .Some(std.num.min(count, children.to_u32()).to_u64()) } else { .None }
+    } else { .None }
+    let named = true
+    for section in sections { if section.group == 0 || section.group.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { named = false } }
+    if asked != .Some(sections.len()) || !named { fail record.Invalid { why: "invalid demanded child-front prefix or group identity" } }
+    if !sections.is_empty() && children <= 0 { fail record.Invalid { why: "stored child spans outside native group-count demand" } }
+}
+
+priv fn check_front(row: FrontRow) fails { record.Invalid } {
+    if row.section_ids.len() != row.section_ends.len() || row.province_pairs.len() % 2 != 0 { fail record.Invalid { why: "invalid front section arrays" } }
+    let ids = row.section_ids.clone()
+    ids.sort()
+    for i in 1..ids.len() { if ids[i - 1] == ids[i] { fail record.Invalid { why: "invalid front section range or duplicate id" } } }
+    let end: u32 = 0
+    for next in row.section_ends {
+        if next < end || next % 2 != 0 || next.to_u64() > row.province_pairs.len() { fail record.Invalid { why: "invalid front section range or duplicate id" } }
+        end = next
+    }
+    if end.to_u64() != row.province_pairs.len() { fail record.Invalid { why: "unclaimed front pairs" } }
+}
+
+priv fn check_division_eta_inputs(row: DivisionEtaInputsRow) fails { record.Invalid } {
+    let legs = std.num.max(std.num.max(row.leg_river_combined.len(), row.leg_transport_speed.len()), row.leg_rail_speed.len())
+    let fits = (row.leg_river_combined.is_empty() || row.leg_river_combined.len() == legs) && (row.leg_transport_speed.is_empty() || row.leg_transport_speed.len() == legs)
+        && (row.leg_rail_speed.is_empty() || row.leg_rail_speed.len() == legs)
+    if !fits { fail record.Invalid { why: "ETA input leg branch vectors differ in length" } }
+    for i in 0..row.terrain_speed.len() {
+        if row.terrain_speed[i].terrain <= 0 { fail record.Invalid { why: "ETA input terrain index is not a database slot" } }
+        for before in 0..i { if row.terrain_speed[before].terrain == row.terrain_speed[i].terrain { fail record.Invalid { why: "ETA input terrain listed twice" } } }
+    }
+}
+
+/// The amounts of a supply footer are stored in steps, and what was received as what was missing of it.
+priv fn supply_units(value: i64) -> i64 { record.tables.base.UnitSupplyInputs.STEP.units(value) }
+priv fn supply_value(units: i64) -> i64 fails { record.Invalid } { record.tables.base.UnitSupplyInputs.STEP.value(units)? }
+
+priv fn demand_flag(demand: record.tables.base.UnitSupplyDemand, bit: u64) -> u64 { record.rows.flag(demand.count != 0 || supply_units(demand.value) != 0, bit) }
+
+priv fn put_demand(flags: u64, bit: u64, demand: record.tables.base.UnitSupplyDemand, mut out: std.bytes.Bytes) {
+    if (flags >> bit) & 1 == 0 { return }
+    record.codec.push_zigzag(mut out, demand.count.to_i64())
+    record.codec.push_zigzag(mut out, supply_units(demand.value))
+}
+
+priv fn take_demand(flags: u64, bit: u64, bytes: [u8], mut at: u64) -> record.tables.base.UnitSupplyDemand fails { record.Invalid } {
+    if (flags >> bit) & 1 == 0 { return record.tables.base.UnitSupplyDemand { count: 0, value: 0 } }
+    let count = record.codec.take_zigzag_i32(bytes, mut at)?
+    let units = record.codec.take_zigzag(bytes, mut at)?
+    if count == 0 && units == 0 { fail record.Invalid { why: "noncanonical zero supply demand" } }
+    record.tables.base.UnitSupplyDemand { count, value: supply_value(units)? }
+}
+
+impl record.rows.Value for DivisionSupplyFooter {
+    fn zero() -> DivisionSupplyFooter { DivisionSupplyFooter.of(record.rows.Value.zero()) }
+    fn least() -> u64 { 2 }
+    fn has_steps() -> bool { true }
+    fn is_restored() -> bool { true }
+    fn put(x: DivisionSupplyFooter, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let asked = supply_units(x.asked)
+        let amounts: [i64; 5] = [asked, asked.wrapping_sub(supply_units(x.received)), supply_units(x.from_state), supply_units(x.air_drops), supply_units(x.disruption)]
+        let flags = demand_flag(x.division_demand, 5) | demand_flag(x.airplane_demand, 6) | demand_flag(x.ship_demand, 7) | record.rows.flag(x.origins.is_some(), 8)
+        for i in 0u64..5 { flags |= record.rows.flag(amounts[i] != 0, i) }
+        out.push_byte(flags.to_u8())
+        out.push_byte((flags >> 8).to_u8())
+        for amount in amounts { record.rows.put_held(amount, mut out)? }
+        put_demand(flags, 5, x.division_demand, mut out)
+        put_demand(flags, 6, x.airplane_demand, mut out)
+        put_demand(flags, 7, x.ship_demand, mut out)
+        let .Some(origins) = x.origins else { return }
+        record.codec.push_count(mut out, origins.len())?
+        for origin in origins {
+            let requested = supply_units(origin.requested)
+            record.codec.push_zigzag(mut out, origin.province.to_i64())
+            record.codec.push_zigzag(mut out, requested)
+            record.codec.push_zigzag(mut out, requested.wrapping_sub(supply_units(origin.received)))
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> DivisionSupplyFooter fails { record.Invalid } {
+        let low = record.codec.take_byte(bytes, mut at)?.to_u64()
+        let flags = low | (record.codec.take_byte(bytes, mut at)?.to_u64() << 8)
+        if flags >> 9 != 0 { fail record.Invalid { why: "invalid supply footer flags" } }
+        let amounts: [i64; 5] = [0; 5]
+        for i in 0u64..5 { amounts[i] = record.rows.take_held(flags, i, bytes, mut at, "noncanonical zero supply footer field")? }
+        let division_demand = take_demand(flags, 5, bytes, mut at)?
+        let airplane_demand = take_demand(flags, 6, bytes, mut at)?
+        let ship_demand = take_demand(flags, 7, bytes, mut at)?
+        let origins: Option<Vec<record.tables.base.UnitSupplyOrigin>> = .None
+        if (flags >> 8) & 1 != 0 {
+            let count = record.codec.take_count(bytes, mut at, 3)?
+            let list: Vec<record.tables.base.UnitSupplyOrigin> = Vec.with_capacity(count)
+            for _ in 0..count {
+                let province = record.codec.take_zigzag_i32(bytes, mut at)?
+                let requested = record.codec.take_zigzag(bytes, mut at)?
+                let missing = record.codec.take_zigzag(bytes, mut at)?
+                list.push(record.tables.base.UnitSupplyOrigin { province, requested: supply_value(requested)?, received: supply_value(requested.wrapping_sub(missing))? })
+            }
+            origins = .Some(list)
+        }
+        DivisionSupplyFooter {
+            asked: supply_value(amounts[0])?
+            received: supply_value(amounts[0].wrapping_sub(amounts[1]))?
+            from_state: supply_value(amounts[2])?
+            air_drops: supply_value(amounts[3])?
+            disruption: supply_value(amounts[4])?
+            division_demand
+            airplane_demand
+            ship_demand
+            origins
+        }
+    }
+}
+
+pub fn DivisionSupplyFooter.of(inputs: record.tables.base.UnitSupplyInputs) -> DivisionSupplyFooter {
+    DivisionSupplyFooter {
+        asked: inputs.asked, received: inputs.received, from_state: inputs.from_state, air_drops: inputs.air_drops, disruption: inputs.disruption
+        division_demand: inputs.division_demand, airplane_demand: inputs.airplane_demand, ship_demand: inputs.ship_demand, origins: inputs.origins.clone()
+    }
+}
+
+pub fn DivisionSupplyFooter.inputs(footer: DivisionSupplyFooter) -> record.tables.base.UnitSupplyInputs {
+    record.tables.base.UnitSupplyInputs {
+        asked: footer.asked, received: footer.received, from_state: footer.from_state, air_drops: footer.air_drops, disruption: footer.disruption
+        division_demand: footer.division_demand, airplane_demand: footer.airplane_demand, ship_demand: footer.ship_demand, origins: footer.origins.clone()
+    }
+}
+
+/// The value of an optional column, where "not recorded" and "none" are the same to the caller.
+priv fn known<T: std.Copy>(cell: record.rows.Recorded<Option<T>>) -> Option<T> { if cell is .Value(value) { value } else { .None } }
+
+pub fn DivisionStatusRow.known_officer_experience(row: DivisionStatusRow) -> Option<i64> { known(row.officer_experience) }
+pub fn DivisionStatusRow.casualties_taken(row: DivisionStatusRow) -> Option<i32> { known(row.career_counter) }
+pub fn DivisionStatusRow.known_panel_source(row: DivisionStatusRow) -> Option<[u64; 3]> { known(row.panel_source) }
+
+/// The experience of each soldier. An amount at the edge of its range counts as the game counts it.
+pub fn DivisionStatusRow.normalized_experience(row: DivisionStatusRow, manpower: i32) -> Option<i64> {
+    let experience = known(row.experience)?
+    .Some(if manpower < 1 {
+        0
+    } else if experience.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
+        0xffff_ffff
+    } else {
+        experience.wrapping_mul(100_000) / (manpower.to_i64() * 100_000)
+    })
+}
+
+/// The steps in which the game shows these amounts.
+pub const DivisionStatusRow.MAXIMUM_STEP: record.rows.Step = record.rows.Step { raw: 10_000, rounding: .TowardZeroNonzero }
+pub const DivisionStatusRow.SUPPLY_RATIO_STEP: record.rows.Step = record.rows.Step { raw: 1_000, rounding: .TowardZero }
+pub const DivisionStatusRow.SUPPLY_GRACE_STEP: record.rows.Step = record.rows.Step { raw: 1_000, rounding: .TowardZero }
+pub const DivisionStatusRow.ATTRITION_STEP: record.rows.Step = record.rows.Step { raw: 10, rounding: .TowardZero }
+
+/// Supply ratio and supply grace as they are, if the recording holds them unrounded.
+pub fn DivisionStatusRow.supply_exact(row: DivisionStatusRow) -> Option<[i64; 2]> { .Some([known(row.supply_ratio_exact)?, known(row.supply_grace_exact)?]) }
+
+pub fn DivisionStatusRow.displayed_supply_ratio(row: DivisionStatusRow) -> Option<i64> { DivisionStatusRow.displayed_supply(row.supply_ratio, known(row.supply_ratio_exact)) }
+
+pub fn DivisionStatusRow.displayed_supply(ratio: Option<i64>, exact: Option<i64>) -> Option<i64> {
+    if ratio.is_some() { return ratio }
+    if exact is .Some(amount) { .Some(rounded(DivisionStatusRow.SUPPLY_RATIO_STEP, amount)) } else { .None }
+}
+
+pub fn DivisionStatusRow.displayed_supply_grace(row: DivisionStatusRow, grace: Option<i32>) -> Option<i64> {
+    if known(row.supply_grace_exact) is .Some(exact) { return .Some(DivisionStatusRow.displayed_grace(exact, grace)) }
+    if row.supply_grace_remaining is .Value(remaining) { .Some(DivisionStatusRow.displayed_grace(remaining, grace)) } else { .None }
+}
+
+/// The remaining grace, down to the step that the game shows for this many hours of it.
+pub fn DivisionStatusRow.displayed_grace(remaining: i64, grace: Option<i32>) -> i64 {
+    if grace is .Some(hours) && hours > 0 && remaining >= 0 && remaining <= std.i64.MAX / 100_000 { return remaining - remaining % (hours.to_i64() * 1_000) }
+    rounded(DivisionStatusRow.SUPPLY_GRACE_STEP, remaining)
+}
+
+/// Between which amounts the supply ratio lies.
+pub fn DivisionStatusRow.supply_ratio_bounds(ratio: Option<i64>, exact: Option<i64>) -> Option<[i64; 2]> {
+    if exact is .Some(amount) { return .Some([amount, amount]) }
+    if ratio is .Some(shown) { .Some(bounds_of(DivisionStatusRow.SUPPLY_RATIO_STEP, shown)) } else { .None }
+}
+
+pub fn DivisionStatusRow.recorded_supply_ratio_bounds(row: DivisionStatusRow) -> Option<[i64; 2]> { DivisionStatusRow.supply_ratio_bounds(row.supply_ratio, known(row.supply_ratio_exact)) }
+
+/// Between which amounts the remaining grace lies, of `grace_hours` in all.
+pub fn DivisionStatusRow.supply_grace_bounds(remaining: i64, exact: Option<i64>, grace_hours: i32) -> [i64; 2] {
+    if exact is .Some(amount) { return [amount, amount] }
+    let bounds = bounds_of(DivisionStatusRow.SUPPLY_GRACE_STEP, remaining)
+    let limit = std.i64.MAX / 100_000
+    if grace_hours > 0 && remaining >= 0 && remaining <= limit {
+        let step = grace_hours.to_i64() * 1_000
+        if remaining % step == 0 { return [bounds[0], std.num.max(bounds[1], std.num.min(remaining + (step - 1), limit))] }
+    }
+    bounds
+}
+
+pub fn DivisionStatusRow.recorded_supply_grace_bounds(row: DivisionStatusRow, grace_hours: i32) -> Option<[i64; 2]> {
+    if known(row.supply_grace_exact) is .Some(amount) { return .Some([amount, amount]) }
+    if row.supply_grace_remaining is .Value(remaining) { .Some(DivisionStatusRow.supply_grace_bounds(remaining, .None, grace_hours)) } else { .None }
+}
+
+/// Between which amounts the supply lies that counts: the ratio, or the share of the grace that is left.
+pub fn DivisionStatusRow.effective_supply_bounds(ratio: [i64; 2], maximum_grace: i64, grace: [i64; 2], grace_hours: i32) -> [i64; 2] {
+    if maximum_grace < 1 { return [0, 0] }
+    let share = grace_share_bounds(grace, grace_hours)
+    [std.num.clamp(std.num.max(ratio[0], share[0]), 0, 100_000), std.num.clamp(std.num.max(ratio[1], share[1]), 0, 100_000)]
+}
+
+/// Between which amounts `grace * 100_000 / whole` lies when the product wraps as the game's does.
+/// `value` as it is after it was stored in steps.
+priv fn rounded(step: record.rows.Step, value: i64) -> i64 { if is_sentinel(value) { value } else { step.units(value) * step.raw } }
+
+/// The least and the greatest amount that are stored as `value` when a step rounds toward zero.
+priv fn bounds_of(step: record.rows.Step, value: i64) -> [i64; 2] {
+    if is_sentinel(value) || value % step.raw != 0 { return [value, value] }
+    let span = step.raw - 1
+    if value > 0 { return [value, std.num.min(value.saturating_add(span), std.i64.MAX - 1)] }
+    if value < 0 { return [std.num.max(value.saturating_sub(span), std.i64.MIN + 2), value] }
+    [-span, span]
+}
+
+/// Values that mean something other than an amount.
+priv fn is_sentinel(value: i64) -> bool { value <= std.i64.MIN + 1 || value == std.i64.MAX }
+
+priv fn grace_share_bounds(grace: [i64; 2], grace_hours: i32) -> [i64; 2] {
+    let divisor = grace_hours.to_i64() * 100_000
+    let refused: [i64; 2] = [0xffff_ffff, 0xffff_ffff]
+    if divisor == 0 || (grace[0] == grace[1] && is_sentinel(grace[0])) { return refused }
+    let low = std.num.max(grace[0], std.i64.MIN + 2)
+    let high = std.num.min(grace[1], std.i64.MAX - 1)
+    if low > high { return refused }
+    let at_low = low.wrapping_mul(100_000) / divisor
+    let at_high = high.wrapping_mul(100_000) / divisor
+    let least = std.num.min(at_low, at_high)
+    let most = std.num.max(at_low, at_high)
+    let first = wraps(low)
+    let last = wraps(high)
+    if last == first + 1 {
+        let turn = first_of(last)
+        let before = (turn - 1).wrapping_mul(100_000) / divisor
+        let after = turn.wrapping_mul(100_000) / divisor
+        least = std.num.min(least, std.num.min(before, after))
+        most = std.num.max(most, std.num.max(before, after))
+    } else if last != first {
+        least = std.num.min(std.i64.MIN / divisor, std.i64.MAX / divisor)
+        most = std.num.max(std.i64.MIN / divisor, std.i64.MAX / divisor)
+    }
+    if grace[0] <= std.i64.MIN + 1 || grace[1] == std.i64.MAX {
+        least = std.num.min(least, 0xffff_ffff)
+        most = std.num.max(most, 0xffff_ffff)
+    }
+    [least, most]
+}
+
+/// How often `x * 100_000` went round the 64 bits: the whole number nearest to its share of 2^64.
+priv fn wraps(x: i64) -> i64 {
+    let product = game.number.Wide.from_i64(x).wrapping_mul(game.number.Wide.from_i64(100_000)).wrapping_add(game.number.Wide.from_u64(0x8000_0000_0000_0000))
+    product.shr(64).to_i64_wrapping()
+}
+
+/// The smallest `x` whose product went round `times`.
+priv fn first_of(times: i64) -> i64 {
+    // times * 2^64 - 2^63 + 99_999, divided by 100_000 and rounded down.
+    let half = game.number.Wide.from_i64(times).wrapping_mul(game.number.Wide.from_u64(0x8000_0000_0000_0000))
+    let sum = half.wrapping_add(half).wrapping_sub(game.number.Wide.from_u64(0x8000_0000_0000_0000)).wrapping_add(game.number.Wide.from_i64(99_999))
+    let divisor = game.number.Wide.from_i64(100_000)
+    let quotient = (sum.checked_div(divisor) catch { std.Overflow {} => game.number.Wide.ZERO }).to_i64_wrapping()
+    let rest = sum.checked_rem(divisor) catch { std.Overflow {} => game.number.Wide.ZERO }
+    if rest.is_negative() { quotient - 1 } else { quotient }
+}
+
+pub const DivisionStatusRow.COMMANDER_KEYS: [str; 6] = [
+    "army_speed_factor"
+    "army_armor_speed_factor"
+    "out_of_supply_factor"
+    "combat_width_factor"
+    "river_crossing_factor"
+    "special_forces_out_of_supply_factor"
+]
+
+/// The attrition as the game shows it. It never falls to the threshold by rounding.
+pub fn DivisionStatusRow.displayed_attrition(threshold: i64, value: i64) -> i64 {
+    if value <= threshold { return std.num.min(threshold, 0) }
+    let rounded = rounded(DivisionStatusRow.ATTRITION_STEP, value)
+    if rounded > threshold { rounded } else { value }
+}
+
+pub fn DivisionStatusRow.has_attrition(row: DivisionStatusRow) -> bool { DivisionStatusRow.attrition(row.attrition_threshold, row.attrition_value) }
+pub fn DivisionStatusRow.attrition(threshold: i64, value: i64) -> bool { threshold < value }
+
+/// The bits of `DivisionStatusRow.move_flags`.
+pub const DivisionStatusRow.MOVE_EXILED: u8 = 1
+pub const DivisionStatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST: u8 = 2
+pub const DivisionStatusRow.MOVE_NONCORE_SUPPLY_BYPASS: u8 = 4
+pub const DivisionStatusRow.MOVE_NONCORE_AIR: u8 = 8
+pub const DivisionStatusRow.MOVE_LOW_ORGANISATION: u8 = 16
+pub const DivisionStatusRow.MOVE_ORGANISATION_REFUSED: u8 = 32
+pub const DivisionStatusRow.MOVE_NONCORE_AIR_REFUSED: u8 = 64
+
+/// The number in the game's own list of each of the panel's stats, by its place.
+pub const DivisionPanelStatsRow.PANEL_STAT_SELECTORS: [u64; 22] = [
+    0x3d, 0x3c, 0, 6, 0xb, 0x41, 0x42, 9, 0xe, 4, 5, 1, 2, 0x3f, 0x40, 8, 7, 0xf, 0x43, 0x45, 3, 0x3e,
+]
+pub const DivisionPanelStatsRow.SUPPRESSION_SELECTOR: u64 = 0xc
+/// The place of the speed among `panel_stats`.
+pub const DivisionPanelStatsRow.MAXIMUM_SPEED: u64 = 21
+
+pub fn DivisionPanelStatsRow.maximum_hit_points(row: DivisionPanelStatsRow) -> Option<i64> { DivisionPanelStatsRow.shown_maximum(row.status_maxima_0, row.panel_stats_0) }
+pub fn DivisionPanelStatsRow.maximum_organisation(row: DivisionPanelStatsRow) -> Option<i64> { DivisionPanelStatsRow.shown_maximum(row.status_maxima_1, row.panel_stats_1) }
+
+pub fn DivisionPanelStatsRow.shown_maximum(status: Option<i64>, word: Option<i64>) -> Option<i64> { if status.is_some() { status } else { DivisionPanelStatsRow.maximum(word) } }
+pub fn DivisionPanelStatsRow.maximum(word: Option<i64>) -> Option<i64> { if word is .Some(raw) { .Some(rounded(DivisionStatusRow.MAXIMUM_STEP, std.num.max(raw, 100))) } else { .None } }
+
+/// The stat with this number in the game's own list. None when the panel does not have it.
+pub fn DivisionPanelStatsRow.word(row: DivisionPanelStatsRow, selector: u64) -> Option<record.rows.Recorded<Option<i64>>> {
+    if selector == DivisionPanelStatsRow.SUPPRESSION_SELECTOR { return .Some(row.suppression) }
+    let words = row.panel_stats()
+    for at in 0u64..22 { if DivisionPanelStatsRow.PANEL_STAT_SELECTORS[at] == selector { return .Some(.Value(words[at])) } }
+    .None
+}
+
+/// The bits of `DivisionRetreatBanRow.flags`.
+pub const DivisionRetreatBanRow.DEFENDING: u8 = 4
+pub const DivisionRetreatBanRow.ATTACKING: u8 = 8
