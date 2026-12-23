@@ -3,6 +3,22 @@ namespace engine.army
 const LAND_PLACE: u8 = game.values.native.province.LAND_FLAG
 const LAKE_PLACE: u8 = game.values.native.province.LAKE_FLAG
 
+/// Country 2 is at war with country 3.
+fn Scene.war(mut scene: Scene) {
+    let diplomacy: u64 = 0x2_d000
+    scene.u64(SECOND_LAND + 0xf88, diplomacy)
+    scene.table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    scene.u64(diplomacy + 0x2d0, SECOND_LAND)
+    scene.list(diplomacy + 8, 0x2_d800, 4)
+    let relation: u64 = 0x2_d900
+    scene.u64(0x2_d808, relation)
+    scene.table(relation, engine.country.RelationStatus.VTABLE_RVA)
+    scene.u64(relation + 0x1f0, diplomacy)
+    scene.u32(relation + 0x50, 3)
+    scene.u64(relation + 0x2e8, 0x2_dd00)
+    scene.table(0x2_dd00, engine.country.WarRelation.VTABLE_RVA)
+    scene.u32(0x2_dd00 + 8, game.values.fixed_tokens.FixedToken.WarRelation.id())
+}
 /// Four provinces in a row: land, sea, land, land. The last one belongs to country 2, which is at war with country 3.
 fn march_world() -> Scene {
     let scene = ready_world()
@@ -19,19 +35,7 @@ fn march_world() -> Scene {
     }
     scene.u32(0x2_e000 + 0x188, 2)
     scene.u32(A1 + 0x1e0, 3)
-    let diplomacy: u64 = 0x2_d000
-    scene.u64(SECOND_LAND + 0xf88, diplomacy)
-    scene.table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
-    scene.u64(diplomacy + 0x2d0, SECOND_LAND)
-    scene.list(diplomacy + 8, 0x2_d800, 4)
-    let relation: u64 = 0x2_d900
-    scene.u64(0x2_d808, relation)
-    scene.table(relation, engine.country.RelationStatus.VTABLE_RVA)
-    scene.u64(relation + 0x1f0, diplomacy)
-    scene.u32(relation + 0x50, 3)
-    scene.u64(relation + 0x2e8, 0x2_dd00)
-    scene.table(0x2_dd00, engine.country.WarRelation.VTABLE_RVA)
-    scene.u32(0x2_dd00 + 8, game.values.fixed_tokens.FixedToken.WarRelation.id())
+    scene.war()
     scene.list(A1 + 0x200, WAY, 3)
     for i in 0..3 { scene.u32(WAY + i * 4, i.to_u32() + 2) }
     scene
