@@ -177,8 +177,10 @@ pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Env, std.sys.Fs
         state.faces.need_installed()
         let left: Vec<u32> = [c for c in CJK_SAMPLES]
         let found: Vec<FaceId> = []
-        for one in state.faces.installed_stand_ins() {
-            if left.len() == 0 { break }
+        let i: u64 = 0
+        while left.len() > 0 {
+            let .Some(one) = state.faces.installed_stand_in(i) else { break }
+            i += 1
             let missing: Vec<u32> = [c for c in left if !state.faces.listed_covers(one, [c])]
             if missing.len() == left.len() { continue }
             left = missing

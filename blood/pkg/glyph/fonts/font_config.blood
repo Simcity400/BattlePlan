@@ -1,4 +1,235 @@
-/// The folders that fontconfig's settings name, for systems other than Windows.
+/// The folders that fontconfig's settings name, for systems other than Windows. The settings are files in XML; of all they can
+/// say, only the folders and the names of further files matter here.
 namespace glyph.fonts
 
-priv fn font_config_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } { sys.missing() }
+/// A settings file that is not sound, or a line in it that can't be followed. What stands before the line still counts.
+priv struct Unclear {}
+
+/// An element right below the root. `text` is `.None` when something else stands first in it.
+priv struct Item { name: str, prefix: str, text: Option<str> }
+
+priv struct Settings { folders: Vec<str>, read: Set<str> }
+
+priv const SETTINGS_FOLDER: str = "/etc/fonts"
+
+priv fn font_config_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let settings = Settings { folders: [], read: Set.new() }
+    if std.sys.Env.var("FONTCONFIG_FILE") is .Some(file) { let _ = try settings.merge(file) } else {
+        let own = std.path.join(at_home(std.sys.Env.var("XDG_CONFIG_HOME") ?? "~/.config"), "fontconfig/fonts.conf")
+        if (try settings.merge(own)).ok() is .None { let _ = try settings.merge("/etc/fonts/local.conf") }
+        let _ = try settings.merge("/etc/fonts/fonts.conf")
+    }
+    if settings.folders.len() > 0 { return settings.folders }
+    ["/usr/share/fonts", "/usr/local/share/fonts", at_home("~/.fonts"), at_home("~/.local/share/fonts")]
+}
+
+priv fn at_home(path: str) -> str needs { std.sys.Env } {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    let home = std.sys.Env.var("HOME") ?? "/"
+    if path.len() <= 2 { return home }
+    let below: str = path[2..].clone()
+    std.path.join(home, below)
+}
+
+/// Takes in a file, unless that has happened already.
+priv fn Settings.merge(mut settings: Settings, file: str) needs { std.sys.Env, std.sys.Fs } fails { Unclear } {
+    let real = std.sys.Fs.resolve(file) catch { std.sys.IoError { .. } => fail Unclear {} }
+    if !settings.read.insert(real) { return }
+    let text = std.sys.Fs.read_text(file) catch { _ => fail Unclear {} }
+    for item in read_items(text)? {
+        match item.name {
+            "reset-dirs" => settings.folders.clear()
+            "dir" => {
+                let folder = place_of(item, file, "XDG_DATA_HOME", "~/.local/share", ".")?
+                settings.folders.push(folder)
+            }
+            "include" => {
+                let place = place_of(item, file, "XDG_CONFIG_HOME", "~/.config", SETTINGS_FOLDER)?
+                let _ = try settings.include(place)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A file, or all files of a folder in the order of their names. One that can't be followed does not stop the others.
+priv fn Settings.include(mut settings: Settings, place: str) needs { std.sys.Env, std.sys.Fs } fails { Unclear } {
+    let stat = std.sys.Fs.stat(place) catch { std.sys.IoError { .. } => fail Unclear {} }
+    if stat.kind is .File { return settings.merge(place)? }
+    if !(stat.kind is .Dir) { return }
+    let entries = std.sys.Fs.list(place) catch { std.sys.IoError { .. } => fail Unclear {} }
+    let files = [std.path.join(place, entry.name) for entry in entries if entry.kind is .File || entry.kind is .Symlink]
+    files.sort()
+    for file in files { let _ = try settings.merge(file) }
+}
+
+/// The path an element means. `usual` is where a relative one starts when the element does not say.
+priv fn place_of(item: Item, file: str, variable: str, otherwise: str, usual: str) -> str needs { std.sys.Env } fails { Unclear } {
+    let start: str = match item.prefix {
+        "" | "default" => usual.clone()
+        "cwd" => "."
+        "relative" => file[..file.rfind("/") ?? 0].clone()
+        "xdg" => at_home(std.sys.Env.var(variable) ?? otherwise)
+        _ => fail Unclear {}
+    }
+    let path = at_home(item.text ?? { fail Unclear {} })
+    if path.starts_with("/") { path } else { std.path.join(start, path) }
+}
+
+/// The elements right below the root of a settings file.
+priv fn read_items(text: str) -> Vec<Item> fails { Unclear } {
+    let items: Vec<Item> = []
+    let open: Vec<str> = []
+    let (at, rooted, first) = (if text.starts_with("\u{feff}") { 3u64 } else { 0u64 }, false, false)
+    while at < text.len() {
+        // `first` holds from the start of an element below the root to the first thing in it that is not text.
+        let start = at + (text[at..].find("<") ?? text.len() - at)
+        if start > at {
+            let words = plain(text[at..start])?
+            if open.len() == 0 { for i in 0..words.len() { if !is_blank(words.byte(i)) { fail Unclear {} } } }
+            if first { items[items.len() - 1].text = .Some("${items[items.len() - 1].text ?? ""}$words") }
+        }
+        at = start
+        if at == text.len() { break }
+        if text[at..].starts_with("<![CDATA[") {
+            if open.len() == 0 { fail Unclear {} }
+            let end = after(text, at + 9, "]]>")?
+            if first { items[items.len() - 1].text = .Some("${items[items.len() - 1].text ?? ""}${text[at + 9..end - 3]}") }
+            at = end
+            continue
+        }
+        first = false
+        if text[at..].starts_with("<!--") { at = after(text, at + 4, "-->")? }
+        else if text[at..].starts_with("<?") { at = after(text, at + 2, "?>")? }
+        else if text[at..].starts_with("<!DOCTYPE") {
+            if rooted { fail Unclear {} }
+            at = after_document_type(text, at + 9)?
+        } else if text[at..].starts_with("</") {
+            let end = after(text, at + 2, ">")?
+            let name = trimmed_end(text[at + 2..end - 1])
+            if open.len() == 0 || open[open.len() - 1] != name { fail Unclear {} }
+            let _ = try open.pop()
+            at = end
+        } else {
+            if open.len() == 0 && rooted { fail Unclear {} }
+            let (item, whole, end) = read_tag(text, at + 1)?
+            if !rooted && item.name != "fontconfig" { fail Unclear {} }
+            rooted = true
+            if open.len() == 1 {
+                items.push(item.clone())
+                first = !whole
+            }
+            if !whole { open.push(item.name) }
+            at = end
+        }
+    }
+    if !rooted || open.len() > 0 { fail Unclear {} }
+    items
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+priv fn trimmed_end(text: str) -> str {
+    let end = text.len()
+    while end > 0 && is_blank(text.byte(end - 1)) { end -= 1 }
+    text[..end].clone()
+}
+/// The place behind the next `mark`.
+priv fn after(text: str, at: u64, mark: str) -> u64 fails { Unclear } {
+    if at > text.len() { fail Unclear {} }
+    at + (text[at..].find(mark) ?? { fail Unclear {} }) + mark.len()
+}
+
+/// Behind a document type, which can hold declarations in brackets.
+priv fn after_document_type(text: str, at: u64) -> u64 fails { Unclear } {
+    let (quote, inside) = (0u8, false)
+    for i in at..text.len() {
+        let c = text.byte(i)
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '"' || c == '\'' { quote = c }
+        else if c == '[' { inside = true }
+        else if c == ']' { inside = false }
+        else if c == '>' && !inside { return i + 1 }
+    }
+    fail Unclear {}
+}
+
+/// A start tag from behind its `<`: its name and prefix, whether the element ends with it, and where it ends.
+priv fn read_tag(text: str, from: u64) -> (Item, bool, u64) fails { Unclear } {
+    let at = name_end(text, from)
+    if at == from { fail Unclear {} }
+    let item = Item { name: text[from..at].clone(), prefix: "", text: .None }
+    loop {
+        let start = at
+        while at < text.len() && is_blank(text.byte(at)) { at += 1 }
+        if at == text.len() { fail Unclear {} }
+        if text.byte(at) == '>' { return (item, false, at + 1) }
+        if text[at..].starts_with("/>") { return (item, true, at + 2) }
+        if at == start { fail Unclear {} }
+        let end = name_end(text, at)
+        if end == at { fail Unclear {} }
+        let name: str = text[at..end].clone()
+        at = end
+        while at < text.len() && is_blank(text.byte(at)) { at += 1 }
+        if at == text.len() || text.byte(at) != '=' { fail Unclear {} }
+        at += 1
+        while at < text.len() && is_blank(text.byte(at)) { at += 1 }
+        if at == text.len() || (text.byte(at) != '"' && text.byte(at) != '\'') { fail Unclear {} }
+        let close = after(text, at + 1, if text.byte(at) == '"' { "\"" } else { "'" })?
+        let value = plain(text[at + 1..close - 1])?
+        if name == "prefix" { item.prefix = if value == "" { "none" } else { value } }
+        at = close
+    }
+}
+priv fn name_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = text.byte(at)
+        if is_blank(c) || c == '=' || c == '>' || c == '/' || c == '<' || c == '"' || c == '\'' { break }
+        at += 1
+    }
+    at
+}
+
+/// Text with its signs written out: `&amp;`, `&#38;` and the like.
+priv fn plain(text: str) -> str fails { Unclear } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '<' { fail Unclear {} }
+        if c == '\r' {
+            if at + 1 == text.len() || text.byte(at + 1) != '\n' { out.push_byte('\n') }
+            at += 1
+            continue
+        }
+        if c != '&' {
+            out.push_byte(c)
+            at += 1
+            continue
+        }
+        let end = after(text, at, ";")?
+        match text[at + 1..end - 1] {
+            "amp" => out.push_byte('&')
+            "lt" => out.push_byte('<')
+            "gt" => out.push_byte('>')
+            "quot" => out.push_byte('"')
+            "apos" => out.push_byte('\'')
+            sign => {
+                if !sign.starts_with("#") { fail Unclear {} }
+                let hex = sign.starts_with("#x")
+                let digits = sign[if hex { 2 } else { 1 }..]
+                if digits.len() == 0 || digits.len() > 7 { fail Unclear {} }
+                let number: u32 = 0
+                for i in 0..digits.len() {
+                    let c = digits.byte(i)
+                    let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if hex && c >= 'a' && c <= 'f' { c - 'a' + 10 } else if hex && c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail Unclear {} }
+                    number = number * (if hex { 16 } else { 10 }) + digit.to_u32()
+                }
+                if number == 0 || number > 0x10_ffff || (number >= 0xd800 && number < 0xe000) { fail Unclear {} }
+                glyph.shape.push_char(mut out, number)
+            }
+        }
+        at = end
+    }
+    std.text.from_utf8_lossy(out)
+}
