@@ -15,7 +15,8 @@ use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowS
 use widget_core::body::{Action, Subject};
 use widget_core::model::Valid;
 use widget_core::panel::PanelView;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
+use widget_core::frame::Changing;
+use widget_core::{Body, Ctx, Family, FrameContent, FrameControl, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
@@ -338,6 +339,63 @@ pub struct Widget<P: Projection> {
     before: Option<Box<dyn Hosted>>,
     left: Option<(TimeBind, i32)>,
     idle: bool,
+    changing: Vec<Changing>,
+}
+
+fn worded(spec: &views::OptionSpec, options: &Options) -> Option<String> {
+    use views::{OptionKind, OptionValue};
+    match (spec.kind.plain(), options.value(spec.name)?) {
+        (OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.iter().find(|(key, _)| *key == &*chosen).map(|(_, label)| (*label).to_owned()),
+        (_, OptionValue::Toggle(on)) => Some(if on { "On" } else { "Off" }.to_owned()),
+        (_, OptionValue::Count(Some(count))) => Some(count.to_string()),
+        _ => None,
+    }
+}
+
+fn time_word(time: TimeBind) -> String {
+    match time {
+        TimeBind::Follow => TimeChip::Live { playing: false },
+        TimeBind::Campaign => TimeChip::Campaign,
+        TimeBind::Pin(hour) => TimeChip::Pinned { hour: Some(hour) },
+        TimeBind::Range { from, to } => TimeChip::Range { span: Some((from, to)) },
+    }
+    .label()
+}
+
+fn said(side: &Showing<'_>, control: FrameControl, spec: Option<&views::OptionSpec>) -> Option<String> {
+    let Presentation { country, measure, window, .. } = side.presentation;
+    match control {
+        FrameControl::ViewMenu => Some(side.placement.view.label.to_owned()),
+        FrameControl::Time => Some(window.clone().unwrap_or_else(|| time_word(side.time))),
+        FrameControl::Country => country.as_ref().map(|chip| chip.label.clone()),
+        FrameControl::Measure => measure.clone(),
+        _ => worded(spec?, &side.placement.options),
+    }
+}
+
+fn changes(old: &Showing<'_>, new: &Showing<'_>, grouping: bool) -> Vec<Changing> {
+    let (view, next) = (old.placement.view, new.placement.view);
+    let named = |control| said(old, control, None) != said(new, control, None);
+    let mut used: Vec<(FrameControl, Option<&views::OptionSpec>)> = [(!std::ptr::eq(view, next), FrameControl::ViewMenu), (old.time != new.time, FrameControl::Time), (grouping && named(FrameControl::Country), FrameControl::Country)]
+        .into_iter()
+        .filter_map(|(changed, control)| changed.then_some((control, None)))
+        .collect();
+    for spec in view.changed(&old.placement.options, (next, &new.placement.options)) {
+        if let Some(control) = view.control_of(spec.name).filter(|control| !used.iter().any(|(held, _)| held == control)) {
+            used.push((control, Some(spec)));
+        }
+    }
+    let text = |control, spec: Option<&views::OptionSpec>| {
+        let name = spec.map_or(view.title, |spec| spec.label);
+        let (from, to) = (said(old, control, spec), said(new, control, spec));
+        let to = to.filter(|to| from.as_ref().is_some_and(|from| from != to)).map_or_else(String::new, |to| format!(" to {to}"));
+        let from = match from {
+            Some(from) if control == FrameControl::Menu => format!("{name}: {from}"),
+            from => from.unwrap_or_else(|| name.to_owned()),
+        };
+        format!("{from}, changing{to}")
+    };
+    used.into_iter().map(|(control, spec)| Changing { control, text: text(control, spec) }).collect()
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -377,6 +435,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         counted: presentation.counted.clone(),
         campaign: presentation.campaign.clone(),
         pane: presentation.pane,
+        changing: Vec::new(),
     }
 }
 
@@ -518,6 +577,7 @@ where
             before: None,
             left: None,
             idle: false,
+            changing: Vec::new(),
         })
     }
 
@@ -650,6 +710,7 @@ where
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
         content.busy = reading || updating;
+        content.changing.clone_from(&self.changing);
         content.summary = self.panel.model().and_then(|model| widget_core::model::Model::summary(&**model)).map(str::to_owned);
         let (measure, rows) = self.held_controls();
         if measure {
@@ -1135,13 +1196,28 @@ where
         &self.presentation
     }
 
+    fn say_changes(&mut self, time: TimeBind) {
+        let Some(before) = self.before.as_mut() else { return };
+        let chosen = Showing { placement: &self.placement, presentation: &self.presentation, time, hour: None, answered: false, own: self.panel.body() };
+        let changing = changes(&before.showing(time), &chosen, self.idle);
+        before.set_changing(changing);
+    }
+
+    fn set_changing(&mut self, changing: Vec<Changing>) {
+        if self.changing != changing {
+            self.changing = changing;
+            let frame = self.framed(self.chip.or(self.panel.frame().time), false);
+            self.panel.set_frame(frame);
+        }
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if let Some(before) = self.before.as_mut() {
             before.set_presentation(presentation.clone());
         }
         let presentation = if self.left.is_some() {
-            let Presentation { zoom, editing, footers, expand, expand_key, pane, .. } = presentation;
-            Presentation { zoom, editing, footers, expand, expand_key, pane, ..self.presentation.clone() }
+            let Presentation { zoom, editing, footers, table, expand, expand_key, pane, .. } = presentation;
+            Presentation { zoom, editing, footers, table, expand, expand_key, pane, ..self.presentation.clone() }
         } else {
             presentation
         };
@@ -1170,11 +1246,11 @@ where
     }
 
     fn held(&self) -> Vec<widget_core::HeldOption> {
-        self.before.as_ref().map_or_else(|| self.panel.held_options(), |before| before.held())
+        self.panel.held_options()
     }
 
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
-        self.before.as_ref().map_or_else(|| self.panel.drawn_view().cloned(), |before| before.drawn_view())
+        self.panel.drawn_view().cloned()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {

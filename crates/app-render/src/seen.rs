@@ -74,26 +74,28 @@ pub fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, 
             continue;
         }
         let mapped = egui::Rect::from_min_max(egui::pos2(rect.min.x + node.bounds.x0 / ppp, rect.min.y + node.bounds.y0 / ppp), egui::pos2(rect.min.x + node.bounds.x1 / ppp, rect.min.y + node.bounds.y1 / ppp));
+        let said = || node.value.as_ref().map(|value| value.spoken.clone());
         match node.role {
             scene_marks::Role::Button => {
                 if node.name == menu_name {
                     controls.menu = Some(mapped);
+                    controls.menu_label = said();
                 } else if expand_names.contains(&node.name) {
                     controls.expand = Some(mapped);
                 } else if node.name == country_name {
                     controls.country = Some(mapped);
-                    controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
+                    controls.country_label = said();
                     controls.country_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
                     controls.time = Some(mapped);
-                    controls.time_label = Some(rest.to_owned());
+                    controls.time_label = said().or_else(|| Some(rest.to_owned()));
                 } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
                     controls.view_menu = Some(mapped);
-                    controls.view_label = Some(rest.to_owned());
+                    controls.view_label = said().or_else(|| Some(rest.to_owned()));
                     controls.view_shown.clone_from(&node.label);
                 } else if let Some(rest) = node.name.strip_prefix(&measure_prefix) {
                     controls.measure = Some(mapped);
-                    controls.measure_label = Some(rest.to_owned());
+                    controls.measure_label = said().or_else(|| Some(rest.to_owned()));
                 }
             }
             scene_marks::Role::Label => {
