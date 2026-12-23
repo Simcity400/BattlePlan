@@ -1,6 +1,6 @@
 """Writes pkg/glyph/shape/unicode_tables.blood from what the Rust app's Unicode libraries say of each character.
 
-usage: python parity/X3/unicode_tables.py UNICODE.txt    (written by `text-reference tables UNICODE.txt`)
+usage: python apps/parity/X3/cases/unicode_tables.py UNICODE.txt    (written by `text-reference tables UNICODE.txt`)
 """
 import pathlib
 import sys
@@ -51,7 +51,7 @@ packed = lambda found: [c | v << 21 for c, v in found]
 
 text = [
     "/// What Unicode says of characters, as the Rust app's libraries have it (icu 2.3.0, unicode-bidi 0.3.18). Written by\n"
-    "/// parity/X3/unicode_tables.py. Where a list goes by ranges, each number holds the first character of one in its lower 21\n"
+    "/// apps/parity/X3/cases/unicode_tables.py. Where a list goes by ranges, each number holds the first character of one in its lower 21\n"
     "/// bits and the value from there on above them.\nnamespace glyph.shape\n",
     constant("Four letters for each script.", "SCRIPT_TAGS", [int.from_bytes(s.encode(), "big") for s in scripts]),
     constant("Ranges: the script, by its place in `SCRIPT_TAGS`.", "SCRIPTS", packed(ranges(lambda c, r: scripts.index(r[0])))),

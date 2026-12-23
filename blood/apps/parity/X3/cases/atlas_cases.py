@@ -1,6 +1,6 @@
 """Writes steps for an atlas of glyph masks: texts taken and given back, so that cells run out and become free again.
 
-usage: python parity/X3/atlas_cases.py OUT SEED COUNT
+usage: python apps/parity/X3/cases/atlas_cases.py OUT SEED COUNT
 """
 import random
 import struct
