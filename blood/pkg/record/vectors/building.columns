@@ -1,0 +1,7 @@
+ordinal	U32	-
+status_flags	U32	-
+country	U32	-
+level	I16	-
+healthy_level	I16	-
+partial_health	I64	-
+active	Bool	-

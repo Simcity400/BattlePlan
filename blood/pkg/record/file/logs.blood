@@ -1,0 +1,140 @@
+/// The rows of a log table, which are born and never leave, and the later changes of their cells.
+namespace record.file
+
+const LOG_BLOCK: str = "a log block"
+const AMENDMENTS: str = "a log's amendments"
+
+/// Rows of a log in the order of their birth.
+pub struct LogRows {
+    pub first_row: u64
+    /// The hour each row was born.
+    pub born: Vec<i32>
+    pub keys: Vec<Key>
+    /// One for each column, by row.
+    pub columns: Vec<Plane>
+}
+
+pub fn LogRows.decode(raw: [u8], coding: Coding) -> LogRows fails { Refused } {
+    let c = open_section(.LogRows, raw)?
+    let first_row = c.varint()?
+    let count = c.count()?
+    let born = read_born(mut c, count, LOG_BLOCK)?
+    let keys: Vec<Key> = []
+    if coding.is_early() { read_early_keys(mut c, count, mut keys)? } else { read_split_keys(mut c, count, false, mut keys)? }
+    let columns: Vec<Plane> = []
+    for _ in 0..c.count()? { columns.push(read_log_column(mut c, coding, count)?) }
+    c.finish(LOG_BLOCK)?
+    LogRows { first_row, born, keys, columns }
+}
+
+/// Reads the hours of `count` entries, written as how many share each hour.
+priv fn read_born(mut c: Cursor, count: u64, what: str) -> Vec<i32> fails { Refused } {
+    let hours: Vec<i32> = []
+    let hour: i64 = 0
+    for _ in 0..c.count()? {
+        hour = hour.wrapping_add(c.zigzag()?)
+        let at = hour_of(hour, what, "names an hour out of range")?
+        let held = c.count()?
+        if hours.len() + held > count { fail damaged(what, "holds more hours than entries") }
+        for _ in 0..held { hours.push(at) }
+    }
+    if hours.len() != count { fail damaged(what, "holds fewer hours than entries") }
+    hours
+}
+
+priv fn read_log_column(mut c: Cursor, coding: Coding, count: u64) -> Plane fails { Refused } {
+    let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail damaged(LOG_BLOCK, "names an unknown column kind") }
+    let plane = Plane.with_capacity(kind, count)
+    let marks = Marks.flagged(c, count)?
+    let marked_bytes = marks.bits.len()
+    for at in 0..count { plane.states.push(marks.state(at)) }
+    c.skip(1 + marked_bytes)?
+    read_log_numbers(mut c, coding, count, LOG_BLOCK, mut plane.numbers)?
+    if kind == .Bytes {
+        for at in 0..count {
+            let length = if plane.states[at] == .Value { length_of(plane.numbers[at])? } else { 0 }
+            plane.spans.push(span_at(plane.heap.len(), length)?)
+            plane.heap.push_bytes(c.raw(length)?)
+        }
+    }
+    plane
+}
+
+/// Reads one number for each entry, also for those that hold no value.
+priv fn read_log_numbers(mut c: Cursor, coding: Coding, count: u64, what: str, mut numbers: Vec<i64>) fails { Refused } {
+    if coding.is_early() { return read_packed_numbers(mut c, count, count, mut numbers)? }
+    let mode = c.u8()?
+    let affine = if mode & 0x80 != 0 { Affine.read(mut c)? } else { Affine { base: 0, scale: 1 } }
+    match mode & 0x7f {
+        0 => read_packed_numbers(mut c, count, count, mut numbers)?
+        1 => read_varint_numbers(mut c, count, false, mut numbers)?
+        2 => read_varint_numbers(mut c, count, true, mut numbers)?
+        _ => fail damaged(what, "names an unknown number encoding")
+    }
+    if mode & 0x80 != 0 {
+        for at in 0..numbers.len() { numbers[at] = affine.apply(numbers[at])? }
+    }
+}
+
+/// Changes of cells of rows that were born before, in the order of their hours.
+pub struct Amendments {
+    pub hours: Vec<i32>
+    /// The row that changes, counted over all of the log.
+    pub rows: Vec<u64>
+    /// The column that changes.
+    pub columns: Vec<u64>
+    /// The new cells. Bytes are only held where the column is one of bytes.
+    pub cells: Plane
+}
+
+pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amendments fails { Refused } {
+    let c = open_section(.LogAmendments, raw)?
+    let count = c.count()?
+    let hours = read_born(mut c, count, AMENDMENTS)?
+    let low = c.varint()?
+    let offsets: Vec<i64> = []
+    read_packed(mut c, 0, count, count, mut offsets)?
+    let rows: Vec<u64> = [low.wrapping_add(offset.to_u64()) for offset in offsets]
+    let fields: Vec<i64> = []
+    read_packed(mut c, 0, count, count, mut fields)?
+    for field in fields {
+        if field < 0 || field.to_u64() >= kinds.len() { fail damaged(AMENDMENTS, "names a field out of range") }
+    }
+    let columns: Vec<u64> = [field.to_u64() for field in fields]
+    let cells = Plane.with_capacity(.Bytes, count)
+    let marks = Marks.flagged(c, count)?
+    c.skip(1 + marks.bits.len())?
+    for at in 0..count { cells.states.push(marks.state(at)) }
+    read_log_numbers(mut c, coding, count, AMENDMENTS, mut cells.numbers)?
+    for at in 0..count {
+        let value: [u8] = if cells.states[at] == .Value && kinds[columns[at]] == .Bytes { c.blob()? } else { [] }
+        cells.spans.push(span_at(cells.heap.len(), value.len())?)
+        cells.heap.push_bytes(value)
+    }
+    c.finish(AMENDMENTS)?
+    Amendments { hours, rows, columns, cells }
+}
+
+/// The rows of one block of a table's log.
+pub fn Container.log_rows(container: Container, table: TableDirectory, block: LogBlock, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
+    let raw = container.section(block.section.extent, mut unpacker)?
+    let rows = LogRows.decode(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw.view_of() }, container.coding())?
+    if rows.first_row != block.first_row || rows.born.len() != block.rows.to_u64() { fail damaged(LOG_BLOCK, "differs from its directory entry at row ${block.first_row}") }
+    for i in 0..std.num.min(rows.columns.len(), table.columns.len()) {
+        let rewrite = table.columns[i].coding.rewrite()
+        if rewrite != .Nothing { rows.columns[i] = rows.columns[i].rewritten(rewrite)? }
+    }
+    rows
+}
+
+/// One block of later changes to a table's log.
+pub fn Container.log_amendments(container: Container, table: TableDirectory, block: AmendmentBlock, mut unpacker: Unpacker) -> Amendments needs { Reading } fails { Refused } {
+    let kinds: Vec<ColumnKind> = [column.kind for column in table.columns]
+    let amendments = Amendments.decode(container.section(block.extent, mut unpacker)?, container.coding(), kinds)?
+    if amendments.rows.len() != block.count.to_u64() { fail damaged(AMENDMENTS, "differ from their directory entry") }
+    for column in amendments.columns {
+        // The one recording of this format has no such change, so nobody could prove the reader right.
+        if table.columns[column].coding.rewrite() != .Nothing { fail damaged(AMENDMENTS, "change a cell that format 1 wrote in its own way") }
+    }
+    amendments
+}

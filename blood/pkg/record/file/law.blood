@@ -1,0 +1,27 @@
+/// How a run of changes by key writes a key's numbers.
+namespace record.file
+
+@derive(Copy, Eq)
+pub enum Steps {
+    /// Each number is the difference from the key's value before.
+    Once
+    /// Each number is the difference from the difference before.
+    Twice
+    /// The first number is written; each later one is the hours since the last, and is not written.
+    SinceLast
+}
+
+@derive(Copy)
+pub struct NumberLaw {
+    pub steps: Steps
+    /// Every difference was divided by this.
+    pub scale: u64
+}
+
+pub fn NumberLaw.unscaled(steps: Steps) -> NumberLaw { NumberLaw { steps, scale: 1 } }
+
+pub fn NumberLaw.scaled(steps: Steps, mut c: Cursor) -> NumberLaw fails { Refused } {
+    let scale = c.varint()?
+    if scale <= 1 { fail damaged("an epoch's change run", "holds an invalid key-major value scale") }
+    NumberLaw { steps, scale }
+}
