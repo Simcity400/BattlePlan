@@ -24,6 +24,14 @@ pub fn MadeGame.put_modifier(mut made: MadeGame, at: u64, data: u64, key: u32, v
     made.put_u32(data, key)
     made.put_i64(data + 8, value)
 }
+/// The same with any number of entries, which must stand in the order of their keys.
+pub fn MadeGame.put_modifiers(mut made: MadeGame, at: u64, data: u64, entries: [(u32, i64)]) {
+    made.put_list(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.put_u32(data + i * 16, entries[i].0)
+        made.put_i64(data + i * 16 + 8, entries[i].1)
+    }
+}
 /// An empty table of references at `at` with room for 64, and its entries behind it. All kinds of references lead there.
 pub fn MadeGame.put_registry(mut made: MadeGame, at: u64) {
     made.put_u64(at + 8, at + 0x20)
