@@ -1,0 +1,66 @@
+/// Text in quotes, escaped as Rust's `{:?}` escapes a string.
+namespace battleplan_cli
+
+/// Appends `text` in quotes. Bytes that are not UTF-8 become replacement characters first.
+pub fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_byte('"')
+    if text.is_valid_utf8() { push_escaped(mut out, text) } else { push_escaped(mut out, std.text.from_utf8_lossy(text)) }
+    out.push_byte('"')
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, text: [u8]) {
+    let copied: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let (length, escaped) = character_at(text, at)
+        if escaped {
+            out.push_bytes(text[copied..at])
+            push_escape(mut out, text, at)
+            copied = at + length
+        }
+        at += length
+    }
+    out.push_bytes(text[copied..])
+}
+
+/// The length of the character at `at`, and whether it is written as an escape.
+@inline
+priv fn character_at(text: [u8], at: u64) -> (u64, bool) {
+    let byte = text[at]
+    if byte < 0x80 { return (1, byte < ' ' || byte == 0x7f || byte == '"' || byte == '\\') }
+    let decoded = decode(text, at)
+    (decoded.1, is_escaped(decoded.0))
+}
+
+/// The character at `at` and its length, in text that is known to be UTF-8.
+priv fn decode(text: [u8], at: u64) -> (u32, u64) {
+    let decoded = std.bytes.decode_utf8_at(text, at) catch { std.Malformed { .. } => return (0xfffd, 1) }
+    let character: u32 = decoded.c
+    (character, decoded.len)
+}
+
+priv fn push_escape(mut out: std.bytes.Bytes, text: [u8], at: u64) {
+    match text[at] {
+        '"' => out.push_str("\\\"")
+        '\\' => out.push_str("\\\\")
+        '\0' => out.push_str("\\0")
+        '\t' => out.push_str("\\t")
+        '\n' => out.push_str("\\n")
+        '\r' => out.push_str("\\r")
+        _ => {
+            out.push_str("\\u{")
+            out.push_hex(decode(text, at).0.to_u64(), 0, .Lower)
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn is_escaped(character: u32) -> bool {
+    let low: u64 = 0
+    let high = ESCAPED.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if ESCAPED[middle].1 < character { low = middle + 1 } else { high = middle }
+    }
+    low < ESCAPED.len() && ESCAPED[low].0 <= character
+}
