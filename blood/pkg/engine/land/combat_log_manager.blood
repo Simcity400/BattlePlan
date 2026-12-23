@@ -4,7 +4,7 @@ namespace engine.land
 pub struct CombatLogManager {}
 
 pub const CombatLogManager.COUNTRY: engine.memory.Field<CombatLogManager, u32> = engine.memory.Field { offset: 0x20 }
-pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, u64> = engine.memory.Field { offset: 0x8 }
+pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 pub const CombatLogManager.PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3a9f0 }
 pub const CombatLogManager.RECOVERED_KIND: u8 = 4
 pub const CombatLogManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da260 }

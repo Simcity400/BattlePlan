@@ -17,7 +17,7 @@ pub const CountryResources.OVERRIDE_RESOURCES: engine.memory.Field<CountryResour
 pub const CountryResources.OVERRIDE_RESOURCE_STRIDE: u64 = 0x10
 pub const CountryResources.OVERRIDE_STRIDE: u64 = 0x20
 pub const CountryResources.OWNER: engine.memory.Field<CountryResources, u32> = engine.memory.Field { offset: 0x20 }
-pub const CountryResources.PRODUCED_POOL: engine.memory.Field<CountryResources, u32> = engine.memory.Field { offset: 0x28 }
+pub const CountryResources.PRODUCED_POOL: engine.memory.Field<CountryResources, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
 pub const CountryResources.PRODUCTION_LINE_POOL: engine.memory.Field<CountryResources, engine.memory.Place> = engine.memory.Field { offset: 0x398 }
 pub const CountryResources.RESOURCE_ORIGINS: engine.memory.Field<CountryResources, engine.memory.Place> = engine.memory.Field { offset: 0x710 }
 pub const CountryResources.SPECIAL_TOTAL_POOL: engine.memory.Field<CountryResources, engine.memory.Place> = engine.memory.Field { offset: 0x2e8 }

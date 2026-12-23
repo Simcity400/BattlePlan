@@ -16,7 +16,7 @@ pub const PoliticsSites.DAILY_CP_CALLER: exe.Rva = exe.Rva { at: 0x72f4f7 }
 pub fn PoliticsSites.daily_political_rate() -> HookSite { sys.missing() }
 pub const PoliticsSites.DAILY_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfb99c }
 pub fn PoliticsSites.daily_pp_modifier() -> HookSite { sys.missing() }
-pub const PoliticsSites.DAILY_RECORDS: engine.memory.Field<PoliticsSites, engine.memory.Place> = engine.memory.Field { offset: 0x5 }
+pub const PoliticsSites.DAILY_RECORDS: u64 = 5
 pub fn PoliticsSites.fallback_ruling_party() -> HookSite { sys.missing() }
 pub fn PoliticsSites.force_ruling_party() -> HookSite { sys.missing() }
 pub fn PoliticsSites.ground_crew() -> HookSite { sys.missing() }

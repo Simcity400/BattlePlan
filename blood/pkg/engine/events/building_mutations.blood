@@ -3,7 +3,7 @@ namespace engine.events
 @derive(Copy)
 pub struct BuildingMutations {}
 
-pub const BuildingMutations.DAMAGE_STEP: engine.memory.Field<BuildingMutations, engine.memory.Place> = engine.memory.Field { offset: 0x1 }
+pub const BuildingMutations.DAMAGE_STEP: u64 = 1
 pub fn BuildingMutations.mutations() -> [(AdvisorMutationsMutationSite, BuildingMutationsReceiver); 8] { sys.missing() }
 
 @derive(Copy, Eq)
