@@ -542,24 +542,35 @@ fn run_where(pool: &mut Pool<Done>, apart: bool, task: impl FnOnce() -> Done + S
     });
 }
 
-fn run_library(pool: &mut Pool<Done>, folders: &Folders, gate: Option<Gate>, effect: LibraryEffect) {
+fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder_answers::FolderAnswers, gate: Option<Gate>, effect: LibraryEffect) {
+    use crate::library::{Told, list, look};
     let cache = folders.data.clone();
-    match effect {
-        LibraryEffect::List { token, folder, remembered } => {
-            let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
-            pool.run_each_apart(LIBRARY_THREAD, move |emit| {
-                gate.iter().for_each(released);
-                let listed = std::panic::AssertUnwindSafe(|| crate::library::list(&folder, made_when_needed, remembered, &cache, |shelf| emit(Done::LibraryShown { token, shelf })));
-                let result = std::panic::catch_unwind(listed).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref())));
-                emit(Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result });
+    let (LibraryEffect::List { token, ref folder, .. } | LibraryEffect::Look { token, ref folder, .. }) = effect;
+    let (folder, counted) = (folder.clone(), !answers.holds_up(folder));
+    let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
+    pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+        gate.iter().for_each(released);
+        let mut answered = false;
+        let mut say = |told: Told| {
+            answered |= matches!(told, Told::Listed(_) | Told::Looked(_));
+            emit(match told {
+                Told::Shown(shelf) => Done::LibraryShown { token, shelf },
+                Told::Listed(result) => Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
+                Told::Looked(shelf) => Done::Looked { token, shelf },
+                Told::Read(entries) => Done::App(Box::new(AppEvent::Library(LibraryEvent::Read { folder: folder.clone(), entries }))),
+            });
+        };
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &effect {
+            LibraryEffect::List { folder, remembered, .. } => list(folder, made_when_needed, *remembered, &cache, &mut say),
+            LibraryEffect::Look { folder, shelf, moved, .. } => look(folder, shelf, moved, &cache, &mut say),
+        }));
+        if let (Err(panic), false) = (ran, answered) {
+            emit(match effect {
+                LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
+                LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf },
             });
         }
-        LibraryEffect::Look { token, folder, shelf, moved } => pool.run_each_apart(LIBRARY_THREAD, move |emit| {
-            gate.iter().for_each(released);
-            let looked = std::panic::AssertUnwindSafe(|| crate::library::look(&folder, &shelf, &moved, &cache));
-            emit(Done::Looked { token, shelf: std::panic::catch_unwind(looked).unwrap_or(shelf) });
-        }),
-    }
+    });
 }
 
 const LIBRARY_THREAD: &str = "battleplan library";
@@ -1662,7 +1673,7 @@ impl Shell {
         let mut left: std::collections::BTreeSet<Option<PathBuf>> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).map(|(chosen, _)| chosen).collect();
         let answers = self.answers.clone();
         let gate = self.held_saves.clone();
-        self.saves.run_each_apart("chosen folder", move |emit| {
+        self.saves.run_each_apart("chosen folder", true, move |emit| {
             gate.iter().for_each(released);
             let mut say = |folder: Option<PathBuf>, found: FolderFound| emit(Done::App(Box::new(AppEvent::FolderChecked { token, folder, found })));
             if left.remove(&None) {
@@ -1975,8 +1986,6 @@ impl Shell {
         if let Some(changes) = self.watcher.as_ref().map(crate::watch::Watcher::changes) {
             self.refreshes += u64::from(changes.missed);
             self.moved.extend(changes.moved);
-            let shelf = self.app.library().shelf();
-            self.moved.extend(changes.written.into_iter().filter(|path| shelf.is_none_or(|shelf| !shelf.knows(path))));
         }
         if let Some(why) = self.watcher.as_ref().and_then(crate::watch::Watcher::failure) {
             self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
@@ -3297,7 +3306,8 @@ impl Shell {
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
             let gate = self.held_pool.clone();
-            self.pool.run_each_apart(LIBRARY_THREAD, move |emit| {
+            let counted = !self.answers.holds_up(&folder);
+            self.pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
                 gate.iter().for_each(released);
                 let watched = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
                 emit(Done::Watching { result: std::panic::catch_unwind(watched).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder });
@@ -6542,7 +6552,7 @@ impl Shell {
 
     fn library_run(&mut self, effect: LibraryEffect) {
         self.lists += u64::from(matches!(effect, LibraryEffect::List { .. }));
-        run_library(&mut self.pool, &self.folders, self.held_pool.clone(), effect);
+        run_library(&mut self.pool, &self.folders, &self.answers, self.held_pool.clone(), effect);
     }
 
     pub(crate) fn watched_folder(&self) -> Option<&Path> {

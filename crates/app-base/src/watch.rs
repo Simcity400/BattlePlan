@@ -10,14 +10,12 @@ use crate::pool::off_frame;
 #[derive(Debug)]
 enum Change {
     Moved(PathBuf),
-    Written(PathBuf),
     Missed,
 }
 
 #[derive(Debug, Default)]
 pub struct Changes {
     pub moved: BTreeSet<PathBuf>,
-    pub written: BTreeSet<PathBuf>,
     pub missed: bool,
 }
 
@@ -44,7 +42,7 @@ fn told(folder: &Path, event: notify::Event) -> Vec<Change> {
     match event.kind {
         notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Any | notify::EventKind::Modify(ModifyKind::Name(_)) => event.paths.into_iter().map(Change::Moved).collect(),
         notify::EventKind::Modify(ModifyKind::Any | ModifyKind::Other) | notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => {
-            event.paths.into_iter().filter(|path| crate::publish::is_recording_name(path)).map(Change::Written).collect()
+            event.paths.into_iter().filter(|path| crate::publish::is_recording_name(path)).map(Change::Moved).collect()
         }
         notify::EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) | notify::EventKind::Access(_) | notify::EventKind::Other => Vec::new(),
     }
@@ -57,9 +55,6 @@ impl Watcher {
             match change {
                 Change::Moved(path) => {
                     out.moved.insert(path);
-                }
-                Change::Written(path) => {
-                    out.written.insert(path);
                 }
                 Change::Missed => out.missed = true,
             }

@@ -1255,7 +1255,7 @@ impl App {
             }
             AppEvent::Edits(event) => {
                 let rename = match (&event, self.edits.task()) {
-                    (EditsEvent::Done { result: Ok(done), .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), done.renamed.clone())),
+                    (EditsEvent::Done { result, .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), result.as_ref().ok().and_then(|done| done.renamed.clone()))),
                     _ => None,
                 };
                 let outcome = self.edits.step(event).map(AppEffect::Edits);

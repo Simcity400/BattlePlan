@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -50,10 +50,6 @@ impl Shelf {
 
     pub fn unread(&self) -> &[Entry] {
         &self.unread
-    }
-
-    pub fn knows(&self, path: &Path) -> bool {
-        self.holding(path).is_some_and(|entry| !entry.id.0.is_empty())
     }
 
     pub fn same_rows(&self, other: &Self) -> bool {
@@ -125,7 +121,7 @@ pub enum Listing {
 pub struct Library {
     state: Listing,
     looking: Option<Token>,
-    moved: BTreeSet<PathBuf>,
+    moved: BTreeMap<PathBuf, Option<Entry>>,
     mint: Mint,
 }
 
@@ -140,6 +136,8 @@ pub enum LibraryEvent {
     #[serde(skip)]
     Moved(BTreeSet<PathBuf>),
     #[serde(skip)]
+    Read { folder: PathBuf, entries: Vec<Entry> },
+    #[serde(skip)]
     Reading { token: Token, shelf: Arc<Shelf> },
     #[serde(skip)]
     Listed { token: Token, shelf: Arc<Shelf> },
@@ -151,7 +149,7 @@ pub enum LibraryEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryEffect {
     List { token: Token, folder: PathBuf, remembered: bool },
-    Look { token: Token, folder: PathBuf, shelf: Arc<Shelf>, moved: BTreeSet<PathBuf> },
+    Look { token: Token, folder: PathBuf, shelf: Arc<Shelf>, moved: BTreeMap<PathBuf, Option<Entry>> },
 }
 
 impl Event for LibraryEvent {
@@ -167,7 +165,7 @@ pub const UNREAD: &str = "Couldn’t read the recordings folder.";
 
 impl Default for Library {
     fn default() -> Self {
-        Library { state: Listing::NoFolder, looking: None, moved: BTreeSet::new(), mint: Mint::default() }
+        Library { state: Listing::NoFolder, looking: None, moved: BTreeMap::new(), mint: Mint::default() }
     }
 }
 
@@ -273,7 +271,16 @@ impl Machine for Library {
             (Listing::NoFolder, LibraryEvent::Moved(_)) => Outcome::Ignored(Ignored::NotNow),
             (Listing::Failed { .. }, LibraryEvent::Moved(_)) => self.reread(),
             (_, LibraryEvent::Moved(moved)) => {
-                self.moved.extend(moved);
+                self.moved.extend(moved.into_iter().map(|path| (path, None)));
+                self.look()
+            }
+            (_, LibraryEvent::Read { folder, entries }) => {
+                if self.folder() != Some(&folder) {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                for entry in entries {
+                    self.moved.entry(entry.path.clone()).or_insert(Some(entry));
+                }
                 self.look()
             }
             (Listing::Listed { entries, .. }, LibraryEvent::Looked { shelf, .. }) => {

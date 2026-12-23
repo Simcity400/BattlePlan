@@ -42,7 +42,7 @@ pub use app_base::ui_types::FailureDetail;
 
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No Recordings";
-pub use crate::popovers::NO_MATCHING_RECORDINGS;
+pub use crate::popovers::{NO_LONGER_HERE, NO_MATCHING_RECORDINGS};
 pub const READ_AGAIN: &str = "Read The Folder Again";
 pub(crate) const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const BRANCHES: &str = "Branches";
@@ -184,6 +184,7 @@ pub struct Chrome {
     kept: Option<crate::kept::Kept>,
     shelf: Arc<app_state::library::Shelf>,
     shelf_of: Option<std::path::PathBuf>,
+    still: Option<Vec<Option<usize>>>,
     seen: crate::kept::Seen,
     work: crate::kept::Work,
     primitives: Vec<egui::ClippedPrimitive>,
@@ -249,6 +250,7 @@ impl Chrome {
             kept: None,
             shelf: Arc::default(),
             shelf_of: None,
+            still: None,
             seen: Default::default(),
             work: Default::default(),
             primitives: Vec::new(),
@@ -518,21 +520,31 @@ impl Chrome {
     fn follow_shelf(&mut self, app: &App) {
         let library = app.library();
         let next = library.shelf().cloned().unwrap_or_default();
+        let pointed = self.frame.laid.as_ref().and_then(|laid| laid.library).zip(self.ctx.pointer_hover_pos()).is_some_and(|((region, _), at)| crate::frame::input::egui_rect(region).contains(at));
+        let typed = self.ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. })));
+        let holds = pointed && !typed && self.shelf_of.as_ref() == library.folder();
+        if !holds {
+            self.still = None;
+        }
         if Arc::ptr_eq(&next, &self.shelf) {
             return;
         }
-        let pointed = self.frame.laid.as_ref().and_then(|laid| laid.library).zip(self.ctx.pointer_hover_pos()).is_some_and(|((region, _), at)| crate::frame::input::egui_rect(region).contains(at));
-        let renamed = app.edits().renamed().is_some_and(|path| self.shelf.place(path).is_none() && next.place(path).is_some());
-        let jumps = pointed && !renamed && !self.shelf.is_empty() && self.shelf_of.as_ref() == library.folder() && !self.shelf.same_rows(&next);
-        if !jumps {
-            (self.shelf, self.shelf_of) = (next, library.folder().cloned());
+        if app.edits().renamed().is_some_and(|path| self.shelf.place(path).is_none() && next.place(path).is_some()) {
+            self.still = None;
+        } else if holds && self.still.is_none() && !self.shelf.is_empty() && !self.shelf.same_rows(&next) {
+            let archive = archive_open(&self.ctx);
+            self.still = Some(find_campaigns(app, &self.shelf, if archive { &self.search } else { "" }, archive).library.into_iter().map(Some).collect());
         }
+        for row in self.still.iter_mut().flatten() {
+            *row = row.and_then(|at| next.place(&self.shelf[at].path));
+        }
+        (self.shelf, self.shelf_of) = (next, library.folder().cloned());
     }
 
     fn lay(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, scale: f32, dt: f32) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / scale);
         self.follow_shelf(shown.app);
-        let model = shell_model(&self.ctx, &self.kit, shown, screen, (&mut self.frame, &self.search), &self.shelf, dt);
+        let model = shell_model(&self.ctx, &self.kit, shown, screen, (&mut self.frame, &self.search), (&self.shelf, self.still.as_deref()), dt);
         let rule = matches!(shown.app.page(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
         let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current));
         let key = (screen.width().to_bits(), screen.height().to_bits(), rule, self.frame.scroll.pages.to_bits(), self.frame.scroll.library.to_bits(), self.kit_rev);
@@ -627,7 +639,7 @@ impl Chrome {
         let settings = shown.app.settings().value();
         let factor = settings.typography.factor();
         let width = sidebar_width(settings.sidebar.width, None, factor, screen.width());
-        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion, library: crate::frame::Window::of(&self.kit.c, self.frame.scroll.library, screen.height()), shelf: &self.shelf }));
+        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion, library: crate::frame::Window::of(&self.kit.c, self.frame.scroll.library, screen.height()), shelf: &self.shelf, still: self.still.as_deref() }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let overlay = &mut self.overlay;
@@ -1636,7 +1648,7 @@ fn shown_flag(app: &App, header: Option<&HeaderShown>, recording: Option<&app_st
     }
 }
 
-fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, shelf: &app_state::library::Shelf, search: &str, archive: bool, window: crate::frame::Window) -> (crate::frame::Lines, Option<app_state::library::Sole>) {
+fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, (shelf, still): (&app_state::library::Shelf, Option<&[Option<usize>]>), search: &str, archive: bool, window: crate::frame::Window) -> (crate::frame::Lines, Option<app_state::library::Sole>) {
     use crate::frame::{Enter, Lead, LibLine, Row};
     let app = shown.app;
     let mut lines = Vec::new();
@@ -1743,12 +1755,20 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, shelf: &app_state::libr
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
         lines.push(details_line(FailureDetail { tone: kit_ui::StatusTone::Warning, title, reason: None, detail: technical.join("\n") }));
     }
-    let (above, len) = (lines.len(), lines.len() + found.library.len());
+    let rows: Vec<Option<usize>> = match still {
+        Some(still) => still.iter().copied().filter(|row| row.is_none_or(|at| found.library.binary_search(&at).is_ok())).collect(),
+        None => found.library.iter().copied().map(Some).collect(),
+    };
+    let (above, len) = (lines.len(), lines.len() + rows.len());
     let seen = window.lines(len);
     let first = seen.start;
     let mut lines: Vec<LibLine> = lines.into_iter().skip(first).take(seen.end.saturating_sub(first)).collect();
-    for at in found.library.iter().take(seen.end.saturating_sub(above)).skip(first.saturating_sub(above)) {
-        let (entry, label) = (&shelf[*at], shelf.label(*at));
+    for row in rows.iter().take(seen.end.saturating_sub(above)).skip(first.saturating_sub(above)) {
+        let Some(at) = *row else {
+            lines.push(LibLine::Note(NO_LONGER_HERE.to_owned(), None));
+            continue;
+        };
+        let (entry, label) = (&shelf[at], shelf.label(at));
         let flag = app.edits().flag(&entry.id).and_then(|tag| country_art(shown.header, tag));
         lines.push(LibLine::Row(Box::new(Row {
             lead: flag.map_or(Lead::Icon(crate::icons::Icon::File), Lead::Flag),
@@ -1885,6 +1905,7 @@ pub(crate) struct FrameInputs<'a> {
     pub motion: &'a crate::frame::motion::Motion,
     pub library: crate::frame::Window,
     pub shelf: &'a app_state::library::Shelf,
+    pub still: Option<&'a [Option<usize>]>,
 }
 
 fn place_names(app: &App) -> Option<(String, String)> {
@@ -1906,7 +1927,7 @@ fn current_page(app: &App) -> Option<usize> {
     (app.page() == Location::Analytics && app.campaigns().shown().is_some()).then(|| document.pages.iter().position(|page| page.id == document.shown)).flatten()
 }
 
-pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, screen: egui::Rect, (frame, search): (&mut crate::frame::Frame, &str), shelf: &app_state::library::Shelf, dt: f32) -> crate::frame::Model {
+pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, screen: egui::Rect, (frame, search): (&mut crate::frame::Frame, &str), (shelf, still): (&app_state::library::Shelf, Option<&[Option<usize>]>), dt: f32) -> crate::frame::Model {
     use crate::frame::Float;
     let c = &kit.c;
     let app = shown.app;
@@ -1952,7 +1973,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         frame.scroll.library_target = 0.0;
         frame.scroll.library_started = false;
     }
-    frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion, library: crate::frame::Window::of(c, frame.scroll.library, screen.height()), shelf })
+    frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion, library: crate::frame::Window::of(c, frame.scroll.library, screen.height()), shelf, still })
 }
 
 fn archive_open(ctx: &egui::Context) -> bool {
@@ -2014,7 +2035,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     let shown_by = side_shown(inputs.float, motion);
     let archive = archive_open(ctx);
     let side = (shown_by > 0.0).then(|| {
-        let (library, sole) = library_lines(ctx, shown, inputs.shelf, if archive { inputs.search } else { "" }, archive, inputs.library);
+        let (library, sole) = library_lines(ctx, shown, (inputs.shelf, inputs.still), if archive { inputs.search } else { "" }, archive, inputs.library);
         Side {
             width: inputs.width,
             range: inputs.range,

@@ -781,7 +781,13 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     std::fs::create_dir_all(&lists).unwrap();
     let cut_off_list = lists.join(format!(".tmp.{}.3", other.id()));
     std::fs::write(&cut_off_list, b"cut off").unwrap();
-    assert_eq!(app_details::library::list(&root.recordings(), false, false, &lists, |_| {}).unwrap().len(), 1);
+    let mut listed = 0;
+    app_details::library::list(&root.recordings(), false, false, &lists, &mut |told| {
+        if let app_details::library::Told::Listed(shelf) = told {
+            listed = shelf.unwrap().len();
+        }
+    });
+    assert_eq!(listed, 1);
     assert!(!cut_off_list.exists(), "and so does the saved library list");
     assert_eq!(within(&lists).len(), 1, "which leaves nothing beside itself");
 }

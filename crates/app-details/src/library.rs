@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use app_state::library::{Entry, Shelf};
@@ -12,9 +13,22 @@ use crate::pool::off_frame;
 
 const INDEX_VERSION: u32 = 1;
 const INDEX_FILE: &str = "library-index.json";
-const SAVED_EVERY: Duration = Duration::from_secs(1);
+const TOLD_EVERY: Duration = Duration::from_millis(500);
 const READERS: usize = 4;
 const READER_STACK: usize = 16 << 20;
+
+static OPENED: AtomicU64 = AtomicU64::new(0);
+
+pub enum Told {
+    Shown(Arc<Shelf>),
+    Listed(Result<Arc<Shelf>, String>),
+    Looked(Arc<Shelf>),
+    Read(Vec<Entry>),
+}
+
+pub fn opened() -> u64 {
+    OPENED.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Known {
@@ -38,6 +52,10 @@ impl Index {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|index| index.version == INDEX_VERSION && index.folder == folder)
+            .map(|mut index| {
+                index.entries.retain(|path, _| below(folder, path) && replay_files::recording_files::is_recording(path));
+                index
+            })
             .unwrap_or_else(|| Self { version: INDEX_VERSION, folder: folder.to_owned(), entries: BTreeMap::new() })
     }
 
@@ -53,7 +71,7 @@ impl Index {
 
     fn remember(&mut self, held: &Self, named: &Named) {
         let (id, path) = (&named.entry.id.0, &named.entry.path);
-        if let (Some((len, mtime_ns)), false) = (named.stamp, id.is_empty()) {
+        if let (Some((len, mtime_ns)), true, false) = (named.stamp, named.read, id.is_empty()) {
             let stack = held.entries.get(path).filter(|known| known.id == *id).and_then(|known| known.stack.clone());
             self.entries.insert(path.clone(), Known { len, mtime_ns, id: id.clone(), stack });
         }
@@ -65,6 +83,28 @@ type Stamp = (u64, u128);
 struct Named {
     entry: Entry,
     stamp: Option<Stamp>,
+    read: bool,
+}
+
+impl Named {
+    fn unlisted(folder: PathBuf, error: &io::Error) -> Self {
+        Self { entry: named(folder, Some(error.to_string())), stamp: None, read: true }
+    }
+
+    fn told(&mut self, id: io::Result<RecordingId>) {
+        self.read = true;
+        match id {
+            Ok(id) => self.entry.id = id,
+            Err(error) => {
+                let newer = error.get_ref().and_then(|cause| cause.downcast_ref::<recording_format::Refused>()).is_some_and(|refused| matches!(refused, recording_format::Refused::NewerFormat { .. }));
+                self.entry.unread = (!newer).then(|| error.to_string());
+            }
+        }
+    }
+}
+
+fn below(folder: &Path, path: &Path) -> bool {
+    path.strip_prefix(folder).is_ok_and(|rest| rest.components().next().is_some() && rest.components().all(|part| matches!(part, Component::Normal(_))))
 }
 
 fn named(path: PathBuf, unread: Option<String>) -> Entry {
@@ -98,112 +138,137 @@ fn take(path: PathBuf, meta: &std::fs::Metadata, folders: &mut Vec<PathBuf>, fou
     if meta.is_dir() {
         folders.push(path);
     } else if meta.is_file() && replay_files::recording_files::is_recording(&path) {
-        found.push(Named { entry: named(path, None), stamp: stamp(meta) });
+        found.push(Named { entry: named(path, None), stamp: stamp(meta), read: false });
     }
 }
 
 fn walk(mut folders: Vec<PathBuf>, found: &mut Vec<Named>) {
     while let Some(folder) = folders.pop() {
-        let listing = match std::fs::read_dir(&folder) {
-            Ok(listing) => listing,
-            Err(error) => {
-                found.push(Named { entry: named(folder, Some(error.to_string())), stamp: None });
-                continue;
-            }
-        };
-        for held in listing {
-            match held.and_then(|held| Ok((held.path(), held.metadata()?))) {
-                Ok((path, meta)) => take(path, &meta, &mut folders, found),
-                Err(error) => found.push(Named { entry: named(folder.clone(), Some(error.to_string())), stamp: None }),
-            }
+        match std::fs::read_dir(&folder) {
+            Ok(listing) => walk_in(&folder, listing, &mut folders, found),
+            Err(error) => found.push(Named::unlisted(folder, &error)),
         }
     }
 }
 
-fn read_ids(found: &mut [Named], mut each: impl FnMut(&Named)) {
-    let asked: Vec<(usize, PathBuf)> = found.iter().enumerate().filter(|(_, named)| named.entry.unread.is_none() && named.entry.id.0.is_empty()).map(|(at, named)| (at, named.entry.path.clone())).collect();
-    let next = AtomicUsize::new(0);
+fn walk_in(folder: &Path, listing: std::fs::ReadDir, folders: &mut Vec<PathBuf>, found: &mut Vec<Named>) {
+    for held in listing {
+        match held.and_then(|held| Ok((held.path(), held.metadata()?))) {
+            Ok((path, meta)) => take(path, &meta, folders, found),
+            Err(error) => found.push(Named::unlisted(folder.to_owned(), &error)),
+        }
+    }
+}
+
+type Ids = Receiver<(usize, io::Result<RecordingId>)>;
+
+fn read_id(path: &Path) -> io::Result<RecordingId> {
+    OPENED.fetch_add(1, Ordering::Relaxed);
+    std::panic::catch_unwind(|| crate::io::recording_id(path)).unwrap_or_else(|panic| Err(io::Error::other(crate::pool::panic_text(panic.as_ref()))))
+}
+
+fn read_ids(found: &[Named]) -> Ids {
+    let asked: Arc<[(usize, PathBuf)]> = found.iter().enumerate().filter(|(_, named)| !named.read).map(|(at, named)| (at, named.entry.path.clone())).collect();
+    let next = Arc::new(AtomicUsize::new(0));
     let (sent, read) = std::sync::mpsc::channel();
     let readers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2).min(READERS).min(asked.len());
-    std::thread::scope(|scope| {
-        for _ in 0..readers {
-            let (asked, next, sent) = (&asked, &next, sent.clone());
-            let reader = move || {
-                while let Some((at, path)) = asked.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = sent.send((*at, crate::io::recording_id(path)));
-                }
-            };
-            if std::thread::Builder::new().name("battleplan library".into()).stack_size(READER_STACK).spawn_scoped(scope, reader.clone()).is_err() {
-                reader();
-            }
-        }
-        drop(sent);
-        for (at, id) in read {
-            let named = &mut found[at];
-            match id {
-                Ok(id) => named.entry.id = id,
-                Err(error) => {
-                    let newer = error.get_ref().and_then(|cause| cause.downcast_ref::<recording_format::Refused>()).is_some_and(|refused| matches!(refused, recording_format::Refused::NewerFormat { .. }));
-                    named.entry.unread = (!newer).then(|| error.to_string());
+    for _ in 0..readers {
+        let (asked, next, sent) = (Arc::clone(&asked), Arc::clone(&next), sent.clone());
+        let reader = move || {
+            while let Some((at, path)) = asked.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if sent.send((*at, read_id(path))).is_err() {
+                    return;
                 }
             }
-            each(named);
-        }
-    });
-}
-
-fn entries(found: &[Named]) -> Vec<Entry> {
-    found.iter().map(|named| named.entry.clone()).collect()
-}
-
-fn read_all(folder: &Path, made_when_needed: bool, cache: Option<&Path>, mut names: impl FnMut(Vec<Entry>)) -> Result<Vec<Entry>, String> {
-    off_frame();
-    if let Err(error) = std::fs::read_dir(folder) {
-        return if made_when_needed && error.kind() == io::ErrorKind::NotFound { Ok(Vec::new()) } else { Err(format!("{} {error}", app_state::library::UNREAD)) };
-    }
-    let mut found = Vec::new();
-    walk(vec![folder.to_owned()], &mut found);
-    let held = cache.map(|cache| Index::read(cache, folder)).unwrap_or_default();
-    let mut index = Index { version: INDEX_VERSION, folder: folder.to_owned(), entries: BTreeMap::new() };
-    for named in &mut found {
-        if let Some(id) = held.id(&named.entry.path, named.stamp) {
-            named.entry.id = id;
-            index.remember(&held, named);
+        };
+        if std::thread::Builder::new().name("battleplan library".into()).stack_size(READER_STACK).spawn(reader.clone()).is_err() {
+            reader();
         }
     }
-    if found.iter().any(|named| named.entry.unread.is_none() && named.entry.id.0.is_empty()) {
-        names(entries(&found));
-        let mut saved = Instant::now();
-        read_ids(&mut found, |named| {
-            index.remember(&held, named);
-            if let Some(cache) = cache.filter(|_| saved.elapsed() >= SAVED_EVERY) {
-                index.save(cache);
-                saved = Instant::now();
-            }
-        });
+    read
+}
+
+fn hear(read: &Ids, found: &mut [Named]) -> Vec<usize> {
+    let until = Instant::now() + TOLD_EVERY;
+    let mut heard = Vec::new();
+    while let Ok((at, id)) = read.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        found[at].told(id);
+        heard.push(at);
     }
-    if let Some(cache) = cache.filter(|_| index != held) {
-        index.save(cache);
+    heard
+}
+
+fn tell_the_rest(read: &Ids, mut found: Vec<Named>, say: &mut dyn FnMut(Told)) {
+    while let Ok((at, id)) = read.recv() {
+        found[at].told(id);
+        let heard = hear(read, &mut found);
+        say(Told::Read(std::iter::once(at).chain(heard).map(|at| found[at].entry.clone()).collect()));
     }
-    Ok(entries(&found))
+}
+
+fn unread_folder(error: &io::Error) -> String {
+    format!("{} {error}", app_state::library::UNREAD)
 }
 
 pub fn entries_of(folder: &Path) -> Result<Vec<Entry>, String> {
-    platform::stamps::span("library: list", || read_all(folder, false, None, drop))
-}
-
-pub fn list(folder: &Path, made_when_needed: bool, remembered: bool, cache: &Path, mut shown: impl FnMut(Arc<Shelf>)) -> Result<Arc<Shelf>, String> {
+    off_frame();
     platform::stamps::span("library: list", || {
-        if remembered {
-            let known = Index::read(cache, folder).entries.into_iter().map(|(path, known)| Entry { id: RecordingId(known.id), ..named(path, None) }).collect();
-            shown(Arc::new(Shelf::new(known, folder)));
+        let listing = std::fs::read_dir(folder).map_err(|error| unread_folder(&error))?;
+        let (mut folders, mut found) = (Vec::new(), Vec::new());
+        walk_in(folder, listing, &mut folders, &mut found);
+        walk(folders, &mut found);
+        for (at, id) in read_ids(&found) {
+            found[at].told(id);
         }
-        let read = read_all(folder, made_when_needed, Some(cache), |names| shown(Arc::new(Shelf::new(names, folder))))?;
-        Ok(Arc::new(Shelf::new(read, folder)))
+        let mut entries: Vec<Entry> = found.into_iter().map(|named| named.entry).collect();
+        entries.sort_by_cached_key(|entry| entry.path.to_string_lossy().to_lowercase());
+        Ok(entries)
     })
 }
 
-fn seen_below(folder: &Path, path: &Path) -> Option<std::fs::Metadata> {
+pub fn list(folder: &Path, made_when_needed: bool, remembered: bool, cache: &Path, say: &mut dyn FnMut(Told)) {
+    off_frame();
+    let shelf = |found: &[Named]| Arc::new(Shelf::new(found.iter().map(|named| named.entry.clone()).collect(), folder));
+    let listed = platform::stamps::span("library: list", || {
+        let held = Index::read(cache, folder);
+        if remembered {
+            let known = held.entries.iter().map(|(path, known)| Entry { id: RecordingId(known.id.clone()), ..named(path.clone(), None) }).collect();
+            say(Told::Shown(Arc::new(Shelf::new(known, folder))));
+        }
+        let listing = match std::fs::read_dir(folder) {
+            Ok(listing) => listing,
+            Err(error) => {
+                say(Told::Listed(if made_when_needed && error.kind() == io::ErrorKind::NotFound { Ok(Arc::default()) } else { Err(unread_folder(&error)) }));
+                return None;
+            }
+        };
+        let (mut folders, mut found) = (Vec::new(), Vec::new());
+        walk_in(folder, listing, &mut folders, &mut found);
+        walk(folders, &mut found);
+        for named in &mut found {
+            if let Some(id) = held.id(&named.entry.path, named.stamp) {
+                named.told(Ok(id));
+            }
+        }
+        if found.iter().any(|named| !named.read) {
+            say(Told::Shown(shelf(&found)));
+        }
+        let read = read_ids(&found);
+        hear(&read, &mut found);
+        let mut index = Index { version: INDEX_VERSION, folder: folder.to_owned(), entries: BTreeMap::new() };
+        found.iter().for_each(|named| index.remember(&held, named));
+        if index != held {
+            index.save(cache);
+        }
+        say(Told::Listed(Ok(shelf(&found))));
+        Some((read, found))
+    });
+    if let Some((read, found)) = listed {
+        tell_the_rest(&read, found, say);
+    }
+}
+
+fn seen_below(folder: &Path, root: Option<&Path>, path: &Path) -> Option<(PathBuf, std::fs::Metadata)> {
     let mut at = folder.to_owned();
     let mut seen = None;
     for part in path.strip_prefix(folder).ok()?.components() {
@@ -214,30 +279,48 @@ fn seen_below(folder: &Path, path: &Path) -> Option<std::fs::Metadata> {
         }
         seen = Some(meta);
     }
-    seen
+    let spelled = root.and_then(|root| Some(folder.join(std::fs::canonicalize(&at).ok()?.strip_prefix(root).ok()?)));
+    Some((spelled.unwrap_or(at), seen?))
 }
 
-pub fn look(folder: &Path, shelf: &Arc<Shelf>, moved: &BTreeSet<PathBuf>, cache: &Path) -> Arc<Shelf> {
+pub fn look(folder: &Path, shelf: &Arc<Shelf>, moved: &BTreeMap<PathBuf, Option<Entry>>, cache: &Path, say: &mut dyn FnMut(Told)) {
     off_frame();
-    platform::stamps::span("library: look", || {
-        let touched = |path: &Path| path.ancestors().any(|path| moved.contains(path));
-        let (mut folders, mut found) = (Vec::new(), Vec::new());
-        for path in moved.iter().filter(|path| !path.parent().is_some_and(touched)) {
-            if let Some(meta) = seen_below(folder, path) {
-                take(path.clone(), &meta, &mut folders, &mut found);
+    let (read, found) = platform::stamps::span("library: look", || {
+        let root = std::fs::canonicalize(folder).ok();
+        let present = |path: &Path| seen_below(folder, root.as_deref(), path);
+        let touched = |path: &Path| path.ancestors().any(|path| moved.contains_key(path));
+        let (mut folders, mut found, mut met) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for (path, read) in moved.iter().filter(|(path, _)| !path.parent().is_some_and(touched)) {
+            let Some((spelled, meta)) = present(path).filter(|(spelled, _)| met.insert(spelled.clone())) else { continue };
+            match read {
+                Some(entry) if entry.path == spelled && meta.is_file() => found.push(Named { entry: entry.clone(), stamp: stamp(&meta), read: true }),
+                _ => take(spelled, &meta, &mut folders, &mut found),
             }
         }
         walk(folders, &mut found);
-        read_ids(&mut found, |_| {});
+        let read = read_ids(&found);
+        hear(&read, &mut found);
+
+        let lowered = |path: &Path| path.to_string_lossy().to_lowercase();
+        let paths: HashSet<&Path> = found.iter().map(|named| named.entry.path.as_path()).collect();
+        let sounds: HashSet<String> = paths.iter().map(|path| lowered(path)).collect();
+        let respelled = |path: &Path| !sounds.is_empty() && !paths.contains(path) && sounds.contains(&lowered(path)) && present(path).is_none_or(|(spelled, _)| spelled != path);
+        let (gone, kept): (Vec<&Entry>, Vec<&Entry>) = shelf.iter().chain(shelf.unread()).partition(|entry| touched(&entry.path) || respelled(&entry.path));
+        let gone: BTreeMap<&Path, &Entry> = gone.into_iter().map(|entry| (entry.path.as_path(), entry)).collect();
+        let now: Vec<Entry> = found.iter().map(|named| if named.read { &named.entry } else { shelf.holding(&named.entry.path).unwrap_or(&named.entry) }.clone()).collect();
+        if gone.len() == now.len() && now.iter().all(|entry| gone.get(entry.path.as_path()) == Some(&entry)) {
+            say(Told::Looked(Arc::clone(shelf)));
+            return (read, found);
+        }
         let held = Index::read(cache, folder);
         let mut index = held.clone();
-        index.entries.retain(|path, _| !touched(path));
+        gone.keys().for_each(|path| drop(index.entries.remove(*path)));
         found.iter().for_each(|named| index.remember(&held, named));
-        let next = Shelf::new(shelf.iter().chain(shelf.unread()).filter(|entry| !touched(&entry.path)).cloned().chain(entries(&found)).collect(), folder);
-        if next == **shelf {
-            return Arc::clone(shelf);
+        if index != held {
+            index.save(cache);
         }
-        index.save(cache);
-        Arc::new(next)
-    })
+        say(Told::Looked(Arc::new(Shelf::new(kept.into_iter().cloned().chain(now).collect(), folder))));
+        (read, found)
+    });
+    tell_the_rest(&read, found, say);
 }

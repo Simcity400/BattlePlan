@@ -143,7 +143,7 @@ pub(super) fn prepare(
             AppEffect::Library(effect) => {
                 lists += 1;
                 startup_listing = true;
-                run_library(&mut pool, &folders, None, effect);
+                run_library(&mut pool, &folders, &answers, None, effect);
             }
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let (entry, control) = make_opening(token, &wake);
