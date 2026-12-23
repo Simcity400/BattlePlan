@@ -31,8 +31,8 @@ pub fn enter(level: Level) -> Before needs { Native } {
 }
 /// Below normal, and only on the upper half of the cores: for long work beside the game. All cores where there is one.
 pub fn enter_half() -> Before needs { Native } { enter_on(upper_half(cores_of_thread())) }
-/// Below normal, and only on the last core, where the computer has six or more.
-pub fn enter_last_core() -> Before needs { Native } { enter_on(last_core(cores_of_thread())) }
+/// Below normal, and only on the last core of the process, where it has six or more.
+pub fn enter_last_core() -> Before needs { Native } { enter_on(last_core(cores_of(Native.process_processors()))) }
 priv fn enter_on(mask: Option<u64>) -> Before needs { Native } {
     let level = Native.level()
     let held = current()
@@ -51,21 +51,18 @@ pub fn leave(move before: Before) needs { Native } {
     let _ = Native.set_level(level)
 }
 
-/// Lets the whole process give way to others, or not. Whether the system did it.
-pub fn set_background(background: bool) -> bool needs { Native } { Native.set_background(if background { 1 } else { 0 }) != 0 }
-pub fn is_background() -> bool needs { Native } { Native.background() != 0 }
-
 priv fn current() -> Option<Processors> needs { Native } {
     let (mask, group): (u64, u32) = (0, 0)
     if Native.one_group() == 0 || Native.processors(mut mask, mut group) == 0 { return .None }
     .Some(Processors { mask, group })
 }
-/// The processors of each core that the thread may use.
-priv fn cores_of_thread() -> Vec<u64> needs { Native } {
+priv fn cores_of_thread() -> Vec<u64> needs { Native } { if current() is .Some(own) { cores_of(own.mask) } else { [] } }
+/// What each core has of these processors. Nothing where the computer has more than one group of them.
+priv fn cores_of(allowed: u64) -> Vec<u64> needs { Native } {
     let .Some(own) = current() else { return [] }
     let masks: Vec<u64> = Vec.filled(64, 0)
     let count = Native.cores(own.group, mut masks.view_of_mut())
-    [mask & own.mask for mask in masks.view_of()[..std.num.min(count, 64)] if mask & own.mask != 0]
+    [mask & allowed for mask in masks.view_of()[..std.num.min(count, 64)] if mask & allowed != 0]
 }
 priv fn upper_half(cores: [u64]) -> Option<u64> {
     if cores.len() < 2 { return .None }

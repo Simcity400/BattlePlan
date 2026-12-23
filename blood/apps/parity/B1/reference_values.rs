@@ -13,7 +13,6 @@ fn date(date: calendar::GameDate) -> (i32, u32, u32) {
 }
 
 pub fn time(r: &mut Draws, o: &mut String) {
-    // Every hour of 1936 to 1950.
     for hour in 60_759_360..60_759_360 + 15 * 8760 {
         let at = calendar::game_date(hour).unwrap();
         l!(o, "hour", hour, date(at), calendar::engine_hour(at), calendar::month_index(hour), calendar::month_bucket(hour), calendar::month_zero_based(hour), game_model::naval_losses::dotted_date(hour), game_model::naval_losses::month_start(hour), weather_period::period_date(hour));
@@ -73,7 +72,7 @@ pub fn time(r: &mut Draws, o: &mut String) {
                 5 => { clock.pause(); Ok(()) }
                 6 | 7 => { clock.play(); Ok(()) }
                 8 => clock.set_speed(position / 1e6),
-                _ => { clock.advance(r.below(100_000) as f64 / 997.0); Ok(()) }
+                _ => { clock.advance(if r.one_in(6) { [0.0, -1.0, f64::NAN, f64::INFINITY, 1e308][r.below(5) as usize] } else { r.below(100_000) as f64 / 997.0 }); Ok(()) }
             };
             l!(o, "step", step, answer.map_err(|refused| refused.0), show(clock.sample()), clock.extent().map(|extent| (extent.first, extent.last)));
         }
@@ -206,10 +205,10 @@ fn keys(r: &mut Draws, o: &mut String) {
     use egui::{Event, Key, Modifiers};
     use map_keys::{Chord, Keys};
     let all: Vec<Key> = {
-        // The order of egui's own list; the Blood side has the same.
         let text = include_str!(concat!(env!("EGUI_KEYS")));
         text.lines().map(|name| *Key::ALL.iter().find(|key| format!("{key:?}") == name).unwrap_or_else(|| panic!("{name}"))).collect()
     };
+    assert_eq!(all.len(), Key::ALL.len());
     for &key in &all { l!(o, "key", key.name()); }
     let number = |key: Key| all.iter().position(|other| *other == key).unwrap();
     let ids = [map_keys::WALK_IDS.to_vec(), map_keys::FLY_FREE_IDS.to_vec(), map_keys::FLY_IDS.to_vec(), vec![map_keys::PAN_UP, map_keys::PAN_DOWN, map_keys::PAN_LEFT, map_keys::PAN_RIGHT, map_keys::ZOOM_IN, map_keys::ZOOM_OUT, map_keys::CAMERA_NEXT, map_keys::FIND, map_keys::MINIMAP, map_keys::ALL_MODES]].concat();
@@ -319,9 +318,8 @@ pub fn fuel(r: &mut Draws, o: &mut String) {
 
 pub fn folders(_: &mut Draws, o: &mut String) {
     use platform::{Folder, Folders, Layout};
-    let paths = ["", "C:\\Users\\x", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"];
+    let paths = ["", "C:\\Users\\Player", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"];
     for layout in [Layout::Windows, Layout::Xdg] {
-        // `Path` follows the system it runs on, so each layout is only asked on its own.
         if layout != Layout::CURRENT { continue }
         for folder in [Folder::Config, Folder::Data, Folder::Cache] {
             for first in paths {
