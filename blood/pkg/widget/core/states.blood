@@ -1,0 +1,229 @@
+/// What stands in a body that has no picture to show: why not, what is being waited for, and what can be done about it.
+namespace widget.core
+
+pub fn seconds(ms: u32) -> f32 { ms.to_f32() / 1000.0 }
+
+/// A slot that breathes between two opacities, once each `period` seconds. Whoever shows the sheet sets its wave, with
+/// `only_playing` only while the campaign plays.
+@derive(Copy, Eq)
+pub struct Pulse { pub key: draw.marks.Key, pub low: f32, pub high: f32 = 1.0f32, pub period: f32, pub phase: f32 = 0.0f32, pub only_playing: bool = false }
+pub fn Pulse.wave(pulse: Pulse) -> draw.marks.Wave { draw.marks.Wave.dimming(pulse.low, pulse.high, pulse.period).phased(pulse.phase) }
+/// Declares and selects its slot. Only outside parts: a part that is kept would not say again that something breathes.
+pub fn begin_pulse(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, pulse: Pulse) {
+    let seen = body_opacity(out)
+    let own = Pulse { low: pulse.low * seen, high: pulse.high * seen, ..pulse }
+    let slot = out.slot(own.key, draw.marks.Transform.IDENTITY.with_opacity(own.high))
+    out.set_slot(slot)
+    pulses.push(own)
+}
+
+/// How a picture of an earlier hour looks, by how long it has been held.
+@derive(Copy, Eq, Default)
+pub struct HeldLook { pub spinner: bool = false, pub dimmed: bool = false }
+/// While the campaign plays, short waits are not shown at all.
+pub fn HeldLook.after(held_for: f32, playing: bool, f: draw.style.FrameStyle) -> HeldLook {
+    let stalled = held_for >= seconds(f.held_dim_ms)
+    HeldLook { spinner: if playing { stalled } else { held_for >= seconds(f.held_badge_delay_ms) }, dimmed: !playing && stalled }
+}
+/// How clearly the body is drawn.
+pub fn HeldLook.opacity(look: HeldLook, body: value.body.Body, cx: Cx) -> f32 { if look.dimmed && body is .Held { .. } { cx.styles.frame.held_opacity } else { 1.0 } }
+
+/// The dots that say that something is being done, in the middle of an area.
+pub fn busy_dots(area: draw.marks.Rect, f: draw.style.FrameStyle) -> Vec<draw.marks.Rect> {
+    let count = std.num.max(f.busy_dot_count, 1)
+    let step = f.busy_dot_size + f.busy_dot_gap
+    let run = f.busy_dot_size * count.to_f32() + f.busy_dot_gap * (count - 1).to_f32()
+    let c = area.centre()
+    let (x, y) = ((c.x - run * 0.5).round(), (c.y - f.busy_dot_size * 0.5).round())
+    [draw.marks.Rect.from_size(x + step * i.to_f32(), y, f.busy_dot_size, f.busy_dot_size) for i in 0..count]
+}
+/// How far one dot is behind the first, as a share of a breath.
+pub fn busy_phase(at: u64, count: u64) -> f32 { at.to_f32() / std.num.max(count, 1).to_f32() }
+pub fn draw_busy(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, area: draw.marks.Rect, cx: Cx) {
+    let f = cx.styles.frame
+    let dots = busy_dots(area, f)
+    for i in 0..dots.len() {
+        let key = draw.marks.Key.of(("state", "busy", i))
+        begin_pulse(mut out, mut pulses, Pulse { key, low: f.busy_low_opacity, period: seconds(f.busy_period_ms), phase: busy_phase(i, dots.len()) })
+        out.rect(key.child("dot"), dots[i], draw.marks.RectStyle.filled(cx.ink(f.busy_mark)).with_radius(dots[i].width()))
+    }
+    back_to_body(mut out)
+}
+
+/// The key of the widget itself: what it says belongs to it.
+pub fn region_key() -> draw.marks.Key { draw.marks.Key.of(("frame", "region")) }
+/// The key of the place that does this when it is pressed.
+pub fn action_key(action: value.body.Action) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    d.text("hit")
+    d.u64(1)
+    feed_action(action, mut d)
+    draw.marks.Key { bits: d.finish() }
+}
+/// The key of a row that offers a choice.
+pub fn choice_key(set: value.body.Set) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    d.text("choice")
+    feed_set(set, mut d)
+    draw.marks.Key { bits: d.finish() }
+}
+// Each case has the number the Rust app gives it, so that keys stay the same.
+priv fn feed_action(action: value.body.Action, mut d: draw.marks.Digest) {
+    match action {
+        .ChangeTime => d.u64(0)
+        .Details { technical } => { d.u64(1); d.text(technical) }
+        .Retry(retry) => { d.u64(2); d.u64(match retry { .Render => 0, .Gate => 1, .Stream => 2, .Local => 3 }) }
+        .ChooseCountry => d.u64(3)
+        .ChooseCountries => d.u64(4)
+        .Choose(label) => { d.u64(5); d.text(label) }
+        .Pick(pick) => { d.u64(6); d.text(pick.option); feed_set(pick.set, mut d); d.text(pick.label) }
+        .Back(label) => { d.u64(7); d.text(label) }
+    }
+}
+priv fn feed_set(set: value.body.Set, mut d: draw.marks.Digest) {
+    match set {
+        .Choice(id) => { d.u64(0); d.text(id) }
+        .Toggle(on) => { d.u64(1); d.u8(if on { 1 } else { 0 }) }
+        .Every => d.u64(2)
+    }
+}
+
+/// The button of a state that the pointer is on.
+@derive(Eq)
+pub struct Lit { pub action: value.body.Action, pub pressed: bool }
+/// `subject` stands above the words of an empty widget, where there is room for it.
+@derive(Eq)
+pub struct StateLook { pub subject: Option<draw.icons.Icon> = .None, pub lit: Option<Lit> = .None }
+
+/// Draws a state. Bodies that show a picture draw nothing here.
+pub fn draw_state(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, body: value.body.Body, text: value.body.StateText, look: StateLook, rect: draw.marks.Rect, cx: Cx) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if body.shows_picture() { return }
+    let f = cx.styles.frame
+    let is_loading = body is .Loading { .. } | .UpdatingAnalytics { .. }
+    if is_loading && text.title is .None { draw_busy(mut out, mut pulses, rect, cx); return }
+    let is_failed = body is .Failed { .. }
+    let is_strong = is_failed || is_question(body)
+
+    let pad = cx.space(.Lg)
+    let title_role: draw.style.TypeRole = if is_page(f, rect.width(), rect.height()) { cx.styles.chrome.empty_title_font } else if is_strong { .BodyStrong } else { .Body }
+    let line = cx.letters(.Body).line_height
+    let title_line = cx.letters(title_role).line_height.max(line)
+    let width = (f.state_max_width * title_line / line).min(rect.width() - pad - pad).max(0.0)
+    let gap = f.state_line_gap
+    let titles = if text.title is .Some(words) { cx.wrap(words, title_role, width) } else { [] }
+    let details = if text.detail is .Some(words) { cx.wrap(words, .Body, width) } else { [] }
+    let row = StateButtons.of(text.actions, cx)
+
+    let words = titles.len().to_f32() * title_line + details.len().to_f32() * line
+    let subject: Option<draw.icons.Icon> = if body is .Empty(_) && text.actions.is_empty() && rect.height() >= f.state_icon_disc + words + words { look.subject } else { .None }
+    let above: f32 = if is_failed || subject is .Some(_) { f.state_icon_disc + gap + gap } else if is_loading { f.busy_dot_size + gap } else { 0.0 }
+    let below: f32 = if text.actions.is_empty() { 0.0 } else { cx.space(.Md) + row.height }
+    let total = above + (words + (if details.is_empty() || titles.is_empty() { 0.0f32 } else { gap })) + below
+    let y = (rect.centre().y - total * 0.5).round().max(rect.y0)
+    let middle = rect.centre().x
+
+    if body is .NotRecorded { span: .Some(_), .. } {
+        let radius = cx.radius(.Control)
+        out.hatch(draw.marks.Key.of(("state", "hatch")), rect, cx.missing_hatch(radius))
+        let half = width.max(row.width) * 0.5
+        let plate = draw.marks.Rect.of(middle - half - f.plate_pad, y - f.plate_pad, middle + half + f.plate_pad, y + total + f.plate_pad)
+        out.rect(draw.marks.Key.of(("state", "plate")), plate.rounded(), draw.marks.RectStyle.filled(cx.ink(f.state_plate)).with_radius(radius))
+    }
+    let disc = draw.marks.Rect.from_size((middle - f.state_icon_disc * 0.5).round(), y, f.state_icon_disc, f.state_icon_disc)
+    if is_failed {
+        draw_failure(mut out, disc, cx)
+        y = disc.y1 + gap + gap
+    } else if subject is .Some(icon) {
+        let key = draw.marks.Key.of(("state", "subject"))
+        out.rect(key, disc, draw.marks.RectStyle.filled(cx.ink(f.state_subject_band)).with_radius(disc.width()))
+        draw_icon(mut out, key.child("glyph"), disc.centred(f.icon_glyph_size, f.icon_glyph_size), icon, cx.ink(f.state_subject_mark), cx)
+        y = disc.y1 + gap + gap
+    } else if is_loading {
+        draw_busy(mut out, mut pulses, rect.with_y(y, y + f.busy_dot_size), cx)
+        y += f.busy_dot_size + gap
+    }
+    let title_ink = cx.ink(if is_strong { f.state_title_ink } else { f.state_quiet_title_ink })
+    for i in 0..titles.len() {
+        draw_centred(mut out, draw.marks.Key.of(("state", "title", i)), titles[i], middle, y, title_line, title_ink)
+        y += title_line
+    }
+    if !titles.is_empty() && !details.is_empty() { y += gap }
+    for i in 0..details.len() {
+        draw_centred(mut out, draw.marks.Key.of(("state", "detail", i)), details[i], middle, y, line, cx.ink(f.state_detail_ink))
+        y += line
+    }
+    let spoken: Vec<str> = []
+    if text.title is .Some(said) { spoken.push(said.clone()) }
+    if text.detail is .Some(said) { spoken.push(said.clone()) }
+    if !spoken.is_empty() {
+        let role: draw.acts.Role = if text.alert { .Alert } else { .Status }
+        let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("state", "status")), role, bounds: rect, name: std.text.join(spoken, " ") }, region_key())
+    }
+    if !text.actions.is_empty() { row.draw(mut out, text.actions, look.lit, (middle - row.width * 0.5).round(), y + cx.space(.Md), cx) }
+}
+/// Whether the state asks for a decision.
+priv fn is_question(body: value.body.Body) -> bool { body is .Choose(_) | .Blocked { block: .Choose, .. } | .Blocked { block: .Gone, .. } }
+priv fn draw_centred(mut out: draw.marks.Out, key: draw.marks.Key, line: draw.text.Line, middle: f32, y: f32, height: f32, ink: draw.marks.Rgba) {
+    out.text(key, draw.marks.Point { x: (middle - line.width * 0.5).round(), y: baseline(y, height, line) }, line, ink)
+}
+priv fn draw_failure(mut out: draw.marks.Out, disc: draw.marks.Rect, cx: Cx) needs { draw.text.Measure } {
+    let f = cx.styles.frame
+    let key = draw.marks.Key.of(("state", "icon"))
+    out.rect(key, disc, draw.marks.RectStyle.filled(cx.ink(f.state_failure_band).with_alpha(f.state_disc_opacity)).with_radius(disc.width()))
+    draw_centred(mut out, key.child("mark"), cx.shape("!", .Title, .None), disc.centre().x, disc.y0, disc.height(), cx.ink(f.state_failure_mark))
+}
+
+/// The buttons below the words, side by side.
+priv struct StateButtons { labels: Vec<draw.text.Line>, widths: Vec<f32>, width: f32, height: f32 }
+priv fn StateButtons.of(actions: [value.body.Action], cx: Cx) -> StateButtons needs { draw.text.Measure } {
+    let kit = cx.styles.chrome
+    let size = draw.controls.button_size(kit, .Regular, .Small)
+    let out = StateButtons { labels: [], widths: [], width: 0.0, height: size.height }
+    for action in actions {
+        let line = cx.shape(action.label(), kit.button_font, .None)
+        let width = (size.pad_x + line.width + size.pad_x).ceil()
+        out.width += width
+        out.widths.push(width)
+        out.labels.push(line)
+    }
+    out.width += actions.len().saturating_sub(1).to_f32() * kit.button_gap
+    out
+}
+priv fn StateButtons.draw(row: StateButtons, mut out: draw.marks.Out, actions: [value.body.Action], lit: Option<Lit>, left: f32, y: f32, cx: Cx) needs { sys.maths.C64 } {
+    let kit = cx.styles.chrome
+    let least = cx.styles.frame.hit_target
+    let x = left
+    for i in 0..actions.len() {
+        let action = actions[i]
+        let line = row.labels[i]
+        let at = draw.marks.Rect.from_size(x, y, row.widths[i], row.height)
+        let key = draw.marks.Key.of(("state", "button", action.label()))
+        let kind: draw.controls.Kind = if action.is_primary() { .Primary } else { .Secondary }
+        let live = draw.controls.Live {}
+        if lit is .Some(own) { if own.action == action { live = draw.controls.Live { hovered: true, pressed: own.pressed } } }
+        draw.controls.button(mut out, draw.controls.Paint { c: kit, tokens: cx.tokens }, key, at, kind, live)
+        draw_centred(mut out, key.child("label"), line, at.centre().x, at.y0, at.height(), cx.ink(draw.controls.ink(kit, kind)))
+        let place = action_key(action)
+        out.hit(place, at.centred(at.width().max(least), at.height().max(least)), .Named)
+        let _ = out.say_in(draw.acts.Said { key: place, role: .Button, bounds: at, name: action.label() }, region_key())
+        x += row.widths[i] + kit.button_gap
+    }
+}
+/// What is to be done when the place with this key is pressed.
+pub fn pressed_action(actions: [value.body.Action], key: draw.marks.Key) -> Option<value.body.Action> {
+    for action in actions { if action_key(action) == key { return .Some(action.clone()) } }
+    .None
+}
+
+/// A widget whose rows are all left out says so, and offers the choice that would bring some back. It says nothing of the
+/// hour: whoever builds the widget does, with `out.clock`.
+pub fn draw_nothing(mut out: draw.marks.Out, mut pulses: Vec<Pulse>, empty: Option<value.body.Empty>, ranked: bool, look: StateLook, rect: draw.marks.Rect, cx: Cx) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let message = if ranked { value.body.NOTHING_RANKED.clone() } else { value.body.NOTHING_SHOWN.clone() }
+    let actions: Vec<value.body.Action> = []
+    if empty is .Some(own) {
+        message = own.label.clone()
+        if own.pick is .Some(pick) { actions.push(.Pick(pick.clone())) }
+    }
+    let text = value.body.StateText { title: .Some(message.clone()), detail: .None, actions, alert: false }
+    draw_state(mut out, mut pulses, .Empty(.Nothing { message: .Some(message) }), text, look, rect, cx)
+}

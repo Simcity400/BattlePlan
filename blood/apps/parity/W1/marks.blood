@@ -1,0 +1,550 @@
+/// The twin of reference_marks.rs: what widgets draw, mark by mark, hit by hit and word by word.
+namespace parity.w1
+
+priv const SIZES: [[u32; 2]; 4] = [[82, 52], [24, 24], [10, 40], [200, 30]]
+priv const LIGHT: [f32; 5] = [0.0f32, 0.02f32, 0.2f32, 0.55f32, 0.98f32]
+/// The number behind the last `p` of a handle.
+priv fn number_of(handle: str) -> Option<u32> {
+    let .Some(at) = (try handle.rfind("p")).ok() else { return .None }
+    (try std.num.parse_u32(handle[at + 1..])).ok()
+}
+/// What was asked for and is not there yet, since the last call.
+priv service Asked { fn taken() -> Vec<str> }
+/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 has not come yet.
+priv layer Pictures: draw.icons.Atlas, Asked {
+    let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
+        let .Some(number) = number_of(handle) else { return .None }
+        if number != 9 { return .Some(draw.marks.ArtId { number }) }
+        if size[0] != 1 || size[1] != 1 { asked.with { mut held => note(mut held, "$handle ${size[0]} ${size[1]}") } }
+        .None
+    }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sprite.number == 8 }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> {
+        let n = sprite.number
+        if n == 7 { return .None }
+        let size = SIZES[(n % 4).to_u64()]
+        .Some(draw.icons.ArtLook { size, luminance: LIGHT[(n % 5).to_u64()], opaque: n % 3 == 0, content: [n, n / 2, size[0] - n, size[1] - 1] })
+    }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+    fn taken() -> Vec<str> {
+        let out: Vec<str> = []
+        asked.with { mut held => out = std.mem.replace(mut held, []) }
+        out
+    }
+}
+priv fn note(mut held: Vec<str>, said: str) { if !held.contains(said) { held.push(said.clone()) } }
+
+priv fn an_art(mut d: Draws) -> value.Art {
+    let n = d.below(24)
+    match d.below(6) {
+        0 => value.Art.missing("abc", "gone")
+        1 => value.Art.missing("abcdefgh", "Flag Not Recorded")
+        2 | 3 => value.Art.of("flag-chain/1/p$n", "GER")
+        _ => value.Art.of("p$n", if d.one_in(3) { "" } else { "ab" })
+    }
+}
+priv fn a_box(mut d: Draws) -> draw.marks.Rect {
+    let x = d.below(400).to_f32() / 4.0
+    let y = d.below(400).to_f32() / 8.0
+    let w = 2.0 + d.below(300).to_f32() / 4.0
+    let h = 2.0 + d.below(300).to_f32() / 4.0
+    draw.marks.Rect.from_size(x, y, w, h)
+}
+priv fn an_icon(mut d: Draws) -> draw.icons.Icon { draw.icons.Icon.ALL[d.below(111)] }
+
+/// The records as they lie in memory, which is how the card reads them.
+@repr(C, union) @derive(Copy)
+priv struct MarkMemory { mark: draw.marks.Mark, words: [u32; 16] }
+@repr(C, union) @derive(Copy)
+priv struct SlotMemory { slot: draw.marks.Slot, words: [u32; 20] }
+priv fn add_words(mut sum: u64, words: [u32]) { for word in words { sum = (sum ^ word.to_u64()).wrapping_mul(0x0000_0100_0000_01b3) } }
+priv fn four(r: draw.marks.Rect) -> str { "${p(r.x0)} ${p(r.y0)} ${p(r.x1)} ${p(r.y1)}" }
+priv fn role_text(role: draw.acts.Role) -> str {
+    match role {
+        .Table => "Table", .Row => "Row", .Cell => "Cell", .ColumnHeader => "ColumnHeader", .List => "List", .ListItem => "ListItem", .Chart => "Chart", .Series => "Series", .Point => "Point", .Group => "Group"
+        .Label => "Label", .Image => "Image", .Button => "Button", .Region => "Region", .Status => "Status", .Alert => "Alert"
+    }
+}
+/// All that a sheet holds after its build: hits, pictures it waits for, what breathes, marks, spoken nodes and faults.
+priv fn put_sheet(mut out: str, mut sheet: draw.marks.Sheet, pulses: [widget.core.Pulse]) needs { Asked } {
+    for hit in sheet.out.hits { out.push(" h ${hit.key.bits} ${four(hit.rect.from)} ${four(hit.rect.to)} ${hit.slot} ${hit.clip}\n") }
+    out.push(" a ${std.text.join(Asked.taken(), ",")}\n")
+    sheet.settle(draw.marks.Fades.NONE)
+    for pulse in pulses {
+        let _ = sheet.set_wave(pulse.key, .Some(pulse.wave()))
+        out.push(" p ${pulse.key.bits} ${p(pulse.low)} ${p(pulse.high)} ${p(pulse.period)} ${p(pulse.phase)} ${pulse.only_playing}\n")
+    }
+    for item in sheet.draw_list() {
+        let (mark, slot) = (MarkMemory { mark: item.0 }, SlotMemory { slot: item.1 })
+        let sum: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut sum, mark.words)
+        add_words(mut sum, slot.words)
+        out.push(" m ${item.0.kind} ${item.0.flags} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${std.text.fmt_hex_u64(sum, 0)}\n")
+    }
+    for node in sheet.spoken() {
+        let said: Option<(str, str)> = if node.said.value is .Some(v) { .Some((v.printed.clone(), v.spoken.clone())) } else { .None }
+        out.push(" n ${node.said.key.bits} ${role_text(node.said.role)} ${four(node.said.bounds)} ${p(node.said.name)} ${p(node.said.label)} ${p(said)} ${p(node.hour)} ${p(node.parent)}\n")
+    }
+    let count = sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(sheet.faults())}\n")
+}
+priv fn begun(mut d: Draws) -> draw.marks.Sheet {
+    let sheet = draw.marks.Sheet.new()
+    match d.below(3) {
+        0 => {}
+        1 => widget.core.begin_body(mut sheet.out, 1.0)
+        _ => widget.core.begin_body(mut sheet.out, 0.4)
+    }
+    sheet
+}
+
+priv fn icon_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { sys.maths.C, Asked } {
+    for icon in draw.icons.Icon.ALL {
+        for _ in 0..3 {
+            let rect = a_box(mut d)
+            let colour = a_colour(mut d)
+            let sheet = draw.marks.Sheet.new()
+            widget.core.draw_icon(mut sheet.out, draw.marks.Key.of("icon"), rect, icon, colour, a_look(looks, 0))
+            out.push("icon ${icon.name()}\n")
+            put_sheet(mut out, mut sheet, [])
+        }
+    }
+}
+priv fn pictures(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, sys.maths.C, sys.maths.C64 } {
+    for _ in 0..12000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let rect = a_box(mut d)
+        let art = an_art(mut d)
+        let key = draw.marks.Key.of("art")
+        let sheet = begun(mut d)
+        let radius = d.below(40).to_f32() / 4.0
+        let kind = d.below(9)
+        let fitted: Option<(f32, f32, f32)> = if widget.core.fitted_art(rect, art) is .Some(r) { .Some((r.x0, r.y0, r.x1)) } else { .None }
+        out.push("picture $kind ${p(widget.core.unshown(art))} ${widget.core.is_unavailable(art)} ${p(fitted)} ")
+        let _ = Asked.taken()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            match kind {
+                0 => widget.core.draw_art(mut sheet.out, key, rect, art, widget.core.ArtStyle { radius }, cx)
+                1 => {
+                    let grey = d.below(5).to_f32() / 4.0
+                    widget.core.draw_art(mut sheet.out, key, rect, art, widget.core.ArtStyle { radius, grey, opacity: d.below(5).to_f32() / 4.0 }, cx)
+                }
+                2 => {
+                    let will_come = widget.core.draw_trimmed(mut sheet.out, key, rect, art, d.below(5).to_f32() / 4.0, cx)
+                    out.push("$will_come")
+                }
+                3 => widget.core.draw_flag(mut sheet.out, key, rect, art, cx)
+                4 => widget.core.draw_flag_alone(mut sheet.out, key, rect, art, cx)
+                5 => widget.core.draw_plated(mut sheet.out, key, rect, art, cx)
+                6 => widget.core.draw_emblem(mut sheet.out, key, rect, art, cx)
+                7 => widget.core.draw_stand_in(mut sheet.out, key, rect, cx)
+                _ => widget.core.draw_unrecorded(mut sheet.out, key, rect, cx)
+            }
+        }
+        out.push("\n")
+        put_sheet(mut out, mut sheet, [])
+    }
+}
+
+priv const PATTERNS: [widget.core.Pattern; 10] = [.Solid, .Hatched, .Striped, .Outlined, .Words, .Stroke, .Dashed, .Missing, .MissingCell, .Dot]
+priv fn a_role(mut d: Draws) -> draw.style.ColourRole { draw.style.ColourRole.ALL[d.below(97)] }
+priv fn a_sample(mut d: Draws) -> widget.core.Paint {
+    match d.below(3) {
+        0 => .Recorded(draw.marks.Rgba { bits: a_colour(mut d).bits | 0xff00_0000 })
+        1 => .Role(a_role(mut d))
+        _ => .Series(d.below(40).to_u8())
+    }
+}
+priv fn signs(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, Asked, sys.maths.C, sys.maths.C64 } {
+    for _ in 0..16000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let rect = a_box(mut d)
+        let sheet = begun(mut d)
+        let on = d.one_in(2)
+        let kind = d.below(13)
+        out.push("sign $kind ")
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } { one_sign(mut d, mut out, mut sheet, kind, on, rect, cx) }
+        out.push("\n")
+        put_sheet(mut out, mut sheet, [])
+    }
+}
+priv fn one_sign(mut d: Draws, mut out: str, mut sheet: draw.marks.Sheet, kind: u64, on: bool, rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key.of("sign")
+    let row = (rect.y0, rect.height())
+    match kind {
+        0 => widget.core.draw_lift_plate(mut sheet.out, key, rect, cx)
+        1 => {
+            let (up, down) = (draw.marks.Key.of("up"), draw.marks.Key.of("down"))
+            for own in [up, down] { let _ = sheet.out.slot(own, draw.marks.Transform.IDENTITY.with_opacity(0.0)) }
+            widget.core.draw_rank_cues(mut sheet.out, key, up, down, rect, cx)
+        }
+        2 => widget.core.draw_triangle(mut sheet.out, key, rect, on, a_colour(mut d))
+        3 => widget.core.draw_sort_arrow(mut sheet.out, key, draw.marks.Point { x: rect.x0, y: rect.y0 }, on, cx.styles.table.accent_mark, cx)
+        4 => widget.core.draw_sort_arrow(mut sheet.out, key, draw.marks.Point { x: rect.x0, y: rect.y0 }, on, cx.styles.table.tertiary_mark, cx)
+        5 => out.push("${four(widget.core.rank_line((rect.x0, rect.x1), rect.height(), on, cx))} ${p(cx.drill_cue_width())}")
+        6 => {
+            let role = a_role(mut d)
+            let within = widget.core.body_slot()
+            if sheet.out.slot_transform(within) is .None { let _ = sheet.out.slot(within, draw.marks.Transform.IDENTITY) }
+            widget.core.draw_hover_band(mut sheet.out, key, within, rect, role, cx)
+            sheet.out.rect(key.child("behind"), rect, draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff }))
+        }
+        7 => {
+            widget.core.hover_slot(mut sheet.out, key, .None, cx)
+            widget.core.draw_band(mut sheet.out, key, rect, .Accent, cx)
+            widget.core.back_to_body(mut sheet.out)
+            widget.core.draw_focus(mut sheet.out, key.child("focus"), rect, cx)
+        }
+        8 => widget.core.draw_strike(mut sheet.out, key, (rect.x0, rect.x1), row, a_colour(mut d), cx)
+        9 => out.push(four(widget.core.draw_missing(mut sheet.out, key, rect, a_name(mut d), on, cx)))
+        10 => {
+            let line = cx.shape(a_name(mut d), .Body, .None)
+            out.push(four(widget.core.draw_text(mut sheet.out, key, line, rect.x0, row, a_colour(mut d))))
+        }
+        11 => out.push(hex(widget.core.softened(a_sample(mut d), on, cx)))
+        _ => {
+            let pattern = PATTERNS[d.below(10)]
+            let sample: widget.core.Swatch = if on { .Paint(a_sample(mut d), pattern) } else if d.one_in(4) { .Legend(cx.ink(cx.styles.missing.hatch_ground), pattern) } else { .Legend(a_colour(mut d), pattern) }
+            widget.core.draw_swatch(mut sheet.out, key, rect, sample, 3.0, cx)
+        }
+    }
+}
+
+priv fn legend_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, sys.maths.C, sys.maths.C64 } {
+    for _ in 0..5000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let n = d.below(8)
+        let entries: Vec<widget.core.LegendEntry> = []
+        for i in 0..n { entries.push(an_entry(mut d, i)) }
+        for i in 0..n {
+            if d.one_in(2) { entries[i].art = .Some(an_art(mut d)) }
+            entries[i].pattern = PATTERNS[d.below(10)]
+        }
+        let at: widget.core.LegendAt = match d.below(3) { 0 => .Top, 1 => .Bottom, _ => .Side }
+        let width = d.below(500).to_f32()
+        let height = d.below(120).to_f32()
+        let note: Option<str> = if d.one_in(3) { .Some("in thousands") } else { .None }
+        let body = draw.marks.Rect.of(10.0, 20.0, 10.0 + width, 20.0 + height)
+        let open = d.one_in(5)
+        let lines = 1 + d.below(3)
+        let sheet = begun(mut d)
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            let shown = widget.core.legend_fold(entries, width, widget.core.Fold { lines, open }, .None, note, at, cx)
+            widget.core.draw_legend(mut sheet.out, draw.marks.Key.of("legend"), body, shown, note, at, cx)
+            out.push("legend ${shown.len()}\n")
+        }
+        put_sheet(mut out, mut sheet, [])
+    }
+}
+
+priv fn any_subject(mut d: Draws) -> value.body.Subject {
+    let subject = said(mut d)
+    let things = said(mut d)
+    let loading_label = maybe(mut d)
+    value.body.Subject { subject, things, loading_label, pinned: d.one_in(2) }
+}
+priv fn any_body(mut d: Draws) -> value.body.Body {
+    match d.below(18) {
+        0 => .Loading { label: .Loading, label_shown: d.one_in(2) }
+        1 => .Loading { label: .Reading, label_shown: d.one_in(2) }
+        2 => .Waiting
+        3 => .OutsideRecording { covers: a_span(mut d) }
+        4 => {
+            let reason = maybe_lacking(mut d)
+            .NotRecorded { reason, span: a_span(mut d) }
+        }
+        5 => .NotApplicable { reason: said(mut d) }
+        6 => .Unavailable { message: said(mut d) }
+        7 => .NotOverTime { detail: said(mut d) }
+        8 => .NotShown { detail: said(mut d) }
+        9 => .NotUpToDate { reason: said(mut d) }
+        10 => {
+            let progress = maybe(mut d)
+            let reason = said(mut d)
+            .UpdatingAnalytics { progress, reason, quiet: d.one_in(2) }
+        }
+        11 => .Refused(a_refusal(mut d))
+        12 => {
+            let failure = a_failure(mut d)
+            .Failed { failure, retry: a_retry(mut d) }
+        }
+        13 => .Empty(an_empty(mut d))
+        14 => .Choose(.Country { prompt: maybe(mut d) })
+        15 | 16 => a_blocked(mut d).body()
+        _ => if d.one_in(2) { .Picture } else { .Held { since: 4 } }
+    }
+}
+priv fn maybe_name(mut d: Draws) -> Option<str> { if d.one_in(3) { .None } else { .Some(a_name(mut d)) } }
+priv const STATE_SIZES: [(f32, f32); 7] = [(120.0f32, 60.0f32), (260.0f32, 140.0f32), (420.0f32, 260.0f32), (640.0f32, 420.0f32), (1100.0f32, 700.0f32), (30.0f32, 400.0f32), (300.0f32, 20.0f32)]
+priv fn state_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    for case in 0..9000u64 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let size = STATE_SIZES[d.below(7)]
+        let x = d.below(9).to_f32() / 4.0
+        let y = d.below(60).to_f32()
+        let rect = draw.marks.Rect.from_size(x, y, size.0, size.1)
+        let body = any_body(mut d)
+        let text = body.text(any_subject(mut d))
+        if d.one_in(3) {
+            let title = maybe_name(mut d)
+            let detail = maybe_name(mut d)
+            let count = d.below(4)
+            let actions: Vec<value.body.Action> = []
+            for _ in 0..count {
+                let action = an_action(mut d)
+                if actions.is_empty() || actions[actions.len() - 1].label() != action.label() { actions.push(action) }
+            }
+            text = value.body.StateText { title, detail, actions, alert: d.one_in(2) }
+        }
+        let sheet = begun(mut d)
+        let state = widget.core.StateLook {}
+        if d.below(3) != 0 && !text.actions.is_empty() { state.lit = .Some(widget.core.Lit { action: text.actions[0].clone(), pressed: d.one_in(2) }) }
+        if !d.one_in(3) { state.subject = .Some(an_icon(mut d)) }
+        let pulses: Vec<widget.core.Pulse> = []
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            if case % 9 == 0 {
+                let label = a_name(mut d)
+                let pick: Option<value.body.Pick> = if d.one_in(3) { .None } else { .Some(a_pick(mut d)) }
+                let empty: Option<value.body.Empty> = if d.one_in(3) { .None } else { .Some(value.body.Empty { label, pick }) }
+                let ranked = d.one_in(2)
+                state.lit = .None
+                widget.core.draw_nothing(mut sheet.out, mut pulses, empty, ranked, state, rect, cx)
+            } else { widget.core.draw_state(mut sheet.out, mut pulses, body, text, state, rect, cx) }
+        }
+        let held_for = d.below(4000).to_f32() / 1000.0
+        let held = widget.core.HeldLook.after(held_for, d.one_in(2), cx.styles.frame)
+        out.push("state ${body.kind().name()} ${held.spinner} ${held.dimmed} ${p(held.opacity(.Held { since: 4 }, cx))}\n")
+        put_sheet(mut out, mut sheet, pulses)
+    }
+}
+
+priv fn chip_text(x: widget.core.DateChip) -> str { "${x.date.label} ${four(x.rect)}" }
+priv fn date_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, Asked } {
+    for _ in 0..6000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let hour = if d.one_in(9) { d.int() } else { d.hour() }
+        let behind = value.date.Behind { year: !d.one_in(4), time: false }
+        let x = d.below(4000).to_f32() / 8.0
+        let left = d.below(100).to_f32() / 4.0
+        let room = draw.marks.Rect.of(left, 10.25, left + d.below(500).to_f32(), 40.0)
+        let count = d.below(4)
+        let spans: Vec<(f32, f32)> = []
+        for _ in 0..count {
+            let a = d.below(500).to_f32()
+            spans.push((a, a + d.below(120).to_f32()))
+        }
+        let sheet = begun(mut d)
+        let is_left = d.one_in(2)
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            let role = cx.styles.date_chip.font
+            let date = cx.lay_date(hour, behind, role, cx.date_rooms(role))
+            let chip = widget.core.DateChip.place(date, x, room, cx)
+            let after = widget.core.DateChip.place_after(date, x, room, cx)
+            let clear = widget.core.DateChip.place_clear(date, hour, x, room, spans, cx)
+            let hover = widget.core.DateChip.place(date, x + 60.0, room, cx)
+            out.push("chip ${chip_text(chip)} | ${chip_text(after)} | ${if clear is .Some(own) { chip_text(own) } else { "-" }} | ${chip.is_clear_of(.Some(hover), cx)} ${chip.is_clear_of(.None, cx)}\n")
+            chip.draw(mut sheet.out, draw.marks.Key.of("one"), .Playhead, cx)
+            (clear.clone() ?? after.clone()).draw(mut sheet.out, draw.marks.Key.of("two"), .Hover, cx)
+            widget.core.draw_date_stamp(mut sheet.out, hour, draw.marks.Rect.of(0.0, 0.0, 300.0 + x, 200.5), is_left, cx)
+        }
+        out.push("band ${p(widget.core.date_stamp_height(cx))}\n")
+        put_sheet(mut out, mut sheet, [])
+    }
+}
+
+priv const STEPS: [i64; 7] = [1, 2, 25, 5, 10, 250_000, 1_500_000]
+priv fn all_ticks(mut d: Draws, mut out: str) {
+    for _ in 0..30000 {
+        let format = a_format(mut d)
+        let ticks: Vec<draw.marks.Decimal> = []
+        if d.one_in(2) {
+            let step = STEPS[d.below(7)]
+            let scale = d.below(5).to_u8()
+            let first = d.below(9).to_i64() - 4
+            for n in 0..d.below(9).to_i64() { ticks.push(draw.marks.Decimal { units: game.number.Wide.from_i64((first + n) * step), scale }) }
+        } else {
+            let count = d.below(6)
+            for _ in 0..count {
+                let units = game.number.Wide.from_i64(d.amount())
+                ticks.push(draw.marks.Decimal { units, scale: d.below(40).to_u8() })
+            }
+        }
+        out.push("ticks ${std.text.join(widget.core.tick_labels(ticks, format), "|")}\n")
+    }
+}
+
+priv fn a_drill(mut d: Draws) -> widget.core.Drill {
+    let title = maybe_name(mut d)
+    let suffix = said(mut d)
+    let parent = maybe_name(mut d)
+    let count = d.below(6)
+    let path: Vec<str> = []
+    for _ in 0..count { path.push(a_name(mut d)) }
+    widget.core.Drill { title, suffix, parent, path }
+}
+priv fn a_time(mut d: Draws) -> widget.core.TimeChip {
+    let hour = if d.one_in(12) { 7 } else { d.hour() }
+    let end = hour + d.below(20000).to_i32()
+    let time: widget.core.ShownTime = match d.below(10) {
+        0 | 1 => .Live { playing: true }
+        2 => .Live { playing: false }
+        3 => .Campaign
+        4 => .Pinned { hour: .Some(hour) }
+        5 => .Pinned { hour: .None }
+        6 => .Range { span: .Some(value.body.Span { first: hour, last: end }) }
+        7 => .Held { hour }
+        8 => .Range { span: .None }
+        _ => .Reading { hour, spinner: d.one_in(2) }
+    }
+    widget.core.TimeChip { time, is_static: d.one_in(4) }
+}
+priv const TITLES: [str; 5] = ["Fuel", "Production Lines", "Equipment In The Field", "", "Losses By Country And Year"]
+priv const WINDOWS: [str; 2] = ["Last 30 Days", ""]
+priv fn a_country(mut d: Draws) -> widget.core.CountryChip {
+    let label = a_name(mut d)
+    let art: Option<value.Art> = match d.below(4) {
+        0 => .None
+        1 => .Some(value.Art.of("icon:globe", "globe"))
+        _ => .Some(an_art(mut d))
+    }
+    let count: Option<u32> = if d.one_in(3) { .Some(d.below(40).to_u32()) } else { .None }
+    let shown: Option<u32> = if d.one_in(3) { .Some(d.below(40).to_u32()) } else { .None }
+    widget.core.CountryChip { label, art, count, shown, pinned: d.one_in(3) }
+}
+priv fn a_switch(mut d: Draws) -> widget.core.ViewSwitch {
+    let count = d.below(5)
+    let choices: Vec<str> = []
+    for _ in 0..count { choices.push(a_name(mut d)) }
+    let current = d.below(4)
+    widget.core.ViewSwitch { label: "View", choices, current, icon: an_icon(mut d) }
+}
+priv fn a_frame(mut d: Draws) -> widget.core.Frame {
+    let out = widget.core.Frame { title: TITLES[d.below(5)].clone() }
+    if d.one_in(3) { out.short = .Some("Short") }
+    match d.below(4) {
+        0 => {}
+        1 => out.icon = .Some(an_art(mut d))
+        _ => {
+            let icon = an_icon(mut d)
+            out.icon = .Some(value.Art.of("icon:${icon.name()}", icon.name()))
+        }
+    }
+    if d.one_in(5) { out.icon_ink = .Some(a_colour(mut d)) }
+    if d.one_in(3) { out.summary = .Some(a_name(mut d)) }
+    if !d.one_in(3) { out.country = .Some(a_country(mut d)) }
+    if !d.one_in(3) { out.views = .Some(a_switch(mut d)) }
+    if !d.one_in(3) { out.time = .Some(a_time(mut d)) }
+    if d.one_in(5) { out.window = .Some(WINDOWS[d.below(2)].clone()) }
+    if !d.one_in(3) { out.measure = .Some(if d.one_in(5) { "All" } else { a_name(mut d) }) }
+    if d.one_in(5) { out.measure_flag = .Some(an_art(mut d)) }
+    if d.one_in(3) { out.back = .Some(a_drill(mut d)) }
+    if d.one_in(2) { out.expand = .Some(if d.one_in(2) { widget.core.Expand.Expand } else { widget.core.Expand.Restore }) }
+    if d.one_in(8) {
+        let title = d.one_in(2)
+        out.exported = .Some(widget.core.Exported { title, country: d.one_in(2) })
+    }
+    if d.one_in(6) { out.campaign = .Some(a_name(mut d)) }
+    out.editing = d.one_in(5)
+    out.busy = d.one_in(5)
+    out.pane = d.one_in(10)
+    out
+}
+priv const CONTROLS: [widget.core.Control; 14] = [.Grip, .Icon, .Title, .Measure, .Country, .ViewMenu, .Time, .Back, .Menu, .Expand, .Crumb(1), .Crumb(2), .Total, .Scope]
+priv fn a_control(mut d: Draws) -> widget.core.Control { CONTROLS[d.below(14)] }
+priv fn maybe_control(mut d: Draws) -> Option<widget.core.Control> { if d.one_in(3) { .None } else { .Some(a_control(mut d)) } }
+priv fn folded_text(x: widget.core.Control) -> str { match x { .ViewMenu => "ViewMenu", .Time => "Time", .Expand => "Expand", .Country => "Country", .Measure => "Measure", _ => "?" } }
+priv fn header_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, sys.maths.C, sys.maths.C64 } {
+    for _ in 0..9000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let frame = a_frame(mut d)
+        let width = 60.0 + d.below(700).to_f32()
+        let height = 80.0 + d.below(300).to_f32()
+        let shows = !d.one_in(4)
+        let column: Option<f32> = if d.one_in(3) { .Some(40.0 + d.below(700).to_f32()) } else { .None }
+        let spanning = d.one_in(2)
+        let has_disc = d.one_in(4)
+        let hover = maybe_control(mut d)
+        let pressed = d.one_in(3)
+        let lit = d.one_in(2)
+        let used = widget.core.HeaderLook { hover, pressed, lit, still: d.one_in(3) }
+        let stop: widget.core.KeyStop = match d.below(4) {
+            0 => .Panel
+            1 => .Body(3)
+            _ => .Control(a_control(mut d))
+        }
+        let place: Option<draw.marks.Rect> = if d.one_in(3) { .None } else { .Some(a_box(mut d)) }
+        let heading: Option<str> = if d.one_in(3) { .Some("Heading") } else { .None }
+        let sheet = draw.marks.Sheet.new()
+        let pulses: Vec<widget.core.Pulse> = []
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            let layout = widget.core.FrameLayout.in_column(frame, width, height, shows, column, spanning, cx)
+            if has_disc && layout.back is .Some(own) { layout.disc = .Some(own.moved(3.0, 40.0)) }
+            widget.core.draw_header(mut sheet.out, frame, layout, used, cx)
+            if widget.core.live_pulse(frame, layout, cx) is .Some(own) { pulses.push(own) }
+            widget.core.draw_header_lights(mut sheet.out, frame, layout, used, cx)
+            widget.core.draw_key_ring(mut sheet.out, layout, stop, place, cx)
+            let names: Vec<str> = []
+            if layout.measure is .Some(own) { names.push("${own.name}=${p(own.label)}${four(own.hit)}") }
+            for own in layout.controls { names.push("${own.name}=${p(own.label)}${four(own.hit)}") }
+            out.push("header ${four(layout.body)} | ${std.text.join(names, ";")} | [${std.text.join([folded_text(own) for own in layout.folded], ", ")}]\n")
+            out.push("left ${scope_text(widget.core.left_out(frame, layout))} ${std.text.join(widget.core.header_words(frame, layout, heading), "|")}\n")
+        }
+        put_sheet(mut out, mut sheet, pulses)
+    }
+}
+
+priv fn maybe_total(mut d: Draws) -> Option<widget.core.Total> {
+    if d.one_in(3) { return .None }
+    let figure = recorded(mut d)
+    let format = a_format(mut d)
+    let unit = maybe_name(mut d)
+    let sent: Option<value.Value<value.number.Fixed>> = if d.one_in(4) { .Some(recorded(mut d)) } else { .None }
+    .Some(widget.core.Total { figure, format, unit, sent })
+}
+priv fn foot_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C } {
+    for _ in 0..9000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let title = TITLES[d.below(5)].clone()
+        let path: Option<widget.core.Drill> = if d.one_in(3) { .Some(a_drill(mut d)) } else { .None }
+        let share: Option<str> = if d.one_in(3) { .Some("12%") } else { .None }
+        let scope = a_scope(mut d)
+        let total = maybe_total(mut d)
+        let all: Option<u64> = if d.one_in(3) { .Some(d.below(5000)) } else { .None }
+        let hover = maybe_control(mut d)
+        let width = 20.0 + d.below(700).to_f32()
+        let body = draw.marks.Rect.from_size(8.0, 40.25, width, d.below(300).to_f32())
+        let counted: Option<draw.marks.Rect> = if d.one_in(5) { .Some(a_box(mut d)) } else { .None }
+        let frame = widget.core.Frame { title: title.clone(), measure: maybe_name(mut d) }
+        if d.one_in(3) { frame.back = .Some(a_drill(mut d)) }
+        let frame_width = 90.0 + d.below(400).to_f32()
+        let sheet = begun(mut d)
+        let on_title = d.one_in(4)
+        let given = widget.core.FootGiven { title: title.clone(), path, share, scope, total, all }
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            let layout = widget.core.FrameLayout.of(frame, frame_width, 200.0, true, cx)
+            let (rest, placed) = if on_title { (body, widget.core.foot_on_title(mut sheet.out, given, layout, cx)) } else { widget.core.draw_foot(mut sheet.out, given, body, counted, hover, cx) }
+            let band: Option<f32> = if placed.band is .Some(r) { .Some(r.y0) } else { .None }
+            let sum: Option<f32> = if placed.total is .Some(r) { .Some(r.x0) } else { .None }
+            let words: Option<(f32, f32)> = if placed.scope is .Some(r) { .Some((r.x0, r.x1)) } else { .None }
+            out.push("foot ${p(given.height(cx))} ${four(rest)} | ${p(band)} ${p(sum)} ${p(words)} ${p(placed.note)} ${p(placed.hidden_step)}\n")
+        }
+        let unit: Option<str> = .None
+        if given.total is .Some(own) {
+            unit = own.unit.clone()
+            let tip = widget.core.total_tip(own.in_all(all), body)
+            out.push("tip ${tip.rows[0].label} ${tip.rows[0].tip.text()}\n")
+        }
+        let header = [title.clone(), "Measure: Rows", a_phrase(mut d).text()]
+        out.push("once ${scope_text(widget.core.said_once(given.scope, header, unit))}\n")
+        put_sheet(mut out, mut sheet, [])
+    }
+}

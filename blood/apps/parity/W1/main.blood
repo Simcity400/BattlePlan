@@ -1,12 +1,12 @@
 /// usage: w1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
 namespace parity.w1
 
-priv const PARTS: [str; 17] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends", "rooms", "axes"]
+priv const PARTS: [str; 30] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends", "rooms", "axes", "icons", "pictures", "signs", "legend-marks", "states", "date-marks", "ticks", "headers", "feet", "tracks", "scrolls", "lists", "choices"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
-    provide { sys.maths.C64 } { all_parts() }
+    provide { sys.maths.C, sys.maths.C64 } { all_parts() }
 }
-priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.maths.C64 } {
+priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.maths.C, sys.maths.C64 } {
     try {
         let given = std.os.args()
         if given.len() == 0 { return 2 }
@@ -35,7 +35,12 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
                     "colours" => colours(mut d, mut out, looks, factions)
                     "legends" => legends(mut d, mut out, looks)
                     "rooms" => rooms(mut d, mut out, looks)
-                    _ => axes(mut d, mut out, looks)
+                    "axes" => axes(mut d, mut out, looks)
+                    "ticks" => all_ticks(mut d, mut out)
+                    "tracks" => tracks(mut d, mut out, looks)
+                    "scrolls" => scrolls(mut d, mut out, looks)
+                    "lists" => lists(mut d, mut out, looks)
+                    _ => provide { Pictures } { drawn(part, mut d, mut out, looks) }
                 }
             }
             if !d.is_done() { std.sys.Stdio.eprintln("$part: not every drawn number was used") }
@@ -43,4 +48,18 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         }
         0
     } catch { std.sys.IoError { .. } => 1 }
+}
+/// The parts that draw.
+priv fn drawn(part: str, mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    match part {
+        "icons" => icon_marks(mut d, mut out, looks)
+        "pictures" => pictures(mut d, mut out, looks)
+        "signs" => signs(mut d, mut out, looks)
+        "legend-marks" => legend_marks(mut d, mut out, looks)
+        "states" => state_marks(mut d, mut out, looks)
+        "date-marks" => date_marks(mut d, mut out, looks)
+        "headers" => header_marks(mut d, mut out, looks)
+        "choices" => choice_marks(mut d, mut out, looks)
+        _ => foot_marks(mut d, mut out, looks)
+    }
 }

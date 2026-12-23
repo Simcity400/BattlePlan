@@ -27,7 +27,7 @@ priv fn rooms(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Pla
         let given: Option<widget.core.Natural> = if d.one_in(6) { .None } else { .Some(own) }
         out.push("plate ${p(widget.core.plate_width(given, (across, down), (w, h), frame.tile_width, grow))} ${p(widget.core.column_width(frame, w, given))}\n")
         out.push("page ${widget.core.is_wide_page(frame, w)} ${widget.core.is_tall_page(frame, h)} ${widget.core.is_page(frame, w, h)}\n")
-        let cx = widget.core.Cx { tokens: looks[look].tokens, styles: looks[look].styles }
+        let cx = a_look(looks, look)
         let padded = widget.core.padded_width(body, cx)
         let card = cx.styles.card
         let breakdown = cx.styles.breakdown

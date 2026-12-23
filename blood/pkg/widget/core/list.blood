@@ -1,0 +1,219 @@
+/// Lists that are pointed at, clicked, scrolled and walked with the keyboard. Which row is meant is always its key, so that
+/// it stays the same row when the rows change places.
+namespace widget.core
+
+/// The rows of a list. `spans`: where each begins and how high it is. `headings`: their numbers, rising; they are passed over.
+@derive(Copy)
+pub struct ListRows { pub keys: [draw.marks.Key], pub spans: [(f32, f32)], pub headings: Option<[u64]> = .None, pub track: Track }
+priv fn ListRows.place(rows: ListRows, key: Option<draw.marks.Key>) -> Option<u64> { if key is .Some(own) { rows.keys.find_index { held => held == own } } else { .None } }
+priv fn ListRows.is_data(rows: ListRows, at: u64) -> bool { if rows.headings is .Some(all) { for heading in all { if heading == at { return false } } }; true }
+priv fn ListRows.next(rows: ListRows, from: u64) -> Option<u64> { for i in from..rows.keys.len() { if rows.is_data(i) { return .Some(i) } }; .None }
+/// The last row with data before `end`.
+priv fn ListRows.last_before(rows: ListRows, end: u64) -> Option<u64> {
+    let i = std.num.min(end, rows.keys.len())
+    while i > 0 {
+        i -= 1
+        if rows.is_data(i) { return .Some(i) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum Button { Primary, Secondary }
+@derive(Copy, Eq, Default)
+pub struct Mods { pub shift: bool = false, pub ctrl: bool = false, pub alt: bool = false }
+@derive(Copy, Eq)
+pub enum Nav { Up, Down, Left, Right, Home, End, PageUp, PageDown, Activate, Menu, Escape, Char(std.text.Char) }
+/// How far a wheel or a touchpad went.
+@derive(Copy, Eq)
+pub enum WheelStep { Free(draw.marks.Point), Notches(i32), Pages(i32) }
+/// What a widget is told. `over`: the key of the place under the pointer.
+@derive(Copy, Eq)
+pub enum Input {
+    Move { at: draw.marks.Point, over: Option<draw.marks.Key> }
+    Leave
+    Press { at: draw.marks.Point, over: Option<draw.marks.Key>, button: Button }
+    Release { at: draw.marks.Point, over: Option<draw.marks.Key>, button: Button }
+    Wheel { at: draw.marks.Point, step: WheelStep }
+    Key { nav: Nav, mods: Mods, time_ms: u64 }
+    Focus { on: bool }
+}
+@derive(Copy, Eq)
+pub enum ListEvent { Activate(draw.marks.Key), Menu }
+
+@derive(Copy, Eq)
+priv struct Press { at: draw.marks.Point, over: Option<draw.marks.Key> }
+/// `keyboard`: the focus is shown, because the last step was one of the keyboard. `focused`: keys go to this list.
+@derive(Eq, Default)
+pub struct ListState {
+    pub hover: Option<draw.marks.Key> = .None
+    pub focus: Option<draw.marks.Key> = .None
+    pub scroll: Scroll = Scroll {}
+    pub keyboard: bool = false
+    pub focused: bool = false
+    press: Option<Press> = .None
+    typed: str = ""
+    typed_until: u64 = 0
+}
+/// The row a hover card speaks of.
+pub fn ListState.pointed(list: ListState, rows: ListRows) -> Option<draw.marks.Key> {
+    if rows.place(list.hover) is .Some(_) { return list.hover }
+    if list.keyboard && rows.place(list.focus) is .Some(_) { list.focus } else { .None }
+}
+/// Whether both look the same; what was typed is not seen.
+pub fn ListState.is_drawn_as(list: ListState, other: ListState) -> bool { list.is_seen_as(other) && list.scroll.at() == other.scroll.at() }
+priv fn ListState.is_seen_as(list: ListState, other: ListState) -> bool {
+    list.hover == other.hover && list.focus == other.focus && list.keyboard == other.keyboard && list.focused == other.focused && list.press == other.press
+}
+/// Whether an input did nothing but scroll.
+pub fn ListState.is_same_but_scroll(list: ListState, other: ListState) -> bool { list.is_seen_as(other) && list.typed == other.typed && list.typed_until == other.typed_until }
+priv fn ListState.forget_gone(mut list: ListState, rows: ListRows) {
+    if rows.place(list.hover) is .None { list.hover = .None }
+    if rows.place(list.focus) is .None { list.focus = .None }
+}
+/// The same list with other rows.
+pub fn ListState.settled(list: ListState, rows: ListRows) -> ListState {
+    let out = list.clone()
+    out.forget_gone(rows)
+    if out.press is .Some(press) { if press.over is .Some(_) && rows.place(press.over) is .None { out.press = .None } }
+    out.scroll = out.scroll.settled(rows.track)
+    out
+}
+/// Scrolls until the row is seen.
+pub fn ListState.reveal(mut list: ListState, at: u64, rows: ListRows) {
+    let (top, height) = rows.spans[at]
+    list.scroll.glide(rows.track.reveal(list.scroll.target(), top, height))
+}
+pub fn ListState.turn_pages(mut list: ListState, pages: i32, rows: ListRows) { list.scroll.glide(rows.track.page(list.scroll.target(), pages)) }
+
+/// Obeys an input and answers what it asks of the widget. `name`: the words of a row, for finding it by its first letters.
+pub fn ListState.obey(mut list: ListState, input: Input, rows: ListRows, name: u64 -> str, f: draw.style.FrameStyle) -> Option<ListEvent> {
+    list.forget_gone(rows)
+    match input {
+        .Move { at, over } => {
+            list.hover = over
+            if list.press is .Some(press) { if distance(at, press.at) > f.click_slop { list.press = .None } }
+        }
+        .Leave => {
+            list.hover = .None
+            list.press = .None
+        }
+        .Press { at, over, button } => {
+            list.keyboard = false
+            if button is .Primary { list.press = .Some(Press { at, over }) } else {
+                if over is .Some(_) { list.focus = over }
+                return .Some(.Menu)
+            }
+        }
+        .Release { at, over, button } => {
+            if button is .Secondary { return .None }
+            let .Some(press) = list.press else { return .None }
+            list.press = .None
+            if distance(at, press.at) > f.click_slop || press.over != over { return .None }
+            let .Some(key) = over else { return .None }
+            list.focus = over
+            return .Some(.Activate(key))
+        }
+        .Wheel { step, .. } => match step {
+            .Free(delta) => if delta.y != 0.0 { list.scroll.free(delta.y, rows.track) }
+            .Notches(n) => list.scroll.glide(rows.track.step(list.wheel_from(n), n))
+            .Pages(n) => list.scroll.glide(rows.track.page(list.wheel_from(n), n))
+        }
+        .Focus { on } => {
+            list.focused = on
+            if !on {
+                list.keyboard = false
+                list.press = .None
+            }
+        }
+        .Key { nav, mods, time_ms } => {
+            if nav is .Char(_) && (mods.ctrl || mods.alt) { return .None }
+            return list.walk(nav, time_ms, rows, name, f)
+        }
+    }
+    .None
+}
+/// Rust's `hypot`.
+priv fn distance(a: draw.marks.Point, b: draw.marks.Point) -> f32 { (a.x - b.x).hypot(a.y - b.y) }
+/// A turn of the wheel goes on from where the list is headed, or turns around where it is.
+priv fn ListState.wheel_from(list: ListState, n: i32) -> f32 {
+    let (at, target) = (list.scroll.at(), list.scroll.target())
+    if n > 0 && target < at || n < 0 && target > at { at } else { target }
+}
+/// The row a page below `at`, by what is seen at once, and the one above.
+priv fn page_below(rows: ListRows, at: u64) -> u64 {
+    let reach = rows.spans[at].0 + rows.spans[at].1 + rows.track.viewport()
+    let i = at
+    while i + 1 < rows.keys.len() && rows.spans[i + 1].0 + rows.spans[i + 1].1 <= reach { i += 1 }
+    std.num.max(i, std.num.min(at + 1, rows.keys.len().saturating_sub(1)))
+}
+priv fn page_above(rows: ListRows, at: u64) -> u64 {
+    let reach = rows.spans[at].0 - rows.track.viewport()
+    let i = at
+    while i > 0 && rows.spans[i - 1].0 >= reach { i -= 1 }
+    std.num.min(i, at.saturating_sub(1))
+}
+priv fn ListState.walk(mut list: ListState, nav: Nav, time_ms: u64, rows: ListRows, name: u64 -> str, f: draw.style.FrameStyle) -> Option<ListEvent> {
+    let n = rows.keys.len()
+    let at = rows.place(list.focus)
+    let found: Option<u64> = .None
+    match nav {
+        .Activate => return if list.focus is .Some(key) { .Some(.Activate(key)) } else { .None }
+        .Menu => return .Some(.Menu)
+        .Escape => { list.focus = .None; return .None }
+        .Left | .Right => return .None
+        .Home => found = rows.next(0)
+        .End => found = rows.last_before(n)
+        .Char(c) => found = list.find_typed(c, time_ms, at, rows, name, f)
+        .Up | .Down | .PageUp | .PageDown => {
+            let .Some(now) = at else {
+                // The first row that is seen.
+                let target = list.scroll.target()
+                for i in 0..n { if rows.is_data(i) && !is_past(target, rows.spans[i].0) { found = .Some(i); break } }
+                if found is .None { found = rows.last_before(n) }
+                return list.walk_to(nav, found, rows)
+            }
+            found = match nav {
+                .Down => rows.next(now + 1)
+                .Up => rows.last_before(now)
+                .PageDown => { let j = page_below(rows, now); let next = rows.next(j); if next is .Some(_) { next } else { rows.last_before(j) } }
+                _ => { let j = page_above(rows, now); let before = rows.last_before(j + 1); if before is .Some(_) { before } else { rows.next(j) } }
+            }
+            if found is .None && nav is .Down | .Up { found = at }
+        }
+    }
+    list.walk_to(nav, found, rows)
+}
+priv fn ListState.walk_to(mut list: ListState, nav: Nav, found: Option<u64>, rows: ListRows) -> Option<ListEvent> {
+    let .Some(at) = found else { return .None }
+    list.keyboard = true
+    list.focus = .Some(rows.keys[at])
+    match nav {
+        .Home => list.scroll.glide(0.0)
+        .End => list.scroll.glide(rows.track.end())
+        .PageDown => list.turn_pages(1, rows)
+        .PageUp => list.turn_pages(-1, rows)
+        _ => {}
+    }
+    list.reveal(at, rows)
+    .None
+}
+/// The next row whose name begins with what was typed. One letter again and again goes from row to row.
+priv fn ListState.find_typed(mut list: ListState, c: std.text.Char, time_ms: u64, at: Option<u64>, rows: ListRows, name: u64 -> str, f: draw.style.FrameStyle) -> Option<u64> {
+    let n = rows.keys.len()
+    let is_control = c < 0x20 || c >= 0x7f && c < 0xa0
+    if is_control || n == 0 { return .None }
+    let letter: str = ""
+    std.text.push_scalar(mut letter, c)
+    let query = if time_ms <= list.typed_until { "${list.typed}${game.text.lower(letter)}" } else { game.text.lower(letter) }
+    list.typed_until = time_ms + f.typeahead_reset_ms.to_u64()
+    let count: u64 = 0
+    for _ in query.chars() { count += 1 }
+    let start: u64 = if at is .Some(now) { if count > 1 { now } else { now + 1 } } else { 0 }
+    list.typed = query.clone()
+    for k in 0..n {
+        let i = (start + k) % n
+        if rows.is_data(i) && game.text.lower(name(i)).starts_with(query) { return .Some(i) }
+    }
+    .None
+}

@@ -1,0 +1,306 @@
+/// The line under a widget's body: what its rows are, their total, and the way back from a drill-down. Where it is too
+/// narrow, the words get fewer; the whole of them is on the hover card.
+namespace widget.core
+
+/// `share`: the part of the whole that the drilled thing is. `all`: the rows the total is of, where not all are shown.
+@derive(Eq)
+pub struct FootGiven { pub title: str, pub path: Option<Drill> = .None, pub share: Option<str> = .None, pub scope: Option<Vec<Phrase>> = .None, pub total: Option<Total> = .None, pub all: Option<u64> = .None }
+/// Where the parts of a foot ended up. `note`: what is said beside the title, for a widget without a foot. `hidden_step` is
+/// the step of the way that three dots stand for.
+@derive(Eq, Default)
+pub struct FootPlaced { pub band: Option<draw.marks.Rect> = .None, pub total: Option<draw.marks.Rect> = .None, pub scope: Option<draw.marks.Rect> = .None, pub note: Option<str> = .None, pub hidden_step: Option<u8> = .None }
+
+pub fn FootGiven.height(given: FootGiven, cx: Cx) -> f32 {
+    let f = cx.styles.frame
+    let has_path = given.path is .Some(_)
+    let has_scope = given.scope is .Some(_)
+    if !has_path && !has_scope && given.total is .None { return 0.0 }
+    f.foot_gap + f.foot_row_height * (if has_path && has_scope { 2.0f32 } else { 1.0f32 })
+}
+priv fn FootGiven.whole_total(given: FootGiven) -> Option<Total> { if given.total is .Some(total) { .Some(total.in_all(given.all)) } else { .None } }
+
+/// One way of saying it all, shorter than the one before.
+@derive(Eq)
+priv struct FootFold { scope: Option<Vec<Phrase>>, total: Option<Total>, short: bool }
+priv fn foot_folds(scope: Option<Vec<Phrase>>, total: Option<Total>, all: Option<u64>) -> Vec<FootFold> {
+    let whole: Option<Total> = if total is .Some(own) { .Some(own.in_all(all)) } else { .None }
+    let out: Vec<FootFold> = []
+    let counts = count_folds(scope)
+    push_fold(mut out, counts[0], whole, false)
+    for own in counts { push_fold(mut out, own, total, false) }
+    let shortest = counts[counts.len() - 1]
+    push_fold(mut out, shortest, total, true)
+    let .Some(phrases) = shortest else { return out }
+    // Then the phrases behind go, the last first; the count stays.
+    let left = phrases.clone()
+    let i = phrases.len()
+    while i > 0 {
+        i -= 1
+        if folds_in(scope, i) { continue }
+        let _ = left.try_remove(i)
+        if !phrases_text(left).is_empty() { push_fold(mut out, .Some(left.clone()), total, true) }
+    }
+    out
+}
+priv fn push_fold(mut out: Vec<FootFold>, scope: Option<Vec<Phrase>>, total: Option<Total>, short: bool) {
+    let fold = FootFold { scope: scope.clone(), total: total.clone(), short }
+    if out.is_empty() || out[out.len() - 1] != fold { out.push(fold) }
+}
+priv fn phrase_folds(phrase: Phrase) -> Vec<Phrase> { if phrase is .Count(count) { [.Count(own.clone()) for own in count.folds()] } else { [phrase.clone()] } }
+/// The place of the phrase that counts rows and can be shortened.
+priv fn folding_at(phrases: [Phrase]) -> Option<u64> { for i in 0..phrases.len() { if phrase_folds(phrases[i]).len() > 1 { return .Some(i) } }; .None }
+priv fn folds_in(scope: Option<Vec<Phrase>>, at: u64) -> bool { if scope is .Some(phrases) { folding_at(phrases) == .Some(at) } else { false } }
+priv fn count_folds(scope: Option<Vec<Phrase>>) -> Vec<Option<Vec<Phrase>>> {
+    let .Some(phrases) = scope else { return [.None] }
+    let .Some(at) = folding_at(phrases) else { return [scope.clone()] }
+    let out: Vec<Option<Vec<Phrase>>> = []
+    for own in phrase_folds(phrases[at]) {
+        let shorter = phrases.clone()
+        shorter[at] = own.clone()
+        out.push(.Some(shorter))
+    }
+    out
+}
+
+/// Draws the foot at the lower end of `body`. `counted`: the place where the body itself shows the total. Answers what is
+/// left of the body.
+pub fn draw_foot(mut out: draw.marks.Out, given: FootGiven, body: draw.marks.Rect, counted: Option<draw.marks.Rect>, hover: Option<Control>, cx: Cx) -> (draw.marks.Rect, FootPlaced) needs { draw.text.Measure, value.missing.Met } {
+    let f = cx.styles.frame
+    let height = given.height(cx).min(body.height())
+    if height <= 0.0 { return (body, FootPlaced {}) }
+    let band = draw.marks.Rect.of(body.x0, body.y1 - height, body.x1, body.y1)
+    let row = f.foot_row_height.min(band.height())
+    let last = draw.marks.Rect.of(band.x0, band.y1 - row, band.x1, band.y1)
+    let placed = FootPlaced { band: .Some(band) }
+    let own_total = given.total.clone()
+    if counted is .Some(place) && given.total is .Some(total) {
+        say_total(mut out, total, place)
+        own_total = .None
+    }
+    let beside: Option<Vec<Phrase>> = if given.path is .None { given.scope.clone() } else { .None }
+    let step: f32 = if given.path is .Some(drill) && !drill.path.is_empty() { cx.width(drill.path[drill.path.len() - 1], f.foot_font) + f.foot_slot_gap } else { 0.0 }
+    let folds = foot_folds(beside, own_total, given.all)
+    let at = folds.len() - 1
+    let is_fitting = false
+    for i in 0..folds.len() {
+        let words = if folds[i].scope is .Some(phrases) { cx.width(phrases_text(phrases), f.foot_font) + f.foot_slot_gap } else { step }
+        let sum: f32 = if folds[i].total is .Some(total) { total_width(total, folds[i].short, cx) } else { 0.0 }
+        if words + sum <= last.width() { at = i; is_fitting = true; break }
+    }
+    let chosen = folds[at]
+    let end = last.x1
+    if chosen.total is .Some(total) {
+        let place = draw_total(mut out, total, chosen.short, last, cx)
+        if !is_fitting || chosen.total != folds[0].total || (chosen.short && total.words(true) != total.words(false)) { out.hit(control_key(.Total), place, .Named) }
+        placed.total = .Some(place)
+        end = place.x0 - f.foot_slot_gap
+    }
+    let slot = last.with_x(last.x0, end.max(last.x0))
+    if given.path is .Some(drill) {
+        placed.hidden_step = draw_steps(mut out, drill, given.title, given.share, slot, hover, cx)
+        if given.scope is .Some(phrases) {
+            let above = band.with_y((last.y0 - row).max(band.y0), last.y0)
+            let shown = phrases.clone()
+            for own in foot_folds(given.scope, .None, .None) {
+                if own.scope is .Some(shorter) {
+                    shown = shorter.clone()
+                    if cx.width(phrases_text(shorter), f.foot_font) <= above.width() { break }
+                }
+            }
+            placed.scope = draw_scope(mut out, shown, phrases, above, cx)
+        }
+    } else if given.scope is .Some(phrases) { placed.scope = draw_scope(mut out, chosen.scope.clone() ?? phrases.clone(), phrases, slot, cx) }
+    (body.with_y(body.y0, band.y0), placed)
+}
+/// Says beside the title what a foot would say, for a widget too low to have one.
+pub fn foot_on_title(mut out: draw.marks.Out, given: FootGiven, layout: FrameLayout, cx: Cx) -> FootPlaced needs { value.missing.Met } {
+    let .Some(title) = layout.title else { return FootPlaced {} }
+    let (shown, spoken): (Vec<str>, Vec<str>) = ([], [])
+    if given.scope is .Some(phrases) { let words = phrases_text(phrases); shown.push(words.clone()); spoken.push(words) }
+    if given.share is .Some(share) { shown.push(share.clone()); spoken.push(share.clone()) }
+    if given.whole_total() is .Some(total) { shown.push(total.text()); spoken.push(total.spoken()) }
+    if shown.is_empty() { return FootPlaced {} }
+    let place = draw.marks.Rect.of(title.0, 0.0, title.0 + title.1.width, cx.styles.frame.header_height)
+    // Where the header has a hit of its own on the title, that one stays.
+    if !title.1.truncated && layout.back is .None { out.hit(control_key(.Title), place, .Named) }
+    let _ = out.say_in(draw.acts.Said { key: scope_key(), role: .Label, bounds: place, name: std.text.join(spoken, SEPARATOR) }, region_key())
+    FootPlaced { scope: .Some(place), note: .Some(std.text.join(shown, SEPARATOR)) }
+}
+priv fn scope_key() -> draw.marks.Key { draw.marks.Key.of(("frame", "scope", "said")) }
+/// Draws a text and answers its box, from the text's own start on.
+priv fn draw_words(mut out: draw.marks.Out, key: draw.marks.Key, line: draw.text.Line, x: f32, rect: draw.marks.Rect, ink: draw.style.ColourRole, cx: Cx) -> draw.marks.Rect {
+    out.text(key, draw.marks.Point { x: x.round(), y: baseline(rect.y0, rect.height(), line) }, line, cx.ink(ink))
+    rect.with_x(x, x + line.width)
+}
+priv fn draw_scope(mut out: draw.marks.Out, shown: [Phrase], whole: [Phrase], rect: draw.marks.Rect, cx: Cx) -> Option<draw.marks.Rect> needs { draw.text.Measure } {
+    let line = cx.fit_whole(phrases_text(shown), cx.styles.frame.foot_font, rect.width().max(0.0))
+    if line.width <= 0.0 { return .None }
+    let place = draw_words(mut out, draw.marks.Key.of(("frame", "scope")), line, rect.x0, rect, cx.styles.frame.foot_ink, cx)
+    if line.truncated || shown != whole { out.hit(control_key(.Scope), place, .Named) }
+    let _ = out.say_in(draw.acts.Said { key: scope_key(), role: .Label, bounds: place, name: phrases_text(whole) }, region_key())
+    .Some(place)
+}
+
+priv fn word_font(word: TotalWord, f: draw.style.FrameStyle) -> draw.style.TypeRole { if word.is_figure { f.foot_figure_font } else { f.foot_font } }
+priv fn total_width(total: Total, short: bool, cx: Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let words = total.words(short)
+    let sum: f32 = 0.0
+    for word in words { sum += cx.width(word.text, word_font(word, cx.styles.frame)) }
+    sum + cx.styles.frame.foot_word_gap * words.len().saturating_sub(1).to_f32()
+}
+/// Draws the total at the right end, its words as far apart as those of a sentence.
+priv fn draw_total(mut out: draw.marks.Out, total: Total, short: bool, rect: draw.marks.Rect, cx: Cx) -> draw.marks.Rect needs { draw.text.Measure, value.missing.Met } {
+    let f = cx.styles.frame
+    let words = total.words(short)
+    let start = (rect.x1 - total_width(total, short, cx)).max(rect.x0)
+    let x = start
+    for i in 0..words.len() {
+        let line = cx.shape(words[i].text, word_font(words[i], f), .None)
+        let _ = draw_words(mut out, draw.marks.Key.of(("frame", "total", i)), line, x, rect, if words[i].is_figure { f.foot_figure_ink } else { f.foot_ink }, cx)
+        x += line.width + f.foot_word_gap
+    }
+    let place = rect.with_x(start, rect.x1)
+    say_total(mut out, total, place)
+    place
+}
+priv fn say_total(mut out: draw.marks.Out, total: Total, place: draw.marks.Rect) needs { value.missing.Met } {
+    let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("frame", "total", "said")), role: .Label, bounds: place, name: "Total", value: .Some(draw.acts.SpokenValue { printed: total.text(), spoken: total.spoken() }) }, region_key())
+}
+/// The hover card of a total that is shortened or cut.
+pub fn total_tip(total: Total, anchor: draw.marks.Rect) -> Tooltip needs { value.missing.Met } {
+    let words = total.words(false)
+    let figure = std.text.join([word.text.clone() for word in words.view_of()[1..]], " ")
+    Tooltip { title: "", hour: .None, rows: [TipRow { label: "Total", tip: .Figure(figure), strong: true }], anchor }
+}
+
+/// The way back: a step by its place, or three dots for all steps that are left out, which lead to the last of them.
+@derive(Copy, Eq)
+priv enum PathStep { Name(u64), Dots(u64) }
+priv const MORE_PATH: str = "…"
+/// As many steps from the end as fit, and the first one, if there is room for it too.
+priv fn fitting_steps(widths: [f32], gap: f32, dots: f32, room: f32) -> Vec<PathStep> {
+    let out: Vec<PathStep> = []
+    let n = widths.len()
+    if n == 0 { return out }
+    let from = n - 1
+    if from > 0 && steps_width(widths, gap, dots, false, from - 1) <= room { from -= 1 }
+    let has_root = from > 0 && steps_width(widths, gap, dots, true, from) <= room
+    let first: u64 = if has_root { 1 } else { 0 }
+    while from > first && steps_width(widths, gap, dots, has_root, from - 1) <= room { from -= 1 }
+    if has_root { out.push(.Name(0)) }
+    if from > first { out.push(.Dots(from - 1)) }
+    for i in from..n { out.push(.Name(i)) }
+    out
+}
+priv fn steps_width(widths: [f32], gap: f32, dots: f32, has_root: bool, from: u64) -> f32 {
+    let first: u64 = if has_root && from > 0 { 1 } else { 0 }
+    let has_dots = from > first
+    let names: f32 = 0.0
+    for width in widths[from..] { names += width }
+    names += if first == 1 { widths[0] } else { 0.0 }
+    let pieces = widths.len() - from + first + (if has_dots { 1u64 } else { 0u64 })
+    names + (if has_dots { dots } else { 0.0f32 }) + gap * pieces.saturating_sub(1).to_f32()
+}
+/// Draws the steps and answers the number of the one that three dots lead to. A widget without a title begins with the
+/// first step.
+priv fn draw_steps(mut out: draw.marks.Out, drill: Drill, title: str, share: Option<str>, rect: draw.marks.Rect, hover: Option<Control>, cx: Cx) -> Option<u8> needs { draw.text.Measure } {
+    let f = cx.styles.frame
+    let skipped: u64 = if title.is_empty() { 1 } else { 0 }
+    let names: Vec<str> = if title.is_empty() { [] } else { [title.clone()] }
+    for i in 0..drill.path.len() {
+        let is_last = i + 1 == drill.path.len()
+        names.push(if is_last && share is .Some(part) { "${drill.path[i]}$SEPARATOR$part" } else { drill.path[i].clone() })
+    }
+    let widths = [cx.width(name, f.foot_font) for name in names]
+    let gap = cx.width(PATH_STEP, f.foot_font)
+    let steps = fitting_steps(widths, gap, cx.width(MORE_PATH, f.foot_font), rect.width())
+    let way = draw.acts.SpokenValue { printed: drill.path_in(title), spoken: drill.path_in(title) }
+    let hidden: Option<u8> = .None
+    let x = rect.x0
+    for i in 0..steps.len() {
+        if i > 0 {
+            let _ = draw_words(mut out, draw.marks.Key.of(("frame", "crumb sep", i)), cx.shape(PATH_STEP, f.foot_font, .None), x, rect, f.foot_ink, cx)
+            x += gap
+        }
+        let (at, is_dots) = match steps[i] { .Name(own) => (own, false), .Dots(own) => (own, true) }
+        let room = rect.x1 - x
+        let line = if room > 0.0 { cx.shape(if is_dots { MORE_PATH.clone() } else { names[at].clone() }, f.foot_font, .Some(room)) } else { cx.shape("", f.foot_font, .Some(0.0)) }
+        let step = std.num.min(at + skipped, 255).to_u8()
+        let is_link = at + 1 < names.len()
+        let ink = if !is_link { f.foot_ink } else if hover == .Some(.Crumb(step)) { f.title_ink } else { f.foot_link_ink }
+        let place = draw_words(mut out, draw.marks.Key.of(("frame", "crumb", i)), line, x, rect, ink, cx)
+        if is_link {
+            out.hit(control_key(.Crumb(step)), place, .Named)
+            let _ = out.say_in(draw.acts.Said { key: control_key(.Crumb(step)), role: .Button, bounds: place, name: "$BACK_TO ${names[at]}", value: if is_dots { .Some(way.clone()) } else { .None } }, region_key())
+        } else { let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("frame", "crumb", "current")), role: .Label, bounds: place, name: names[at].clone(), value: .Some(way.clone()) }, region_key()) }
+        if is_dots { hidden = .Some(step) }
+        x = place.x1
+        if x >= rect.x1 { break }
+    }
+    hidden
+}
+
+// What the header leaves out is said in the foot, and nothing is said in both.
+
+/// What a frame's content says that no chip of its header does: the campaign, the country, the measure and the time.
+pub fn left_out(frame: Frame, layout: FrameLayout) -> Option<Vec<Phrase>> {
+    let out: Vec<Phrase> = []
+    if frame.campaign is .Some(name) { out.push(.Words(name.clone())) }
+    if frame.exported is .None && !frame.pane && layout.place_of(.Country) is .None && frame.country is .Some(chip) {
+        let follows = if chip.art is .Some(art) { art.is_flag() && !chip.pinned } else { false }
+        if chip.count is .None && chip.shown is .None && !follows && chip.icon() is .None { out.push(.Words(chip.label.clone())) }
+    }
+    let has_flag = frame.measure_flag is .Some(_) && layout.measure is .Some(_)
+    if frame.measure is .Some(measure) { if !measure.is_empty() && measure != "All" && !has_flag && !has_words(layout, .Measure) { out.push(.Words(measure.clone())) } }
+    if frame.time is .Some(chip) && !has_words(layout, .Time) {
+        match chip.time {
+            .Campaign => if frame.exported is .Some(_) { out.push(.Words(WHOLE_CAMPAIGN.clone())) }
+            .Pinned { hour } => if hour is .Some(at) { out.push(.Words("$PINNED ${value.date.format_day(at)}")) }
+            .Range { span } => if span is .Some(own) { out.push(.Words("${value.date.format_day(own.first)} – ${value.date.format_day(own.last)}")) }
+            _ => {}
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+/// Whether the control has words that can be read.
+priv fn has_words(layout: FrameLayout, control: Control) -> bool {
+    if layout.measure is .Some(own) { if own.control == control { return is_worded(own) } }
+    for own in layout.controls { if own.control == control { return is_worded(own) } }
+    false
+}
+priv fn is_worded(own: Placed) -> bool { if own.chip is .Some(chip) { chip.text is .Some(_) || chip.date is .Some(_) } else { false } }
+/// The measure, where the header shows the whole of it.
+pub fn shown_measure(frame: Frame, layout: FrameLayout) -> Option<str> {
+    let .Some(own) = layout.measure else { return .None }
+    let .Some(chip) = own.chip else { return .None }
+    let .Some(text) = chip.text else { return .None }
+    if text.truncated { .None } else { frame.measure.clone() }
+}
+/// All that can be read in the header. `heading`: what the body itself has above its rows.
+pub fn header_words(frame: Frame, layout: FrameLayout, heading: Option<str>) -> Vec<str> {
+    let out: Vec<str> = [frame.title.clone()]
+    if heading is .Some(words) { out.push(words.clone()) }
+    if shown_measure(frame, layout) is .Some(words) { out.push(words) }
+    for own in layout.controls { if own.label is .Some(words) { out.push(words.clone()) } }
+    [words.clone() for words in out if !words.is_empty()]
+}
+/// The phrases that neither the header nor the unit of the total says already.
+pub fn said_once(scope: Option<Vec<Phrase>>, header: [str], unit: Option<str>) -> Option<Vec<Phrase>> {
+    let .Some(phrases) = scope else { return .None }
+    let out: Vec<Phrase> = []
+    for phrase in phrases {
+        if is_said(phrase.text(), header, unit) { continue }
+        if phrase is .Ranked { lead: .Some(lead), by: .Some(by) } { if is_said(by, header, unit) { out.push(.Ranked { lead: .Some(lead), by: .None }); continue } }
+        out.push(phrase.clone())
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+priv fn is_said(words: str, header: [str], unit: Option<str>) -> bool {
+    for own in header {
+        if std.text.eq_ignore_ascii_case(own, words) { return true }
+        if (try own.rfind(": ")).ok() is .Some(at) { if std.text.eq_ignore_ascii_case(own[at + 2..], words) { return true } }
+    }
+    if !header.is_empty() { if header[0].starts_with(words) && header[0][words.len()..].starts_with(" ") { return true } }
+    let .Some(own) = unit else { return false }
+    std.text.eq_ignore_ascii_case(own, words) || own.ends_with(words) && own[..own.len() - words.len()].ends_with(" ")
+}

@@ -41,7 +41,7 @@ impl TextMeasure for Ruled {
 }
 
 const ROLES: [TypeRole; 5] = [TypeRole::Body, TypeRole::Label, TypeRole::Data, TypeRole::Rank, TypeRole::Title];
-const NAMES: [&str; 16] = ["1st Panzer Division", "2nd Panzer Division", "Panzer", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Union", "Soviet Volunteers", "", "½ track", "A / B / C", "Rifles / Tanks / Aircraft", "one\ntwo words here\n\nthree"];
+const NAMES: [&str; 16] = ["1st Panzer Division", "2nd Panzer Division", "Hood ( sunk )", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Union", "Soviet Volunteers", "", "½ track", "A / B / C", "Rifles / Tanks / Aircraft", "one\ntwo words here\n\nthree"];
 pub fn a_name(d: &mut Draws) -> String {
     let name = NAMES[d.below(16) as usize];
     if d.one_in(4) { format!("{name} {}", said(d)) } else { name.to_owned() }
@@ -93,7 +93,7 @@ pub fn fits(d: &mut Draws, out: &mut String) {
 fn hex(c: Color) -> String {
     format!("{:x}", c.0)
 }
-fn a_colour(d: &mut Draws) -> Color {
+pub fn a_colour(d: &mut Draws) -> Color {
     Color(d.next() as u32)
 }
 fn a_paint(d: &mut Draws) -> Paint {
@@ -139,7 +139,7 @@ pub fn colours(d: &mut Draws, out: &mut String) {
     }
 }
 
-fn an_entry(d: &mut Draws, n: usize) -> widget_core::paint::LegendEntry {
+pub fn an_entry(d: &mut Draws, n: usize) -> widget_core::paint::LegendEntry {
     use widget_core::Art;
     use widget_core::paint::LegendEntry;
     let label = a_name(d);

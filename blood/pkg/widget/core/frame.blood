@@ -1,0 +1,504 @@
+/// The frame of a widget: its header with the title and the controls, laid out for any width.
+///
+/// Where not everything fits, the controls get shorter one after the other, and then fewer. Those left out are in the menu.
+namespace widget.core
+
+/// The places of a frame that can be pressed or pointed at. `Crumb` is a step of the way back, by its number.
+@derive(Copy, Eq)
+pub enum Control { Grip, Icon, Title, Measure, Country, ViewMenu, Time, Back, Menu, Expand, Crumb(u8), Total, Scope }
+// The numbers are the Rust app's, so that keys stay the same.
+priv fn feed_control(control: Control, mut d: draw.marks.Digest) {
+    d.u64(match control { .Grip => 0, .Icon => 1, .Title => 2, .Measure => 3, .Country => 4, .ViewMenu => 5, .Time => 6, .Back => 7, .Menu => 8, .Expand => 9, .Crumb(_) => 10, .Total => 11, .Scope => 12 })
+    if control is .Crumb(step) { d.u8(step) }
+}
+/// The key of the place that is this control.
+pub fn control_key(control: Control) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    d.text("hit")
+    d.u64(0)
+    feed_control(control, mut d)
+    draw.marks.Key { bits: d.finish() }
+}
+/// The key of what is drawn for it.
+priv fn drawn_key(control: Control) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    d.text("frame")
+    feed_control(control, mut d)
+    draw.marks.Key { bits: d.finish() }
+}
+
+/// Which countries a widget shows. `count` of them are chosen, `shown` fit.
+@derive(Eq)
+pub struct CountryChip { pub label: str, pub art: Option<value.Art> = .None, pub count: Option<u32> = .None, pub shown: Option<u32> = .None, pub pinned: bool = false }
+/// The same chip where only `shown` countries fit.
+pub fn CountryChip.showing(chip: CountryChip, shown: u32) -> CountryChip { CountryChip { label: "Top $shown", shown: .Some(shown), ..chip.clone() } }
+pub fn CountryChip.spoken(chip: CountryChip) -> str {
+    let .Some(chosen) = chip.count else { return chip.label.clone() }
+    let .Some(shown) = chip.shown else { return chip.label.clone() }
+    "${chip.label} · ${shown_more(chosen, shown)}"
+}
+/// The number of countries that stands on it.
+priv fn CountryChip.number(chip: CountryChip) -> Option<u32> { if chip.shown is .Some(_) { chip.shown } else { chip.count } }
+pub fn shown_more(chosen: u32, shown: u32) -> str { if shown < chosen { "Top $chosen chosen, and $shown fit at this size" } else { "Top $chosen chosen, and $shown are shown while there is room" } }
+pub fn CountryChip.icon(chip: CountryChip) -> Option<draw.icons.Icon> { if chip.art is .Some(art) { draw.icons.Icon.from_handle(art.handle) } else { .None } }
+
+@derive(Eq)
+pub struct ViewSwitch { pub label: str, pub choices: Vec<str>, pub current: u64, pub icon: draw.icons.Icon }
+priv fn ViewSwitch.shown(views: ViewSwitch) -> str { if views.current < views.choices.len() { views.choices[views.current].clone() } else { "" } }
+
+@derive(Copy, Eq)
+pub enum Expand { Expand, Restore }
+pub fn Expand.label(expand: Expand) -> str { match expand { .Expand => "Expand", .Restore => "Restore" } }
+pub fn Expand.icon(expand: Expand) -> draw.icons.Icon { match expand { .Expand => .WidgetExpand, .Restore => .WidgetRestore } }
+/// What a picture that is saved keeps of the header.
+@derive(Copy, Eq)
+pub struct Exported { pub title: bool, pub country: bool }
+
+/// What a frame shows. `short` is a shorter title, `window` the words of a chip that shows a stretch of time up to now,
+/// `campaign` the campaign's name where several are compared. A `pane` is a widget without a panel of its own.
+@derive(Eq)
+pub struct Frame {
+    pub title: str
+    pub short: Option<str> = .None
+    pub icon: Option<value.Art> = .None
+    pub icon_ink: Option<draw.marks.Rgba> = .None
+    pub summary: Option<str> = .None
+    pub country: Option<CountryChip> = .None
+    pub views: Option<ViewSwitch> = .None
+    pub time: Option<TimeChip> = .None
+    pub window: Option<str> = .None
+    pub measure: Option<str> = .None
+    pub measure_flag: Option<value.Art> = .None
+    pub back: Option<Drill> = .None
+    pub expand: Option<Expand> = .None
+    pub exported: Option<Exported> = .None
+    pub campaign: Option<str> = .None
+    pub editing: bool = false
+    pub busy: bool = false
+    pub pane: bool = false
+}
+pub fn Frame.shown_title(frame: Frame) -> str { if frame.back is .Some(drill) { drill.title_in(frame.title) } else { frame.title.clone() } }
+pub fn Frame.expand_shown(frame: Frame) -> Option<Expand> { if frame.editing || frame.exported is .Some(_) { .None } else { frame.expand } }
+pub fn Frame.is_time_static(frame: Frame) -> bool { if frame.time is .Some(chip) { chip.is_static } else { false } }
+
+/// Where the parts of a chip lie. The words begin behind what stands before them.
+pub struct ChipParts {
+    pub text: Option<draw.text.Line> = .None
+    pub flag: Option<draw.marks.Rect> = .None
+    pub mark: Option<draw.marks.Rect> = .None
+    pub glyph: Option<(draw.marks.Rect, draw.icons.Icon)> = .None
+    pub date: Option<LaidDate> = .None
+    pub chevron: bool = false
+}
+/// A control and its place; without a chip it is a glyph alone. `label` is what can be read on it.
+pub struct Placed { pub control: Control, pub rect: draw.marks.Rect, pub hit: draw.marks.Rect, pub chip: Option<ChipParts> = .None, pub name: str, pub label: Option<str> = .None }
+/// `disc`: a drilled widget that draws its way back itself has it here, and the header draws none. `folded` are the controls
+/// that had no room.
+pub struct FrameLayout {
+    pub width: f32
+    pub height: f32
+    pub body: draw.marks.Rect
+    pub grip: Option<draw.marks.Rect> = .None
+    pub icon: Option<draw.marks.Rect> = .None
+    pub back: Option<draw.marks.Rect> = .None
+    pub disc: Option<draw.marks.Rect> = .None
+    pub title: Option<(f32, draw.text.Line)> = .None
+    pub measure: Option<Placed> = .None
+    pub summary: Option<(f32, draw.text.Line)> = .None
+    pub controls: Vec<Placed> = []
+    pub folded: Vec<Control> = []
+}
+pub fn FrameLayout.back_place(layout: FrameLayout) -> Option<draw.marks.Rect> { if layout.disc is .Some(_) { layout.disc } else { layout.back } }
+pub fn FrameLayout.place_of(layout: FrameLayout, control: Control) -> Option<draw.marks.Rect> {
+    if layout.measure is .Some(own) { if own.control == control { return .Some(own.rect) } }
+    for own in layout.controls { if own.control == control { return .Some(own.rect) } }
+    .None
+}
+
+/// Which parts of the content the header shows.
+@derive(Copy, Eq)
+priv struct HeaderParts { measure: bool, views: bool, icon: bool, time: bool, expand: bool, country: bool }
+priv fn HeaderParts.all(frame: Frame) -> HeaderParts {
+    let has_views = if frame.views is .Some(views) { views.choices.len() > 1 } else { false }
+    HeaderParts { measure: frame.measure is .Some(_), views: has_views, icon: frame.icon is .Some(_), time: frame.time is .Some(_), expand: frame.expand_shown() is .Some(_), country: frame.country is .Some(_) }
+}
+/// The same with one part less each time.
+priv fn HeaderParts.folds(kept: HeaderParts, drilled: bool) -> Vec<HeaderParts> {
+    let out: Vec<HeaderParts> = [kept]
+    let last = kept
+    if kept.measure { last.measure = false; out.push(last) }
+    if kept.views { last.views = false; out.push(last) }
+    if kept.icon && !drilled { last.icon = false; out.push(last) }
+    if kept.time { last.time = false; out.push(last) }
+    if kept.country { last.country = false; out.push(last) }
+    out
+}
+
+/// How far the controls are shortened.
+@derive(Copy, Eq, Ord)
+priv enum Step { Full, NoSummary, Compact, Tight, ViewIcon, Icons }
+@derive(Copy, Eq)
+priv struct Stage { step: Step = .Full, summary: bool = true, country: Form = .Full, time: Form = .Full, view: Form = .Full }
+priv fn stages(width: f32, drilled: bool, live_compact: bool, f: draw.style.FrameStyle) -> Vec<Stage> {
+    let no_summary = Stage { step: .NoSummary, summary: false, time: if live_compact { .Compact } else { .Full } }
+    let compact = Stage { step: .Compact, country: .Compact, ..no_summary }
+    let tight = Stage { step: .Tight, time: .Compact, ..compact }
+    let view_icon = Stage { step: .ViewIcon, view: .Icon, ..tight }
+    let icons = Stage { step: .Icons, country: .Icon, time: .Icon, ..view_icon }
+    let least: Step = if width < f.compact_width { .Icons } else if drilled && width < f.drilled_flag_width { .Compact } else { .Full }
+    [own for own in [Stage {}, no_summary, compact, tight, view_icon, icons] if own.step >= least]
+}
+
+/// What the header is laid out from.
+@derive(Copy)
+priv struct Header { frame: view Frame, cx: Cx, chip: draw.controls.ChipSize, width: f32, shows_summary: bool }
+
+pub fn FrameLayout.of(frame: Frame, width: f32, height: f32, shows_summary: bool, cx: Cx) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = cx.styles.frame
+    let h = Header { frame, cx, chip: draw.controls.widget_chip(cx.tokens, f), width, shows_summary }
+    if frame.exported is .Some(shown) { return h.exported(shown, height) }
+    if frame.pane { return h.exported(Exported { title: true, country: false }, height) }
+    let all = HeaderParts.all(frame)
+    let base = all
+    if width < f.fold_time_width { base.time = false; base.expand = false }
+    let whole = frame.shown_title()
+    let titles: Vec<str> = [whole.clone()]
+    if frame.short is .Some(short) { if !short.is_empty() && short != whole && frame.back is .None { titles.push(short.clone()) } }
+    let folds = base.folds(frame.back is .Some(_))
+    for title in titles {
+        let title_width = cx.width(title, f.title_font)
+        for i in 0..folds.len() {
+            if h.stage(folds[i], title_width, i > 0) is .Some(stage) { return h.laid(folds[i], all, title, title != whole, stage, height) }
+        }
+    }
+    let title = titles[titles.len() - 1].clone()
+    let narrowest = stages(width, frame.back is .Some(_), false, f)
+    h.laid(folds[folds.len() - 1], all, title, title != whole, narrowest[narrowest.len() - 1], height)
+}
+/// The layout of a widget whose body keeps to a column. `spanning`: the header still goes from edge to edge.
+pub fn FrameLayout.in_column(frame: Frame, width: f32, height: f32, shows_summary: bool, column: Option<f32>, spanning: bool, cx: Cx) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
+    let own = if column is .Some(room) { room.min(width) } else { width }
+    if !(own < width) { return FrameLayout.of(frame, width, height, shows_summary, cx) }
+    let inner = FrameLayout.of(frame, own, height, shows_summary, cx)
+    let shift = ((width - own) * 0.5).round()
+    if spanning {
+        let outer = FrameLayout.of(frame, width, height, shows_summary, cx)
+        outer.body = inner.body.moved(if cx.tokens.appearance.centred { shift } else { 0.0 }, 0.0)
+        return outer
+    }
+    inner.shift(shift)
+    inner.width = width
+    inner
+}
+priv fn FrameLayout.shift(mut layout: FrameLayout, dx: f32) {
+    layout.body = layout.body.moved(dx, 0.0)
+    shift_rect(mut layout.grip, dx)
+    shift_rect(mut layout.icon, dx)
+    shift_rect(mut layout.back, dx)
+    shift_rect(mut layout.disc, dx)
+    if std.mem.replace(mut layout.title, .None) is .Some(own) { layout.title = .Some((own.0 + dx, own.1)) }
+    if std.mem.replace(mut layout.summary, .None) is .Some(own) { layout.summary = .Some((own.0 + dx, own.1)) }
+    if std.mem.replace(mut layout.measure, .None) is .Some(own) { own.shift(dx); layout.measure = .Some(own) }
+    for own in mut layout.controls { own.shift(dx) }
+}
+priv fn shift_rect(mut rect: Option<draw.marks.Rect>, dx: f32) { if rect is .Some(own) { rect = .Some(own.moved(dx, 0.0)) } }
+priv fn Placed.shift(mut placed: Placed, dx: f32) {
+    placed.rect = placed.rect.moved(dx, 0.0)
+    placed.hit = placed.hit.moved(dx, 0.0)
+    if std.mem.replace(mut placed.chip, .None) is .Some(chip) {
+        shift_rect(mut chip.flag, dx)
+        shift_rect(mut chip.mark, dx)
+        if chip.glyph is .Some(own) { chip.glyph = .Some((own.0.moved(dx, 0.0), own.1)) }
+        placed.chip = .Some(chip)
+    }
+}
+
+// How wide each control is.
+
+priv fn Header.has_icon(h: Header, kept: HeaderParts) -> bool { h.cx.styles.frame.show_icon && kept.icon || h.frame.back is .Some(_) }
+/// The countries' chip says how many there are beside its icon, not their names.
+priv fn country_form(chip: CountryChip, form: Form) -> Form { if form is .Full && chip.icon() is .Some(_) && chip.number() is .Some(_) { .Compact } else { form } }
+priv fn Header.country_art(h: Header, chip: CountryChip, form: Form) -> Option<(f32, f32)> needs { draw.icons.Atlas } {
+    if chip.icon() is .Some(_) { return .Some((h.chip.glyph, h.chip.glyph)) }
+    let .Some(art) = chip.art else { return .None }
+    if form is .Full || !is_unavailable(art) { .Some(h.chip.flag) } else { .None }
+}
+priv fn Header.country_width(h: Header, chip: CountryChip, wanted: Form) -> f32 needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = h.cx.styles.frame
+    let form = country_form(chip, wanted)
+    let art = h.country_art(chip, form)
+    if art is .None && form is .Icon { art = .Some((h.chip.glyph, h.chip.glyph)) }
+    if !(form is .Full) && art is .Some(size) {
+        let .Some(count) = chip.number() else { return (f.country_pad_left + size.0 + f.country_pad_left).max(f.menu_width).ceil() }
+        return (f.country_pad_left + size.0 + f.country_gap + h.cx.width("$count", h.chip.font) + f.country_chevron_gap + h.chip.chevron + f.country_compact_pad_right).ceil()
+    }
+    let pad = if art is .Some(_) { f.country_pad_left } else { h.chip.pad_left }
+    let room: f32 = if art is .Some(size) { size.0 + f.country_gap } else { 0.0 }
+    (pad + room + h.cx.width(chip.label, h.chip.font) + f.country_chevron_gap + h.chip.chevron + f.country_pad_right).ceil()
+}
+priv fn Header.view_width(h: Header, views: ViewSwitch, form: Form) -> f32 needs { draw.text.Measure } {
+    if form is .Icon { return h.cx.styles.frame.menu_width }
+    (h.chip.pad_left + h.cx.width(views.shown(), h.chip.font) + h.chip.gap + h.chip.chevron + h.chip.pad_right).ceil()
+}
+priv fn Header.measure_edges(h: Header) -> f32 { h.cx.styles.frame.measure_pad_x + h.cx.styles.frame.measure_gap + h.chip.chevron + h.cx.styles.frame.measure_pad_x }
+priv fn Header.measure_width(h: Header, label: str, stage: Stage) -> f32 needs { draw.text.Measure } {
+    let f = h.cx.styles.frame
+    let has_flag = h.frame.measure_flag is .Some(_)
+    if stage.view is .Icon { return if has_flag { (f.measure_pad_x + f.chip_flag_w + f.measure_pad_x).ceil() } else { f.menu_width } }
+    let words = h.cx.width(label, h.chip.font)
+    let inner = if has_flag { f.chip_flag_w + f.country_gap + words } else if h.frame.back is .Some(_) && stage.step >= .Compact { f.drilled_measure_width.min(words) } else { words }
+    (h.measure_edges() + inner).ceil()
+}
+/// A chip that shows the present hour needs no word for it.
+priv fn Header.time_form(h: Header, chip: TimeChip, form: Form) -> Form { if chip.time is .Live { .. } && h.frame.window is .None { .Icon } else { form } }
+priv fn Header.time_words(h: Header, chip: TimeChip, form: Form) -> str {
+    match form {
+        .Icon => ""
+        .Compact => chip.time.compact()
+        .Full => if chip.time is .Live { .. } { h.frame.window.clone() ?? chip.time.label() } else { chip.time.label() }
+    }
+}
+/// The date a chip shows while it is read, laid out so that it does not jump.
+priv fn dated(chip: TimeChip, form: Form) -> Option<i32> {
+    if !(form is .Full) { return .None }
+    if chip.time is .Reading { hour, .. } { if game.time.game_date(hour) is .Some(_) { return .Some(hour) } }
+    .None
+}
+priv const READING_LEAD: str = "Reading · "
+priv fn Header.lay_reading(h: Header, hour: i32) -> LaidDate needs { draw.text.Measure } {
+    let role = h.cx.styles.frame.time_font
+    h.cx.lay_date(hour, value.date.Behind { year: true, time: false }, role, h.cx.date_rooms(role))
+}
+priv fn mark_size(mark: TimeMark, f: draw.style.FrameStyle) -> f32 {
+    match mark {
+        .Dot => f.live_dot_size
+        .Glyph(_) => f.time_icon_size
+        .LiveClock => f.time_icon_size + f.live_dot_size * 0.5
+        .Spinner => f.spinner_size
+        .None => 0.0
+    }
+}
+/// The room of the sign before the words. A busy chip keeps the room it had.
+priv fn Header.mark_room(h: Header, chip: TimeChip, form: Form) -> f32 {
+    let f = h.cx.styles.frame
+    let rest = mark_size(chip.time.mark_in(false, form), f)
+    if h.frame.busy && rest > 0.0 { rest } else { mark_size(chip.time.mark_in(h.frame.busy, form), f) }
+}
+priv fn Header.time_width(h: Header, chip: TimeChip, wanted: Form) -> f32 needs { draw.text.Measure } {
+    let f = h.cx.styles.frame
+    let form = h.time_form(chip, wanted)
+    let words = h.time_words(chip, form)
+    if words.is_empty() && !chip.is_static { return f.menu_width }
+    if words.is_empty() && !(form is .Full) { return h.chip.height }
+    let parts: Vec<f32> = []
+    let mark = h.mark_room(chip, form)
+    if mark > 0.0 { parts.push(mark) }
+    if !words.is_empty() {
+        let role = f.time_font
+        parts.push(if dated(chip, form) is .Some(hour) { h.cx.width(READING_LEAD, role) + h.lay_reading(hour).width } else { h.cx.width(words, role) })
+    }
+    if !chip.is_static { parts.push(h.chip.chevron) }
+    let sum: f32 = 0.0
+    for part in parts { sum += part }
+    let gaps = parts.len().saturating_sub(1).to_f32() * f.time_gap
+    let (left, right) = if chip.is_static { (f.time_gap, f.time_gap) } else { (f.time_pad_left, f.time_pad_right) }
+    (left + sum + gaps + right).ceil()
+}
+
+/// The first stage in which everything kept fits; only the shortest counts once parts are left out.
+priv fn Header.stage(h: Header, kept: HeaderParts, title_width: f32, folding: bool) -> Option<Stage> needs { draw.text.Measure, draw.icons.Atlas } {
+    let has_summary = h.shows_summary && !(h.frame.summary.clone() ?? "").is_empty()
+    let live_compact = false
+    if kept.time { if h.frame.time is .Some(chip) { live_compact = chip.time is .Live { .. } | .Reading { spinner: true, .. } } }
+    let all = stages(h.width, h.frame.back is .Some(_), live_compact, h.cx.styles.frame)
+    if folding {
+        let last = all[all.len() - 1]
+        return if h.fits(kept, last, title_width, has_summary) { .Some(last) } else { .None }
+    }
+    for own in all { if (!(own.step is .NoSummary) || has_summary) && h.fits(kept, own, title_width, has_summary) { return .Some(own) } }
+    .None
+}
+/// The space at both ends, between the title and its neighbours, and between controls.
+priv fn Header.gaps(h: Header, stage: Stage) -> (f32, f32, f32, f32) {
+    let f = h.cx.styles.frame
+    if stage.step >= .Tight { (f.tight_pad_left, f.tight_pad_right, f.tight_gap, f.tight_control_gap) } else { (f.header_pad_left, f.header_pad_right, f.title_gap, f.control_gap) }
+}
+priv fn Header.fits(h: Header, kept: HeaderParts, stage: Stage, title_width: f32, has_summary: bool) -> bool needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = h.cx.styles.frame
+    let (pad_left, pad_right, gap, control_gap) = h.gaps(stage)
+    let has_icon = h.has_icon(kept)
+    let before = count([h.frame.editing, has_icon])
+    let controls = count([kept.country, kept.views, kept.time, kept.expand])
+    let used: f32 = if h.frame.editing { f.grip_width } else { 0.0 }
+    used += if has_icon { f.icon_size } else { 0.0 }
+    used += f.menu_width
+    used += if kept.expand { f.menu_width } else { 0.0 }
+    used += before.to_f32() * gap
+    used += gap
+    used += controls.to_f32() * control_gap
+    if stage.summary && has_summary && h.frame.summary is .Some(words) { used += gap + h.cx.width(words, f.summary_font) }
+    used += title_width
+    if kept.measure && h.frame.measure is .Some(label) { used += h.measure_width(label, stage) + control_gap }
+    if kept.views && h.frame.views is .Some(views) { used += h.view_width(views, stage.view) }
+    if kept.country && h.frame.country is .Some(chip) { used += h.country_width(chip, stage.country) }
+    if kept.time && h.frame.time is .Some(chip) { used += h.time_width(chip, stage.time) }
+    used <= (h.width - (pad_left + pad_right)).max(0.0) + f.fit_slack
+}
+priv fn count(all: [bool]) -> u64 {
+    let n: u64 = 0
+    for own in all { if own { n += 1 } }
+    n
+}
+
+priv fn Header.laid(h: Header, kept: HeaderParts, all: HeaderParts, title: str, is_short: bool, stage: Stage, height: f32) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = h.cx.styles.frame
+    let (pad_left, pad_right, gap, control_gap) = h.gaps(stage)
+    let middle = draw.marks.Rect.of(0.0, 0.0, h.width, f.header_height).centre().y
+    let out = FrameLayout { width: h.width, height, body: h.body(f.header_height + f.body_pad_top, height) }
+    let left = pad_left
+    if h.frame.editing {
+        let grip = draw.marks.Rect.from_size(left, (middle - f.grip_height * 0.5).round(), f.grip_width, f.grip_height).rounded()
+        left = grip.x1 + gap
+        out.grip = .Some(grip)
+    }
+    if h.has_icon(kept) {
+        let slot = draw.marks.Rect.from_size(left, (middle - f.icon_size * 0.5).round(), f.icon_size, f.icon_size).rounded()
+        left = slot.x1 + gap
+        if h.frame.back is .Some(_) { out.back = .Some(slot.centred(f.back_size, f.back_size).rounded()) } else { out.icon = .Some(slot) }
+    }
+    // The controls are placed from the right edge on, the menu first.
+    let right = h.width - pad_right
+    let chip_top = (middle - h.chip.height * 0.5).round()
+    let menu_top = (middle - f.menu_height * 0.5).round()
+    let order: [Control; 3] = match f.controls_order { .CountryViewTime => [.Country, .ViewMenu, .Time], .ViewCountryTime => [.ViewMenu, .Country, .Time], .TimeViewCountry => [.Time, .ViewMenu, .Country] }
+    for control in [Control.Menu, .Expand, order[2], order[1], order[0]] {
+        let width: Option<f32> = match control {
+            .Menu => .Some(f.menu_width)
+            .Expand => if kept.expand { .Some(f.menu_width) } else { .None }
+            .Country => if kept.country && h.frame.country is .Some(chip) { .Some(h.country_width(chip, stage.country)) } else { .None }
+            .ViewMenu => if kept.views && h.frame.views is .Some(views) { .Some(h.view_width(views, stage.view)) } else { .None }
+            _ => if kept.time && h.frame.time is .Some(chip) { .Some(h.time_width(chip, stage.time)) } else { .None }
+        }
+        let .Some(own) = width else { continue }
+        let (top, tall) = if control is .Menu | .Expand { (menu_top, f.menu_height) } else { (chip_top, h.chip.height) }
+        let rect = draw.marks.Rect.of(right - own, top, right, top + tall)
+        right = rect.x0 - control_gap
+        out.controls.push(h.place(control, rect, stage))
+    }
+    out.controls.reverse()
+    if kept.measure && h.frame.measure is .Some(label) {
+        let own = h.measure_width(label, stage)
+        let rect = draw.marks.Rect.from_size(right - own, chip_top, own, h.chip.height).rounded()
+        right = rect.x0 - control_gap
+        out.measure = .Some(h.place_measure(label, rect, own, stage))
+    }
+    let end = right + control_gap - gap
+    let line = h.cx.fit_whole(title, f.title_font, (end - left).max(0.0) + f.fit_slack)
+    if is_short { line.truncated = true }
+    let behind = left + line.width
+    if h.shows_summary && stage.summary && h.frame.summary is .Some(words) {
+        let room = end - behind - gap
+        if !words.is_empty() && room > f.icon_size { out.summary = .Some((behind + gap, h.cx.shape(words, f.summary_font, .Some(room)))) }
+    }
+    out.title = .Some((left, line))
+    for own in [(all.views && !kept.views, Control.ViewMenu), (all.time && !kept.time, Control.Time), (all.expand && !kept.expand, Control.Expand), (all.country && !kept.country, Control.Country), (all.measure && !kept.measure, Control.Measure)] {
+        if own.0 { out.folded.push(own.1) }
+    }
+    out
+}
+priv fn Header.body(h: Header, top: f32, height: f32) -> draw.marks.Rect { let f = h.cx.styles.frame; draw.marks.Rect.of(f.body_pad_x, top, h.width - f.body_pad_x, height - f.body_pad_bottom) }
+/// The header of a picture that is saved, and of a pane: nothing to press.
+priv fn Header.exported(h: Header, shown: Exported, height: f32) -> FrameLayout needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = h.cx.styles.frame
+    if !shown.title && !shown.country { return FrameLayout { width: h.width, height, body: h.body(f.body_pad_top, height) } }
+    let out = FrameLayout { width: h.width, height, body: h.body(f.header_height + f.body_pad_top, height) }
+    let middle = f.header_height * 0.5
+    let (left, right) = (f.header_pad_left, h.width - f.header_pad_right)
+    if h.frame.icon is .Some(_) {
+        let slot = draw.marks.Rect.from_size(left, (middle - f.icon_size * 0.5).round(), f.icon_size, f.icon_size).rounded()
+        left = slot.x1 + f.title_gap
+        out.icon = .Some(slot)
+    }
+    if shown.country && h.frame.country is .Some(chip) {
+        let line = h.cx.shape(chip.label, h.chip.font, .None)
+        let art = h.country_art(chip, .Full)
+        let width = line.width + (if art is .Some(size) { size.0 + f.country_gap } else { 0.0f32 })
+        let half = h.chip.height * 0.5
+        let rect = draw.marks.Rect.of((right - width).round(), (middle - half).round(), right, (middle + half).round())
+        let flag: Option<draw.marks.Rect> = if art is .Some(size) { .Some(beside(rect, rect.x0, size.0, size.1)) } else { .None }
+        right = rect.x0 - f.title_gap
+        out.controls.push(Placed { control: .Country, rect, hit: rect, chip: .Some(ChipParts { text: .Some(line), flag }), name: chip.label.clone(), label: .Some(chip.label.clone()) })
+    }
+    if shown.title { out.title = .Some((left, h.cx.shape(h.frame.shown_title(), f.title_font, .Some((right - left).max(0.0))))) }
+    out
+}
+
+/// A box in the middle of a control's height.
+priv fn beside(rect: draw.marks.Rect, x: f32, width: f32, height: f32) -> draw.marks.Rect { draw.marks.Rect.from_size(x, (rect.centre().y - height * 0.5).round(), width, height) }
+/// A place that is large enough to be hit, within the header.
+priv fn hit_of(rect: draw.marks.Rect, f: draw.style.FrameStyle) -> draw.marks.Rect {
+    let width = rect.width().max(f.hit_target)
+    let height = rect.height().max(f.hit_target).min(f.header_height)
+    let c = rect.centre()
+    draw.marks.Rect.from_size(c.x - width * 0.5, (c.y - height * 0.5).max(0.0), width, height)
+}
+priv fn Header.glyph_in(h: Header, rect: draw.marks.Rect, icon: draw.icons.Icon) -> (draw.marks.Rect, draw.icons.Icon) { (rect.centred(h.chip.glyph, h.chip.glyph).rounded(), icon) }
+priv fn Header.place_measure(h: Header, label: str, rect: draw.marks.Rect, width: f32, stage: Stage) -> Placed needs { draw.text.Measure } {
+    let f = h.cx.styles.frame
+    let chip = ChipParts { chevron: true }
+    if h.frame.measure_flag is .Some(_) { chip.flag = .Some(beside(rect, rect.x0 + f.measure_pad_x, f.chip_flag_w, f.chip_flag_h)) }
+    if !(stage.view is .Icon) {
+        let flag: f32 = if chip.flag is .Some(own) { own.width() + f.country_gap } else { 0.0 }
+        chip.text = .Some(h.cx.shape(label, h.chip.font, .Some((width - h.measure_edges() - flag).max(0.0) + f.fit_slack)))
+    } else if chip.flag is .None { chip.glyph = .Some(h.glyph_in(rect, .Layers)) }
+    Placed { control: .Measure, rect, hit: hit_of(rect, f), chip: .Some(chip), name: "${h.frame.title}: measure, $label" }
+}
+priv fn Header.place(h: Header, control: Control, rect: draw.marks.Rect, stage: Stage) -> Placed needs { draw.text.Measure, draw.icons.Atlas } {
+    let f = h.cx.styles.frame
+    let title = h.frame.title
+    let out = Placed { control, rect, hit: hit_of(rect, f), name: "Configure $title" }
+    match control {
+        .ViewMenu => if h.frame.views is .Some(views) {
+            let current = views.shown()
+            out.name = "${views.label}: $current"
+            if stage.view is .Icon { out.chip = .Some(ChipParts { glyph: .Some(h.glyph_in(rect, views.icon)) }); return out }
+            out.chip = .Some(ChipParts { text: .Some(h.cx.shape(current, h.chip.font, .None)), chevron: true })
+            out.label = .Some(current)
+        }
+        .Country => if h.frame.country is .Some(own) {
+            let form = country_form(own, stage.country)
+            let chip = ChipParts {}
+            let left = rect.x0 + f.country_pad_left
+            if h.country_art(own, form) is .Some(size) { chip.flag = .Some(beside(rect, left, size.0, size.1)) } else if form is .Icon { chip.glyph = .Some((beside(rect, left, h.chip.glyph, h.chip.glyph), .Flag)) }
+            if form is .Full || (chip.flag is .None && chip.glyph is .None) { out.label = .Some(own.label.clone()) } else if own.number() is .Some(n) { out.label = .Some("$n") }
+            if out.label is .Some(words) { chip.text = .Some(h.cx.shape(words, h.chip.font, .None)); chip.chevron = true }
+            out.chip = .Some(chip)
+            out.name = "$title: choose countries"
+        }
+        .Time => if h.frame.time is .Some(own) {
+            out.name = "$title: time, ${own.time.label()}${if h.frame.busy { ", reading" } else { "" }}"
+            out.chip = .Some(h.time_chip(own, rect, h.time_form(own, stage.time)))
+        }
+        .Expand => out.name = "${(h.frame.expand_shown() ?? .Expand).label()} $title"
+        _ => {}
+    }
+    out
+}
+priv fn Header.time_chip(h: Header, own: TimeChip, rect: draw.marks.Rect, form: Form) -> ChipParts needs { draw.text.Measure } {
+    let f = h.cx.styles.frame
+    let out = ChipParts {}
+    let words = h.time_words(own, form)
+    let size = h.mark_room(own, form)
+    if size > 0.0 {
+        let x = if words.is_empty() { (rect.centre().x - size.min(f.time_icon_size) * 0.5).round() } else { rect.x0 + (if own.is_static { f.time_gap } else { f.time_pad_left }) }
+        out.mark = .Some(beside(rect, x, size, if own.time.mark_in(h.frame.busy, form) is .LiveClock { f.time_icon_size } else { size }))
+    }
+    if words.is_empty() { return out }
+    if dated(own, form) is .Some(hour) {
+        out.date = .Some(h.lay_reading(hour))
+        words = READING_LEAD.clone()
+    }
+    out.text = .Some(h.cx.shape(words, f.time_font, .None))
+    out.chevron = !own.is_static
+    out
+}

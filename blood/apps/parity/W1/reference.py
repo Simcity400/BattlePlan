@@ -1,37 +1,36 @@
-"""Builds the Rust side of this comparison from the crates of this checkout and runs it (Python 3.11+).
+"""The Rust side of this comparison: a program that draws numbers and answers with the crates of the Rust app (Python 3.11+).
 
-It writes for each part OUT/PART.draws, the numbers that make the inputs, and OUT/PART.rust, the answers.
+    python tools/blood.py setup
+    git worktree add --detach ../blood-W1-reference 4d7c9a61fa
+    python blood/apps/parity/W1/reference.py crate ../blood-W1-reference
+    cd ../blood-W1-reference
+    python tools/boat.py build --release -p w1-reference --bin w1-reference --out OUT
+    cd -
+    OUT/w1-reference.exe OUT [PART ..]
 
-    python tools/cargo.py --local build --release -p widget-data -p widget-core -p widget-frame
-    python blood/apps/parity/W1/reference.py OUT [PART ..]
+`crate` lays these files into the other checkout as a crate of its workspace and opens what the comparison has to read there: words `pub(crate)` become
+`pub`, nothing else is changed. The program writes OUT/PART.draws, the numbers that make the inputs, and OUT/PART.rust, the answers.
 """
-import os
 from pathlib import Path
-import subprocess
+import re
+import shutil
 import sys
-import tomllib
 
-here = Path(__file__).resolve().parent
-root = here.parents[3]
-out = Path(sys.argv[1]).resolve()
-build = root / "target" / "release" / "build"
-out.mkdir(parents=True, exist_ok=True)
-arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
+HERE = Path(__file__).resolve().parent
+OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "scene-marks/src/builder.rs"]
+CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame"]
 
-
-def newest(crate):
-    name = crate.replace("-", "_")
-    found = [*build.glob(f"{crate}/*/out/lib{name}-*.rlib")]
-    if not found:
-        sys.exit(f"{crate} is not built: see the head of this file")
-    return max(found, key=lambda path: path.stat().st_mtime).as_posix()
-
-
-for crate in ["widget-data", "widget-core", "widget-frame", "scene-marks", "scene-style", "scene-controls", "unheld"]:
-    arguments += ["--extern", f"{crate.replace('-', '_')}={newest(crate)}"]
-(out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
-toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
-program = out / ("reference.exe" if os.name == "nt" else "reference")
-linker = ["-C", "linker=lld-link"] if os.name == "nt" else []
-subprocess.run(["rustc", f"+{toolchain}", "--edition", "2024", "-O", "-A", "warnings", *linker, str(here / "reference.rs"), f"@{out / 'arguments.txt'}", "-o", str(program)], check=True)
-subprocess.run([str(program), str(out), *sys.argv[2:]], check=True)
+if len(sys.argv) != 3 or sys.argv[1] != "crate":
+    sys.exit(__doc__)
+crates = Path(sys.argv[2]).resolve() / "crates"
+own = crates / "w1-reference"
+(own / "src").mkdir(parents=True, exist_ok=True)
+for source in HERE.glob("*.rs"):
+    shutil.copy(source, own / "src" / ("main.rs" if source.name == "reference.rs" else source.name))
+package = ['[package]', 'name = "w1-reference"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
+(own / "Cargo.toml").write_text("\n".join(package + [f"{name}.workspace = true" for name in CRATES] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+for name in OPENED:
+    path = crates / name
+    lines = path.read_text(encoding="utf-8").split("\n")
+    opened = [line if re.search(r"\buse\b", line) else re.sub(r"^mod picker;", "pub mod picker;", line.replace("pub(crate) ", "pub ")) for line in lines]
+    path.write_text("\n".join(opened), encoding="utf-8", newline="\n")

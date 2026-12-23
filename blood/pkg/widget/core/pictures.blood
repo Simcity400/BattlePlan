@@ -1,0 +1,182 @@
+/// Pictures of the game and the app's own icons on a widget.
+///
+/// Each picture is asked for in the size it is drawn in, so that a small one stays sharp. Until it has come nothing is
+/// drawn; one that will never come leaves an edge, and one the recording does not hold is hatched.
+namespace widget.core
+
+@derive(Copy, Eq)
+pub struct ArtStyle { pub radius: f32 = 0.0f32, pub grey: f32 = 0.0f32, pub opacity: f32 = 1.0f32 }
+
+pub fn Cx.flag_radius(cx: Cx) -> f32 { cx.styles.chrome.flag_radius }
+priv fn white(opacity: f32) -> draw.marks.Rgba { draw.marks.Rgba.of(255, 255, 255, 255).with_alpha(opacity) }
+/// How bright the panel is that pictures lie on.
+priv fn Cx.panel_luminance(cx: Cx) -> f32 needs { sys.maths.C64 } {
+    draw.style.relative_luminance(cx.tokens.colour.get(.GlassPanel).over(cx.tokens.colour.get(.SurfaceCanvas)).srgb)
+}
+/// How many times brighter a picture is drawn to stand out from its panel; 0 when it does already.
+priv fn Cx.lift(cx: Cx, seen: draw.icons.ArtLook) -> f32 needs { sys.maths.C64 } { draw.style.art_lift(seen.luminance, cx.panel_luminance(), draw.style.mark_floor()) ?? 0.0 }
+
+/// Whether there is no picture to show, now or later.
+pub fn is_unavailable(art: value.Art) -> bool needs { draw.icons.Atlas } {
+    if art.why_missing() is .Some(_) { return true }
+    if draw.icons.Atlas.sprite(art.handle, [1, 1]) is .Some(sprite) { draw.icons.Atlas.is_placeholder(sprite) } else { false }
+}
+/// The name of a picture that is not shown, with the reason if there is one.
+pub fn unshown(art: value.Art) -> Option<str> needs { draw.icons.Atlas } {
+    if art.why_missing() is .Some(why) { return .Some("${art.short} ($why)") }
+    if draw.icons.is_shown(art.handle) { .None } else { .Some(art.short.clone()) }
+}
+
+/// A picture in its box. One that would not stand out from the panel, however bright, gets a plate behind it.
+pub fn draw_art(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, style: ArtStyle, cx: Cx) needs { draw.icons.Atlas, sys.maths.C64 } {
+    if art.why_missing() is .Some(_) { draw_unrecorded(mut out, key, rect, cx); return }
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { return }
+    if draw.icons.Atlas.is_placeholder(sprite) { draw_stand_in(mut out, key, rect, cx); return }
+    let at = draw.icons.snapped(rect)
+    let tint = white(style.opacity)
+    let edge = draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_stroke(cx.hairline(), cx.ink(cx.styles.frame.art_edge))
+    let .Some(seen) = draw.icons.Atlas.look(sprite) else {
+        out.art(key, at, sprite, style.radius, tint, 0.0, style.grey)
+        out.rect(key.child("edge"), at, edge.with_radius(style.radius))
+        return
+    }
+    let fitted = if art.is_flag() { at } else { draw.icons.contained(at, seen.size) }
+    let half = fitted.height() * 0.5
+    let radius = style.radius.min(half)
+    let panel = cx.panel_luminance()
+    let lift = cx.lift(seen)
+    if !seen.opaque && !draw.style.art_reaches(seen.luminance, panel, draw.style.mark_floor()) {
+        let plate: draw.style.ColourRole = if seen.luminance < panel { .FillInkLight } else { cx.styles.frame.art_plate }
+        out.rect(key.child("plate"), fitted, draw.marks.RectStyle.filled(cx.ink(plate)).with_radius(radius.max(cx.styles.frame.art_plate_radius.min(half))))
+        lift = 0.0
+    }
+    out.art(key, fitted, sprite, radius, tint, lift, style.grey)
+    if seen.opaque { out.rect(key.child("edge"), fitted, edge.with_radius(radius)) }
+}
+pub fn draw_flag(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas, sys.maths.C64 } { draw_art(mut out, key, rect, art, ArtStyle { radius: cx.flag_radius() }, cx) }
+/// A picture without its name beside it: where it cannot be shown, its short name stands in it.
+pub fn draw_art_alone(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, radius: f32, cx: Cx) needs { draw.icons.Atlas, draw.text.Measure, sys.maths.C64 } {
+    draw_art(mut out, key, rect, art, ArtStyle { radius }, cx)
+    if !art.short.is_empty() && is_unavailable(art) { draw_tag(mut out, key.child("tag"), rect, art.short, cx) }
+}
+pub fn draw_flag_alone(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas, draw.text.Measure, sys.maths.C64 } { draw_art_alone(mut out, key, rect, art, cx.flag_radius(), cx) }
+/// A few letters in the middle of a box, unless they are wider.
+pub fn draw_tag(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, tag: str, cx: Cx) needs { draw.text.Measure } {
+    let line = cx.shape(tag, cx.styles.missing.tag_font, .None)
+    if line.width > rect.width() + cx.styles.missing.gap { return }
+    let x = (rect.x0 + draw.marks.midpoint(rect.width(), -line.width)).round()
+    out.text(key, draw.marks.Point { x, y: baseline(rect.y0, rect.height(), line) }, line, cx.ink(cx.styles.missing.tag_ink))
+}
+/// A picture on a plate of its own.
+pub fn draw_plated(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas, draw.text.Measure, sys.maths.C64 } {
+    let f = cx.styles.frame
+    out.rect(key.child("plate"), rect, draw.marks.RectStyle.filled(cx.ink(f.art_plate)).with_radius(f.art_plate_radius))
+    draw_art_alone(mut out, key, rect.inset(f.art_plate_pad), art, 0.0, cx)
+}
+/// A picture as it is, neither brightened nor on a plate.
+pub fn draw_emblem(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas } {
+    if art.why_missing() is .Some(_) { draw_unrecorded(mut out, key, rect, cx); return }
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { return }
+    if draw.icons.Atlas.is_placeholder(sprite) { draw_stand_in(mut out, key, rect, cx); return }
+    out.art(key, fitted(rect, sprite), sprite, 0.0, white(1.0), 0.0, 0.0)
+}
+/// A picture without its empty edge, asked for twice as large, because the edge falls away. `false` when it will never come.
+pub fn draw_trimmed(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, opacity: f32, cx: Cx) -> bool needs { draw.icons.Atlas, sys.maths.C64 } {
+    if art.why_missing() is .Some(_) { return false }
+    let size = draw.icons.pixels(rect)
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, [size[0].saturating_add(size[0]), size[1].saturating_add(size[1])]) else { return true }
+    if draw.icons.Atlas.is_placeholder(sprite) { return false }
+    let at = draw.icons.snapped(rect)
+    if draw.icons.Atlas.look(sprite) is .Some(seen) { out.art(key, draw.icons.trimmed(at, seen), sprite, 0.0, white(opacity), cx.lift(seen), 0.0) } else { out.art(key, at, sprite, 0.0, white(opacity), 0.0, 0.0) }
+    true
+}
+/// Where a picture lies in its box; nothing while it is not there.
+pub fn fitted_art(rect: draw.marks.Rect, art: value.Art) -> Option<draw.marks.Rect> needs { draw.icons.Atlas } {
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { return .None }
+    if art.why_missing() is .Some(_) || draw.icons.Atlas.is_placeholder(sprite) { .None } else { .Some(fitted(rect, sprite)) }
+}
+priv fn fitted(rect: draw.marks.Rect, sprite: draw.marks.ArtId) -> draw.marks.Rect needs { draw.icons.Atlas } {
+    let at = draw.icons.snapped(rect)
+    if draw.icons.Atlas.look(sprite) is .Some(seen) { draw.icons.snapped(draw.icons.contained(at, seen.size)) } else { at }
+}
+
+/// The place of a picture that is there but cannot be drawn.
+pub fn draw_stand_in(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, cx: Cx) {
+    let (at, hatch) = blank(rect, cx)
+    out.rect(key.child("stand-in"), at, draw.marks.RectStyle { fill: .Solid(hatch.ground), ..cx.outline(cx.ink(.Missing), hatch.radius) })
+}
+/// The place of a picture the recording does not hold.
+pub fn draw_unrecorded(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, cx: Cx) {
+    let (at, hatch) = blank(rect, cx)
+    out.hatch(key.child("missing"), at, hatch)
+    out.rect(key.child("missing edge"), at, cx.outline(cx.ink(.Missing), hatch.radius))
+}
+priv fn blank(rect: draw.marks.Rect, cx: Cx) -> (draw.marks.Rect, draw.marks.Hatch) {
+    let at = draw.icons.snapped(rect)
+    (at, cx.missing_hatch(cx.radius(.Mark).min(at.height() * 0.5)))
+}
+
+/// One of the app's own icons, from the lines and shapes it is made of.
+pub fn draw_icon(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba, cx: Cx) needs { sys.maths.C } {
+    let grid = IconGrid.of(rect, cx.drawings)
+    let parts = cx.drawings.parts(icon)
+    for i in 0..parts.len() { grid.draw(mut out, key.child(i), parts[i], ink) }
+}
+/// `unit` is the smaller scale, for round things and the width of lines.
+@derive(Copy)
+priv struct IconGrid { rect: draw.marks.Rect, sx: f32, sy: f32, unit: f32, line: f32 }
+priv fn IconGrid.of(rect: draw.marks.Rect, drawings: draw.icons.Drawings) -> IconGrid {
+    let (sx, sy) = (rect.width() / drawings.grid, rect.height() / drawings.grid)
+    IconGrid { rect, sx, sy, unit: sx.min(sy), line: drawings.stroke * sx.min(sy) }
+}
+priv fn IconGrid.at(g: IconGrid, x: f32, y: f32) -> draw.marks.Point { draw.marks.Point { x: g.rect.x0 + x * g.sx, y: g.rect.y0 + y * g.sy } }
+priv fn IconGrid.path(g: IconGrid, mut out: draw.marks.Out, key: draw.marks.Key, points: [(f32, f32)], ink: draw.marks.Rgba) needs { sys.maths.C } {
+    for i in 1..points.len() { out.line(key.child(i - 1), g.at(points[i - 1].0, points[i - 1].1), g.at(points[i].0, points[i].1), g.line, ink) }
+}
+/// The ring of a circle, a line wide.
+priv fn IconGrid.ring(g: IconGrid, r: f32) -> (f32, f32) { ((r * g.unit - g.line * 0.5).max(0.0), r * g.unit + g.line * 0.5) }
+priv fn IconGrid.draw(g: IconGrid, mut out: draw.marks.Out, key: draw.marks.Key, part: draw.icons.Part, ink: draw.marks.Rgba) needs { sys.maths.C } {
+    let half = g.line * 0.5
+    match part {
+        .Polyline(points) => g.path(mut out, key, points, ink)
+        .Polygon(points) => {
+            g.path(mut out, key, points, ink)
+            if points.len() > 1 {
+                let (first, last) = (points[0], points[points.len() - 1])
+                out.line(key.child(points.len()), g.at(last.0, last.1), g.at(first.0, first.1), g.line, ink)
+            }
+        }
+        .FilledPoly(points) => {
+            if points.len() < 3 { return }
+            let (a, b, c) = (g.at(points[0].0, points[0].1), g.at(points[1].0, points[1].1), g.at(points[2].0, points[2].1))
+            let bottom = draw.marks.midpoint(a.y, c.y)
+            out.area(key.child("t"), draw.marks.Area { x0: a.x, x1: b.x, top0: a.y, top1: b.y, bottom }, .Solid(ink), false)
+            out.area(key.child("b"), draw.marks.Area { x0: c.x, x1: b.x, top0: c.y, top1: b.y, bottom }, .Solid(ink), false)
+        }
+        .Circle { cx, cy, r } => out.sector(key, g.at(cx, cy), g.ring(r), (0.0, std.f32.TAU), 0.0, ink)
+        .Dot { cx, cy, r } => {
+            let (c, reach) = (g.at(cx, cy), r * g.unit)
+            out.rect(key, draw.marks.Rect.of(c.x - reach, c.y - reach, c.x + reach, c.y + reach), draw.marks.RectStyle.filled(ink).with_radius(reach))
+        }
+        .Rect { x, y, w, h, rx } => {
+            let outer = draw.marks.Rect.of(g.rect.x0 + x * g.sx - half, g.rect.y0 + y * g.sy - half, g.rect.x0 + (x + w) * g.sx + half, g.rect.y0 + (y + h) * g.sy + half)
+            let radius = (rx * g.unit + half).min(outer.width().min(outer.height()) * 0.5)
+            out.rect(key, outer,draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(g.line, ink))
+        }
+        .FilledRect { x, y, w, h, rx } => {
+            let (from, to) = (g.at(x, y), g.at(x + w, y + h))
+            out.rect(key, draw.marks.Rect.of(from.x, from.y, to.x, to.y), draw.marks.RectStyle.filled(ink).with_radius(rx * g.unit))
+        }
+        .Arc { cx, cy, r, start_deg, end_deg } => {
+            let (c, reach) = (g.at(cx, cy), r * g.unit)
+            let radian: f32 = std.f32.PI / 180.0
+            let (start, end) = (start_deg * radian, end_deg * radian)
+            out.sector(key, c, g.ring(r), (start, end), 0.0, ink)
+            // Round ends: lines without a length.
+            for end_of in [("a", start), ("b", end)] {
+                let tip = draw.marks.Point { x: c.x + reach * sys.maths.C.cos(end_of.1), y: c.y + reach * sys.maths.C.sin(end_of.1) }
+                out.line(key.child(end_of.0), tip, tip, g.line, ink)
+            }
+        }
+    }
+}

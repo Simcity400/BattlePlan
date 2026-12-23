@@ -1,0 +1,372 @@
+/// How lists scroll: they come to rest at the edge of a row, never in the middle of one, and glide there.
+namespace widget.core
+
+// Distances below half a pixel are none.
+priv fn is_past(a: f32, b: f32) -> bool { (a - b).round() > 0.0 }
+priv fn is_level(a: f32, b: f32) -> bool { (a - b).abs().round() == 0.0 }
+priv fn length_of(v: f32) -> f32 { if v.is_finite() { v.max(0.0) } else { 0.0 } }
+priv fn next_up(x: f32) -> f32 { if x == 0.0 { std.f32.from_bits(1) } else { std.f32.from_bits(if x > 0.0 { x.to_bits() + 1 } else { x.to_bits() - 1 }) } }
+
+/// The rows of a list as far as scrolling is concerned. `tops`: where each row begins, those of one line of cells at the
+/// same height; or all rows are `pitch` high.
+@derive(Copy)
+pub struct Track { extent: f32, viewport: f32, tops: Option<[f32]> = .None, pitch: f32 = 0.0f32 }
+/// `extent` is the height of all rows, `viewport` that of the part that is seen.
+pub fn Track.of(tops: [f32], extent: f32, viewport: f32) -> Track { Track { extent: length_of(extent), viewport: length_of(viewport), tops: .Some(tops) } }
+pub fn Track.even(pitch: f32, extent: f32, viewport: f32) -> Track { Track { extent: length_of(extent), viewport: length_of(viewport), pitch } }
+/// Where the row at `y` begins and how high it is.
+pub fn Track.band(track: Track, y: f32) -> (f32, f32) { if track.tops is .Some(tops) { band_of(tops, track.extent, y) } else { even_band(track.pitch, track.extent, y) } }
+priv fn even_band(pitch: f32, extent: f32, y: f32) -> (f32, f32) {
+    if !(pitch > 0.0) || !(extent > 0.0) { return (0.0, extent) }
+    let at = if y.is_finite() { y.clamp(0.0, extent) } else { 0.0 }
+    let top = ((at / pitch).floor() * pitch).min(extent)
+    (top, pitch.min(extent - top))
+}
+priv fn band_of(tops: [f32], extent: f32, y: f32) -> (f32, f32) {
+    if !(extent > 0.0) { return (0.0, 0.0) }
+    let at = if y.is_finite() { y.clamp(0.0, extent) } else { 0.0 }
+    if at >= extent { return (extent, 0.0) }
+    // The first row that begins behind it.
+    let (low, high) = (0u64, tops.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if tops[middle] <= at { low = middle + 1 } else { high = middle }
+    }
+    let from = if low == 0 { 0.0 } else { tops[low - 1].clamp(0.0, at) }
+    let to = if low < tops.len() { tops[low].min(extent) } else { extent }
+    if to > from { (from, to - from) } else { (from, extent - from) }
+}
+priv fn Track.edge_after(track: Track, top: f32, height: f32) -> f32 {
+    let edge = top + height
+    let next = track.band(edge).0
+    if is_level(next, edge) { next } else { edge }
+}
+/// The farthest the list scrolls: its last rows whole.
+pub fn Track.end(track: Track) -> f32 {
+    if track.extent <= track.viewport { return 0.0 }
+    let y = track.extent - track.viewport
+    let (top, height) = track.band(y)
+    if is_past(y, top) && height <= track.viewport { track.edge_after(top, height) } else { top }
+}
+pub fn Track.viewport(track: Track) -> f32 { track.viewport }
+pub fn Track.held(track: Track, y: f32) -> f32 { if y.is_finite() { y.clamp(0.0, track.end()) } else { 0.0 } }
+/// The edge of a row that is nearest.
+pub fn Track.nearest(track: Track, y: f32) -> f32 {
+    let at = track.held(y)
+    let (top, height) = track.band(at)
+    track.held(if at - top < height * 0.5 { top } else { track.edge_after(top, height) })
+}
+/// The next edge below `y`.
+priv fn Track.after(track: Track, y: f32) -> Option<f32> {
+    let probe = y
+    while probe < track.extent {
+        let (top, height) = track.band(probe)
+        if height <= 0.0 { return .None }
+        let next = top + height
+        if is_past(next, y) { return .Some(next) }
+        probe = if next > probe { next } else { next_up(probe) }
+    }
+    .None
+}
+priv fn Track.before(track: Track, edge: f32) -> f32 { if edge <= 0.0 { 0.0 } else { track.band(std.f32.from_bits(edge.to_bits() - 1)).0 } }
+/// The height of the rows that are whole in the window when the list is scrolled to `edge`.
+priv fn Track.whole(track: Track, edge: f32) -> f32 {
+    let reach = edge
+    while track.after(reach) is .Some(next) {
+        if is_past(next - edge, track.viewport) { break }
+        reach = next
+    }
+    reach - edge
+}
+/// The same, or all that there is where one row is higher than the window.
+pub fn Track.fit(track: Track, edge: f32) -> f32 {
+    let whole = track.whole(edge)
+    if whole > 0.0 { whole } else { (track.extent - edge).clamp(0.0, track.viewport) }
+}
+/// How high the window is at `y`; on the way from one row to the next it changes from one height to the other.
+pub fn Track.window(track: Track, y: f32) -> f32 {
+    let at = track.held(y)
+    let (top, height) = track.band(at)
+    let from = track.fit(top)
+    if height <= 0.0 || at <= top { return from }
+    from + (track.fit(top + height) - from) * ((at - top) / height).clamp(0.0, 1.0)
+}
+/// How much lower each row from `from` on has to be for one more to be seen, if that is no more than `most`.
+pub fn Track.tighten(track: Track, from: f32, most: f32) -> f32 {
+    let room = track.viewport - from
+    if !(most > 0.0) || room <= 0.0 || !is_past(track.extent - from, room) { return 0.0 }
+    let (reach, rows): (f32, u32) = (from, 0)
+    while track.after(reach) is .Some(next) {
+        rows += 1
+        if is_past(next - from, room) {
+            let trim = ((next - from - room) / rows.to_f32()).ceil()
+            return if trim <= most { trim } else { 0.0 }
+        }
+        reach = next
+    }
+    0.0
+}
+pub fn Track.step(track: Track, from: f32, rows: i32) -> f32 {
+    let end = track.end()
+    let at = track.held(from)
+    for _ in 0..rows.unsigned_abs() {
+        if rows > 0 {
+            if at >= end { break }
+            let .Some(next) = track.after(at) else { break }
+            at = next
+        } else {
+            if at <= 0.0 { break }
+            let top = track.band(at).0
+            at = if is_past(at, top) { top } else { track.before(at) }
+        }
+    }
+    track.held(at)
+}
+/// A page is what is whole in the window; one row at least.
+pub fn Track.page(track: Track, from: f32, pages: i32) -> f32 {
+    let at = track.held(from)
+    for _ in 0..pages.unsigned_abs() {
+        let next = track.held(if pages > 0 { let edge = track.band(at).0; edge + track.whole(edge) } else { track.page_above(at) })
+        at = if is_level(next, at) { track.step(at, if pages > 0 { 1 } else { -1 }) } else { next }
+    }
+    at
+}
+priv fn Track.page_above(track: Track, y: f32) -> f32 {
+    let (top, height) = track.band(y)
+    let edge = if is_past(y, top) { track.edge_after(top, height) } else { top }
+    let back = edge
+    while back > 0.0 {
+        let up = track.before(back)
+        if is_past(edge - up, track.viewport) { break }
+        back = up
+    }
+    back
+}
+/// The nearest place from which a row is seen whole.
+pub fn Track.reveal(track: Track, from: f32, top: f32, height: f32) -> f32 {
+    let now = track.held(from)
+    if is_past(now, top) { return track.held(track.band(top).0) }
+    if !is_past(top + height, now + track.fit(track.band(now).0)) { return now }
+    let y = top + height - track.viewport
+    let (first, own) = track.band(y)
+    let at = if is_past(y, first) { first + own } else { first }
+    while at < top && is_past(top + height, at + track.fit(at)) {
+        let .Some(next) = track.after(at) else { break }
+        at = next
+    }
+    track.held(at.min(top))
+}
+
+/// The rows of a list on whole pixels: where each begins, how high it is, and the height of all.
+pub struct Stacked { pub rows: Vec<(f32, f32)>, pub extent: f32, pub trim: f32 }
+/// Puts rows on whole pixels and makes each up to `most` lower where that shows one more.
+pub fn stack_rows(rows: [(f32, f32)], extent: f32, viewport: f32, most: f32) -> Stacked {
+    let out = Stacked { rows: [], extent, trim: 0.0 }
+    if rows.is_empty() { return out }
+    let origin = rows[0].0
+    let (was, now) = (origin, origin)
+    for row in rows {
+        now += (row.0 - was).round()
+        was = row.0
+        out.rows.push((now, row.1.round()))
+    }
+    out.extent = now + (extent - was).round()
+    let tops = [row.0 for row in out.rows]
+    out.trim = Track.of(tops, out.extent, viewport).tighten(origin, most)
+    out.extent -= tighten_rows(mut out.rows, out.trim)
+    out
+}
+/// Makes every line of rows `trim` lower and answers by how much all became lower. Rows without a height stay.
+pub fn tighten_rows(mut rows: Vec<(f32, f32)>, trim: f32) -> f32 {
+    if trim == 0.0 || !trim.is_finite() { return 0.0 }
+    let shift: f32 = 0.0
+    // The line of rows that is being walked, and whether one of them has a height.
+    let (line, held): (Option<f32>, bool) = (.None, false)
+    for i in 0..rows.len() {
+        let (top, height) = rows[i]
+        if line is .Some(band) && !(top > band) { held = held || height > 0.0 } else {
+            if held { shift += trim }
+            line = .Some(top)
+            held = height > 0.0
+        }
+        rows[i] = (top - shift, if height > 0.0 { (height - trim).max(0.0) } else { height })
+    }
+    if held { shift + trim } else { shift }
+}
+
+/// The mark beside a list that says where one is in it, and what drags it.
+@derive(Copy, Eq)
+pub struct Rail { pub track: draw.marks.Rect, pub thumb: draw.marks.Rect, pub across: bool, offset: f32, end: f32 }
+/// How far along a rail its thumb begins and how long it is; nothing where all is seen.
+priv fn thumb_of(room: f32, offset: f32, end: f32, f: draw.style.FrameStyle) -> Option<(f32, f32)> {
+    let extent = room + end
+    if extent <= room || room <= 0.0 { return .None }
+    let length = (room * room / extent).max(f.rail_min_length).min(room - f.rail_width.min(room * 0.5))
+    .Some(((offset / (extent - room)).clamp(0.0, 1.0) * (room - length), length))
+}
+/// Beside rows of which `end` more pixels do not fit.
+pub fn Rail.down(rows: draw.marks.Rect, offset: f32, end: f32, f: draw.style.FrameStyle) -> Option<Rail> {
+    let .Some(thumb) = thumb_of(rows.height(), offset, end, f) else { return .None }
+    let x = (rows.x1 + f.rail_gap).round()
+    let track = draw.marks.Rect.of(x, rows.y0, x + f.rail_width, rows.y0 + rows.height())
+    .Some(Rail { track, thumb: track.with_y((track.y0 + thumb.0).round(), (track.y0 + thumb.0 + thumb.1).round()), across: false, offset, end })
+}
+/// Below columns.
+pub fn Rail.across(columns: draw.marks.Rect, offset: f32, end: f32, f: draw.style.FrameStyle) -> Option<Rail> {
+    let .Some(thumb) = thumb_of(columns.width(), offset, end, f) else { return .None }
+    let y = (columns.y1 + f.rail_gap).round()
+    let track = draw.marks.Rect.of(columns.x0, y, columns.x0 + columns.width(), y + f.rail_width)
+    .Some(Rail { track, thumb: track.with_x((track.x0 + thumb.0).round(), (track.x0 + thumb.0 + thumb.1).round()), across: true, offset, end })
+}
+/// Inside a box that scrolls as a whole and is `height` high inside.
+pub fn Rail.inside(body: draw.marks.Rect, offset: f32, height: f32, f: draw.style.FrameStyle) -> Option<Rail> {
+    let inner = body.inset(f.rail_gap)
+    Rail.down(inner.with_x(inner.x0, inner.x1 - f.rail_width - f.rail_gap), offset, height - body.height(), f)
+}
+/// Where it can be taken hold of, `pad` wider on both sides.
+pub fn Rail.hit(rail: Rail, pad: f32) -> draw.marks.Rect { if rail.across { rail.track.with_y(rail.track.y0 - pad, rail.track.y1 + pad) } else { rail.track.with_x(rail.track.x0 - pad, rail.track.x1 + pad) } }
+/// A drag that began. A press beside the thumb brings its middle there.
+@derive(Copy, Eq)
+pub struct RailDrag { pub across: bool, from: f32, offset: f32, scale: f32, end: f32 }
+pub fn Rail.grab(rail: Rail, at: draw.marks.Point) -> RailDrag {
+    let (start, span, grip, length, pointer) = if rail.across { (rail.track.x0, rail.track.width(), rail.thumb.x0, rail.thumb.width(), at.x) } else { (rail.track.y0, rail.track.height(), rail.thumb.y0, rail.thumb.height(), at.y) }
+    let scale = rail.end / (span - length).max(1.0)
+    let is_on_thumb = pointer >= grip && pointer < grip + length
+    RailDrag { across: rail.across, from: pointer, offset: if is_on_thumb { rail.offset } else { (pointer - start - length * 0.5) * scale }, scale, end: rail.end }
+}
+pub fn RailDrag.offset(drag: RailDrag, at: draw.marks.Point) -> f32 { (drag.offset + ((if drag.across { at.x } else { at.y }) - drag.from) * drag.scale).clamp(0.0, drag.end) }
+
+/// Where a row that is held in sight is drawn while it is scrolled out: at the edge it left by, over the row that is there.
+pub fn held_in_sight(row: u64, height: f32, seen: (u64, u64), scroll: f32, window: f32, span: u64 -> (f32, f32)) -> Option<(u64, f32)> {
+    if seen.0 >= seen.1 { return .None }
+    let (top, own) = span(row)
+    if row >= seen.0 && row < seen.1 && !is_past(scroll, top) && !is_past(top + own, scroll + window) { return .None }
+    if row < seen.0 || is_past(scroll, top) { return .Some((seen.0, span(seen.0).0.max(scroll))) }
+    let last = span(seen.1 - 1)
+    .Some((seen.1 - 1, ((last.0 + last.1).min(scroll + window) - height).max(scroll)))
+}
+/// What is left of the window beside such a row.
+pub fn beside_held(held: Option<(f32, f32)>, top: f32, bottom: f32) -> (f32, f32) {
+    let .Some(row) = held else { return (top, bottom) }
+    if is_past(row.0, top) { (top, row.0.clamp(top, bottom)) } else { ((row.0 + row.1).clamp(top, bottom), bottom) }
+}
+
+/// Where a list is scrolled to and where it is on its way to. `is_new`: the time before the first frame does not count.
+@derive(Copy, Eq, Default)
+priv enum Drift { @std.Default(default) Rest, Glide { to: f32, is_new: bool }, Loose { to: f32, idle: f32, is_new: bool } }
+@derive(Copy, Eq, Default)
+pub struct Scroll { at: f32 = 0.0f32, drift: Drift = .Rest }
+pub fn Scroll.resting(at: f32) -> Scroll { Scroll { at } }
+pub fn Scroll.at(scroll: Scroll) -> f32 { scroll.at }
+pub fn Scroll.target(scroll: Scroll) -> f32 { match scroll.drift { .Glide { to, .. } => to, .Loose { to, .. } => to, .Rest => scroll.at } }
+pub fn Scroll.glide(mut scroll: Scroll, to: f32) {
+    let is_new = true
+    if scroll.drift is .Glide { to: was, is_new: waits } {
+        if was == to { return }
+        is_new = waits
+    }
+    if is_level(to, scroll.at) { scroll.at = to; scroll.drift = .Rest } else { scroll.drift = .Glide { to, is_new } }
+}
+/// Follows a touchpad freely; at rest it finds the nearest row.
+pub fn Scroll.free(mut scroll: Scroll, by: f32, track: Track) {
+    let at = track.held(scroll.at + by)
+    let _ = scroll.follow(at, track.nearest(at))
+}
+/// The list is where a drag took it; it comes to rest at `rest`.
+pub fn Scroll.follow(mut scroll: Scroll, at: f32, rest: f32) -> bool {
+    if at == scroll.at && !(scroll.drift is .Glide { .. }) { return false }
+    scroll.at = at
+    scroll.drift = .Loose { to: rest, idle: 0.0, is_new: true }
+    true
+}
+/// The rows above became higher or lower.
+pub fn Scroll.shift(mut scroll: Scroll, by: f32) {
+    scroll.at += by
+    match scroll.drift {
+        .Glide { to, is_new } => scroll.drift = .Glide { to: to + by, is_new }
+        .Loose { to, idle, is_new } => scroll.drift = .Loose { to: to + by, idle, is_new }
+        .Rest => {}
+    }
+}
+/// Ends a glide at once.
+pub fn Scroll.snap(mut scroll: Scroll) { if scroll.drift is .Glide { to, .. } { scroll.at = to; scroll.drift = .Rest } }
+/// One frame. `rest_after`: how many seconds a list stays between two rows. Answers whether it moved.
+pub fn Scroll.tick(mut scroll: Scroll, dt: f32, rest_after: f32, reduced: bool, tokens: draw.style.Tokens, motion: draw.style.Motion) -> bool needs { sys.maths.C } {
+    let before = scroll.at
+    match scroll.drift {
+        .Rest => {}
+        .Glide { to, is_new } => {
+            scroll.drift = .Glide { to, is_new: false }
+            if reduced { scroll.at = to; scroll.drift = .Rest } else if !is_new {
+                let (next, taken) = draw.style.list_glide_step(scroll.at, to, dt, motion, tokens.motion.scroll.seconds())
+                if taken > 0.0 {
+                    scroll.at = next
+                    if next == to { scroll.drift = .Rest }
+                }
+            }
+        }
+        .Loose { to, idle, is_new } => {
+            let waited = if is_new { idle } else { idle + dt.max(0.0) }
+            scroll.drift = .Loose { to, idle: waited, is_new: false }
+            if waited >= rest_after {
+                scroll.glide(to)
+                if reduced { scroll.snap() }
+            }
+        }
+    }
+    scroll.at != before
+}
+/// In how many seconds it moves by itself.
+pub fn Scroll.due(scroll: Scroll, rest_after: f32) -> Option<f32> { match scroll.drift { .Rest => .None, .Glide { .. } => .Some(0.0), .Loose { idle, .. } => .Some((rest_after - idle).max(0.0)) } }
+/// The same place in rows that changed.
+pub fn Scroll.settled(scroll: Scroll, track: Track) -> Scroll {
+    match scroll.drift {
+        .Rest => Scroll { at: track.nearest(scroll.at) }
+        .Glide { to, is_new } => {
+            let (at, goal) = (track.held(scroll.at), track.nearest(to))
+            if is_level(at, goal) { Scroll { at: goal } } else { Scroll { at, drift: .Glide { to: goal, is_new } } }
+        }
+        .Loose { idle, is_new, .. } => {
+            let at = track.held(scroll.at)
+            Scroll { at, drift: .Loose { to: track.nearest(at), idle, is_new } }
+        }
+    }
+}
+
+/// How pages and menus scroll: along with a touchpad, and in a glide after a wheel. `max` is always the farthest they go.
+@derive(Copy, Eq, Default)
+pub struct PageScroll { pub at: f32 = 0.0f32, pub target: f32 = 0.0f32, is_started: bool = false }
+pub fn PageScroll.resting(at: f32) -> PageScroll { PageScroll { at, target: at } }
+pub fn PageScroll.is_moving(page: PageScroll) -> bool { (page.target - page.at).abs() > 0.0 }
+pub fn PageScroll.jump(mut page: PageScroll, to: f32, max: f32) { page = PageScroll.resting(to.clamp(0.0, max.max(0.0))) }
+/// Keeps both places inside a page that became shorter.
+pub fn PageScroll.hold(mut page: PageScroll, max: f32) {
+    page.at = page.at.clamp(0.0, max.max(0.0))
+    page.target = page.target.clamp(0.0, max.max(0.0))
+    if !page.is_moving() { page.is_started = false }
+}
+pub fn PageScroll.move_by(mut page: PageScroll, delta: f32, max: f32) { if delta.is_finite() { page.jump(page.at + delta, max) } }
+/// Goes on from where a glide is headed, or turns around where it is.
+pub fn PageScroll.glide_by(mut page: PageScroll, delta: f32, max: f32) {
+    if !delta.is_finite() || delta == 0.0 { return }
+    let was_moving = page.is_moving()
+    let left = page.target - page.at
+    let turns = left != 0.0 && (left < 0.0) != (delta < 0.0)
+    page.target = ((if turns { page.at } else { page.target }) + delta).clamp(0.0, max.max(0.0))
+    if !was_moving || !page.is_moving() { page.is_started = false }
+}
+/// One frame. Within `eps` it is there. Answers whether it moved.
+pub fn PageScroll.tick(mut page: PageScroll, dt: f32, max: f32, reduced: bool, eps: f32, tokens: draw.style.Tokens) -> bool needs { sys.maths.C } {
+    let before = page.at
+    page.at = page.at.clamp(0.0, max.max(0.0))
+    page.target = page.target.clamp(0.0, max.max(0.0))
+    let left = page.target - page.at
+    if left == 0.0 || reduced || left.abs() <= eps {
+        page.at = page.target
+        page.is_started = false
+    } else if dt > 0.0 {
+        page.at = draw.style.glide_step(page.at, page.target, dt, tokens.motion.scroll.seconds(), eps, !page.is_started)
+        page.is_started = page.is_moving()
+    }
+    page.at != before
+}

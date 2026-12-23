@@ -1,0 +1,181 @@
+/// The hatches, plates, arrows, rings and samples that all widgets draw with.
+namespace widget.core
+
+/// The slot of a widget's body: what lies in it fades with it.
+pub fn body_slot() -> draw.marks.Key { draw.marks.Key.of("body") }
+/// Begins the body: from here on everything is drawn in its slot, this clearly.
+pub fn begin_body(mut out: draw.marks.Out, opacity: f32) {
+    let slot = out.slot(body_slot(), draw.marks.Transform.IDENTITY.with_opacity(opacity))
+    out.set_slot(slot)
+}
+/// Goes on drawing in the body, or on the widget itself where no body was begun.
+pub fn back_to_body(mut out: draw.marks.Out) {
+    if out.slot_transform(body_slot()) is .Some(_) { let _ = out.select_slot(body_slot()) } else { out.set_slot(draw.marks.SlotId.NONE) }
+}
+
+/// How clearly the body is seen. Slots that move with it are declared with this times their own.
+pub fn body_opacity(out: draw.marks.Out) -> f32 { if out.slot_transform(body_slot()) is .Some(at) { at.opacity } else { 1.0 } }
+
+/// What a missing thing is filled with.
+pub fn Cx.missing_hatch(cx: Cx, radius: f32) -> draw.marks.Hatch { draw.marks.Hatch { ground: cx.ink(cx.styles.missing.hatch_ground), ..cx.hatch(cx.ink(cx.styles.missing.hatch_line), radius) } }
+/// The closer hatch of a cell, where the cell is large enough for it.
+pub fn Cx.missing_cell_hatch(cx: Cx, rect: draw.marks.Rect, radius: f32) -> Option<draw.marks.Hatch> {
+    let m = cx.styles.missing
+    if !(rect.width().min(rect.height()) >= m.cell_hatch_min) { return .None }
+    .Some(draw.marks.Hatch { pitch: m.cell_hatch_pitch, ..cx.hatch(cx.ink(m.hatch_line), radius) })
+}
+/// Lines of one colour over whatever is there.
+pub fn Cx.hatch(cx: Cx, line: draw.marks.Rgba, radius: f32) -> draw.marks.Hatch { draw.marks.Hatch { pitch: cx.styles.frame.hatch_pitch, width: cx.stroke(.Hatch), radius, line, ground: draw.marks.Rgba.TRANSPARENT } }
+/// Lines in the colour of the panel, which cut a filled shape into stripes.
+pub fn Cx.stripes(cx: Cx, radius: f32) -> draw.marks.Hatch { cx.hatch(cx.ink(.GlassPanelFlat), radius) }
+pub fn Cx.outline(cx: Cx, line: draw.marks.Rgba, radius: f32) -> draw.marks.RectStyle { draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(cx.hairline(), line) }
+
+/// The plate below a row that is lifted out of its list. Its part has the key's child `group`.
+pub fn draw_lift_plate(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, cx: Cx) {
+    let st = cx.styles.bars
+    let radius = cx.radius(st.lift_radius)
+    let layers = cx.tokens.elevation.get(st.lift_shadow)
+    let fill = draw.marks.Rgba.from_colour(cx.tokens.colour.get(st.lift_plate).with_alpha(1.0))
+    let seen = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((rect, radius, fill), mut seen)
+    for s in layers { draw.marks.Keyed.feed((s.x, s.y, (s.blur, s.spread), draw.marks.Rgba.from_colour(s.colour)), mut seen) }
+    out.part(key.child("group"), seen.stamp()) { out =>
+        for i in 0..layers.len() {
+            let s = layers[i]
+            out.shadow(key.child("shadow").child(i), rect, radius, draw.marks.Shadow { dx: s.x, dy: s.y, blur: s.blur, spread: s.spread, color: draw.marks.Rgba.from_colour(s.colour) })
+        }
+        out.rect(key.child("plate"), rect, draw.marks.RectStyle.filled(fill).with_radius(radius))
+    }
+}
+/// The two arrows of a row that changes its rank, each in a slot of its own that shows it when it is due.
+pub fn draw_rank_cues(mut out: draw.marks.Out, key: draw.marks.Key, up: draw.marks.Key, down: draw.marks.Key, rect: draw.marks.Rect, cx: Cx) {
+    let (up_ink, down_ink) = (cx.ink(cx.styles.bars.rank_up_mark), cx.ink(cx.styles.bars.rank_down_mark))
+    out.part(key, draw.marks.Stamp.of((rect, up_ink, down_ink))) { out =>
+        let _ = out.select_slot(up)
+        draw_triangle(mut out, up.child("mark"), rect, true, up_ink)
+        let _ = out.select_slot(down)
+        draw_triangle(mut out, down.child("mark"), rect, false, down_ink)
+    }
+}
+/// A triangle as wide and as high as its box, from two halves.
+pub fn draw_triangle(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, up: bool, ink: draw.marks.Rgba) {
+    let (tip, base) = if up { (rect.y0, rect.y1) } else { (rect.y1, rect.y0) }
+    let middle = rect.centre().x
+    out.area(key.child("left"), draw.marks.Area { x0: rect.x0, x1: middle, top0: base, top1: tip, bottom: base }, .Solid(ink), false)
+    out.area(key.child("right"), draw.marks.Area { x0: middle, x1: rect.x1, top0: tip, top1: base, bottom: base }, .Solid(ink), false)
+}
+/// The arrow beside the head of a column: `accent_mark` where it is sorted, `tertiary_mark` where a click would sort it.
+pub fn draw_sort_arrow(mut out: draw.marks.Out, key: draw.marks.Key, at: draw.marks.Point, down: bool, ink: draw.style.ColourRole, cx: Cx) needs { sys.maths.C } {
+    let s = cx.styles.table.chevron_size
+    let reach = s + s * 0.5
+    let (tip, tail) = if down { (at.y + reach, at.y - reach) } else { (at.y - reach, at.y + reach) }
+    let back = if down { tip - s } else { tip + s }
+    let width = cx.hairline() + cx.hairline() * 0.5
+    let color = cx.ink(ink)
+    let point = draw.marks.Point { x: at.x, y: tip }
+    out.line(key.child("arrow-shaft"), draw.marks.Point { x: at.x, y: tail }, point, width, color)
+    out.line(key.child("arrow-a"), draw.marks.Point { x: at.x - s, y: back }, point, width, color)
+    out.line(key.child("arrow-b"), point, draw.marks.Point { x: at.x + s, y: back }, width, color)
+}
+/// The line between the rows that are ranked and those that are not, at the upper or the lower edge of a row this high.
+pub fn rank_line(x: (f32, f32), height: f32, below: bool, cx: Cx) -> draw.marks.Rect {
+    let y: f32 = if below { height - cx.hairline() } else { 0.0 }
+    draw.marks.Rect { x0: x.0, y0: y, x1: x.1, y1: y + cx.hairline() }
+}
+
+/// Behind a name that leads to more.
+pub const DRILL_CUE: str = "›"
+/// The room it takes together with its gap.
+pub fn Cx.drill_cue_width(cx: Cx) -> f32 needs { draw.text.Measure } { (cx.width(DRILL_CUE, .Label) + cx.space(.Sm)).ceil() }
+
+pub fn draw_band(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, role: draw.style.ColourRole, cx: Cx) { out.rect(key, rect, draw.marks.RectStyle.filled(cx.ink(role)).with_radius(cx.radius(.Control))) }
+/// Declares and selects the slot of something that comes and goes with the pointer. `within`: the slot it moves with. Only
+/// outside parts.
+pub fn hover_slot(mut out: draw.marks.Out, key: draw.marks.Key, within: Option<draw.marks.Key>, cx: Cx) {
+    let motion = cx.tokens.motion
+    out.pace(key, draw.marks.Fades { enter: motion.hover.seconds(), exit: motion.hover_out.seconds() })
+    let slot = if within is .Some(parent) { let seen = body_opacity(out); out.ride(key, parent, draw.marks.Transform.IDENTITY.with_opacity(seen)) } else { out.slot(key, draw.marks.Transform.IDENTITY) }
+    out.set_slot(slot)
+}
+/// The band of what is under the pointer. Goes on drawing in `within`.
+pub fn draw_hover_band(mut out: draw.marks.Out, key: draw.marks.Key, within: draw.marks.Key, rect: draw.marks.Rect, role: draw.style.ColourRole, cx: Cx) {
+    hover_slot(mut out, key, .Some(within), cx)
+    draw_band(mut out, key, rect, role, cx)
+    let _ = out.select_slot(within)
+}
+/// The ring around what the keyboard has reached in a body.
+pub fn draw_focus(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, cx: Cx) {
+    let ring = cx.tokens.focus_ring
+    out.rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(cx.radius(.Control)).with_stroke(ring.width, cx.ink(ring.colour)))
+}
+/// A line through the middle of a word in a row.
+pub fn draw_strike(mut out: draw.marks.Out, key: draw.marks.Key, x: (f32, f32), row: (f32, f32), ink: draw.marks.Rgba, cx: Cx) needs { sys.maths.C } {
+    let y = (row.0 + row.1 * 0.5).round()
+    out.line(key, draw.marks.Point { x: x.0.round(), y }, draw.marks.Point { x: x.1.round(), y }, cx.hairline(), ink)
+}
+/// A text at `x` in a row from `row.0`, `row.1` high. Answers its box.
+pub fn draw_text(mut out: draw.marks.Out, key: draw.marks.Key, line: draw.text.Line, x: f32, row: (f32, f32), ink: draw.marks.Rgba) -> draw.marks.Rect {
+    out.text(key, draw.marks.Point { x: x.round(), y: baseline(row.0, row.1, line) }, line, ink)
+    draw.marks.Rect.from_size(x, row.0, line.width, row.1)
+}
+/// The word for a figure that is not there, at the left or the right end of its place. Answers its box.
+pub fn draw_missing(mut out: draw.marks.Out, key: draw.marks.Key, slot: draw.marks.Rect, word: str, right: bool, cx: Cx) -> draw.marks.Rect needs { draw.text.Measure } {
+    let line = cx.shape(word, cx.styles.missing.not_applicable_font, .Some(slot.width().max(0.0)))
+    let x = if right { slot.x1 - line.width } else { slot.x0 }
+    let _ = draw_text(mut out, key, line, x, (slot.y0, slot.height()), cx.ink(cx.styles.missing.not_applicable_ink))
+    slot.with_x(x, x + line.width)
+}
+/// The mark at the edge of a list that says where one is in it.
+pub fn draw_rail(mut out: draw.marks.Out, key: draw.marks.Key, track: draw.marks.Rect, thumb: draw.marks.Rect, cx: Cx) {
+    let f = cx.styles.frame
+    let (below, above) = (cx.ink(f.rail_track), cx.ink(f.rail_mark))
+    back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    out.part(key, draw.marks.Stamp.of((track, thumb, below, above))) { out =>
+        out.rect(key.child("track"), track, draw.marks.RectStyle.filled(below).with_radius(f.rail_width * 0.5))
+        out.rect(key.child("thumb"), thumb, draw.marks.RectStyle.filled(above).with_radius(f.rail_width * 0.5))
+    }
+}
+
+/// A recorded colour a little nearer to the ground, where softer ones lie beside each other.
+pub fn softened(paint: Paint, soft: bool, cx: Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    let own = paint.colour(cx.tokens)
+    if soft && paint is .Recorded(_) { mix(own, cx.ink(cx.styles.time_chart.soft_tint), cx.styles.time_chart.soft_ratio) } else { own }
+}
+/// A sample's fill. One in the colour of a missing thing gets an edge, or it could not be seen.
+pub fn Cx.sample_style(cx: Cx, color: draw.marks.Rgba, radius: f32) -> draw.marks.RectStyle {
+    let style = draw.marks.RectStyle.filled(color).with_radius(radius)
+    if color == cx.ink(cx.styles.missing.hatch_ground) { style.with_stroke(cx.hairline(), cx.ink(cx.styles.legend.missing_swatch_mark)) } else { style }
+}
+/// The sample of a series beside its name, drawn as the series is.
+pub fn draw_swatch(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, sample: Swatch, radius: f32, cx: Cx) needs { sys.maths.C, sys.maths.C64 } {
+    let color = sample.colour(cx.tokens)
+    match sample.pattern() {
+        .Solid => out.rect(key, rect, cx.sample_style(color, radius))
+        .Missing => out.hatch(key, rect, cx.missing_hatch(radius))
+        .MissingCell => {
+            out.rect(key, rect, cx.sample_style(cx.ink(cx.styles.missing.hatch_ground), radius))
+            if cx.missing_cell_hatch(rect, radius) is .Some(hatch) { out.hatch(key.child("hatch"), rect, hatch) }
+        }
+        .Hatched => out.hatch(key, rect, cx.hatch(color, radius))
+        .Striped => {
+            out.rect(key, rect, cx.sample_style(color, radius))
+            out.hatch(key.child("stripes"), rect, cx.stripes(radius))
+        }
+        .Outlined => out.rect(key, rect, cx.outline(color, radius))
+        .Stroke => draw_sample_line(mut out, key, rect, color, (0.0, 0.0), cx)
+        .Dashed => draw_sample_line(mut out, key, rect, color, (cx.styles.time_chart.paired_dash, cx.styles.time_chart.paired_gap), cx)
+        .Dot => {
+            let st = cx.styles.heat_matrix
+            out.rect(key, rect, draw.marks.RectStyle.filled(cx.ink(st.track_ground)).with_radius(radius))
+            let d = st.own_dot.min(rect.width()).min(rect.height())
+            let (x, y) = ((rect.x0 + draw.marks.midpoint(rect.width(), -d)).round(), (rect.y0 + draw.marks.midpoint(rect.height(), -d)).round())
+            out.rect(key.child("dot"), draw.marks.Rect.from_size(x, y, d, d), draw.marks.RectStyle.filled(color).with_radius(d))
+        }
+        .Words => {}
+    }
+}
+priv fn draw_sample_line(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, color: draw.marks.Rgba, dash: (f32, f32), cx: Cx) needs { sys.maths.C } {
+    let y = rect.centre().y
+    out.dashed(key, draw.marks.Point { x: rect.x0, y }, draw.marks.Point { x: rect.x1, y }, cx.stroke(.Series), color, dash, 0.0)
+}

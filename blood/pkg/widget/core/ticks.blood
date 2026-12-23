@@ -1,0 +1,57 @@
+/// The numbers beside an axis: short ones where that loses nothing, and never the same one twice.
+namespace widget.core
+
+/// `1.5M` instead of `1,500,000`, where all of them can be said so; more places where two would read the same.
+pub fn tick_labels(ticks: [draw.marks.Decimal], format: value.format.Format) -> Vec<str> {
+    let labels = compact_labels(ticks, format) ?? [tick_label(tick, format) for tick in ticks]
+    if !is_blurred(labels) { return labels }
+    let detailed: value.format.Format = match format {
+        .Date => .Date
+        .ClockSeconds => .ClockSeconds
+        .Share => .Number(value.format.NumberFormat { decimals: value.format.MAX_DISPLAY_DECIMALS, percent: .Fraction })
+        .Percent2 | .Progress | .WholePercent | .RecordedPercent(_) => .Percent2
+        .Number(number) => .Number(value.format.NumberFormat { decimals: value.format.MAX_DISPLAY_DECIMALS, ..number.clone() })
+        .Amount | .Decimal1 | .Integer | .Width => .Amount
+    }
+    let kept: Vec<str> = []
+    for tick in ticks {
+        let label = tick_label(tick, detailed)
+        kept.push(if kept.contains(label) { "" } else { label })
+    }
+    kept
+}
+pub fn tick_label(tick: draw.marks.Decimal, format: value.format.Format) -> str {
+    let x = figure_of(tick) ?? value.number.Fixed.integer(0)
+    value.format.format_shown(x, format) catch { _ => value.format.format_shown(x, .Amount) catch { _ => "" } }
+}
+priv fn figure_of(tick: draw.marks.Decimal) -> Option<value.number.Fixed> { (try value.number.Fixed.from_wide(tick.units, tick.scale)).ok() }
+/// The labels in their short form, if none of them loses a digit and at least one gets shorter.
+priv fn compact_labels(ticks: [draw.marks.Decimal], format: value.format.Format) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let is_shorter = false
+    for tick in ticks {
+        let .Some(x) = figure_of(tick) else { return .None }
+        let .Ok(short) = (try value.format.format_compact(x, format)) else { return .None }
+        if short.compacted && significant(short.text) != significant("${tick.units}") { return .None }
+        if short.text.len() < tick_label(tick, format).len() { is_shorter = true }
+        out.push(short.text.clone())
+    }
+    if is_shorter { .Some(out) } else { .None }
+}
+/// The digits of a number without its last zeros.
+priv fn significant(text: str) -> str {
+    let digits: str = ""
+    for i in 0..text.len() { if text.byte(i) >= '0' && text.byte(i) <= '9' { digits.push(text[i..i + 1]) } }
+    let end = digits.len()
+    while end > 0 && digits.byte(end - 1) == '0' { end -= 1 }
+    "${digits[..end]}"
+}
+/// Whether two labels are the same or one says "less than".
+priv fn is_blurred(labels: [str]) -> bool {
+    for i in 0..labels.len() {
+        let label = labels[i]
+        if label.starts_with("<") || label.starts_with("${value.format.MINUS}<") { return true }
+        for before in labels[..i] { if before == label { return true } }
+    }
+    false
+}

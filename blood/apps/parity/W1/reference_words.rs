@@ -21,7 +21,7 @@ fn a_count(d: &mut Draws) -> Count {
     let noun = NOUNS[d.below(4) as usize];
     Count::new(rows, top, ("One", noun), d.one_in(3))
 }
-fn a_phrase(d: &mut Draws) -> Phrase {
+pub fn a_phrase(d: &mut Draws) -> Phrase {
     match d.below(5) {
         0 => Phrase::Count(a_count(d)),
         1 => {
@@ -37,7 +37,7 @@ fn a_phrase(d: &mut Draws) -> Phrase {
         _ => Phrase::said(said(d)),
     }
 }
-fn a_scope(d: &mut Draws) -> Option<Scope> {
+pub fn a_scope(d: &mut Draws) -> Option<Scope> {
     d.maybe(|d| {
         let n = d.below(4);
         Scope { phrases: (0..n).map(|_| a_phrase(d)).collect() }
@@ -149,7 +149,7 @@ pub fn drills(d: &mut Draws, out: &mut String) {
     }
 }
 
-const FIGURES: [&str; 12] = ["1,000", "1000.0", "5%", "5.0%", "", " ", "Panzer III", "infantry_equipment_1", "mio.trait", "1.5", "12 kt", "1 Jan 1936"];
+const FIGURES: [&str; 12] = ["1,000", "1000.0", "5%", "5.0%", "", " ", "Panzer III", "infantry_equipment_1", "1_2", "1.5", "12 kt", "1 Jan 1936"];
 fn a_word(d: &mut Draws) -> String {
     FIGURES[d.below(12) as usize].to_owned()
 }

@@ -1,0 +1,165 @@
+/// One case for each rule of what widgets draw. What they are worth against the Rust app: apps/parity/W1.
+namespace widget.core
+
+/// Every letter is half as wide as the type is high.
+priv layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let sum: f32 = 0.0
+        for _ in words.chars() { sum += style.size * 0.5 }
+        sum
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
+        most
+    }
+}
+/// `here` is on the card, `gone` cannot be drawn, everything else has not come yet.
+priv layer Two: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { if handle.contains("here") { .Some(draw.marks.ArtId { number: 1 }) } else if handle == "gone" { .Some(draw.marks.ArtId { number: 2 }) } else { .None } }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sprite.number == 2 }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .Some(draw.icons.ArtLook { size: [20, 10], luminance: 0.9, opaque: true, content: [0, 0, 20, 10] }) }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> Cx { Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn drawn_count(sheet: draw.marks.Sheet) -> u64 { sheet.out.marks.len() }
+
+test "a picture is drawn, stood in for, hatched or waited for" {
+    provide { sys.maths.C, sys.maths.C64, Two } {
+        let kit = Kit.new()
+        let counts: Vec<u64> = []
+        for art in [value.Art.of("here", "x"), value.Art.of("gone", "x"), value.Art.missing("x", "why"), value.Art.of("later", "x")] {
+            let sheet = draw.marks.Sheet.new()
+            draw_art(mut sheet.out, draw.marks.Key.of("art"), draw.marks.Rect.of(0.0, 0.0, 40.0, 40.0), art, ArtStyle {}, kit.cx())
+            counts.push(drawn_count(sheet))
+        }
+        assert counts == [2, 1, 2, 0]
+        assert fitted_art(draw.marks.Rect.of(0.0, 0.0, 40.0, 40.0), value.Art.of("here", "x")) == .Some(draw.marks.Rect.of(0.0, 10.0, 40.0, 30.0))
+        assert unshown(value.Art.missing("GER", "why")) == .Some("GER (why)") && unshown(value.Art.of("here", "x")) is .None
+    }
+}
+test "a failure is an alert, and its buttons say what they do" {
+    provide { sys.maths.C, sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let sheet = draw.marks.Sheet.new()
+            let pulses: Vec<Pulse> = []
+            let actions: Vec<value.body.Action> = [.Retry(.Render), .Details { technical: "x" }]
+            let text = value.body.StateText { title: .Some("It broke"), detail: .None, actions: actions.clone(), alert: true }
+            draw_state(mut sheet.out, mut pulses, .Failed { failure: value.body.Failure { reason: .None, detail: "x" }, retry: .Render }, text, StateLook {}, draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), kit.cx())
+            assert sheet.out.hits.len() == 2 && pressed_action(actions, sheet.out.hits[1].key) == .Some(actions[1].clone())
+            assert sheet.out.nodes[0].said.role is .Alert && sheet.out.nodes[0].said.name == "It broke"
+            assert pulses.is_empty()
+        }
+    }
+}
+test "waiting breathes and says nothing until it has words" {
+    provide { sys.maths.C, sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let sheet = draw.marks.Sheet.new()
+            let pulses: Vec<Pulse> = []
+            begin_body(mut sheet.out, 0.5)
+            draw_state(mut sheet.out, mut pulses, .Loading { label: .Loading, label_shown: false }, value.body.StateText { title: .None, detail: .None, actions: [], alert: false }, StateLook {}, draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), kit.cx())
+            assert pulses.len() == kit.styles.frame.busy_dot_count.to_u64() && pulses[0].high == 0.5
+            assert sheet.out.nodes.is_empty()
+        }
+        assert HeldLook.after(9.0, true, kit.styles.frame) == HeldLook { spinner: true, dimmed: false }
+    }
+}
+test "a header gives up controls before its title" {
+    provide { sys.maths.C64, Halves, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let frame = Frame { title: "Fuel", measure: .Some("Tonnes In Stock"), time: .Some(TimeChip { time: .Pinned { hour: .None } }), country: .Some(CountryChip { label: "Everybody" }) }
+            let wide = FrameLayout.of(frame, 900.0, 300.0, true, kit.cx())
+            assert wide.folded.is_empty() && wide.controls[wide.controls.len() - 1].control is .Menu && wide.measure is .Some(_)
+            let narrow = FrameLayout.of(frame, 110.0, 300.0, true, kit.cx())
+            assert narrow.folded.contains(.Measure) && narrow.folded.contains(.Country) && narrow.controls.len() == 1
+            assert left_out(frame, narrow) == .Some([.Words("Everybody"), .Words("Tonnes In Stock")])
+            let middle = FrameLayout.in_column(frame, 900.0, 300.0, true, .Some(500.0), false, kit.cx())
+            assert middle.width == 900.0 && middle.body.width() < 500.0
+        }
+    }
+}
+test "a foot says less where it is narrow" {
+    provide { sys.maths.C64, Halves, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let scope: Vec<Phrase> = [.Count(Count.countries(45, .Some(10), false)), .Words("By Size")]
+            let given = FootGiven { title: "Fuel", scope: .Some(scope) }
+            let wide = draw.marks.Sheet.new()
+            let (rest, all) = draw_foot(mut wide.out, given, draw.marks.Rect.of(0.0, 0.0, 600.0, 200.0), .None, .None, kit.cx())
+            assert rest.y1 == 200.0 - given.height(kit.cx()) && wide.out.hits.is_empty() && all.scope is .Some(_)
+            // What is cut can be pointed at, and is read out whole.
+            let narrow = draw.marks.Sheet.new()
+            let _ = draw_foot(mut narrow.out, given, draw.marks.Rect.of(0.0, 0.0, 90.0, 200.0), .None, .None, kit.cx())
+            assert narrow.out.hits.len() == 1 && narrow.out.hits[0].key == control_key(.Scope)
+            assert narrow.out.nodes[0].said.name == "Top 10 Of 45 Countries · By Size"
+        }
+    }
+    assert said_once(.Some([.Words("Fuel"), .Words("Rows")]), ["Fuel"], .None) == .Some([.Words("Rows")])
+}
+test "a list comes to rest at the edge of a row" {
+    let tops: [f32; 4] = [0.0f32, 30.0f32, 60.0f32, 90.0f32]
+    let track = Track.of(tops, 120.0, 50.0)
+    assert track.nearest(40.0) == 30.0 && track.nearest(46.0) == 60.0 && track.end() == 90.0
+    assert track.step(0.0, 2) == 60.0 && track.page(0.0, 1) == 30.0 && track.reveal(0.0, 60.0, 30.0) == 60.0
+    let scroll = Scroll.resting(0.0)
+    scroll.free(40.0, track)
+    assert scroll.at() == 40.0 && scroll.target() == 30.0 && scroll.due(0.2) == .Some(0.2)
+}
+test "a list is walked by its letters, past its headings" {
+    let keys = [draw.marks.Key { bits: 1 }, draw.marks.Key { bits: 2 }, draw.marks.Key { bits: 3 }, draw.marks.Key { bits: 4 }]
+    let spans: [(f32, f32); 4] = [(0.0f32, 20.0f32), (20.0f32, 20.0f32), (40.0f32, 20.0f32), (60.0f32, 20.0f32)]
+    let tops: [f32; 4] = [0.0f32, 20.0f32, 40.0f32, 60.0f32]
+    let headings: [u64; 1] = [0]
+    let names = ["Alpha", "Anchor", "Anvil", "Beam"]
+    let rows = ListRows { keys, spans, headings: .Some(headings), track: Track.of(tops, 80.0, 40.0) }
+    let f = draw.style.FamilyStyles.DESIGN.frame
+    let list = ListState {}
+    let letters: [std.text.Char; 3] = ['a', 'n', 'v']
+    for letter in letters { let _ = list.obey(.Key { nav: .Char(letter), mods: Mods {}, time_ms: 100 }, rows, { i => names[i].clone() }, f) }
+    assert list.focus == .Some(keys[2]) && list.keyboard
+    let _ = list.obey(.Key { nav: .Home, mods: Mods {}, time_ms: 9000 }, rows, { i => names[i].clone() }, f)
+    assert list.focus == .Some(keys[1])
+    let at = draw.marks.Point { x: 5.0, y: 5.0 }
+    let _ = list.obey(.Press { at, over: .Some(keys[3]), button: .Primary }, rows, { i => names[i].clone() }, f)
+    assert list.obey(.Release { at, over: .Some(keys[3]), button: .Primary }, rows, { i => names[i].clone() }, f) == .Some(.Activate(keys[3]))
+}
+test "an axis shortens its numbers only when none loses a digit" {
+    assert tick_labels([tick(0), tick(500_000), tick(1_000_000)], .Integer) == ["0", "500K", "1M"]
+    assert tick_labels([tick(1_234_567), tick(2_000_000)], .Integer) == ["1,234,567", "2,000,000"]
+}
+priv fn tick(units: i64) -> draw.marks.Decimal { draw.marks.Decimal { units: game.number.Wide.from_i64(units), scale: 0 } }
+test "a date chip keeps clear of what is there" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let cx = kit.cx()
+            let role = cx.styles.date_chip.font
+            let date = cx.lay_date(60_759_400, value.date.Behind { year: true, time: false }, role, cx.date_rooms(role))
+            let room = draw.marks.Rect.of(0.0, 0.0, 600.0, 30.0)
+            let chip = DateChip.place(date, 300.0, room, cx)
+            let .Some(moved) = DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 300.0)], cx) else { assert false; return }
+            assert moved.rect.x0 >= 300.0 && moved.rect.x0 <= 300.0 + cx.styles.date_chip.clear + 1.0
+        }
+    }
+}

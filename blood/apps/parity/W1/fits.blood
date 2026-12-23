@@ -40,7 +40,7 @@ priv fn ruled(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> gly
 }
 
 priv const ROLES: [draw.style.TypeRole; 5] = [.Body, .Label, .Data, .Rank, .Title]
-priv const NAMES: [str; 16] = ["1st Panzer Division", "2nd Panzer Division", "Panzer", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Union", "Soviet Volunteers", "", "½ track", "A / B / C", "Rifles / Tanks / Aircraft", "one\ntwo words here\n\nthree"]
+priv const NAMES: [str; 16] = ["1st Panzer Division", "2nd Panzer Division", "Hood ( sunk )", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Union", "Soviet Volunteers", "", "½ track", "A / B / C", "Rifles / Tanks / Aircraft", "one\ntwo words here\n\nthree"]
 priv fn a_name(mut d: Draws) -> str {
     let name = NAMES[d.below(16)].clone()
     if d.one_in(4) { "$name ${said(mut d)}" } else { name }
@@ -54,12 +54,13 @@ priv fn lines_text(xs: [draw.text.Line]) -> str { std.text.join([line_text(x) fo
 priv fn maybe_line(x: Option<draw.text.Line>) -> str { if x is .Some(own) { line_text(own) } else { "-" } }
 priv fn numbers_text(xs: [u64]) -> str { "[${std.text.join(["$x" for x in xs], ", ")}]" }
 
-priv struct LookOf { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles }
+priv struct LookOf { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn a_look(looks: [LookOf], at: u64) -> widget.core.Cx { widget.core.Cx { tokens: looks[at].tokens, styles: looks[at].styles, drawings: looks[at].drawings } }
 priv fn both_looks(design: draw.style.Design) -> Vec<LookOf> needs { sys.maths.C64 } {
     let dark = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
     let light = draw.style.Tokens.resolved(design, design.theme(.Light), draw.style.Scale.from_factor(1.25) ?? draw.style.Scale.ONE)
     let (dark_styles, light_styles) = (dark.styles(design), light.styles(design))
-    [LookOf { tokens: dark, styles: dark_styles }, LookOf { tokens: light, styles: light_styles }]
+    [LookOf { tokens: dark, styles: dark_styles, drawings: draw.icons.Drawings.new() }, LookOf { tokens: light, styles: light_styles, drawings: draw.icons.Drawings.new() }]
 }
 priv fn fits(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain } {
     for _ in 0..12000 {
@@ -69,7 +70,7 @@ priv fn fits(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plai
         let role = ROLES[d.below(5)]
         let text = a_name(mut d)
         let room = d.below(160).to_f32()
-        let cx = widget.core.Cx { tokens: looks[look].tokens, styles: looks[look].styles, family, names }
+        let cx = widget.core.Cx { family, names, ..a_look(looks, look) }
         let most = d.below(4)
         let count = d.below(6)
         let others: Vec<str> = []
@@ -186,7 +187,7 @@ priv const HIDEABLE: [str; 3] = ["a", "b", "c"]
 priv fn legends(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain } {
     for _ in 0..8000 {
         let look = d.below(2)
-        let cx = widget.core.Cx { tokens: looks[look].tokens, styles: looks[look].styles }
+        let cx = a_look(looks, look)
         let n = d.below(9)
         let entries: Vec<widget.core.LegendEntry> = []
         for i in 0..n { entries.push(an_entry(mut d, i)) }

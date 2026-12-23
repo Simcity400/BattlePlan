@@ -7,6 +7,10 @@ mod axis;
 mod body;
 #[path = "reference_fit.rs"]
 mod fit;
+#[path = "reference_lists.rs"]
+mod lists;
+#[path = "reference_marks.rs"]
+mod marks;
 #[path = "reference_series.rs"]
 mod series;
 #[path = "reference_value.rs"]
@@ -15,9 +19,10 @@ mod value;
 mod words;
 
 fn main() {
+    widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut String)); 17] = [
+    let parts: [(&str, fn(&mut Draws, &mut String)); 30] = [
         ("numbers", value::numbers),
         ("figures", value::figures),
         ("order", value::order),
@@ -35,6 +40,19 @@ fn main() {
         ("legends", fit::legends),
         ("rooms", axis::rooms),
         ("axes", axis::axis),
+        ("icons", marks::icon_marks),
+        ("pictures", marks::pictures),
+        ("signs", marks::signs),
+        ("legend-marks", marks::legend_marks),
+        ("states", marks::state_marks),
+        ("date-marks", marks::date_marks),
+        ("ticks", marks::ticks),
+        ("headers", marks::header_marks),
+        ("feet", marks::foot_marks),
+        ("tracks", lists::tracks),
+        ("scrolls", lists::scrolls),
+        ("lists", lists::lists),
+        ("choices", lists::choice_marks),
     ];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {

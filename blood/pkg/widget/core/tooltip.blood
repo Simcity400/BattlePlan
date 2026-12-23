@@ -85,6 +85,7 @@ pub fn Tone.for_amount(tone: Tone, figure: value.Value<value.number.Fixed>) -> T
 pub enum Pattern { @std.Default(default) Solid, Hatched, Striped, Outlined, Words, Stroke, Dashed, Missing, MissingCell, Dot }
 @derive(Copy, Eq)
 pub enum Swatch { Paint(Paint, Pattern), Legend(draw.marks.Rgba, Pattern) }
+pub fn Swatch.pattern(swatch: Swatch) -> Pattern { match swatch { .Paint(_, pattern) | .Legend(_, pattern) => pattern } }
 
 @derive(Eq)
 pub enum TipValue {

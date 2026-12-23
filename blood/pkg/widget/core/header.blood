@@ -1,0 +1,275 @@
+/// Draws a widget's panel and its header, and what lights up in it under the pointer or the keyboard.
+namespace widget.core
+
+/// How a header is used. `lit`: the widget is under the pointer. `still`: nothing turns by itself.
+@derive(Copy, Eq, Default)
+pub struct HeaderLook { pub hover: Option<Control> = .None, pub pressed: bool = false, pub lit: bool = false, pub still: bool = false }
+
+/// The breathing light behind the clock while the campaign plays. The header draws in its slot; whoever builds the widget
+/// hands the pulse on in every build, because the header's part is not always built.
+pub fn live_pulse(frame: Frame, layout: FrameLayout, cx: Cx) -> Option<Pulse> {
+    let f = cx.styles.frame
+    let .Some(chip) = frame.time else { return .None }
+    if !f.show_live_pulse || !(chip.time is .Live { playing: true }) || frame.busy || layout.place_of(.Time) is .None { return .None }
+    .Some(Pulse { key: drawn_key(.Time).child("pulse"), low: 0.0, high: f.live_pulse_opacity, period: seconds(f.pulse_ms), only_playing: true })
+}
+
+pub fn draw_header(mut out: draw.marks.Out, frame: Frame, layout: FrameLayout, look: HeaderLook, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let panel = draw.marks.Rect.of(0.0, 0.0, layout.width, layout.height)
+    let glass = panel_glass(frame, cx)
+    if !frame.pane { out.glass_surface(draw.marks.Key.of(("frame", "glass")), panel, glass, .Backdrop) }
+    let _ = out.say(draw.acts.Said { key: region_key(), role: .Region, bounds: panel, name: frame.title.clone() })
+    let has_header = if frame.exported is .Some(shown) { shown.title || shown.country } else { true }
+    if f.show_header_rule && has_header { out.rect(draw.marks.Key.of(("frame", "header", "rule")), draw.marks.Rect.of(0.0, f.header_height - cx.hairline(), layout.width, f.header_height), draw.marks.RectStyle.filled(cx.ink(f.header_rule))) }
+    if layout.grip is .Some(grip) {
+        let ink = cx.ink(if look.hover == .Some(.Grip) { f.grip_hover_mark } else { f.grip_mark })
+        draw_icon(mut out, draw.marks.Key.of(("frame", "grip")), grip.centred(f.icon_size, f.icon_size), .Grip, ink, cx)
+        out.hit(control_key(.Grip), hit_of(grip, f), .Named)
+        say_control(mut out, .Grip, .Button, grip, "Move ${frame.title}")
+    }
+    draw_title_icon(mut out, frame, layout, draw.marks.Rgba.from_colour(glass.flat_tint), cx)
+    draw_way_back(mut out, frame, layout, look, cx)
+    let line: Option<f32> = if layout.title is .Some(own) { .Some(baseline(0.0, f.header_height, own.1)) } else { .None }
+    if layout.title is .Some(own) {
+        out.text(draw.marks.Key.of(("frame", "title")), draw.marks.Point { x: own.0, y: baseline(0.0, f.header_height, own.1) }, own.1, cx.ink(f.title_ink))
+        if own.1.truncated || frame.back is .Some(_) {
+            let rect = draw.marks.Rect.of(own.0, 0.0, own.0 + own.1.width, f.header_height)
+            out.hit(control_key(.Title), rect, .Named)
+            say_control(mut out, .Title, .Label, rect, if frame.back is .Some(drill) { drill.path_in(frame.title) } else { frame.title.clone() })
+        }
+    }
+    if layout.measure is .Some(own) { draw_measure(mut out, frame, own, look, line, cx) }
+    if layout.summary is .Some(own) && frame.summary is .Some(words) {
+        let key = draw.marks.Key.of(("frame", "summary"))
+        out.text(key, draw.marks.Point { x: own.0.round(), y: line ?? baseline(0.0, f.header_height, own.1) }, own.1, cx.ink(f.summary_ink))
+        let _ = out.say_in(draw.acts.Said { key, role: .Label, bounds: draw.marks.Rect.of(own.0, 0.0, own.0 + own.1.width, f.header_height), name: words.clone() }, region_key())
+    }
+    for own in layout.controls { draw_control(mut out, frame, own, look, line, cx) }
+}
+priv fn panel_glass(frame: Frame, cx: Cx) -> draw.style.Material {
+    let f = cx.styles.frame
+    let glass = cx.tokens.material(.Panel)
+    if frame.pane { return glass }
+    glass.radius = cx.radius(f.panel_radius)
+    glass.blur = f.panel_blur
+    glass.tint = cx.tokens.colour.get(f.panel_tint)
+    glass.highlight = cx.tokens.colour.get(f.panel_highlight)
+    glass.edge = cx.tokens.colour.get(f.panel_edge)
+    if !(cx.tokens.appearance.panels is .Glass) {
+        glass.rim = 0.0
+        glass.grain = 0.0
+    }
+    glass
+}
+priv fn say_control(mut out: draw.marks.Out, control: Control, role: draw.acts.Role, rect: draw.marks.Rect, move name: str) { let _ = out.say_in(draw.acts.Said { key: control_key(control), role, bounds: rect, name }, region_key()) }
+
+priv fn draw_title_icon(mut out: draw.marks.Out, frame: Frame, layout: FrameLayout, ground: draw.marks.Rgba, cx: Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    // A drilled widget that draws its own way back leaves the place free.
+    let slot = layout.icon
+    if layout.icon is .None && layout.disc is .Some(_) && f.show_icon { slot = layout.back }
+    let .Some(rect) = slot else { return }
+    let .Some(art) = frame.icon else { return }
+    let key = draw.marks.Key.of(("frame", "icon"))
+    if draw.icons.Icon.from_handle(art.handle) is .Some(icon) {
+        draw_icon(mut out, key, rect.centred(f.icon_glyph_size, f.icon_glyph_size), icon, frame.icon_ink ?? mix(ground, cx.ink(f.icon_mark), f.icon_opacity), cx)
+    } else { draw_art(mut out, key, rect, art, ArtStyle { radius: cx.radius(.Mark) }, cx) }
+    out.hit(control_key(.Icon), hit_of(rect, f), .Named)
+    say_control(mut out, .Icon, .Image, rect, frame.title.clone())
+}
+priv fn draw_way_back(mut out: draw.marks.Out, frame: Frame, layout: FrameLayout, look: HeaderLook, cx: Cx) needs { sys.maths.C } {
+    let f = cx.styles.frame
+    let .Some(rect) = layout.back_place() else { return }
+    let .Some(drill) = frame.back else { return }
+    let is_hovered = look.hover == .Some(.Back)
+    let round = rect.height() * 0.5
+    if layout.disc is .Some(_) {
+        let fill = if is_hovered { cx.ink(f.back_hover_plate) } else { draw.marks.Rgba.TRANSPARENT }
+        let before = out.own(.Some(draw.marks.Owner { key: control_key(.Back) }))
+        out.rect(draw.marks.Key.of(("frame", "back", "disc")), rect, draw.marks.RectStyle.filled(fill).with_radius(round))
+        let _ = out.own(move before)
+    } else {
+        out.rect(draw.marks.Key.of(("frame", "back", "plate")), rect, draw.marks.RectStyle.filled(cx.ink(if is_hovered { f.back_hover_plate } else { f.back_plate })).with_radius(cx.radius(.Chip).min(round)))
+        draw_icon(mut out, draw.marks.Key.of(("frame", "back", "mark")), rect.centred(f.chevron_size, f.chevron_size), .ChevronLeft, cx.ink(if is_hovered { f.title_ink } else { f.back_mark }), cx)
+        out.hit(control_key(.Back), hit_of(rect, f), .Named)
+    }
+    say_control(mut out, .Back, .Button, rect, drill.back(frame.title))
+}
+/// All words of a header stand on the title's line.
+priv fn on_line(line: Option<f32>, rect: draw.marks.Rect, text: draw.text.Line) -> f32 { line ?? baseline(rect.y0, rect.height(), text) }
+priv fn draw_chevron(mut out: draw.marks.Out, key: draw.marks.Key, x: f32, rect: draw.marks.Rect, chip: draw.controls.ChipSize, cx: Cx) needs { sys.maths.C } {
+    draw_icon(mut out, key.child("chevron"), beside(rect, x, chip.chevron, chip.chevron), .ChevronDown, cx.ink(chip.chevron_ink), cx)
+}
+priv fn draw_measure(mut out: draw.marks.Out, frame: Frame, own: Placed, look: HeaderLook, line: Option<f32>, cx: Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let .Some(chip) = own.chip else { return }
+    let key = drawn_key(.Measure)
+    let ink = cx.ink(if look.hover == .Some(.Measure) { f.title_ink } else { f.summary_ink })
+    let x = own.rect.x0 + f.measure_pad_x
+    if chip.flag is .Some(rect) && frame.measure_flag is .Some(art) {
+        draw_flag(mut out, key.child("flag"), rect, art, cx)
+        x = rect.x1 + (if chip.text is .Some(_) { f.country_gap } else { 0.0f32 })
+    }
+    if chip.text is .Some(text) {
+        out.text(key.child("text"), draw.marks.Point { x: x.round(), y: on_line(line, own.rect, text) }, text, ink)
+        draw_chevron(mut out, key, x + text.width + f.measure_gap, own.rect, draw.controls.widget_chip(cx.tokens, f), cx)
+    } else if chip.glyph is .Some(glyph) { draw_icon(mut out, key.child("glyph"), glyph.0, glyph.1, ink, cx) }
+    out.hit(control_key(.Measure), own.hit, .Named)
+    let words = frame.measure.clone() ?? ""
+    let _ = out.say_in(draw.acts.Said { key: control_key(.Measure), role: .Button, bounds: own.rect, name: own.name.clone(), value: .Some(draw.acts.SpokenValue { printed: words.clone(), spoken: words }) }, region_key())
+}
+
+priv fn draw_control(mut out: draw.marks.Out, frame: Frame, own: Placed, look: HeaderLook, line: Option<f32>, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let is_hovered = look.hover == .Some(own.control)
+    if own.chip is .Some(chip) { draw_chip(mut out, frame, own, chip, is_hovered, look.still, line, cx) } else {
+        let ink = if is_hovered { f.menu_hover_mark } else if look.lit { f.menu_lit_mark } else { f.menu_mark }
+        let glyph: draw.icons.Icon = if own.control is .Expand && frame.expand_shown() is .Some(expand) { expand.icon() } else { .Sliders }
+        draw_icon(mut out, drawn_key(own.control), own.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink), cx)
+    }
+    if own.control is .Time && frame.is_time_static() { say_control(mut out, .Time, .Label, own.rect, own.name.clone()); return }
+    out.hit(control_key(own.control), own.hit, .Named)
+    let said = draw.acts.Said { key: control_key(own.control), role: .Button, bounds: own.rect, name: own.name.clone(), label: own.label.clone() }
+    if own.control is .Country && frame.country is .Some(chip) { said.value = .Some(draw.acts.SpokenValue { printed: chip.label.clone(), spoken: chip.spoken() }) }
+    let _ = out.say_in(move said, region_key())
+}
+/// The space before the first part of a chip, between its parts, and before its chevron.
+priv fn chip_gaps(frame: Frame, control: Control, chip: ChipParts, size: draw.controls.ChipSize, f: draw.style.FrameStyle) -> (f32, f32, f32) {
+    match control {
+        .Country => {
+            if frame.pane || frame.exported is .Some(_) { return (0.0, f.country_gap, 0.0) }
+            let is_led = chip.flag is .Some(_) || chip.glyph is .Some(_)
+            (if is_led { f.country_pad_left } else { size.pad_left }, f.country_gap, if chip.text is .Some(_) { f.country_chevron_gap } else { f.country_compact_gap })
+        }
+        .Time => (if frame.is_time_static() { f.time_gap } else { f.time_pad_left }, f.time_gap, f.time_gap)
+        _ => (size.pad_left, size.gap, size.gap)
+    }
+}
+priv fn draw_chip(mut out: draw.marks.Out, frame: Frame, own: Placed, chip: ChipParts, is_hovered: bool, still: bool, line: Option<f32>, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let size = draw.controls.widget_chip(cx.tokens, f)
+    let key = drawn_key(own.control)
+    let is_time = own.control is .Time
+    let is_static = is_time && frame.is_time_static()
+    let is_held = false
+    if is_time && frame.time is .Some(time) { is_held = time.time is .Held { .. } }
+    if !is_static && !frame.pane && frame.exported is .None && size.is_plated(is_held) {
+        let kind: draw.controls.Kind = if size.resting_plate { .Secondary } else { .Quiet }
+        draw.controls.button_face(mut out, draw.controls.Paint { c: cx.styles.chrome, tokens: cx.tokens }, key, own.rect, size.radius.min(own.rect.height() * 0.5), kind, draw.controls.Live { hovered: is_held })
+    }
+    let ink = if is_static { f.summary_ink } else { size.label_ink(is_hovered || is_held, is_held) }
+    let (pad, gap, chevron_gap) = chip_gaps(frame, own.control, chip, size, f)
+    let behind = if chip.text is .Some(_) { gap } else { chevron_gap }
+    let x = own.rect.x0 + pad
+    if chip.flag is .Some(rect) && frame.country is .Some(country) {
+        if country.art is .Some(art) {
+            if country.icon() is .Some(icon) { draw_icon(mut out, key.child("icon"), rect, icon, cx.ink(f.time_mark), cx) } else if chip.text is .Some(_) { draw_flag(mut out, key.child("flag"), rect, art, cx) } else { draw_flag_alone(mut out, key.child("flag"), rect, art, cx) }
+            x = rect.x1 + behind
+        }
+    }
+    if chip.glyph is .Some(glyph) {
+        draw_icon(mut out, key.child("glyph"), glyph.0, glyph.1, cx.ink(if own.control is .ViewMenu { ink } else { f.time_mark }), cx)
+        x = glyph.0.x1 + behind
+    }
+    if chip.mark is .Some(rect) && frame.time is .Some(time) {
+        draw_time_mark(mut out, frame, time, rect, chip.text is .Some(_), is_hovered && !is_static, still, cx)
+        x = rect.x1 + behind
+    }
+    if chip.text is .Some(text) {
+        out.text(key.child("text"), draw.marks.Point { x: x.round(), y: on_line(line, own.rect, text) }, text, cx.ink(ink))
+        x += text.width
+        if chip.date is .Some(date) {
+            for i in 0..date.parts.len() {
+                let part = date.parts[i]
+                out.text(key.child(("date", i)), draw.marks.Point { x: (x + part.x).round(), y: on_line(line, own.rect, part.line) }, part.line, cx.ink(ink))
+            }
+            x += date.width
+        }
+        x += chevron_gap
+    }
+    if chip.chevron { draw_chevron(mut out, key, x, own.rect, size, cx) }
+}
+/// The sign of a chip that says a time: a clock with a light that breathes while the campaign plays, a ring that turns
+/// while something is read, or an icon.
+priv fn draw_time_mark(mut out: draw.marks.Out, frame: Frame, chip: TimeChip, rect: draw.marks.Rect, has_text: bool, is_lifted: bool, still: bool, cx: Cx) needs { sys.maths.C } {
+    let f = cx.styles.frame
+    let key = drawn_key(.Time)
+    match chip.time.mark_in(frame.busy, if has_text { .Full } else { .Icon }) {
+        .LiveClock => {
+            draw_icon(mut out, key.child("mark"), draw.marks.Rect.from_size(rect.x0, rect.y0, f.time_icon_size, f.time_icon_size), .Clock, cx.ink(f.time_mark), cx)
+            if !(chip.time is .Live { playing: true }) { return }
+            let dot = draw.marks.Rect.from_size(rect.x1 - f.live_dot_size, rect.y0 - f.live_pulse_inset, f.live_dot_size, f.live_dot_size)
+            let ink = cx.ink(if is_lifted { f.live_hover_mark } else { f.live_mark })
+            if f.show_live_pulse {
+                let slot = out.slot(key.child("pulse"), draw.marks.Transform.IDENTITY.with_opacity(f.live_pulse_opacity))
+                out.set_slot(slot)
+                let halo = dot.inset(-f.live_pulse_inset)
+                out.radial(key.child("halo"), halo, draw.marks.RadialStyle.around(ink, ink.with_alpha(0.0), [0.5, 0.5], halo.width() * 0.5))
+                back_to_body(mut out)
+            }
+            out.rect(key.child("dot"), dot, draw.marks.RectStyle.filled(ink).with_radius(dot.width()))
+        }
+        .Glyph(icon) => draw_icon(mut out, key.child("mark"), rect, icon, cx.ink(f.time_mark), cx)
+        .Spinner => {
+            let outer = f.spinner_size * 0.5
+            out.turning_arc(key.child("spinner"), rect.centre(), (outer - f.spinner_stroke, outer), std.f32.PI + std.f32.PI * 0.5, if still { 0.0 } else { seconds(f.spinner_turn_ms) }, cx.ink(f.spinner_mark))
+        }
+        .Dot | .None => {}
+    }
+}
+
+/// What lights up under the pointer: the edge of the widget, and the band behind a control. Drawn outside the header's part,
+/// because it comes and goes by itself.
+pub fn draw_header_lights(mut out: draw.marks.Out, frame: Frame, layout: FrameLayout, look: HeaderLook, cx: Cx) {
+    if frame.pane || frame.exported is .Some(_) { return }
+    let f = cx.styles.frame
+    if look.lit {
+        let key = draw.marks.Key.of(("frame", "lit edge"))
+        hover_slot(mut out, key, .None, cx)
+        out.rect(key, draw.marks.Rect.of(0.0, 0.0, layout.width, layout.height), cx.outline(cx.ink(f.panel_lit_edge), cx.radius(f.panel_radius)))
+    }
+    if look.hover is .Some(control) {
+        let place = if control is .Grip { layout.grip } else { layout.place_of(control) }
+        if place is .Some(rect) && !(control is .Time && frame.is_time_static()) {
+            let d = draw.marks.Digest.new()
+            d.text("frame")
+            d.text("lit")
+            feed_control(control, mut d)
+            let key = draw.marks.Key { bits: d.finish() }
+            hover_slot(mut out, key, .None, cx)
+            let band = if look.pressed { f.menu_press_band } else if control is .Grip { f.grip_hover_band } else { f.menu_hover_band }
+            let round = rect.height().min(rect.width()) * 0.5
+            out.rect(key, rect, draw.marks.RectStyle.filled(cx.ink(band)).with_radius(draw.controls.widget_chip(cx.tokens, f).radius.min(round)))
+        }
+    }
+    out.set_slot(draw.marks.SlotId.NONE)
+}
+
+/// What the keyboard has reached: the widget itself, a control, or a place in its body by number.
+@derive(Copy, Eq)
+pub enum KeyStop { Panel, Control(Control), Body(u8) }
+/// `place`: where a stop in the body lies.
+pub fn draw_key_ring(mut out: draw.marks.Out, layout: FrameLayout, stop: KeyStop, place: Option<draw.marks.Rect>, cx: Cx) {
+    let radius = cx.radius(.Chip)
+    let is_inside = false
+    let reached: Option<draw.marks.Rect> = match stop {
+        .Panel => {
+            radius = cx.radius(cx.styles.frame.panel_radius)
+            is_inside = true
+            .Some(draw.marks.Rect.of(0.0, 0.0, layout.width, layout.height))
+        }
+        .Control(control) => {
+            if !(control is .Back) { layout.place_of(control) } else {
+                if layout.disc is .Some(disc) {
+                    radius = disc.height() * 0.5
+                    is_inside = true
+                }
+                layout.back_place()
+            }
+        }
+        .Body(_) => place
+    }
+    let .Some(rect) = reached else { return }
+    draw.controls.ring(mut out, draw.controls.Paint { c: cx.styles.chrome, tokens: cx.tokens }, draw.marks.Key.of(("frame", "key focus")), rect, radius, is_inside)
+}
