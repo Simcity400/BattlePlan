@@ -118,7 +118,7 @@ priv fn supply_hash(key: u32) -> u32 {
     second ^ (second >> 16)
 }
 
-priv fn SupplyTable.lookup(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn SupplyTable.number_of(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first = (supply_hash(key) & table.mask).to_u64()
     let stride: u64 = if table.is_wide { 0x18 } else { 0x0c }
     let distance: u64 = 1
@@ -246,10 +246,10 @@ priv fn CoreSupplyAccessCache.is_supplied(mut cache: CoreSupplyAccessCache, mut 
     if cache.anchor_table.is_none() { cache.anchor_table = .Some(try supply_table(object(anchors), true)) }
     for i in 0..members.count {
         let id = province_number(provinces, pointer_in(members, i)?)?
-        let .Some(hub) = kept(cache.anchor_table)?.lookup(id)? else { continue }
+        let .Some(hub) = kept(cache.anchor_table)?.number_of(id)? else { continue }
         if hub == 0 { continue }
         if owner.companion_table.is_none() { owner.companion_table = .Some(try supply_table(object(companion), false)) }
-        if kept(owner.companion_table)?.lookup(id)? is .Some(reach) && reach >= 0 { return true }
+        if kept(owner.companion_table)?.number_of(id)? is .Some(reach) && reach >= 0 { return true }
     }
     false
 }

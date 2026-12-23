@@ -71,27 +71,6 @@ pub const Country.WAR_OVERVIEW_OFFSITE: engine.memory.Field<Country, u64> = engi
 pub const Country.WAR_SUPPORT: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x10d8 }
 pub const Country.WEEKLY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x760e30 }
 
-@derive(Copy)
-pub struct AppearanceGlobals { pub naming: NamingContext, pub links: engine.memory.List }
-
-pub struct AppearanceRow {
-    pub country: u32
-    pub subjects: engine.memory.List
-    pub rgba: [u32; 4]
-    pub ui_rgba: [u32; 4]
-    pub cosmetic_tag: Vec<u8>
-    pub name_tag: Vec<u8>
-    pub leader_ideology: Vec<u8>
-    pub leader_character: Option<u32>
-    pub graphical_culture: Vec<u8>
-    pub graphical_culture_2d: Vec<u8>
-    pub overlord: i32
-    pub old_names: Option<[Vec<u8>; 3]>
-    pub original_tag_reference: i32
-    pub original_tag: Option<RelationSubjectName>
-    pub original_tag_failure: Option<str>
-}
-
 @derive(Eq)
 pub struct CounterInputsRow {
     pub country: u32
@@ -116,55 +95,10 @@ pub struct CounterInputsRow {
     pub naval_detection: Option<Option<i64>>
 }
 
-@derive(Eq)
-pub struct LocalCountry { pub name: str, pub tag: str, pub cosmetic: str, pub original_or_own: str, pub group: Option<str> }
-
-@derive(Copy)
-pub struct NamingContext { pub tags: engine.memory.List, pub dynamic_boundary: u32 }
-
-@derive(Eq)
-pub struct ReservedNamingRow {
-    pub tag: RelationSubjectName
-    pub name_tag: RelationSubjectName
-    pub cosmetic_tag: RelationSubjectName
-    pub leader_ideology: RelationSubjectName
-    pub group: Option<RelationSubjectName>
-    pub overlord: i32
-    pub autonomy: Option<RelationSubjectName>
-    pub built: u8
-    pub original_tag: Option<RelationSubjectName>
-    pub original_tag_failure: Option<str>
-    pub original_tag_reference: i32
-    pub dynamic_tag_boundary: i32
-    pub owned_state_count: Option<i32>
-    pub owned_state_count_failure: Option<str>
-    pub faction: Option<u64>
-    pub faction_failure: Option<str>
-}
-
-pub struct ReservedNamingWalk {
-    pub row: ReservedNamingRow
-    pub outcome: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub launch_states: Option<ReservedOwnedStates>
-    pub visibility: Option<ReservedVisibilityObservation>
-}
-
-pub struct ReservedVisibilityObservation {}
-
 pub struct RosterSnapshot {}
 
-pub fn Country.capture_appearance_original_tags(game_state: u64, mut rows: [AppearanceRow], mut names: Vec<u8>, mut used: u64, mut required: u64) needs { engine.memory.Game } { sys.missing() }
-pub fn Country.dynamic_boundary() -> Option<u32> needs { engine.memory.Game } { sys.missing() }
-pub fn Country.local_country(game_state: u64) -> Option<LocalCountry> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.read_reserved_naming(game_state: u64, mut names: Vec<u8>) -> ReservedNamingWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Country.walk_appearance_carrying(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>, carry: (AppearanceGlobals, engine.memory.Country, mut AppearanceRow) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_appearance(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn Country.walk_counter_inputs_carried(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>, carry: (engine.memory.Country, mut CounterRosters, mut EffectRosters) -> Option<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn Country.walk_counter_inputs_with_effect_rosters(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ReservedVisibilityObservation.root(observation: ReservedVisibilityObservation) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn ReservedVisibilityObservation.faction(observation: ReservedVisibilityObservation) -> u64 fails { engine.memory.Refused } { sys.missing() }
 pub fn RosterSnapshot.try_with_capacity(slots: u64) -> RosterSnapshot { sys.missing() }
 pub fn RosterSnapshot.clear(mut snapshot: RosterSnapshot) { sys.missing() }
 pub fn RosterSnapshot.capture(mut snapshot: RosterSnapshot, roster: engine.memory.CountryLists, game_state: u64) -> bool needs { exe.sites.Sites } { sys.missing() }

@@ -1,0 +1,149 @@
+/// How each country looks this hour: its colours, the tags and the ideology that choose its flag and its name, and the
+/// style of its towns and troops.
+namespace engine.country
+
+/// What a country's look is read with, the same for all countries of an hour.
+@derive(Copy)
+pub struct AppearanceGlobals { pub naming: NamingContext, pub links: engine.memory.List }
+
+pub struct AppearanceRow {
+    pub country: u32
+    pub subjects: engine.memory.List
+    /// Four 32-bit floats, bit by bit.
+    pub rgba: [u32; 4]
+    pub ui_rgba: [u32; 4]
+    pub cosmetic_tag: Vec<u8>
+    /// The tag of the country it split from, if the game made this one up as it went.
+    pub name_tag: Vec<u8>
+    pub leader_ideology: Vec<u8>
+    pub leader_character: Option<u32>
+    pub graphical_culture: Vec<u8>
+    pub graphical_culture_2d: Vec<u8>
+    pub overlord: i32
+    pub old_names: Option<[Vec<u8>; 3]>
+    pub original_tag_reference: i32
+    /// `name_tag` is the original tag.
+    pub is_named_by_original: bool = false
+    pub original_tag: Option<RelationSubjectName>
+    pub original_tag_failure: Option<str>
+}
+
+pub fn AppearanceRow.blank() -> AppearanceRow {
+    AppearanceRow {
+        country: 0, subjects: engine.memory.List {}, rgba: [0; 4], ui_rgba: [0; 4], cosmetic_tag: [], name_tag: [], leader_ideology: [], leader_character: .None
+        graphical_culture: [], graphical_culture_2d: [], overlord: 0, old_names: .None, original_tag_reference: 0, original_tag: .None, original_tag_failure: .None
+    }
+}
+
+/// The colours of the map and, 32 bytes behind it, of the windows.
+pub const Country.COLORS: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x370 }
+priv const UI_COLOR: u64 = 0x20
+pub const Country.GRAPHICAL_CULTURE: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0x1028 }
+pub const Country.OLD_NAME: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0x90 }
+pub const Country.OLD_ADJECTIVE: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0xb0 }
+pub const Country.OLD_DEFINITE_NAME: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0xd0 }
+
+priv fn text_or(address: u64, why: str) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.read_text(address) catch { engine.memory.Refused { .. } => refused(why)? }
+}
+
+priv fn AppearanceRow.read(country: engine.memory.Country, naming: NamingContext) -> AppearanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("country appearance module address overflow")? }
+    if country.pointer == 0 || country.id == 0 || !is_still(country, table) { return refused("country appearance identity changed")? }
+    let at = object<Country>(country.pointer)
+    let colors: [u8; 48] = [0; 48]
+    if !engine.memory.read_bytes(at.address_of(Country.COLORS), mut colors) { return refused("country appearance colour unreadable")? }
+    let cosmetic_tag = text_or(at.address_of(Country.COSMETIC_TAG), "country cosmetic tag unreadable or invalid")?
+    let original = at.expect(Country.ORIGINAL_TAG, "original tag unreadable")?
+    let name_address = naming.name_tag(country.canonical_slot, original)?
+    let name_tag: Vec<u8> = []
+    if name_address is .Some(address) { name_tag = text_or(address, "original tag unreadable or invalid")? }
+    let diplomacy = object<engine.parts.DiplomacyStatus>(at.expect(Country.DIPLOMACY_STATUS, "country diplomacy pointer unreadable")?)
+    expect_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, "country diplomacy vtable mismatch", "country diplomacy vtable mismatch")?
+    // The overlord lies right behind the list of subjects.
+    let ties: [u8; 28] = [0; 28]
+    if !engine.memory.read_bytes(diplomacy.address_of(engine.parts.DiplomacyStatus.SUBJECTS), mut ties) { return refused("country subjects and overlord unreadable")? }
+    let .Some(subjects) = engine.memory.List.from_header(ties[..engine.memory.List.HEADER], 4) else { return refused("country subject roster unreadable or invalid")? }
+    let leader = ruling_leader(country.pointer)?
+    AppearanceRow {
+        country: country.id
+        subjects
+        rgba: color_at(colors, 0)
+        ui_rgba: color_at(colors, UI_COLOR)
+        cosmetic_tag
+        name_tag
+        leader_ideology: leader.ideology
+        leader_character: leader.character
+        graphical_culture: text_or(at.address_of(Country.GRAPHICAL_CULTURE), "country graphical culture unreadable or too long")?
+        graphical_culture_2d: text_or(at.address_of(Country.GRAPHICAL_CULTURE_2D), "country 2D graphical culture unreadable or too long")?
+        overlord: std.bytes.load_u32_le(ties, engine.parts.DiplomacyStatus.OVERLORD.offset - engine.parts.DiplomacyStatus.SUBJECTS.offset).to_i32()
+        old_names: old_names(at)
+        original_tag_reference: original
+        is_named_by_original: name_address.is_some()
+        original_tag: .None
+        original_tag_failure: .None
+    }
+}
+priv fn color_at(bytes: [u8], from: u64) -> [u32; 4] {
+    [std.bytes.load_u32_le(bytes, from), std.bytes.load_u32_le(bytes, from + 4), std.bytes.load_u32_le(bytes, from + 8), std.bytes.load_u32_le(bytes, from + 12)]
+}
+/// The names the country had before it became another one, if it has all three.
+priv fn old_names(country: engine.memory.Object<Country>) -> Option<[Vec<u8>; 3]> needs { engine.memory.Game } {
+    let name = (try country.text(Country.OLD_NAME)).ok()?
+    let adjective = (try country.text(Country.OLD_ADJECTIVE)).ok()?
+    let definite = (try country.text(Country.OLD_DEFINITE_NAME)).ok()?
+    .Some([name, adjective, definite])
+}
+
+priv struct RulingLeader { ideology: Vec<u8> = [], character: Option<u32> = .None }
+priv fn ruling_leader(country: u64) -> RulingLeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let party = ruling_party(country)?
+    if party.address == 0 { return RulingLeader {} }
+    let leader = first_leader(party)?
+    if leader.address == 0 { return RulingLeader {} }
+    let ideology = text_or(ideology_of(leader, NAMING_POINTER)?.address_of(Ideology.NAME), "country leader ideology unreadable or invalid")?
+    RulingLeader { ideology, character: character_of(leader) }
+}
+priv fn character_of(leader: engine.memory.Object<engine.parts.CountryLeader>) -> Option<u32> needs { engine.memory.Game } {
+    let character = leader.read(LEADER_CHARACTER)?
+    if character == 0 { .None } else { (try engine.equipment.Character.identity_header(character)).ok() }
+}
+
+pub fn Country.walk_appearance(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    Country.walk_appearance_carrying(game_state, dynamic_boundary, mut output) { _, _, _ => false }?
+}
+/// The same, but a country for which `carry` fills the row and answers true is not read.
+pub fn Country.walk_appearance_carrying(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>, carry: (AppearanceGlobals, engine.memory.Country, mut AppearanceRow) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let .Some(tags) = object<engine.world.GameState>(game_state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("country link tags unreadable or invalid")? }
+    let globals = AppearanceGlobals { naming: NamingContext { tags, dynamic_boundary }, links: countries.arrays()[1] }
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let row = AppearanceRow.blank()
+        if !carry(globals, country, mut row) { row = AppearanceRow.read(country, globals.naming)? }
+        output.push(row)
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+/// Pushes the tag that each country came from onto `names`, and puts into its row where it lies or why it is missing.
+pub fn Country.capture_appearance_original_tags(game_state: u64, mut rows: [AppearanceRow], mut names: Vec<u8>) needs { engine.memory.Game } {
+    let needs_tags = false
+    for row in rows { if row.original_tag_reference > 0 && !row.is_named_by_original { needs_tags = true } }
+    let tags: Result<engine.memory.List, engine.memory.Refused> = .Ok(engine.memory.List {})
+    if needs_tags { tags = try game_tags(game_state) }
+    for row in mut rows {
+        let result = try row.push_original(tags, mut names)
+        row.original_tag_failure = reason_of(result)
+        row.original_tag = result.ok()
+    }
+}
+priv fn AppearanceRow.push_original(row: AppearanceRow, tags: Result<engine.memory.List, engine.memory.Refused>, mut names: Vec<u8>) -> RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if row.original_tag_reference <= 0 { return RelationSubjectName { start: names.len(), len: 0 } }
+    if !row.is_named_by_original { return push_name(original_tag(settled(tags)?, row.original_tag_reference)?, mut names)? }
+    let start = names.len()
+    names.push_bytes(row.name_tag)
+    RelationSubjectName { start, len: row.name_tag.len() }
+}
