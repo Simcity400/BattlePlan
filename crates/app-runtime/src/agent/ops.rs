@@ -637,6 +637,7 @@ impl Operator<'_> {
         self.clock_held(|this| {
             this.turn(0.0, Vec::new(), Vec::new())?;
             let asked = this.frames.view().app.sample().map(|sample| sample.hour());
+            let mut ready_before = false;
             loop {
                 let (pictured, waiting) = this.pictured_since(asked);
                 let shell = this.frames.view();
@@ -647,13 +648,15 @@ impl Operator<'_> {
                 let gliding = shell.map_settling();
                 let opening = shell.chrome.moving();
                 let moving = scrolling || expanding || opening || gliding.is_some();
-                if pictured && !moving {
+                let ready = pictured && !moving;
+                if ready && (ready_before || !this.window_open()) {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
+                ready_before = ready;
                 if !pictured && !moving && let Some(why) = this.map_closed() {
                     return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
                 }
-                if Instant::now() >= deadline {
+                if !ready && Instant::now() >= deadline {
                     let mut waiting = waiting;
                     if scrolling {
                         waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
@@ -675,6 +678,10 @@ impl Operator<'_> {
                 }
             }
         })
+    }
+
+    fn window_open(&self) -> bool {
+        !self.frames.view().app.details().windows().is_empty()
     }
 
     pub(super) fn breathe(&self) {
@@ -1617,6 +1624,7 @@ impl Operator<'_> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         let pictured = request.flag("pictured");
         let mut asked = None;
+        let mut met_before = false;
         let wait = |this: &mut Self| loop {
             asked = asked.or_else(|| this.frames.view().app.sample().map(|sample| sample.hour()));
             let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
@@ -1625,13 +1633,14 @@ impl Operator<'_> {
                 (_, _, true) => this.pictured_since(asked).0,
                 _ => return Err(Failure::internal("`app wait` was asked for nothing")),
             };
-            if met {
+            if met && (!pictured || met_before || !this.window_open()) {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
             }
-            if pictured && let Some(why) = this.map_closed() {
+            met_before = met;
+            if !met && pictured && let Some(why) = this.map_closed() {
                 return Err(Failure::usage("map.notOpen", why).hint("`app show analytics` leaves the map; `app state --fields map` says what it is."));
             }
-            if Instant::now() >= deadline {
+            if !met && Instant::now() >= deadline {
                 return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": this.pictured().1 })));
             }
             this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;

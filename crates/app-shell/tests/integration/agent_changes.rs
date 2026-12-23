@@ -315,17 +315,17 @@ fn a_reply_waits_until_the_window_it_opened_is_filled() {
     let page = made["page"]["id"].as_str().unwrap();
     app.run(&["app", "page", page, "--add", "generals/default"]);
     app.run(&["app", "show", &format!("page:{page}")]);
-    let listed = || {
+    let in_the_window = || {
         let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
-        listing["nodes"].as_array().unwrap().iter().map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
+        let nodes = listing["nodes"].as_array().unwrap().iter().skip_while(|node| node["role"] != "dialog");
+        nodes.map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
     };
-    let before = listed();
     let opened = app.run(&["app", "click", "Varo Quill", "--state"]);
     assert_eq!((opened["state"]["details"].as_array().map(Vec::len), &opened["pictured"]), (Some(1), &json!(true)), "{opened}");
-    let at_once = listed();
+    let at_once = in_the_window();
     app.run(&["app", "wait", "--seconds", "0.6"]);
-    assert_eq!(at_once, listed(), "the dossier is complete when the click is answered");
-    assert!(at_once.len() > before.len(), "{at_once:?}");
+    assert_eq!(at_once, in_the_window(), "the dossier is complete when the click is answered");
+    assert!(at_once.iter().any(|node| node.contains("Commanding Since")), "{at_once:?}");
 }
 
 #[test]
