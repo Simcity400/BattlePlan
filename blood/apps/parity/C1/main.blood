@@ -12,6 +12,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         match args[0] {
             "numbers" => numbers(args[1], mut out)?
             "grammar" => grammar(args[1], mut out)?
+            "textures" => provide { sys.maths.C } { textures(args[1], mut out)? }
+            "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
+            "cursors" => cursors(args[1], mut out)?
+            "mounts" => provide { std.tasks.PoolTasks } { mounts(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
                 return 2
@@ -329,4 +333,286 @@ fn grammar(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std
         for _ in 0..depth { deep.push_str("}") }
         readings(mut out, "deep", deep)
     }
+}
+
+fn push_size(mut out: std.bytes.Bytes, width: u32, height: u32) {
+    out.push_u64(width.to_u64())
+    out.push_byte('x')
+    out.push_u64(height.to_u64())
+}
+fn push_texture(mut out: std.bytes.Bytes, result: Result<content.image.Texture, content.image.Undecoded>) needs { sys.maths.C } {
+    match result {
+        .Err(refused) => {
+            let text: str = match refused { .Undecodable(_) => "!Undecodable(", .Unsupported(_) => "!Unsupported(", .Undefined(_) => "!Undefined(", .Device(_) => "!Device(", .OverBudget(_) => "!OverBudget(" }
+            content.push_quoted(mut text, refused.why())
+            text.push(")")
+            push_line_text(mut out, text)
+        }
+        .Ok(texture) => {
+            let all = std.bytes.Bytes.new()
+            for face in texture.mips {
+                for level in face {
+                    all.push_u32_le(level.width)
+                    all.push_u32_le(level.height)
+                    all.push_bytes(level.data)
+                }
+            }
+            out.push_str(texture.format.name())
+            out.push_byte(' ')
+            push_size(mut out, texture.width, texture.height)
+            out.push_str(" faces ")
+            out.push_u64(texture.faces.to_u64())
+            out.push_str(" levels ")
+            out.push_u64(texture.mips[0].len())
+            out.push_byte(' ')
+            push_sha(mut out, all, 16)
+            out.push_str(" base ")
+            let base = try content.image.base_pixels(texture)
+            match base {
+                .Ok(image) => {
+                    push_sha(mut out, image.pixels, 16)
+                    if image.width.to_u64() * image.height.to_u64() <= 65536 {
+                        out.push_byte(' ')
+                        push_sha(mut out, content.image.resample(image, image.width / 2 + 1, image.height * 2 / 3 + 1).pixels, 16)
+                    } else {
+                        out.push_str(" -")
+                    }
+                }
+                .Err(failure) => {
+                    out.push_byte('!')
+                    push_line_text(mut out, failure.why)
+                }
+            }
+        }
+    }
+}
+fn views(mut out: std.bytes.Bytes, name: str, bytes: [u8]) needs { sys.maths.C } {
+    let lower = std.text.from_utf8_lossy(content.parser.lower(name))
+    out.push_str(name)
+    out.push_str(" | ")
+    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: false }, .None))
+    out.push_str(" | ")
+    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: true }, .Some(1048576)))
+    if lower.ends_with(".tga") {
+        out.push_str(" | ")
+        let plain = try content.image.decode_tga(bytes)
+        match plain {
+            .Ok(image) => {
+                push_size(mut out, image.width, image.height)
+                out.push_byte(' ')
+                push_sha(mut out, image.pixels, 16)
+            }
+            .Err(failure) => push_failure(mut out, failure)
+        }
+    }
+    if lower.ends_with(".bmp") {
+        out.push_str(" | ")
+        let indexed = try content.image.decode_indexed_bmp(bytes)
+        match indexed {
+            .Ok(image) => {
+                push_size(mut out, image.width, image.height)
+                out.push_byte(' ')
+                push_sha(mut out, image.indices, 16)
+                out.push_byte(' ')
+                let colours = std.bytes.Bytes.new()
+                for colour in image.palette { colours.push_bytes(colour) }
+                push_sha(mut out, colours, 16)
+            }
+            .Err(failure) => push_failure(mut out, failure)
+        }
+        out.push_str(" | ")
+        let size = try content.image.bmp_dimensions(bytes[..std.num.min(bytes.len(), 200u64)], bytes.len())
+        match size {
+            .Ok((width, height)) => out.push_str("[$width, $height]")
+            .Err(failure) => push_failure(mut out, failure)
+        }
+    }
+    out.push_byte('\n')
+}
+fn textures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
+    for path in std.sys.Fs.read_text(list)?.lines() { views(mut out, path, std.sys.Fs.read(path)?) }
+}
+fn pictures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 99 }
+    for path in std.sys.Fs.read_text(list)?.lines() {
+        let bytes = std.sys.Fs.read(path)?
+        if !path.ends_with(".dds") && !path.ends_with(".tga") { views(mut out, path, bytes) }
+        if bytes.len() < 8 || bytes.len() > 200_000 { continue }
+        let cut = random.below(bytes.len())
+        views(mut out, path, bytes[..cut])
+        for _ in 0u64..2 {
+            let changed = bytes.clone()
+            let at = random.below(std.num.min(bytes.len(), 700u64))
+            let byte = random.next().to_u8()
+            changed[at] = byte
+            views(mut out, path, changed)
+        }
+    }
+}
+
+fn push_cursor(mut out: std.bytes.Bytes, cursor: content.image.Cursor) {
+    push_size(mut out, cursor.image.width, cursor.image.height)
+    out.push_str(" [${cursor.hotspot.0}, ${cursor.hotspot.1}] ")
+    push_sha(mut out, cursor.image.pixels, 16)
+}
+fn cursors(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 5 }
+    for path in std.sys.Fs.read_text(list)?.lines() {
+        let whole = std.sys.Fs.read(path)?
+        for turn in 0u64..20 {
+            let bytes = whole.clone()
+            if turn > 0 {
+                let at = random.below(std.num.min(bytes.len(), 260u64))
+                let byte = random.next().to_u8()
+                bytes[at] = byte
+            }
+            if turn > 14 { bytes.truncate(random.below(bytes.len())) }
+            out.push_str("$path $turn | ")
+            let still = try content.image.decode_cursor(bytes)
+            match still { .Ok(cursor) => push_cursor(mut out, cursor), .Err(failure) => push_failure(mut out, failure) }
+            out.push_str(" | ")
+            let moving = try content.image.decode_animated_cursor(bytes)
+            match moving {
+                .Ok(found) => {
+                    let steps: Vec<str> = []
+                    for (frame, jiffies) in found.steps { steps.push("($frame, $jiffies)") }
+                    out.push_str("[${std.text.join(steps, ", ")}] ")
+                    for at in 0..found.frames.len() {
+                        if at > 0 { out.push_str(", ") }
+                        push_cursor(mut out, found.frames[at])
+                    }
+                }
+                .Err(failure) => push_failure(mut out, failure)
+            }
+            out.push_byte('\n')
+        }
+    }
+}
+
+/// The system's own words are left out on both sides.
+fn unsystem(text: str) -> str {
+    let out = text.clone()
+    for kind in [std.sys.IoKind.NotFound, std.sys.IoKind.Denied, std.sys.IoKind.IsDir, std.sys.IoKind.NotDir, std.sys.IoKind.Invalid] { out = out.replace(kind.message(), "<system>") }
+    let line = std.bytes.Bytes.new()
+    push_line_text(mut line, out)
+    line.to_str() ?? "?"
+}
+fn quoted(text: str) -> str {
+    let out = ""
+    content.push_quoted(mut out, text)
+    out
+}
+fn quoted_list(texts: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for text in texts { all.push(quoted(text)) }
+    "[${std.text.join(all, ", ")}]"
+}
+fn hex(bytes: [u8]) -> str {
+    let out = ""
+    for byte in bytes { content.push_hex_byte(mut out, byte) }
+    out
+}
+fn sha16(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    hex(digest[..8])
+}
+fn refusal(failure: content.Failure) -> str { "!${failure.cause == .NotFound} ${unsystem(failure.why)}" }
+fn listed(paths: Vec<Vec<u8>>) -> str {
+    let all = std.bytes.Bytes.new()
+    let shown: Vec<str> = []
+    for at in 0..paths.len() {
+        all.push_bytes(paths[at])
+        all.push_byte('\n')
+        if at < 60 { shown.push(std.text.from_utf8_lossy(paths[at])) }
+    }
+    "${paths.len()} ${sha16(all)} ${std.text.join(shown, " ")}"
+}
+fn told_paths(result: Result<Vec<Vec<u8>>, content.Failure>) -> str { match result { .Ok(paths) => listed(paths), .Err(failure) => refusal(failure) } }
+fn told_bytes(result: Result<Vec<u8>, content.Failure>) -> str { match result { .Ok(bytes) => sha16(bytes), .Err(failure) => refusal(failure) } }
+fn told_layer(layer: Option<u64>) -> str { if layer is .Some(layer) { "Some($layer)" } else { "None" } }
+
+fn mounts(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let work = std.path.parent(list.replace("\\", "/")) ?? "."
+    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
+    for line in std.sys.Fs.read_text(list)?.lines() {
+        let parts = line.split("\t")
+        out.push_str("== ${parts[0]} ${parts[1]}\n")
+        let told = try stack(parts, "$work/cache", requests, mut out)
+        if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
+    }
+}
+fn stack(parts: Vec<str>, cache: str, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let (mount, gathered) = content.layers.gather(content.layers.GatherOptions { game_dir: parts[0].clone(), user_dir: parts[1].clone(), cache_dir: cache.clone(), dlc_order: .None })?
+    mounted(mount.layers(), gathered, requests, std.num.parse_u64(parts[2]) ?? 1, mut out)
+    let _ = mount.close()
+}
+fn mounted(layers: content.layers.Layers, found: content.layers.Gathered, requests: Vec<str>, step: u64, mut out: std.bytes.Bytes) needs { content.Reading } {
+    out.push_str("vanilla ${hex(found.vanilla_hash)} ${found.language}\n")
+    for dlc in found.dlc { out.push_str("dlc ${dlc.id} ${hex(dlc.hash)} ${if dlc.declared_checksum is .Some(sum) { "Some(${quoted(sum)})" } else { "None" }}\n") }
+    for one in found.mods { out.push_str("mod ${one.id} ${hex(one.hash)} | ${unsystem(one.display_name)} | ${unsystem(one.declared_version)}\n") }
+    for note in found.order_notes { out.push_str("note ${unsystem(note.text)} | ${if note.layers is .Some((dlc, mods)) { "Some((${quoted_list(dlc)}, ${quoted_list(mods)}))" } else { "None" }}\n") }
+    for path in found.expected_mounts { out.push_str("mount ${unsystem(path)}\n") }
+    for kind in found.mount_layers {
+        let text: str = if kind is .Some(kind) { match kind { .Dlc(id) => "dlc $id", .Mod(id) => "mod $id" } } else { "-" }
+        out.push_str("kind $text\n")
+    }
+    for name in found.mod_descriptors { out.push_str("descriptor $name\n") }
+    for (at, why) in found.withheld { out.push_str("withheld $at ${unsystem(why)}\n") }
+    for (at, why) in found.withheld_causes { out.push_str("cause $at ${unsystem(why)}\n") }
+    let effective = try layers.effective_paths()
+    let whole: str = match effective {
+        .Ok(paths) => {
+            let all: Vec<Vec<u8>> = []
+            for (path, layer) in paths {
+                let one = path.clone()
+                for byte in std.bytes.of_str(" $layer") { one.push(byte) }
+                all.push(one)
+            }
+            listed(all)
+        }
+        .Err(failure) => refusal(failure)
+    }
+    out.push_str("effective | $whole\n")
+    let shown = layers.art_paths()
+    out.push_str("art | ${listed(shown)}\n")
+    for at in 0..shown.len() {
+        if at % step != 0 { continue }
+        out.push_str("file ${std.text.from_utf8_lossy(shown[at])} | ${told_layer(layers.layer_index(shown[at]))} | ${told_bytes(try layers.read(shown[at]))}\n")
+    }
+    for request in requests {
+        let source = try layers.art_file_source(request)
+        let art: str = match source {
+            .Ok(source) => match source { .Missing => "missing", .Unmounted { layer, reason } => "unmounted $layer ${unsystem(reason)}", .Mounted { layer, path } => "mounted $layer ${std.text.from_utf8_lossy(path)}" }
+            .Err(failure) => refusal(failure)
+        }
+        let read = try layers.read_art_file(request)
+        let taken: str = match read { .Ok(read) => match read { .Mounted { bytes, .. } => sha16(bytes), _ => "-" }, .Err(failure) => refusal(failure) }
+        let has = try layers.has(request)
+        let has_text: str = match has { .Ok(has) => "$has", .Err(failure) => refusal(failure) }
+        let located = try layers.locate_uncovered(request)
+        let located_text: str = match located { .Ok(layer) => told_layer(layer), .Err(failure) => refusal(failure) }
+        out.push_str("ask ${quoted(request)} | ${told_bytes(try layers.read(request))} | ${told_bytes(try layers.read_uncovered(request))} | $has_text | ${told_layer(layers.layer_index(request))} | $located_text | $art | $taken\n")
+    }
+    let asked: Vec<(str, Vec<str>)> = [("gfx", [".gfx", ".asset"]), ("interface", [".gfx", ".gui"]), ("Interface", [".GUI"]), ("common", [".txt"]), ("common/ideas", [".txt"]), ("events", [".txt"]), ("history/states", [".txt"]), ("sound", [".asset"]), ("music", [".asset", ".txt"]), ("map", [".map", ".txt"]), ("none", [".x"]), ("gfx", ["gfx"]), ("a/../b", [".x"])]
+    for (folder, endings) in asked {
+        out.push_str("descriptors $folder ${quoted_list(endings)} | ${told_paths(try layers.descriptor_paths(folder, endings))}\n")
+        out.push_str("directory $folder | ${told_paths(try layers.directory_files(folder, endings[0]))}\n")
+    }
+    for folder in ["common/ideas/", "common/", "events/", "history/states/", "interface/", "gfx/flags/", "Common/Ideas/"] {
+        out.push_str("listed $folder | ${told_paths(try layers.listed(folder, ""))}\n")
+        out.push_str("suffix $folder | ${told_paths(try layers.listed(folder, ".TXT"))}\n")
+        out.push_str("scripts $folder | ${told_paths(try content.layers.script_files(layers, folder, ".txt"))}\n")
+        out.push_str("database $folder | ${told_paths(try content.layers.database_paths(layers, folder))}\n")
+        out.push_str("order $folder | ${listed(content.layers.load_order(folder, ".txt", shown))}\n")
+    }
+    for name in ["gfx/flags/GER.tga", "gfx/flags/GER.dds", "gfx\\flags\\GER.png", "gfx//flags//none.dds", "gfx/flags/GER", "", "map/terrain/colormap.tga", "gfx/interface/three.x"] {
+        let located = try content.layers.textures.locate_texture(layers, name)
+        let text: str = match located { .Ok(found) => match found { .Ok((path, layer)) => "$path $layer", .Err(refused) => unsystem(refused.why()) }, .Err(failure) => refusal(failure) }
+        out.push_str("texture ${quoted(name)} | $text\n")
+    }
+    let book = content.layers.Notebook.new()
+    let _ = try layers.noting(book).read_uncovered("launcher.txt")
+    let lines: Vec<str> = []
+    book.close().append_to(mut lines)
+    out.push_str("told | ${quoted_list(lines)}\n")
 }

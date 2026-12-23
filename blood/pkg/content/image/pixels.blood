@@ -1,0 +1,150 @@
+/// Plain pixels from textures, and other sizes of them.
+namespace content.image
+
+/// The largest level of a flat texture as plain pixels.
+pub fn base_pixels(texture: Texture) -> Rgba fails { content.Failure } {
+    if texture.faces != 1 { fail content.Failure.invalid("UI artwork must be a two-dimensional texture") }
+    let format = texture.format
+    let level: view MipLevel = texture.mips[0][0]
+    let (width, height) = (level.width, level.height)
+    if format == .Rgba8 { return Rgba { width, height, pixels: level.data.clone() } }
+    let texels = width.to_u64() * height.to_u64()
+    if format is .B5G6R5 | .B5G5R5A1 {
+        if level.data.len() != texels * 2 { fail content.Failure.invalid("${format.name()} UI artwork holds ${level.data.len()} bytes for ${width}x$height texels") }
+        let pixels: Vec<u8> = Vec.with_capacity(texels * 4)
+        for index in 0..texels {
+            if format.sample_16(std.bytes.load_u16_le(level.data, index * 2)) is .Some(texel) { for value in texel { pixels.push((value * 255.0f32).round().to_u8()) } }
+        }
+        return Rgba { width, height, pixels }
+    }
+    if format is .Bc7 { .. } { fail content.Failure.invalid("BC7 UI artwork has no CPU expansion") }
+    let (_, size) = format.unit()
+    let pixels: Vec<u8> = std.Vec.filled(texels * 4, 0u8)
+    let across = units(width, 4)
+    for index in 0..level.data.len() / size {
+        let block = block_pixels(level.data[index * size..(index + 1) * size], format)
+        let (x, y) = (index % across * 4, index / across * 4)
+        for dy in 0u64..4 {
+            for dx in 0u64..4 {
+                if x + dx < width.to_u64() && y + dy < height.to_u64() {
+                    let at = ((y + dy) * width.to_u64() + x + dx) * 4
+                    for channel in 0u64..4 { pixels[at + channel] = block[dy * 4 + dx][channel] }
+                }
+            }
+        }
+    }
+    Rgba { width, height, pixels }
+}
+
+priv fn unpacked(colour: u16) -> [u8; 4] {
+    let (r, g, b) = ((colour >> 11 & 31).to_u8(), (colour >> 5 & 63).to_u8(), (colour & 31).to_u8())
+    [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, 255]
+}
+
+/// The sixteen pixels of a compressed block.
+pub fn block_pixels(block: [u8], format: TextureFormat) -> [[u8; 4]; 16] {
+    let colours = if format == .Bc1 { block } else { block[8..] }
+    let (first, second) = (std.bytes.load_u16_le(colours, 0), std.bytes.load_u16_le(colours, 2))
+    let palette: [[u8; 4]; 4] = [unpacked(first), unpacked(second), [0, 0, 0, 255], [0, 0, 0, 0]]
+    let opaque = first > second || format != .Bc1
+    for channel in 0u64..3 {
+        let (a, b) = (palette[0][channel].to_u16(), palette[1][channel].to_u16())
+        palette[2][channel] = (if opaque { (2 * a + b) / 3 } else { (a + b) / 2 }).to_u8()
+        palette[3][channel] = if opaque { ((a + 2 * b) / 3).to_u8() } else { 0 }
+    }
+    if opaque { palette[3][3] = 255 }
+    let indices = std.bytes.load_u32_le(colours, 4)
+    let rgba: [[u8; 4]; 16] = [[0, 0, 0, 0]; 16]
+    for i in 0u64..16 { rgba[i] = palette[(indices >> (i * 2).to_u32() & 3).to_u64()] }
+    if format == .Bc2 {
+        let alpha = std.bytes.load_u64_le(block, 0)
+        for i in 0u64..16 { rgba[i][3] = (alpha >> i * 4 & 15).to_u8() * 17 }
+    } else if format == .Bc3 {
+        let steps: [u8; 8] = [block[0], block[1], 0, 0, 0, 0, 0, 255]
+        let n: u16 = if block[0] > block[1] { 7 } else { 5 }
+        for i in 1..n { steps[i.to_u64() + 1] = (((n - i) * block[0].to_u16() + i * block[1].to_u16()) / n).to_u8() }
+        let bits = std.bytes.load_u64_le(block, 0) >> 16u64
+        for i in 0u64..16 { rgba[i][3] = steps[bits >> i * 3 & 7] }
+    }
+    rgba
+}
+
+/// How much each old pixel gives to one new one.
+priv struct Taps { first: u64, weights: Vec<f32> }
+priv fn taps(from: u32, to: u32) -> Vec<Taps> {
+    let scale = from.to_f64() / to.to_f64()
+    let out: Vec<Taps> = Vec.with_capacity(to.to_u64())
+    for index in 0..to {
+        let (start, end) = (index.to_f64() * scale, (index + 1).to_f64() * scale)
+        let first = start.floor().to_u64()
+        let last = std.num.min(end.ceil().to_u64(), from.to_u64())
+        let weights: Vec<f32> = []
+        for source in first..last {
+            let (low, high) = (source.to_f64(), source.to_f64() + 1.0)
+            weights.push((((if end < high { end } else { high }) - (if start > low { start } else { low })) / (end - start)).to_f32())
+        }
+        out.push(Taps { first, weights })
+    }
+    out
+}
+
+/// The light of each stored value.
+priv fn light() -> Vec<f32> needs { sys.maths.C } {
+    let table: Vec<f32> = Vec.with_capacity(256)
+    for index in 0u32..256 {
+        let stored = index.to_f32() / 255.0f32
+        table.push(if stored <= 0.04045f32 { stored / 12.92f32 } else { sys.maths.C.pow((stored + 0.055f32) / 1.055f32, 2.4f32) })
+    }
+    table
+}
+priv fn unit_clamp(value: f32) -> f32 { if value < 0.0f32 { 0.0f32 } else if value > 1.0f32 { 1.0f32 } else { value } }
+priv fn stored(light: f32) -> u8 needs { sys.maths.C } {
+    let light = unit_clamp(light)
+    let value = if light <= 0.0031308f32 { light * 12.92f32 } else { 1.055f32 * sys.maths.C.pow(light, 1.0f32 / 2.4f32) - 0.055f32 }
+    (value * 255.0f32).round().to_u8()
+}
+
+/// Another size, each new pixel the mean of the area it covers, worked out in light and not in stored values.
+pub fn resample(image: Rgba, width: u32, height: u32) -> Rgba needs { sys.maths.C } {
+    let (from_width, from_height) = (image.width.to_u64(), image.height.to_u64())
+    if width == image.width && height == image.height { return image.clone() }
+    let count = width.to_u64() * height.to_u64()
+    if count == 0 || from_width * from_height == 0 || image.pixels.len() < from_width * from_height * 4 { return Rgba { width, height, pixels: std.Vec.filled(count * 4, 0u8) } }
+    let table = light()
+    let source: Vec<f32> = Vec.with_capacity(from_width * from_height * 4)
+    for index in 0..from_width * from_height {
+        let alpha = image.pixels[index * 4 + 3].to_f32() / 255.0f32
+        for channel in 0u64..3 { source.push(table[image.pixels[index * 4 + channel].to_u64()] * alpha) }
+        source.push(alpha)
+    }
+    let across = taps(image.width, width)
+    let rows: Vec<f32> = Vec.with_capacity(width.to_u64() * from_height * 4)
+    for y in 0..from_height {
+        for tap in across {
+            for channel in 0u64..4 {
+                let sum = 0.0f32
+                for offset in 0..tap.weights.len() { sum += source[((y * from_width + tap.first + offset) * 4) + channel] * tap.weights[offset] }
+                rows.push(sum)
+            }
+        }
+    }
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    for tap in taps(image.height, height) {
+        for x in 0..width.to_u64() {
+            let sums: [f32; 4] = [0.0f32; 4]
+            for channel in 0u64..4 {
+                let sum = 0.0f32
+                for offset in 0..tap.weights.len() { sum += rows[((tap.first + offset) * width.to_u64() + x) * 4 + channel] * tap.weights[offset] }
+                sums[channel] = sum
+            }
+            let alpha = unit_clamp(sums[3])
+            if alpha <= 0.0f32 {
+                for _ in 0u64..4 { pixels.push(0) }
+            } else {
+                for channel in 0u64..3 { pixels.push(stored(sums[channel] / alpha)) }
+                pixels.push((alpha * 255.0f32).round().to_u8())
+            }
+        }
+    }
+    Rgba { width, height, pixels }
+}

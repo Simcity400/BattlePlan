@@ -1,13 +1,59 @@
 /// Lists of script files in the orders the game loads them.
 namespace content.layers
 
-/// The files of one folder whose names end with `filter`, sorted by name.
-pub fn script_files(layers: Layers, folder: str, filter: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The files of one folder whose names end with `filter`, sorted by name. `folder` ends with `/`.
+pub fn script_files(layers: Layers, folder: str, filter: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let from = folder.len()
+    let files: Vec<Vec<u8>> = []
+    for path in layers.listed(folder, "")? {
+        if path.len() > from && std.bytes.find_byte(path, from, path.len(), '/') == path.len() && std.bytes.ends_with(path[from..], filter) { files.push(path.clone()) }
+    }
+    files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
+    files
+}
 /// Whether the path is a `.txt` file of the folder, which ends with `/`.
-pub fn is_database_file(path: [u8], folder: str) -> bool { sys.missing() }
+pub fn is_database_file(path: [u8], folder: str) -> bool {
+    let lower = content.parser.lower(path)
+    std.bytes.starts_with(lower, folder) && std.bytes.find_byte(lower, folder.len(), lower.len(), '/') == lower.len() && std.bytes.ends_with(lower[folder.len()..], ".txt")
+}
 /// The `.txt` files of a folder, sorted by the path as it is written.
-pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { content.Failure } { sys.missing() }
+pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { content.Failure } {
+    let files: Vec<Vec<u8>> = []
+    for (path, _) in move layers.effective_paths()? { if is_database_file(path, folder) { files.push(path.clone()) } }
+    let from = folder.len()
+    files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
+    files
+}
 /// The paths below `root` that end with `filter`: a folder's own files first, then its folders, each by name.
-pub fn load_order(root: [u8], filter: [u8], paths: [Vec<u8>]) -> Vec<Vec<u8>> { sys.missing() }
+pub fn load_order(root: [u8], filter: [u8], paths: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let kept: Vec<Vec<u8>> = []
+    for path in paths { if path.len() > root.len() && content.parser.same_word(path[..root.len()], root) && std.bytes.ends_with(path, filter) { kept.push(path[root.len()..].to_vec()) } }
+    kept.sort_by { a, b => by_folder(a, b) }
+    let out: Vec<Vec<u8>> = []
+    for path in kept {
+        let whole = std.bytes.Bytes.new()
+        whole.push_bytes(root)
+        whole.push_bytes(path)
+        out.push(whole.into_vec())
+    }
+    out
+}
+priv fn by_folder(a: [u8], b: [u8]) -> Ordering {
+    let from: u64 = 0
+    // Both have the same folders up to `from`.
+    while true {
+        let (a_end, b_end) = (std.bytes.find_byte(a, from, a.len(), '/'), std.bytes.find_byte(b, from, b.len(), '/'))
+        let (a_file, b_file) = (a_end == a.len(), b_end == b.len())
+        let same = std.slice.cmp(a[from..a_end], b[from..b_end])
+        if a_file != b_file { return if a_file { .Less } else { .Greater } }
+        if same != .Equal || a_file { return same }
+        from = a_end + 1
+    }
+    .Equal
+}
 /// The folder of a path as text.
-pub fn folder_text(path: [u8]) -> Option<str> { sys.missing() }
+pub fn folder_text(path: [u8]) -> Option<str> {
+    let end = path.len()
+    while end > 0 && path[end - 1] != '/' { end -= 1 }
+    (try std.text.from_utf8_slice(path[..if end > 0 { end - 1 } else { 0 }])).ok()
+}

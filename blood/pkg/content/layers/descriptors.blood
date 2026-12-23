@@ -1,0 +1,323 @@
+/// The descriptors of DLC and mods: where a layer lies and in which order the game mounts it.
+namespace content.layers
+
+priv fn scalar(document: content.parser.Document, key: str) -> Option<str> fails { content.Failure } {
+    let .Some(value) = document.get(key) else { return .None }
+    let .Some(text) = value.scalar_str() else { fail content.Failure.content("descriptor $key is not a UTF-8 scalar") }
+    .Some(text)
+}
+priv fn required(document: content.parser.Document, key: str) -> str fails { content.Failure } {
+    let text = scalar(document, key)? ?? ""
+    if text == "" { fail content.Failure.content("descriptor lacks $key") }
+    text
+}
+/// The text, or nothing where the descriptor says something else there.
+priv fn quietly(document: content.parser.Document, key: str) -> str { (scalar(document, key) ?? .None) ?? "" }
+
+/// Numbers of the Workshop are the same with and without zeros before them.
+pub fn mod_id_key(id: str) -> str {
+    let bytes: [u8] = id
+    for byte in bytes { if byte < '0' || byte > '9' { return id.clone() } }
+    let from: u64 = 0
+    while from + 1 < bytes.len() && bytes[from] == '0' { from += 1 }
+    cut(id, from, id.len())
+}
+pub fn same_mod_id(a: str, b: str) -> bool { mod_id_key(a) == mod_id_key(b) }
+/// Whether the id is one name and no path.
+pub fn layer_id_is_valid(id: str) -> bool {
+    if std.text.trim(id) == "" || id == "." || id == ".." { return false }
+    for c in id.chars() { if c < 32 || c >= 127 && c < 160 || c == 47 || c == 92 || c == 58 { return false } }
+    true
+}
+
+/// Absolute without links. The mark for long paths is left out.
+priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    plain(std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail system(kind) })
+}
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false } }
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .File } else { false } }
+
+priv fn windows_absolute(path: str) -> bool {
+    let bytes: [u8] = path
+    let drive = bytes.len() >= 3 && content.parser.small(bytes[0]) >= 'a' && content.parser.small(bytes[0]) <= 'z' && bytes[1] == ':' && bytes[2] is '/' | '\\'
+    drive || path.starts_with("\\\\") || path.starts_with("//")
+}
+
+/// Where a descriptor's `path` or `archive` leads.
+priv fn source_path(base: str, value: str, is_mod: bool, folder: bool) -> str needs { std.sys.Fs } fails { content.Failure } {
+    if windows_absolute(value) || value.starts_with("/") {
+        if !is_mod { fail content.Failure.invalid("DLC source must be relative to the game folder") }
+        return canonical(value) catch { content.Failure { cause, why } => {
+            fail content.Failure { cause, why: if cause == .NotFound { "its descriptor names $value, which is not on this system" } else { "its descriptor names $value, which can't be opened: $why" } }
+        } }
+    }
+    let exact = joined(base, normalize_text(value)?)
+    if folder && is_folder(exact) || !folder && is_file(exact) { return canonical(exact)? }
+    // On a system that tells `Mod` from `mod`, the names in the file count without their case.
+    let at = base.clone()
+    let parts = normalize_text(value)?.split("/")
+    for index in 0..parts.len() {
+        let names = matching(at, parts[index], if folder || index + 1 < parts.len() { .Dir } else { .File })?
+        if names.len() == 0 { fail content.Failure.not_found("$exact is not installed") }
+        at = joined(at, names[0])
+    }
+    canonical(at)?
+}
+
+priv fn read_document(path: str) -> content.parser.Document needs { std.sys.Fs } fails { content.Failure } { content.parser.parse(whole_file(path)?)? }
+
+priv struct Described { layer: Layer, document: content.parser.Document }
+
+/// A layer from its descriptor, with nothing read of its content yet.
+priv fn described(move id: str, path: str, base: str, is_mod: bool) -> Described needs { std.sys.Fs } fails { content.Failure } {
+    let bytes = whole_file(path)?
+    let document = content.parser.parse(bytes)?
+    let folder = scalar(document, "path")?
+    let archive = scalar(document, "archive")?
+    let source: LayerSource = if folder is .Some(text) && archive is .None {
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
+        .Folder(source_path(base, cut(text, 0, end), is_mod, true)?)
+    } else if archive is .Some(text) && folder is .None {
+        .Archive(source_path(base, text, is_mod, false)?)
+    } else {
+        fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
+    }
+    let replaced: Vec<Vec<u8>> = []
+    for value in document.get_all("replace_path") {
+        let .Some(text) = value.scalar() else { fail content.Failure.invalid("replace_path is not a scalar") }
+        let end = text.len()
+        while end > 0 && text[end - 1] is '/' | '\\' { end -= 1 }
+        replaced.push(normalize_path(text[..end])?)
+    }
+    if !is_mod && replaced.len() > 0 { fail content.Failure.invalid("DLC replace_path is not supported by this coverage policy") }
+    let layer = new_layer(if is_mod { .Mod } else { .Dlc }, id, source)
+    layer.descriptor_digest = .Some(if is_mod { portable_digest(document, replaced) } else { std.crypto.sha256(bytes) })
+    layer.descriptor = .Some(path.clone())
+    let name = quietly(document, "name")
+    if name != "" { layer.display_name = .Some(name) }
+    layer.replace_paths = replaced
+    Described { layer, document }
+}
+
+/// What a mod's descriptor says to the game, without what differs from one computer to the next.
+priv fn portable_digest(document: content.parser.Document, replaced: Vec<Vec<u8>>) -> [u8; 32] {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(replaced.len().to_u32())
+    for path in replaced { push_framed(mut out, path) }
+    let dependencies = document.get_all("dependencies")
+    out.push_u32_le(dependencies.len().to_u32())
+    for value in dependencies { push_value(mut out, value) }
+    std.crypto.sha256(out)
+}
+priv fn push_framed(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+priv fn push_value(mut out: std.bytes.Bytes, value: content.parser.Value) {
+    match value {
+        .Scalar(bytes) => {
+            out.push_byte(0)
+            push_framed(mut out, bytes)
+        }
+        .Block(items) => {
+            out.push_byte(1)
+            push_items(mut out, items)
+        }
+        .Tagged { tag, items } => {
+            out.push_byte(2)
+            push_framed(mut out, tag)
+            push_items(mut out, items)
+        }
+    }
+}
+priv fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
+    out.push_u32_le(items.len().to_u32())
+    for item in items {
+        if item.key is .Some(key) {
+            out.push_byte(1)
+            push_framed(mut out, key)
+        } else {
+            out.push_byte(0)
+        }
+        out.push_str(item.operator.text())
+        push_value(mut out, item.value)
+    }
+}
+
+/// The descriptors (`.dlc`) below a folder.
+priv fn find_descriptors(folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { content.Failure } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    for entry in entries {
+        if entry.kind is .Symlink { fail content.Failure.invalid("DLC directory contains a symbolic link") }
+        if entry.kind is .Dir { find_descriptors(joined(folder, entry.name), mut out)? }
+        if entry.kind is .File && entry.name.ends_with(".dlc") && entry.name != ".dlc" { out.push(joined(folder, entry.name)) }
+    }
+}
+priv fn sorted_descriptors(folder: str) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } {
+    let found: Vec<str> = []
+    find_descriptors(folder, mut found)?
+    found.sort()
+    found
+}
+
+/// The id of a mod: its number in the Workshop, or the name of its descriptor.
+priv fn mod_id(document: content.parser.Document, descriptor: str) -> str fails { content.Failure } {
+    let id = scalar(document, "remote_file_id")? ?? ""
+    if id == "" { last_name(descriptor) } else { id.clone() }
+}
+
+/// A mod that the launcher enables, on its way into the stack.
+priv struct Enabled { descriptor: str, described: Option<Described>, document: Option<content.parser.Document>, withheld: Option<str> }
+priv fn Enabled.withhold(mut enabled: Enabled, move why: str) { if enabled.withheld is .None { enabled.withheld = .Some(why) } }
+priv fn document_of(enabled: Enabled) -> Option<view content.parser.Document> from { enabled } {
+    if enabled.described is .Some(described) { return .Some(described.document) }
+    if enabled.document is .Some(document) { return .Some(document) }
+    .None
+}
+
+/// Mods of the same display name: the line for a person, and their descriptors.
+priv struct SharedName { text: str, descriptors: Vec<str> }
+
+/// The names a mod says it depends on, and what is wrong with the list.
+priv fn dependencies_of(document: content.parser.Document) -> (Vec<str>, Option<str>) {
+    let listed: Vec<str> = []
+    let refusal: Option<str> = .None
+    for value in document.get_all("dependencies") {
+        let .Some(items) = value.items() else {
+            if refusal is .None { refusal = .Some("dependencies is not a list") }
+            continue
+        }
+        for item in items {
+            if item.key is .None && item.value.scalar_str() is .Some(name) {
+                listed.push(name)
+            } else if refusal is .None {
+                refusal = .Some("dependencies lists something other than a name")
+            }
+        }
+    }
+    (listed, refusal)
+}
+
+/// The order in which the game mounts the mods: each starts with the same weight, one that others depend on
+/// gets lighter, and the lightest comes first; equal ones go by the names of their descriptors.
+priv fn mount_order(mut mods: Vec<Enabled>, mut shared: Vec<SharedName>) {
+    let count = mods.len()
+    let names: Vec<Option<str>> = []
+    let wanted: Vec<Vec<str>> = []
+    for index in 0..count {
+        let name: Option<str> = .None
+        let listed: Vec<str> = []
+        let refusals: Vec<str> = []
+        let descriptor = mods[index].descriptor.clone()
+        if document_of(mods[index]) is .Some(document) {
+            let (found, refusal) = dependencies_of(document)
+            listed = found
+            if refusal is .Some(why) { refusals.push("Mod $descriptor: $why") }
+            let own = try required(document, "name")
+            match own { .Ok(text) => name = .Some(text.clone()), .Err(failure) => refusals.push("Mod $descriptor: ${failure.why}") }
+        }
+        for why in refusals { mods[index].withhold(why.clone()) }
+        names.push(name)
+        wanted.push(listed)
+    }
+    let by_name = std.BTreeMap.new<str, Vec<u64>>()
+    for index in 0..count {
+        if names[index] is .Some(name) {
+            let own = by_name.remove(name) ?? []
+            own.push(index)
+            by_name.insert(name.clone(), own)
+        }
+    }
+    by_name.for_each { name, places => if places.len() > 1 {
+        let descriptors: Vec<str> = []
+        for index in places { descriptors.push(mods[index].descriptor.clone()) }
+        let text = "enabled mods ${std.text.join(descriptors, ", ")} share the display name "
+        content.push_quoted(mut text, name)
+        text.push("; the engine mounts only one")
+        shared.push(SharedName { text, descriptors })
+    } }
+    let needs_of: Vec<Vec<u64>> = []
+    for names in wanted {
+        let places: Vec<u64> = []
+        for name in names { for index in by_name.get_cloned(name) ?? [] { places.push(index) } }
+        needs_of.push(places)
+    }
+    let cut: Vec<bool> = std.Vec.filled(count, false)
+    for start in 0..count {
+        let seen: Vec<bool> = std.Vec.filled(count, false)
+        let stack = needs_of[start].clone()
+        while (try stack.pop()).ok() is .Some(at) {
+            if at == start {
+                cut[start] = true
+                break
+            }
+            if !seen[at] {
+                seen[at] = true
+                for index in needs_of[at] { stack.push(index) }
+            }
+        }
+    }
+    let weights: Vec<i64> = std.Vec.filled(count, 10_000i64)
+    let least = std.num.max(10_000 - count.to_i64(), 0i64)
+    let changed = true
+    while changed {
+        changed = false
+        for dependent in 0..count {
+            if cut[dependent] { continue }
+            let weight = weights[dependent]
+            for index in needs_of[dependent] {
+                if weight <= weights[index] && weights[index] > least {
+                    weights[index] -= 1
+                    changed = true
+                }
+            }
+        }
+    }
+    let places: Vec<u64> = []
+    for index in 0..count {
+        if cut[index] { mods[index].withhold("Mod ${mods[index].descriptor}: dependency cycle or chain the engine cannot order") }
+        places.push(index)
+    }
+    places.sort_by { a, b => weights[a].cmp(weights[b]).then(mods[a].descriptor.cmp(mods[b].descriptor)).then(a.cmp(b)) }
+    let taken: Vec<Option<Enabled>> = []
+    let given = std.mem.replace(mut mods, [])
+    for enabled in move given { taken.push(.Some(enabled)) }
+    for index in places { if std.mem.replace(mut taken[index], .None) is .Some(enabled) { mods.push(enabled) } }
+}
+
+/// Whether a descriptor's path leads into the Workshop folder of this very item.
+priv fn names_workshop_item(document: content.parser.Document, id: str) -> bool {
+    for key in ["path", "archive"] {
+        let parts: Vec<str> = []
+        for part in quietly(document, key).replace("\\", "/").split("/") { if part != "" && part != "." { parts.push(part.clone()) } }
+        for at in 3..std.num.max(parts.len(), 3u64) {
+            if content.parser.same_word(parts[at - 3], "workshop") && content.parser.same_word(parts[at - 2], "content") && same_mod_id(parts[at], id) { return true }
+        }
+    }
+    false
+}
+
+/// The Workshop folder of the game, if the game lies in a Steam library.
+priv fn workshop_root(game_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let common = folder_of(game_dir)
+    if !content.parser.same_word(last_name(common), "common") { return .None }
+    let library = folder_of(common)
+    let root = joined(library, "workshop/content/394360")
+    if is_folder(root) { .Some(root) } else { .None }
+}
+
+/// A reason without the places of this computer, for a recording that others will open.
+priv fn portable_reason(reason: str, roots: [(str, str)]) -> str {
+    let portable = reason.replace("\\\\?\\", "")
+    for (root, name) in roots {
+        for spelling in [root.clone(), root.replace("\\", "/")] { if spelling != "" { portable = portable.replace(spelling, name) } }
+    }
+    let bytes: [u8] = portable
+    let machine = portable.contains("\\\\") || portable.contains("//")
+    for at in 2..std.num.max(bytes.len(), 2u64) {
+        let letter = content.parser.small(bytes[at - 2])
+        machine = machine || letter >= 'a' && letter <= 'z' && bytes[at - 1] == ':' && bytes[at] is '/' | '\\'
+    }
+    if machine { "its descriptor or files cannot be read as the game reads them; the recorder's log names the cause" } else { portable }
+}

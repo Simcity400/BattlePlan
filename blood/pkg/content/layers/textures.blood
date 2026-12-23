@@ -21,8 +21,100 @@ pub enum NoTexture {
 
 /// Whether the game itself shows nothing.
 pub fn NoTexture.native_failure(refused: NoTexture) -> bool { !(refused is .Unsupported { .. } | .Undefined { .. } | .Device { .. } | .OverBudget { .. }) }
-pub fn NoTexture.why(refused: NoTexture) -> str { sys.missing() }
+pub fn NoTexture.why(refused: NoTexture) -> str {
+    match refused {
+        .Empty => "names no texture"
+        .NoExtension(name) => {
+            let out = "names texture "
+            content.push_quoted(mut out, std.text.from_utf8_lossy(name))
+            out.push(", which has no extension, so the texture extension resolver resolves nothing")
+            out
+        }
+        .Missing(tried) => {
+            let names: Vec<str> = []
+            for name in tried {
+                let quoted = ""
+                content.push_quoted(mut quoted, name)
+                names.push(quoted)
+            }
+            "names a texture no layer holds (tried [${std.text.join(names, ", ")}])"
+        }
+        .TooLarge { path, bytes } => "texture $path is $bytes bytes, past texture file loader's 16 MiB, so it does not load"
+        .Undecodable { path, reason } => "texture $path does not load in the game: $reason"
+        .Unsupported { path, reason } => "texture $path is in a form this reader does not decode: $reason"
+        .Undefined { path, reason } => "texture $path does not determine what the game draws: $reason"
+        .Device { path, reason } => "texture $path draws as the recording client's graphics device decides, which is not recorded: $reason"
+        .OverBudget { path, reason } => "texture $path is not decoded here: $reason"
+    }
+}
 
-pub fn locate_texture(layers: content.layers.Layers, name: [u8]) -> Result<(str, Vec<u8>), NoTexture> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The names the game tries for a texture, in its order: `.dds`, `.tga`, then the name as it is.
+pub fn texture_candidates(name: [u8]) -> Vec<Vec<u8>> {
+    let whole: Vec<u8> = []
+    for byte in content.parser.c_string(name) { whole.push(if byte == '\\' { '/' } else { byte }) }
+    let dot = whole.len()
+    while dot > 0 && whole[dot - 1] != '.' { dot -= 1 }
+    if dot == 0 { return [] }
+    let out: Vec<Vec<u8>> = []
+    for ending in ["dds", "tga"] {
+        let one = whole[..dot].to_vec()
+        for byte in std.bytes.of_str(ending) { one.push(byte) }
+        out.push(one)
+    }
+    out.push(whole)
+    out
+}
+/// Without empty parts.
+priv fn request_of(candidate: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for byte in candidate { if byte != '/' || out.len() > 0 && out[out.len() - 1] != '/' { out.push(byte) } }
+    if out.len() > 0 && out[out.len() - 1] == '/' { out.truncate(out.len() - 1) }
+    out
+}
+
+/// The path and the layer of the texture a name stands for.
+pub fn locate_texture(layers: content.layers.Layers, name: [u8]) -> Result<(str, u64), NoTexture> needs { content.Reading } fails { content.Failure } {
+    let name = content.parser.c_string(name)
+    if name.len() == 0 { return .Err(.Empty) }
+    let candidates = texture_candidates(name)
+    if candidates.len() == 0 { return .Err(.NoExtension(name.to_vec())) }
+    let tried: Vec<str> = []
+    for candidate in candidates {
+        let path = request_of(candidate)
+        tried.push(std.text.from_utf8_lossy(candidate))
+        if layers.locate_uncovered(path)? is .Some(layer) { return .Ok((std.text.from_utf8_lossy(path), layer)) }
+    }
+    .Err(.Missing(tried))
+}
 /// The texture a name stands for; `max_texels` bounds the picture.
-pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode, max_texels: Option<u64>) -> Result<Texture, NoTexture> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode, max_texels: Option<u64>) -> Result<Texture, NoTexture> needs { content.Reading } fails { content.Failure } {
+    let name = content.parser.c_string(name)
+    if name.len() == 0 { return .Err(.Empty) }
+    let candidates = texture_candidates(name)
+    if candidates.len() == 0 { return .Err(.NoExtension(name.to_vec())) }
+    let tried: Vec<str> = []
+    for candidate in candidates {
+        let request = request_of(candidate)
+        let path = std.text.from_utf8_lossy(request)
+        tried.push(std.text.from_utf8_lossy(candidate))
+        let read = try layers.read_uncovered(request)
+        match read {
+            .Err(failure) => if failure.cause != .NotFound { fail failure.clone() }
+            .Ok(bytes) => {
+                if bytes.len() > 16777216 { return .Err(.TooLarge { path, bytes: bytes.len() }) }
+                let decoded = try content.image.decode_texture(name, bytes, decode, max_texels)
+                return match move decoded {
+                    .Ok(image) => .Ok(Texture { path, width: image.width, height: image.height, image })
+                    .Err(refused) => .Err(match refused {
+                        .Undecodable(why) => .Undecodable { path, reason: why.clone() }
+                        .Unsupported(why) => .Unsupported { path, reason: why.clone() }
+                        .Undefined(why) => .Undefined { path, reason: why.clone() }
+                        .Device(why) => .Device { path, reason: why.clone() }
+                        .OverBudget(why) => .OverBudget { path, reason: why.clone() }
+                    })
+                }
+            }
+        }
+    }
+    .Err(.Missing(tried))
+}
