@@ -210,7 +210,7 @@ priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe
     if country == 0 { .None } else { .Some(country) }
 }
 priv fn CommandOwners.wing_country(owners: CommandOwners, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let given: i32 = owned(pointer, exe.sites.after_strength(engine.parts.AirWing.COUNTRY_OVERRIDE.offset))?
+    let given: i32 = owned(pointer, engine.parts.AirWing.COUNTRY_OVERRIDE.now().offset)?
     if given > 0 { return given.to_u32() }
     let pool: u64 = owned(pointer, engine.parts.AirWing.POOL.offset)?
     let _ = owners.identity(pool, .WingPool)?
@@ -256,7 +256,7 @@ priv fn CommandOwners.location(owners: CommandOwners, id: u32, is_province: bool
 }
 
 /// Whose building of this kind stands in a state.
-priv fn CommandOwners.building(owners: CommandOwners, index: u32, state: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn CommandOwners.building(owners: CommandOwners, index: u32, state: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let known = owners.buildings
     if owned<u64>(command_site(engine.parts.BuildingDatabase.SINGLETON_RVA)?, 0)? != known.database || building_header(known.database)?[..] != known.header[..] { return refused("command building definitions changed")? }
     let kind: Option<CommandBuilding> = .None
