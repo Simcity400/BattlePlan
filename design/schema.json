@@ -1908,6 +1908,8 @@
    "aircraftFlagHeight",
    "aircraftStatusDotRadius",
    "detailRowHeight",
+   "detailMixWidth",
+   "detailMixHeight",
    "iconArcStepsCount",
    "settingsMaxWidth",
    "settingsPadBottom",

@@ -7128,6 +7128,7 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "engine-reference-values",
+ "game-base",
  "game-model",
  "replay-data",
  "views",

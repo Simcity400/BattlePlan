@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
-use widget_data::date::format_date_time;
+use widget_data::date::format_day;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
@@ -353,7 +353,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     match completed {
         Some(Cell::Value(when)) if when.measured().is_some() => {
             let hour = when.measured().and_then(|when| i32::try_from(when.trunc()).ok());
-            shown.push(TipRow::new(COMPLETED, hour.map_or_else(|| dash(NO_ROW), |hour| text(format_date_time(hour)))));
+            shown.push(TipRow::new(COMPLETED, hour.map_or_else(|| dash(NO_ROW), |hour| text(format_day(hour)))));
         }
         _ => {
             if let Some(value) = cell_value(&state, at, native_research::projects::COL_PROGRESS) {
@@ -427,7 +427,7 @@ fn person(frame: &DecodedFrame, names: &dataset::Names, reference: u64) -> TipVa
 fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content: Result<&Text, &str>, subject: &ProjectSubject, hour: i32) {
     let frame = reads.frame;
     let read = frame.complete::<tables::SliceReads>().ok().and_then(|reads| replay_data::sliced::read_hour(reads, TableId::Projects, subject.owner));
-    shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
+    shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_day(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
         shown.push(TipRow::new(crate::missing::BLANK_VALUE, text(String::new())));
@@ -582,7 +582,7 @@ fn iterations(
                 ),
             };
             let label = if reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
-            shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
+            shown.push(indented(TipRow::new(format_day(row.date), text(label))));
             let chosen = match (authored, &option) {
                 (Some(found), Ok(option)) => chosen(found, option),
                 (None, _) => Err(reward.as_ref().err().cloned().unwrap_or_else(|| NO_DEFINITION.to_owned())),

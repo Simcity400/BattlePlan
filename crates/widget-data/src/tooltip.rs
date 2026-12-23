@@ -335,11 +335,21 @@ pub struct TipRow {
     pub of: Option<Of>,
     pub date: Option<i32>,
     pub aside: Option<(Of, String)>,
+    pub cells: Vec<String>,
+    pub mix: Vec<Share>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Share {
+    pub name: String,
+    pub figure: String,
+    pub paint: Paint,
+    pub amount: u64,
 }
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, label_icon: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
+        Self { label: label.into(), value, swatch: None, label_icon: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None, cells: Vec::new(), mix: Vec::new() }
     }
 
     pub fn rest(count: usize) -> Self {

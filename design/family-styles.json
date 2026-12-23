@@ -2587,6 +2587,8 @@
   "aircraftFlagHeight": 18,
   "aircraftStatusDotRadius": 3,
   "detailRowHeight": 24,
+  "detailMixWidth": 88,
+  "detailMixHeight": 8,
   "iconArcStepsCount": 16,
   "settingsMaxWidth": 896,
   "settingsPadBottom": 64,
