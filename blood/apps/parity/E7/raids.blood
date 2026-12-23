@@ -1,0 +1,223 @@
+/// Raids, the score of the game, aces and orders.
+namespace parity_e7
+
+/// Says that nobody writes to designs.
+struct Quiet {}
+impl engine.equipment.StatWitness for Quiet { fn quiet(_own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(3, 4) } }
+
+fn push_raids(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows = engine.air.RaidSystemRows {}
+    let tokens = engine.world.TypeTokens.empty()
+    let walk = engine.air.RaidSystem.walk(state, mut rows, mut tokens)
+    all(mut out, "raid country", walk.parents, rows.parents)
+    say(mut out, "raids", walk.instances)
+    for r in rows.instances {
+        say_two(mut out, "raid", r, r.key())
+        out.push("raid end")
+        r.end_hour.tell(mut out)
+        r.end_hour_refusal.tell(mut out)
+        r.completion_country.tell(mut out)
+        r.completion_country_refusal.tell(mut out)
+        out.push("\n")
+        for one in rows.show_for[r.show_for_start..r.show_for_start + r.show_for_len] { say(mut out, "raid shown for", one) }
+    }
+    all(mut out, "raid rest", walk.cooldowns, rows.cooldowns)
+    if walk.parents is .Unavailable(_) { } else {
+        out.push("raid kinds")
+        each(mut out, rows.type_tokens)
+        out.push("\n")
+    }
+
+    let memo = engine.world.DefinitionMemo.try_with_capacity(64)
+    let loud_rows: Vec<engine.air.RaidSpeedInputsRow> = []
+    let loud_speeds: Vec<i64> = []
+    let loud = try engine.air.RaidSpeedInputs.walk(state, memo, mut loud_rows, mut loud_speeds, engine.equipment.NoWitness {})
+    push_raid_speeds(loud, loud_rows, loud_speeds, mut out)
+    let other_memo = engine.world.DefinitionMemo.try_with_capacity(64)
+    let quiet_rows: Vec<engine.air.RaidSpeedInputsRow> = []
+    let quiet_speeds: Vec<i64> = []
+    let quiet = try engine.air.RaidSpeedInputs.walk(state, other_memo, mut quiet_rows, mut quiet_speeds, Quiet {})
+    push_raid_speeds(quiet, quiet_rows, quiet_speeds, mut out)
+    let ends: [Option<i32>; 5] = [.None, .Some(0), .Some(-1), .Some(100), .Some(40)]
+    for hour in [0i32, 100] {
+        for end in ends { for phase in -1i32..6 { for outcome in -1i32..6 { say(mut out, "raid lives", engine.air.RaidSpeedInputs.live(phase, outcome, end, hour)) } } }
+    }
+
+    let planes: Vec<engine.air.RaidEquipmentRow> = []
+    let arenas = engine.air.RaidEquipmentArenas {}
+    let done = try engine.air.RaidEquipment.walk(state, mut planes, mut arenas)
+    listed(mut out, "raid equipment", done, planes)
+    if done is .Ok(_) {
+        for row in planes {
+            say(mut out, "raid equipment key", row.key())
+            for at in row.items_start..row.items_start + row.items_len { say_two(mut out, "raid variant", arenas.variants[at], arenas.amounts[at]) }
+            for at in row.archetypes_start..row.archetypes_start + row.archetypes_len { say_two(mut out, "raid archetype", arenas.archetype_tokens[at], arenas.archetype_amounts[at]) }
+        }
+    }
+
+    let operands: Vec<engine.air.RaidTooltipOperandsRow> = []
+    let told = try engine.air.RaidTooltipOperands.walk(state, mut operands)
+    listed(mut out, "raid operand", told, operands)
+}
+priv fn push_raid_speeds(done: Result<(), engine.memory.Refused>, rows: [engine.air.RaidSpeedInputsRow], speeds: [i64], mut out: str) {
+    listed(mut out, "raid speed", done, rows)
+    if done is .Err(_) { return }
+    for row in rows {
+        say(mut out, "raid speed key", row.key())
+        for one in speeds[row.transport_start..row.transport_start + row.transport_len] { say(mut out, "raid transport", one) }
+    }
+}
+
+fn push_launches(state: u64, times: u64, mut kept: engine.air.VolunteerAir, mut out: str) needs { engine.memory.Game } {
+    let certificates: [Option<(u64, u64, u64)>; 4] = [.None, .Some((1, 2, 3)), .Some((1, 2, 3)), .Some((1, 2, 4))]
+    for nth in 0..times {
+        let memo = engine.world.DefinitionMemo.try_with_capacity(4096)
+        let rows = engine.air.RaidLaunchInputsRows {}
+        let nobody = engine.air.VolunteerAir.new()
+        if nth != 0 { kept.prepare(certificates[nth]) }
+        let walk = if nth == 0 { engine.air.RaidLaunchInputs.walk(state, memo, { _slot => true }, mut rows, mut nobody) }
+            else { engine.air.RaidLaunchInputs.walk(state, memo, { slot => nth % 2 == 0 || slot % 3 == 1 }, mut rows, mut kept) }
+        all(mut out, "launch", walk.countries, rows.countries)
+        if walk.countries is .Unavailable(_) { } else { for one in rows.reservations { say(mut out, "launch reserved", one) } }
+        all(mut out, "launch power", walk.command_power, rows.command_power)
+        all(mut out, "launch stock", walk.archetypes, rows.archetypes)
+        all(mut out, "launch site", walk.sites, rows.sites)
+        all(mut out, "launch ace", walk.aces, rows.aces)
+    }
+}
+
+fn push_score(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.air.GameScoreInputsCountryRow> = []
+    let fleets: Vec<engine.air.FleetCount> = []
+    let walk = engine.air.GameScoreInputs.walk_country_inputs(state, mut rows, mut fleets)
+    out.push("score")
+    walk.outcome.tell(mut out)
+    walk.slot_zero_null.tell(mut out)
+    walk.slot_zero_refusal.tell(mut out)
+    out.push("\n")
+    if walk.outcome is .Unavailable(_) { } else {
+        for row in rows { say(mut out, "score country", row) }
+        for row in fleets { say(mut out, "score fleet", row) }
+    }
+    let factors = engine.air.GameScoreInputs.read_multipliers()
+    out.push("score factors")
+    factors.total_raw.tell(mut out)
+    factors.army_raw.tell(mut out)
+    factors.navy_raw.tell(mut out)
+    factors.air_raw.tell(mut out)
+    factors.industry_raw.tell(mut out)
+    factors.land_raw.tell(mut out)
+    out.push("\n")
+    let roots: Vec<u64> = []
+    let counted = try engine.air.AirKamikaze.country_air_roots(state, 0, 1, mut roots)
+    if counted is .Err(_) { return }
+    for at in 0..roots.len() {
+        for slot in [at.to_u32(), 0] {
+            let entry: Option<u64> = if roots[at] == 0 { .None } else { .Some(roots[at]) }
+            let sites: Vec<engine.air.AirSite> = []
+            let read = engine.air.GameScoreInputs.read_first_sites(slot, entry, mut sites)
+            let words = match read.state {
+                .Unknown => read.error
+                .Absent => "absent"
+                .Present => "present"
+            }
+            say_two(mut out, "score sites", slot, words)
+            if read.state == .Present { for site in sites { say(mut out, "score site", site) } }
+        }
+    }
+}
+
+fn push_aces(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.air.AceRow> = []
+    let names: Vec<u8> = []
+    let done = try engine.air.Ace.walk(state, mut rows, mut names)
+    listed(mut out, "ace", done, rows)
+    if done is .Ok(_) { say_text(mut out, "ace names", names) }
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return }
+    for slot in 1..countries.count() {
+        if slot % 9 != 1 { continue }
+        let at = try countries.at(slot)
+        let .Ok(.Some(country)) = at else { continue }
+        for (gender, index) in [(0u8, 0i32), (1, 3), (2, 1), (3, 0), (1, -1), (0, 9999)] {
+            let found = try engine.air.Ace.portrait_sources(country, gender, index)
+            out.push("ace portrait $slot $gender $index")
+            match found {
+                .Ok(texts) => each(mut out, texts)
+                .Err(refused) => refused.why.tell(mut out)
+            }
+            out.push("\n")
+        }
+    }
+}
+
+fn push_commands(state: u64, mut out: str) needs { engine.memory.Game } {
+    let sites = try engine.air.CommandInputs.idler_sites()
+    let idler = try engine.air.CommandInputs.in_game_idler()
+    let paused = try engine.air.CommandInputs.paused()
+    out.push("idler")
+    match sites {
+        .Ok(_) => out.push(" 0")
+        .Err(refused) => refused.why.tell(mut out)
+    }
+    idler.tell(mut out)
+    paused.tell(mut out)
+    out.push("\n")
+    if idler is .Ok(.Some(address)) {
+        let is_paused = try engine.air.CommandInputs.idler_paused(address)
+        say(mut out, "idler paused", is_paused)
+    }
+    let numbers = [country for country in 0..260u32]
+    numbers.push(500)
+    numbers.push(60_000)
+    numbers.push(std.u32.MAX)
+    for country in numbers {
+        let tag = try engine.air.CommandInputs.country_tag(state, country)
+        let alone = try engine.air.CommandInputs.autonomous(state, country)
+        out.push("country $country")
+        tag.tell(mut out)
+        alone.tell(mut out)
+        out.push("\n")
+        for actor in [0u32, country, country ^ 1, std.u32.MAX] {
+            let there = try engine.air.CommandInputs.manual_country(state, country, actor)
+            let back = try engine.air.CommandInputs.manual_country(state, actor, country)
+            say_two(mut out, "manual", there, back)
+        }
+    }
+    let header = try engine.air.CommandInputs.header(state)
+    let none = try engine.air.CommandInputs.header(0)
+    say_two(mut out, "header", header, none)
+    let player = try engine.air.CommandInputs.player_at(state)
+    say(mut out, "player", player)
+}
+
+/// The orders and the people that a graft has made up. A person has no class.
+fn push_orders(state: u64, orders: [[u64; 4]], tables: exe.commands.CommandTables, module: u64, mut out: str) needs { engine.memory.Game } {
+    if orders.len() == 0 { return }
+    let read = try engine.air.CommandBuildings.read()
+    if read is .Err(refused) { say(mut out, "order buildings", refused.why) }
+    for order in orders {
+        let header = try engine.air.CommandInputs.header(order[0])
+        say(mut out, "header", header)
+        if order[1] == 0 {
+            let player = try engine.air.CommandInputs.player_at(order[0])
+            say(mut out, "player", player)
+            continue
+        }
+        let .Ok(buildings) = read else { continue }
+        for kind in tables.kinds {
+            if kind.vtable.to_u64() != order[1] { continue }
+            let owners = engine.air.CommandOwners.new(state, module, tables, buildings)
+            let owner = try owners.target(order[0], kind.target, order[2].to_u32().to_i32(), order[3].to_u32())
+            out.push("order ${order[1]} ${order[2]} ${order[3]}")
+            match owner {
+                .Ok(.Country(country)) => out.push(" 0 $country")
+                .Ok(.Automatic) => out.push(" 1 0")
+                .Ok(.Unknown) => out.push(" 2 0")
+                .Err(refused) => refused.why.tell(mut out)
+            }
+            out.push("\n")
+            break
+        }
+    }
+}

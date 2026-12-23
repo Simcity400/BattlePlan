@@ -1,8 +1,0 @@
-namespace engine.air
-
-pub struct CommandInputsOwnersInputs {}
-
-@derive(Copy, Eq)
-pub enum CommandInputsOwnersResolution { Country(u32), Automatic, Unknown }
-
-pub fn CommandInputsOwnersInputs.new() -> CommandInputsOwnersInputs needs { engine.memory.Game } { sys.missing() }

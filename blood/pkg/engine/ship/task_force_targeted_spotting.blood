@@ -1,6 +1,38 @@
+/// How much easier a country finds the ships of whoever holds a place.
 namespace engine.ship
 
 @derive(Copy)
 pub struct TaskForceTargetedSpotting {}
 
-pub fn TaskForceTargetedSpotting.read(countries: engine.country.CountryReader, roster: engine.memory.Country, location: Option<u64>) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const SPOTTING: Words = Words { withheld: "targeted spotting vtable withheld", mismatch: "targeted spotting source identity mismatch" }
+priv const NO_SPOTTING_SOURCE: str = "targeted spotting source unreadable or null"
+
+priv fn check_spotting(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(found) = table_at(object) else { fail engine.memory.Refused { why: NO_SPOTTING_SOURCE } }
+    if found != site(table, SPOTTING.withheld)? { fail engine.memory.Refused { why: SPOTTING.mismatch } }
+}
+/// The place of a country in the game's lists, 0 for none and for one that is linked to none.
+priv fn spotting_slot(countries: engine.country.CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { 0 } else { countries.link(raw)? ?? 0 } }
+
+/// The modifier of `roster` against the one who controls the province at `location`.
+pub fn TaskForceTargetedSpotting.read(countries: engine.country.CountryReader, roster: engine.memory.Country, location: Option<u64>) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(place) = location else { fail engine.memory.Refused { why: "targeted spotting original location unavailable" } }
+    check_spotting(place, engine.world.Province.VTABLE_RVA)?
+    let selected = spotting_slot(countries, the<engine.world.Province>(place).expect(engine.world.Province.CONTROLLER, NO_SPOTTING_SOURCE)?)?
+    let diplomacy = the<engine.country.Country>(roster.pointer).expect(engine.country.Country.DIPLOMACY_STATUS, NO_SPOTTING_SOURCE)?
+    check_spotting(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)?
+    let holder = the<engine.parts.DiplomacyStatus>(diplomacy)
+    if holder.expect(engine.parts.DiplomacyStatus.COUNTRY, NO_SPOTTING_SOURCE)? != roster.pointer { fail engine.memory.Refused { why: "targeted spotting diplomacy owner mismatch" } }
+    let relations = holder.list(engine.parts.DiplomacyStatus.RELATIONS, 8)
+    if relations.is_none() { fail engine.memory.Refused { why: "targeted spotting relation matrix invalid" } }
+    let status = registered(relations, selected) ?? 0
+    if status == 0 { fail engine.memory.Refused { why: "targeted spotting relation slot unreadable or absent" } }
+    check_spotting(status, engine.country.RelationStatus.VTABLE_RVA)?
+    let relation = the<engine.country.RelationStatus>(status)
+    if relation.expect(engine.country.RelationStatus.DIPLOMACY_STATUS, NO_SPOTTING_SOURCE)? != diplomacy { fail engine.memory.Refused { why: "targeted spotting relation owner mismatch" } }
+    let target = relation.expect(engine.country.RelationStatus.TARGET_COUNTRY, NO_SPOTTING_SOURCE)?
+    if spotting_slot(countries, target)? != selected { fail engine.memory.Refused { why: "targeted spotting relation target mismatch" } }
+    let value = [engine.memory.ModifierValue { raw: 0, present: false }]
+    engine.world.ModifierAccumulator.lookup_many_at(relation.address_of(engine.country.RelationStatus.MODIFIER_ACCUMULATOR), [game.values.modifier_keys.SPOTTING_CHANCE_AGAINST], mut value)?
+    value[0]
+}

@@ -1,0 +1,184 @@
+namespace engine.air
+
+priv const RAID_SYSTEM: u64 = 0x40_0000
+priv const RAID_PARENTS: u64 = 0x41_0000
+priv const RAID_CHILDREN: u64 = 0x42_0000
+priv const RAID: u64 = 0x43_0000
+priv const RAID_PROVINCE: u64 = 0x44_0000
+priv const RAID_KINDS: u64 = 0x45_0000
+priv const RAID_KIND: u64 = 0x46_0000
+priv const RAID_SHOWN: u64 = 0x47_0000
+priv const RAID_RESTS: u64 = 0x48_0000
+priv const SECOND_PARENT: u64 = RAID_PARENTS + engine.world.CountryRaidStatus.STRIDE
+/// Where a country's status has its lists: raids, kinds used, resting targets, kinds it may plan.
+priv const STATUS_LISTS: [u64; 4] = [0x18, 0x30, 0x48, 0x68]
+priv const REST_TABLE: exe.Rva = exe.Rva { at: 0x2a4_6878 }
+
+/// Slot 0 belongs to nobody. Country 3 in slot 1 has one raid, whose reference has the highest number there is.
+/// Number 2 is linked to nobody.
+priv fn raid_game() -> Made {
+    let made = Made.new()
+    made.countries(2, 2)
+    made.u32(GAME + 0x4008, 0)
+    made.u32(country_at(1) + engine.country.Country.ID.offset, 3)
+    made.u64(GAME + engine.world.GameState.RAID_SYSTEM.offset, RAID_SYSTEM)
+    made.table(RAID_SYSTEM, engine.parts.RaidSystem.VTABLE_RVA)
+    made.list(RAID_SYSTEM + engine.parts.RaidSystem.COUNTRY_STATUSES.offset, RAID_PARENTS, 2)
+    made.zeros(RAID_PARENTS, 2 * engine.world.CountryRaidStatus.STRIDE)
+    for (parent, country) in [(RAID_PARENTS, -1i32), (SECOND_PARENT, 3)] {
+        made.table(parent, RAID_STATUS_TABLE)
+        made.i32(parent + 8, country)
+    }
+    made.list(SECOND_PARENT + STATUS_LISTS[3], RAID_KINDS, 2)
+    made.list(SECOND_PARENT + STATUS_LISTS[1], RAID_KINDS, 1)
+    made.u64(RAID_KINDS, RAID_KIND)
+    made.u64(RAID_KINDS + 8, RAID_KIND)
+    made.table(RAID_KIND, engine.world.RaidDatabase.TYPE_VTABLE_RVA)
+    made.u32(RAID_KIND + engine.world.RaidDatabase.TYPE_TOKEN.offset, 0x4242)
+    made.list(SECOND_PARENT + STATUS_LISTS[0], RAID_CHILDREN, 1)
+    made.u64(RAID_CHILDREN, RAID)
+    made.zeros(RAID, 0x1e0)
+    made.table(RAID, RaidInstance.VTABLE_RVA)
+    made.u32(RAID + RaidInstance.REFERENCE_TYPE.offset, RaidInstance.TYPE)
+    made.u32(RAID + RaidInstance.ID.offset, std.u32.MAX)
+    made.i32(RAID + RaidInstance.PHASE.offset, 3)
+    made.i64(RAID + RaidInstance.DISTANCE.offset, 2_210_000)
+    made.i32(RAID + RaidInstance.PREPARATION_HOURS.offset, 360)
+    made.list(RAID + RaidInstance.SHOW_FOR_COUNTRIES.offset, RAID_SHOWN, 2)
+    made.u32(RAID_SHOWN, 3)
+    made.u32(RAID_SHOWN + 4, 9)
+    let source = RAID + RaidInstance.SOURCE.offset
+    made.u32(source + RaidSource.KIND.offset, 5)
+    made.u8(source + RaidSource.KIND_PRESENT.offset, 1)
+    made.i32(source + RaidSource.BUILDING_LOCATION.offset, 7301)
+    made.u32(source + RaidSource.BUILDING_TYPE.offset, 77)
+    made.i32(source + RaidSource.BUILDING_COUNTRY.offset, -1)
+    made.u64(source + RaidSource.PROVINCE.offset, RAID_PROVINCE)
+    made.u32(source + RaidSource.SHIP_REFERENCE_TYPE.offset, std.u32.MAX)
+    made.u32(source + RaidSource.SHIP_REFERENCE_ID.offset, 0x8765_4321)
+    made.i32(source + RaidSource.COUNTRY.offset, 1)
+    made.table(RAID_PROVINCE, engine.world.Province.VTABLE_RVA)
+    made.u32(RAID_PROVINCE + engine.world.Province.ID.offset, 450)
+    made
+}
+priv fn raids_of(made: Made, game: exe.sites.Synthetic) -> (RaidSystemWalk, RaidSystemRows) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(game), engine.memory.Known.Nothing } {
+        let rows = RaidSystemRows {}
+        let tokens = engine.world.TypeTokens.empty()
+        let walk = RaidSystem.walk(GAME, mut rows, mut tokens)
+        (walk, rows)
+    }
+}
+priv fn only_raid(made: Made) -> RaidInstanceRow {
+    let (walk, rows) = raids_of(made, synthetic())
+    assert walk.instances == engine.memory.Outcome.Rows(1)
+    rows.instances[0].clone()
+}
+
+test "raids keep their numbers, and statuses of nobody stay" {
+    let (walk, rows) = raids_of(raid_game(), synthetic())
+    assert walk.parents == engine.memory.Outcome.Rows(2) && walk.instances == engine.memory.Outcome.Rows(1)
+    assert rows.parents[0].country == -1 && rows.parents[1].country == 3 && rows.parents[1].canonical_slot == 1
+    assert (rows.parents[1].eligible_start, rows.parents[1].eligible_len, rows.parents[1].used_start, rows.parents[1].used_len) == (0u64, 2u64, 2u64, 1u64)
+    assert rows.type_tokens == [0x4242u32, 0x4242, 0x4242] && rows.show_for == [3u32, 9]
+    let raid = rows.instances[0]
+    assert raid.key() == ((84u64 << 32) | 0xffff_ffff) && raid.show_for_start == 0 && raid.show_for_len == 2
+    assert raid.travelled == 2_210_000 && raid.preparation_hours == 360
+    assert raid.source == RaidSourceRow {
+        kind: .Some(5), kind_present: 1, province: 450, ship_reference_type: std.u32.MAX, ship_reference_id: 0x8765_4321
+        country: 1, building_type: 77, building_location: 7301, building_country: -1
+    }
+}
+
+test "a source without a kind says so, whatever lies there" {
+    let made = raid_game()
+    made.u8(RAID + RaidInstance.SOURCE.offset + RaidSource.KIND_PRESENT.offset, 0)
+    made.forget(RAID + RaidInstance.SOURCE.offset + RaidSource.KIND.offset)
+    let source = only_raid(made).source
+    assert source.kind.is_none() && source.kind_present == 0 && source.province == 450
+}
+
+test "a raid that is not sound loses the raids, not the statuses" {
+    for (offset, value) in [
+        (RaidInstance.PHASE.offset, 6u32), (RaidInstance.OUTCOME.offset, 6), (RaidInstance.REFERENCE_TYPE.offset, 83), (RaidInstance.ID.offset, 0), (RaidInstance.DETECTED.offset, 2)
+        (RaidInstance.SOURCE.offset + RaidSource.KIND_PRESENT.offset, 2), (RaidInstance.SOURCE.offset + RaidSource.KIND.offset, 6)
+    ] {
+        let made = raid_game()
+        made.u32(RAID + offset, value)
+        let (walk, rows) = raids_of(made, synthetic())
+        assert walk.parents == engine.memory.Outcome.Rows(2) && walk.instances is .Unavailable(_) && rows.instances.len() == 0
+    }
+}
+
+test "statuses are refused by name" {
+    let made = raid_game()
+    made.i32(RAID_PARENTS + 8, 3)
+    assert raids_of(made, synthetic()).0.parents == engine.memory.Outcome.Unavailable("raid parent country differs from canonical slot")
+    let twice = raid_game()
+    twice.list(SECOND_PARENT + STATUS_LISTS[0], RAID_CHILDREN, 2)
+    twice.u64(RAID_CHILDREN + 8, RAID)
+    assert raids_of(twice, synthetic()).0.instances == engine.memory.Outcome.Unavailable("duplicate raid instance reference")
+    twice.u32(RAID_SYSTEM + engine.parts.RaidSystem.COUNTRY_STATUSES.offset + 8, 1)
+    assert raids_of(twice, synthetic()).0.parents is .Unavailable(_)
+}
+
+test "without a status nobody asks for the countries" {
+    let made = raid_game()
+    made.list(RAID_SYSTEM + engine.parts.RaidSystem.COUNTRY_STATUSES.offset, 0, 0)
+    made.list(GAME + engine.world.GameState.COUNTRIES.offset, 0, 0)
+    let (walk, _) = raids_of(made, synthetic())
+    assert walk.parents == engine.memory.Outcome.Rows(0) && walk.instances == engine.memory.Outcome.Rows(0)
+    made.u64(RAID_SYSTEM, 0)
+    assert raids_of(made, synthetic()).0.parents is .Unavailable(_)
+}
+
+test "resting targets keep their order, and one whose leader is lost is counted" {
+    let made = raid_game()
+    made.list(SECOND_PARENT + STATUS_LISTS[2], RAID_RESTS, 2)
+    made.zeros(RAID_RESTS, 0x80)
+    for i in 0..2u64 {
+        let rest = RAID_RESTS + i * 0x40
+        made.table(rest, REST_TABLE)
+        made.u64(rest + 8, RAID_KIND)
+        made.u64(rest + 0x10 + engine.world.RaidTarget.PROVINCE_ARM.offset, RAID_PROVINCE)
+        made.i32(rest + 0x38, 30 + i.to_i32())
+    }
+    let (walk, rows) = raids_of(made, synthetic())
+    assert walk.cooldowns == engine.memory.Outcome.Rows(2) && rows.cooldowns[0].owner_slot == 1 && rows.cooldowns[0].ordinal == 0
+    assert rows.cooldowns[0].raid_type == 0x4242 && rows.cooldowns[0].scope.province == 450 && rows.cooldowns[1].days == 31
+    // The first names a leader now, whom nobody can find.
+    made.u64(RAID_RESTS + 0x10 + engine.world.RaidTarget.PROVINCE_ARM.offset, 0)
+    made.u64(RAID_RESTS + 0x10 + 0x18, (5u64 << 32) | 71)
+    let (less, left) = raids_of(made, synthetic())
+    assert less.cooldowns == engine.memory.Outcome.Partial { rows: 1, unread: 1 } && left.cooldowns[0].ordinal == 1
+}
+
+test "the end of a raid and the country it met are lost one by one" {
+    let made = raid_game()
+    let begun = only_raid(made)
+    assert begun.end_hour == Option.Some(Option<i32>.None) && begun.end_hour_refusal.is_none() && begun.completion_country == Option.Some(Option<u32>.None) && begun.completion_country_refusal.is_none()
+    made.i32(RAID + RaidInstance.PHASE.offset, game.values.raids.PHASE_ENDED)
+    made.i32(RAID + RaidInstance.OUTCOME.offset, 3)
+    made.table(RAID + RaidInstance.END_DATE.offset, engine.parts.GameDate.VTABLE_RVA)
+    made.i32(RAID + RaidInstance.END_HOUR.offset, 42_000)
+    made.table(RAID + RaidInstance.END_PERSISTENT_VTABLE.offset, engine.parts.GameDate.PERSISTENT_VTABLE_RVA)
+    made.u8(RAID + RaidInstance.END_PRESENT.offset, 1)
+    made.i32(RAID + RaidInstance.COMPLETION_COUNTRY.offset, 3)
+    let ended = only_raid(made)
+    assert ended.end_hour == Option.Some(Option.Some(42_000i32)) && ended.completion_country == Option.Some(Option.Some(3u32))
+    for (raw, words) in [(-1i32, RaidInstance.COMPLETION_COUNTRY_NEGATIVE), (2, RaidInstance.COMPLETION_COUNTRY_UNLINKED), (99, RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE)] {
+        let odd = Made { bytes: made.bytes.clone() }
+        odd.i32(RAID + RaidInstance.COMPLETION_COUNTRY.offset, raw)
+        let raid = only_raid(odd)
+        assert raid.end_hour == Option.Some(Option.Some(42_000i32)) && raid.completion_country.is_none() && (raid.completion_country_refusal ?? "") == words
+    }
+    let game = synthetic()
+    game.withheld = .Some(engine.parts.GameDate.VTABLE_RVA)
+    let (_, hidden) = raids_of(made, game)
+    assert hidden.instances[0].end_hour.is_none() && hidden.instances[0].end_hour_refusal == Option.Some(RaidInstance.END_DATE_VTABLE_WITHHELD)
+    let odd_flag = Made { bytes: made.bytes.clone() }
+    odd_flag.u8(RAID + RaidInstance.END_PRESENT.offset, 2)
+    assert only_raid(odd_flag).end_hour_refusal == Option.Some(RaidInstance.END_DATE_PRESENCE_INVALID) && only_raid(odd_flag).completion_country == Option.Some(Option.Some(3u32))
+    made.u64(RAID + RaidInstance.END_DATE.offset, 0xdead)
+    assert only_raid(made).end_hour_refusal == Option.Some(RaidInstance.END_DATE_VTABLE_MISMATCH)
+}

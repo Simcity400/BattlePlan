@@ -1,0 +1,501 @@
+/// States: rows, names, flags, movement, building inputs and the infrastructure map, with the cases of their Rust tests.
+namespace engine.world
+
+/// A game at 0x1000 with the states 1 at 0x1400 and 3 at 0x1600, and none at the number 2.
+priv fn sparse_states() -> Made {
+    let made = Made.new(0x1000, 0x2000)
+    made.put_list(0x1000 + GameState.STATES.offset, 0x1300, 4)
+    for (at, id, owner, controller) in [(0x1400u64, 1u32, 0u32, 0xffff_fffeu32), (0x1c00, 3, 0x8000_0001, 0)] {
+        made.put_u64(0x1300 + id.to_u64() * 8, at)
+        put_state(mut made, at, id, owner)
+        made.put_u32(at + State.CONTROLLER.offset, controller)
+    }
+    // Neither the place before the first state nor the one behind the last is a state.
+    made.put_u64(0x1300, std.u64.MAX)
+    made.put_u64(0x1320, std.u64.MAX)
+    made
+}
+priv const SPARSE: [u64; 2] = [0x1400, 0x1c00]
+priv struct ReadStates { why: str, rows: Vec<StateRow>, sources: Vec<StateSource> }
+priv fn states_of(move image: engine.memory.Image) -> ReadStates {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<StateRow> = []
+        let sources: Vec<StateSource> = []
+        let walked = try State.walk_with(0x1000, mut rows) { source => sources.push(source) }
+        ReadStates { why: why_of(walked), rows: move rows, sources: move sources }
+    }
+}
+
+test "states keep their numbers, the signs of their countries and where they lie" {
+    let made = sparse_states()
+    for (i, available, locked, population) in [(0u64, 6_792i32, 121i32, 363_133i32), (1, -5, -7, 0)] {
+        made.put_i32(SPARSE[i] + State.MANPOWER_AVAILABLE.offset, available)
+        made.put_i32(SPARSE[i] + State.MANPOWER_LOCKED.offset, locked)
+        made.put_i32(SPARSE[i] + State.POPULATION.offset, population)
+    }
+    let read = states_of(made.image())
+    assert read.why == ""
+    assert read.rows == [
+        StateRow { id: 1, owner: 0, controller: 0xffff_fffe, manpower_available: 6_792, manpower_locked: 121, population: 363_133 }
+        StateRow { id: 3, owner: 0x8000_0001, controller: 0, manpower_available: -5, manpower_locked: -7, population: 0 }
+    ]
+    assert read.sources == [StateSource { pointer: SPARSE[0], id: 1 }, StateSource { pointer: SPARSE[1], id: 3 }]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let manpower: Vec<StateManpower> = []
+        State.read_manpower(SPARSE, [1, 3], mut manpower)?
+        assert manpower == [StateManpower { available: 6_792, locked: 121, population: 363_133, category: 0 }, StateManpower { available: -5, locked: -7, population: 0, category: 0 }]
+    }
+}
+test "one bad state refuses all of them by name" {
+    for (offset, value, why) in [(0u64, 0u32, "state vtable mismatch"), (State.ID.offset, 1, "state id differs from slot"), (State.ID.offset, 0, "state id differs from slot")] {
+        let made = sparse_states()
+        made.put_u32(SPARSE[1] + offset, value)
+        let read = states_of(made.image())
+        assert read.why == why
+    }
+    for (offset, why) in [(State.ID.offset, "state id unreadable"), (State.OWNER.offset, "state owner unreadable"), (State.CONTROLLER.offset, "state controller unreadable"), (State.MANPOWER_AVAILABLE.offset, "state manpower unreadable"), (State.POPULATION.offset, "state manpower unreadable")] {
+        assert states_of(sparse_states().image_without(SPARSE[1] + offset)).why == why
+    }
+    let made = sparse_states()
+    made.put_u64(0x1000 + GameState.STATES.offset, 0x2fe8)
+    made.put_u64(0x2ff0, SPARSE[0])
+    assert states_of(made.image()).why == "table pointer unreadable"
+}
+test "a state's category is told by the token of its definition" {
+    let made = sparse_states()
+    for (at, own_table, token) in [(0x1100u64, State.CATEGORY_VTABLE_RVA, 0x2fabu32), (0x1140, State.VTABLE_RVA, 7)] {
+        made.put_u64(at, own_table.at)
+        made.put_u32(at + 8, token)
+    }
+    made.put_u64(SPARSE[0] + State.CATEGORY.offset, 0x1100)
+    made.put_u64(SPARSE[1] + State.CATEGORY.offset, 0x1140)
+    let read = states_of(made.image())
+    assert read.why == "" && read.rows[0].category == .Some(0x2fab) && read.rows[1].category.is_none()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert State.category_token(0x1100)? == 0x2fab
+        assert why_of(try State.category_token(0x1140)) == "state category vtable mismatch"
+        assert why_of(try State.category_token(0x9000)) == "state category unreadable"
+    }
+}
+test "the numbers of listed states are read in batches, 0 for a null pointer" {
+    let made = Made.new(0x1000, 0x1000)
+    made.put_u32(0x1100 + State.ID.offset, 77)
+    for i in 0..130u64 { if i % 3 != 0 { made.put_u64(0x1800 + i * 8, 0x1100) } }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let ids: Vec<u32> = Vec.filled(130, 9u32)
+        State.copy_ids(engine.memory.List { data: 0x1800, count: 130 }, mut ids, "pointer fault", "id fault")?
+        for i in 0..130u64 { assert ids[i] == (if i % 3 == 0 { 0u32 } else { 77 }) }
+    }
+    provide { engine.memory.Memory.Recorded(made.image_without(0x1100 + State.ID.offset)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let ids: Vec<u32> = Vec.filled(130, 0u32)
+        assert why_of(try State.copy_ids(engine.memory.List { data: 0x1800, count: 130 }, mut ids, "pointer fault", "id fault")) == "id fault"
+        assert why_of(try State.copy_ids(engine.memory.List { data: 0x9000, count: 130 }, mut ids, "pointer fault", "id fault")) == "pointer fault"
+    }
+}
+
+// ---- flags and border conflicts ----
+
+priv fn sparse_sources() -> Vec<StateSource> { [StateSource { pointer: SPARSE[0], id: 1 }, StateSource { pointer: SPARSE[1], id: 3 }] }
+priv struct ReadFlags { why: str, rows: Vec<FlagRow> }
+priv fn flags_of(move image: engine.memory.Image, sources: [StateSource]) -> ReadFlags {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<FlagRow> = []
+        let why = why_of(try State.read_flags(0x1000, sources, mut rows))
+        ReadFlags { why: move why, rows: move rows }
+    }
+}
+test "flags keep the game's bytes, and a state that is not in its place has none" {
+    let made = sparse_states()
+    made.put_u8(SPARSE[0] + State.DEMILITARIZED.offset, 2)
+    made.put_u8(SPARSE[1] + State.DEMILITARIZED.offset, 255)
+    let read = flags_of(made.image(), sparse_sources())
+    assert read.why == ""
+    assert read.rows == [FlagRow { state: 1, demilitarized: 2, border_conflict_active: 0, border_conflict_countries: [] }, FlagRow { state: 3, demilitarized: 255, border_conflict_active: 0, border_conflict_countries: [] }]
+    for (pointer, id) in [(SPARSE[0], 1u32), (0u64, 3u32), (SPARSE[1], 2u32), (SPARSE[1], 4u32)] {
+        let sources = sparse_sources()
+        sources[1] = StateSource { pointer, id }
+        assert flags_of(made.image(), sources).why != ""
+    }
+    assert flags_of(made.image_without(SPARSE[1] + State.DEMILITARIZED.offset), sparse_sources()).why == "state flag bytes unreadable"
+}
+/// The first state with a border conflict between two countries. Its set says that it has `members`.
+priv fn border_world(is_active: u8, members: u64) -> Made {
+    let made = sparse_states()
+    made.put_u8(SPARSE[0] + State.DEMILITARIZED.offset, 255)
+    made.put_u8(SPARSE[0] + State.DEMILITARIZED.offset + 1, is_active)
+    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_TREE.offset, 0x4000)
+    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_COUNT.offset, members)
+    let space: Vec<u8> = Vec.zeroed_u8(0x3000)
+    made.put_bytes(0x4000, space)
+    made.put_u8(0x4000 + engine.memory.TreeNode.NIL.offset, 1)
+    for link in 0..3u64 {
+        made.put_u64(0x4000 + link * 8, if members == 0 { 0x4000 } else { 0x4100 })
+        made.put_u64(0x4100 + link * 8, 0x4000)
+    }
+    made.put_u64(0x4100 + engine.memory.TreeNode.PAYLOAD.offset, 0x4200)
+    made.put_u64(0x4200, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    for (from, side, country) in [(engine.army.LandCombat.ATTACKER.offset, 0x5000u64, std.i32.MIN), (engine.army.LandCombat.DEFENDER.offset, 0x6000, 0)] {
+        made.put_u64(0x4200 + from, side)
+        made.put_u64(side, engine.parts.LandBorderWarCombatant.VTABLE_RVA.at)
+        made.put_i32(side + engine.parts.LandBorderWarCombatant.COUNTRY.offset, country)
+    }
+    made
+}
+test "a border conflict names its two countries, and one that rests is not looked into" {
+    let made = border_world(0, std.u64.MAX)
+    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_TREE.offset, std.u64.MAX)
+    let read = flags_of(made.image_without(SPARSE[0] + State.BORDER_CONFLICT_COUNT.offset), sparse_sources())
+    assert read.why == "" && read.rows[0].demilitarized == 255 && read.rows[0].border_conflict_countries.is_empty()
+    for members in [0u64, 1] {
+        let read = flags_of(border_world(255, members).image(), sparse_sources())
+        assert read.why == "" && read.rows[0].border_conflict_active == 255
+        assert read.rows[0].border_conflict_countries.len() == members
+        if members == 1 { assert read.rows[0].border_conflict_countries[0] == [std.i32.MIN, 0] }
+    }
+}
+test "a border conflict whose set or battle is wrong refuses the flags" {
+    assert flags_of(border_world(1, std.u64.MAX).image(), sparse_sources()).why == "state border conflict traversal budget overflow"
+    assert flags_of(border_world(1, 2).image(), sparse_sources()).why == "state border conflict tree shorter than its size"
+    let made = border_world(1, 1)
+    made.put_u64(0x4200, 0)
+    assert flags_of(made.image(), sparse_sources()).why == "state border conflict CLandBorderWarCombat identity mismatch"
+}
+
+// ---- names ----
+
+priv const NAMED: u64 = 0x20_0000
+/// States with the numbers from 1 on, each with the name it was given and the one its owner has for it.
+priv fn named_states(names: [(str, str)]) -> Made {
+    let made = Made.new(NAMED, (names.len() + 1) * 0x1000)
+    made.put_list(GameState.STATES.offset, 0x10_0000, names.len().to_u32() + 1)
+    made.put_u64(0x10_0000, 0)
+    for i in 0..names.len() {
+        let at = NAMED + (i + 1) * 0x1000
+        made.put_u64(0x10_0008 + i * 8, at)
+        put_state(mut made, at, i.to_u32() + 1, 0)
+        put_name(mut made, at + State.PRIMARY_DISPLAY_NAME.offset, at + 0xc00, names[i].0)
+        put_name(mut made, at + State.SECONDARY_DISPLAY_NAME.offset, at + 0xd00, names[i].1)
+    }
+    made
+}
+priv fn numbered_rows(count: u32) -> Vec<StateRow> { [StateRow { id: i + 1, owner: 0, controller: 0, manpower_available: 0, manpower_locked: 0, population: 0 } for i in 0..count] }
+priv struct ReadNames { walk: NameWalk, rows: Vec<StateRow>, bytes: Vec<u8> }
+priv fn names_of(move image: engine.memory.Image, count: u32, kept: KeptNames, is_kept: (u64) -> bool, is_scripted: bool) -> ReadNames {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = numbered_rows(count)
+        let bytes: Vec<u8> = []
+        let walk = State.read_names(0, mut rows, mut bytes, kept, { at => is_kept(at) }, { _ => (is_scripted, is_scripted) })
+        ReadNames { walk: move walk, rows: move rows, bytes: move bytes }
+    }
+}
+priv fn no_names() -> KeptNames { KeptNames { rows: [], bytes: [] } }
+priv const LONG_STATE: str = "Synthetic State Display Name"
+
+test "both names of a state are copied byte for byte" {
+    let made = named_states([("", "Region Beta"), (LONG_STATE, ""), ("Tiny", "Test Region AAA")])
+    let read = names_of(made.image(), 3, no_names(), { _ => false }, false)
+    assert read.walk.outcome == engine.memory.Outcome.Rows(3) && read.walk.bytes_len == 11 + LONG_STATE.len() + 4 + 15
+    let expected = [("", "Region Beta"), (LONG_STATE, ""), ("Tiny", "Test Region AAA")]
+    for i in 0..3u64 {
+        let row = read.rows[i]
+        assert is_text(read.bytes[row.custom_name.start..row.custom_name.start + row.custom_name.len], expected[i].0)
+        assert is_text(read.bytes[row.owner_name.start..row.owner_name.start + row.owner_name.len], expected[i].1)
+        assert row.best_vp_index.is_none() && row.single_controller.is_none()
+    }
+    // A long name needs its end.
+    made.put_u8(NAMED + 0x2000 + 0xc00 + LONG_STATE.len(), 1)
+    assert names_of(made.image(), 3, no_names(), { _ => false }, false).walk.outcome is .Unavailable(_)
+}
+test "what scripts ask of a state is read for them, and taken over with the names" {
+    let made = named_states([("a", ""), ("a", ""), ("a", "")])
+    for (i, count) in [(1u64, 1i32), (2, 0), (3, 7)] {
+        made.put_i32(NAMED + i * 0x1000 + State.CONTROLLER_GROUP_COUNT.offset, count)
+        made.put_i32(NAMED + i * 0x1000 + State.BEST_VP_INDEX.offset, count - 2)
+    }
+    let read = names_of(made.image(), 3, no_names(), { _ => false }, true)
+    assert [row.single_controller for row in read.rows] == [Option<bool>.Some(true), Option<bool>.Some(false), Option<bool>.Some(false)]
+    assert [row.best_vp_index for row in read.rows] == [Option<i32>.Some(-1), Option<i32>.Some(-2), Option<i32>.Some(5)]
+    let lists = Made.new(0, 0)
+    lists.put_list(GameState.STATES.offset, 0x10_0000, 4)
+    let again = names_of(lists.image(), 3, KeptNames { rows: read.rows.clone(), bytes: read.bytes.clone() }, { _ => true }, true)
+    assert again.walk.outcome == engine.memory.Outcome.Rows(3) && again.rows == read.rows && again.bytes == read.bytes
+    let part = names_of(made.image_without(NAMED + 0x1000 + State.CONTROLLER_GROUP_COUNT.offset), 3, no_names(), { _ => false }, true)
+    assert part.walk.outcome == engine.memory.Outcome.Rows(3) && part.rows[0].single_controller.is_none()
+}
+test "the countries that contest a state come with its names" {
+    let made = named_states([("c", "Owner"), ("cc", "Owner"), ("ccc", "Owner")])
+    let second = NAMED + 0x2000
+    made.put_list(second + State.CONTESTED_OWNERS.offset, second + 0xe00, 2)
+    made.put_u32(second + 0xe00, 7)
+    made.put_u32(second + 0xe04, 0x8000_0001)
+    let third = NAMED + 0x3000
+    made.put_u32(third + State.CONTESTED_OWNERS.offset + 8, 1)
+    made.put_u32(third + State.CONTESTED_OWNERS.offset + 12, 2)
+    let read = names_of(made.image(), 3, no_names(), { _ => false }, false)
+    assert read.walk.outcome == engine.memory.Outcome.Rows(3) && read.walk.bytes_len == (1 + 5) + (2 + 5 + 8) + (3 + 5)
+    assert read.rows[0].marked_owners is .Some(none) && none.len == 0
+    assert read.rows[1].marked_owners is .Some(both) && read.bytes[both.start..both.start + both.len].to_vec() == [7u8, 0, 0, 0, 1, 0, 0, 0x80]
+    assert read.rows[2].marked_owners.is_none()
+    let kept = KeptNames { rows: read.rows.clone(), bytes: read.bytes.clone() }
+    let again = names_of(made.image(), 3, kept, { at => at == 1 }, false)
+    assert again.rows == read.rows && again.bytes == read.bytes
+}
+
+// ---- movement ----
+
+test "infrastructure slows units by its missing levels" {
+    let made = Made.new(0x2000, 0x4000)
+    made.put_list(GameState.STATES.offset, 0x2000, 2)
+    made.put_u64(0x2008, 0x3000)
+    put_state(mut made, 0x3000, 1, 0)
+    made.put_u64(engine.parts.BuildingDatabase.SINGLETON_RVA.at, 0x4000)
+    made.put_u64(0x4000 + INFRASTRUCTURE_OF_DATABASE, 0x5000)
+    made.put_i32(0x5000 + engine.parts.BuildingTemplate.SCOPE.offset, 5)
+    for (per_level, expected) in [(-10_000i64, -50_000i64), (-12_000, -60_000)] {
+        made.put_i64(INFRASTRUCTURE_PER_LEVEL.at, per_level)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows = numbered_rows(1)
+            State.read_movement_infrastructure(0, mut rows) { _ => true }?
+            assert rows[0].movement_infrastructure == expected
+            rows[0].id = 7
+            assert (try State.read_movement_infrastructure(0, mut rows) { _ => true }).is_err()
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.image_without(INFRASTRUCTURE_PER_LEVEL.at)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = numbered_rows(1)
+        assert (try State.read_movement_infrastructure(0, mut rows) { _ => true }).is_err()
+    }
+    made.put_u64(0x3000, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = numbered_rows(1)
+        assert (try State.read_movement_infrastructure(0, mut rows) { _ => true }).is_err()
+    }
+}
+test "a state's continent is its number, 0 for none, and unknown when it cannot be read" {
+    let made = Made.new(0x1000, 0x6000)
+    made.put_u64(STATE_DATABASE.at, 0x2000)
+    made.put_u64(0x2000, STATE_DATABASE_VTABLE.at)
+    made.put_list(0x1000 + GameState.STATES.offset, 0x3000, 2)
+    made.put_list(0x2000 + CONTINENTS, 0x3100, 2)
+    made.put_u64(0x3008, 0x4000)
+    put_state(mut made, 0x4000, 1, 0)
+    made.put_u64(0x4000 + State.TEMPLATE.offset, 0x5000)
+    made.put_u64(0x5000, engine.parts.StateTemplate.VTABLE_RVA.at)
+    made.put_u64(0x3100, 0x6000)
+    made.put_u64(0x3108, 0x6100)
+    made.put_u8(0x6100 + CONTINENT_IDENTITY, 1)
+    made.put_u32(0x6100 + CONTINENT_IDENTITY + 4, 991)
+    made.put_u32(0x6100 + CONTINENT_IDENTITY + 8, 1)
+    for (continent, expected) in [(0x6100u64, Option<u32>.Some(991)), (0x6000, Option<u32>.Some(0)), (0, Option<u32>.None)] {
+        made.put_u64(0x5000 + engine.parts.StateTemplate.CONTINENT.offset, continent)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows = numbered_rows(1)
+            State.read_continents(0x1000, mut rows) { _ => true }
+            assert rows[0].continent == expected
+        }
+    }
+}
+
+// ---- what decides over building ----
+
+priv const DEFINITIONS_AT: u64 = 0xa000
+priv fn put_modifiers(mut made: Made, at: u64, data: u64, entries: [(u32, i64)]) {
+    made.put_list(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.put_u32(data + i * 16, entries[i].0)
+        made.put_i64(data + i * 16 + 8, entries[i].1)
+    }
+}
+/// Two countries at 0x3000 and 0x5000, and the states 0 of the first and 2, which the second controls. The keys of the
+/// eight modifiers are 16 to 23.
+priv fn building_world() -> Made {
+    let made = Made.new(0x1000, 0xb000)
+    made.put_u64(ModifierDefinition.TABLE_RVA.at, DEFINITIONS_AT)
+    made.put_u32(ModifierDefinition.TABLE_RVA.at + 8, 24)
+    made.put_u32(ModifierDefinition.TABLE_RVA.at + 12, 24)
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0x2040, 3)
+    for (slot, country, status, factor) in [(1u64, 0x3000u64, 0x7000u64, 7_500i64), (2, 0x5000, 0x7800, 12_000)] {
+        made.put_u64(0x2000 + slot * 8, country)
+        made.put_u32(0x2040 + slot * 4, slot.to_u32())
+        made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(country + engine.country.Country.ID.offset, slot.to_u32())
+        made.put_u64(country + engine.country.Country.PRODUCTION_STATUS.offset, status)
+        made.put_u64(status, engine.equipment.ProductionStatus.VTABLE_RVA.at)
+        made.put_i64(status + engine.equipment.ProductionStatus.FACTORY_ENERGY_FACTOR.offset, factor)
+    }
+    put_modifiers(mut made, 0x3000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x2100, [(0x12, 200_000), (0x13, 20_000), (0x17, -10_000)])
+    put_modifiers(mut made, 0x5000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x2140, [(0x17, 5_000)])
+    made.put_list(0x1000 + GameState.STATES.offset, 0x2080, 3)
+    for (number, at, controller, extra, buckets) in [(0u64, 0x8000u64, 1u32, 2i32, 0x2400u64), (2, 0x9000, 2, 0, 0x2600)] {
+        made.put_u64(0x2080 + number * 8, at)
+        put_state(mut made, at, number.to_u32(), 1)
+        made.put_u32(at + State.CONTROLLER.offset, controller)
+        made.put_i32(at + State.EXTRA_SHARED_SLOTS.offset, extra)
+        made.put_u64(at + State.COUNTRY_MODIFIERS.offset, buckets)
+        made.put_u8(at + State.COUNTRY_MODIFIERS.offset + 16, 1)
+    }
+    put_modifiers(mut made, 0x8000 + State.BASE_MODIFIERS.offset, 0x2180, [(0x10, 300_000), (0x11, 50_000), (0x14, -20_000), (0x15, 10_000), (0x16, 1_000)])
+    put_modifiers(mut made, 0x9000 + State.BASE_MODIFIERS.offset, 0x2200, [(0x10, 100_000)])
+    // The second country has modifiers of its own in the state that it controls.
+    made.put_u8(0x2604, 1)
+    made.put_u32(0x2608, 2)
+    put_modifiers(mut made, 0x2620, 0x2240, [(0x14, -50_000)])
+    made
+}
+priv struct ReadInputs { why: str, rows: Vec<StateBuildingInputsRow> }
+priv fn inputs_of(made: Made, keys: [Option<u32>]) -> ReadInputs {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let held = StateBuildingInputsKeys { keys: keys.to_vec(), list: .Some(engine.memory.List { data: DEFINITIONS_AT, count: 24 }) }
+        let rows: Vec<StateBuildingInputsRow> = []
+        let why = why_of(try StateBuildingInputs.walk(0x1000, mut held, mut rows))
+        ReadInputs { why: move why, rows: move rows }
+    }
+}
+priv fn input_keys() -> Vec<Option<u32>> { [Option<u32>.Some(0x10 + i) for i in 0..8u32] }
+
+test "each state has the modifiers of its owner and of its controller" {
+    let read = inputs_of(building_world(), input_keys())
+    assert read.why == ""
+    assert read.rows == [
+        StateBuildingInputsRow { state: 0, owner: 1, controller: 1, extra_shared_slots: 2, owner_state: .Some([300_000, 50_000]), owner_country: .Some([200_000, 20_000]), controller_state: .Some([-20_000, 10_000, 1_000]), controller_country: .Some(-10_000), energy_factor: .Some(7_500) }
+        StateBuildingInputsRow { state: 2, owner: 1, controller: 2, extra_shared_slots: 0, owner_state: .Some([100_000, 0]), owner_country: .Some([200_000, 20_000]), controller_state: .Some([-50_000, 0, 0]), controller_country: .Some(5_000), energy_factor: .Some(12_000) }
+    ]
+}
+test "an unknown modifier hides only the values beside it" {
+    let keys = input_keys()
+    keys[3] = .None
+    keys[4] = .None
+    let made = building_world()
+    made.put_u64(0x7800, 0)
+    let rows = inputs_of(made, keys).rows
+    assert rows[0].controller_state.is_none() && rows[0].owner_country.is_none()
+    assert rows[0].owner_state == .Some([300_000, 50_000]) && rows[0].controller_country == .Some(-10_000)
+    assert rows[0].energy_factor == .Some(7_500) && rows[1].energy_factor.is_none()
+    let made = building_world()
+    made.put_u32(0x9000 + State.ID.offset, 1)
+    assert inputs_of(made, input_keys()).why == "state building input identity invalid"
+}
+
+// ---- how far infrastructure can grow ----
+
+priv const MAP_KIND: u64 = 0x2000
+priv const MAP_STATE: u64 = 0x3000
+priv const MAP_BUILDING: u64 = 0x4000
+priv const MAP_TOKEN: u32 = 0x2fab
+/// A game at 0x1000 whose state 1 has infrastructure of the second level, and a third one being built when it is busy.
+priv fn map_world(is_busy: bool) -> Made {
+    let made = Made.new(0x1000, 0x6000)
+    made.put_u64(engine.parts.BuildingDatabase.SINGLETON_RVA.at, 0x6000)
+    made.put_list(0x6000 + INFRASTRUCTURE_DEFINITIONS, 0x6800, 1)
+    made.put_u64(0x6800, MAP_KIND)
+    made.put_i32(DEFAULT_BUILDING_MAXIMUM.at, 0)
+    made.put_i32(DEFAULT_BUILDING_MAXIMUM.at + 4, 0)
+    made.put_i32(MAXIMUM_SHARED_SLOTS.at, 0)
+    made.put_u64(MAP_KIND, engine.parts.BuildingTemplate.VTABLE_RVA.at)
+    made.put_u32(MAP_KIND + engine.parts.BuildingTemplate.TYPE_ID.offset, MAP_TOKEN)
+    made.put_u8(MAP_KIND + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 1)
+    made.put_u32(MAP_KIND + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 2)
+    made.put_i32(MAP_KIND + STATE_MAXIMUM, 5)
+    made.put_u32(MAP_KIND + BUILDING_GROUP, game.values.fixed_tokens.FixedToken.NullDefinition.id())
+    put_state(mut made, MAP_STATE, 1, 0)
+    made.put_u64(MAP_STATE + State.CATEGORY.offset, 0x5000)
+    made.put_u64(0x5000, State.CATEGORY_VTABLE_RVA.at)
+    let status = MAP_STATE + State.BUILDING_STATUS.offset
+    made.put_list(status + ProvinceBuildings.BUILDING_INDICES.offset, 0x5800, 3)
+    for (i, value) in [(0u64, -1i32), (1, -1), (2, 0)] { made.put_i32(0x5800 + i * 4, value) }
+    made.put_list(status + ProvinceBuildings.BUILDINGS.offset, 0x5820, 1)
+    made.put_u64(0x5820, MAP_BUILDING)
+    made.put_u64(MAP_BUILDING, Building.VTABLE_RVA.at)
+    made.put_u64(MAP_BUILDING + Building.TEMPLATE.offset, MAP_KIND)
+    made.put_i16(MAP_BUILDING + Building.LEVEL.offset, 2)
+    if is_busy {
+        made.put_list(MAP_BUILDING + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0x5840, 1)
+        made.put_u64(0x5840, 0x5900)
+        made.put_i16(0x5900 + CONSTRUCTION_LEVEL, 3)
+    }
+    made.put_list(0x1000 + GameState.STATES.offset, 0x5860, 2)
+    made.put_u64(0x5868, MAP_STATE)
+    made
+}
+priv struct FreshMap { held: StateInfrastructureMapHeld, proof: StateInfrastructureMapProof }
+priv fn fresh_map(made: Made) -> FreshMap fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let cache = StateInfrastructureMapCache.new()
+        cache.begin(0x1000, false)?
+        let (held, proof) = cache.fresh(cache.state_of(1)?)?
+        FreshMap { held, proof }
+    }
+}
+/// What the building of `map_world` says of its construction.
+priv fn made_queue(made: Made) -> Option<[u8; 34]> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let bytes: [u8; 34] = [0; 34]
+        let complete: [bool; 1] = [false]
+        StateInfrastructureMap.gather_queues([MAP_BUILDING], mut bytes, mut complete)
+        if complete[0] { .Some(bytes) } else { .None }
+    }
+}
+
+test "a state read for itself comes to what the walk over all states says" {
+    let made = map_world(true)
+    let fresh = fresh_map(made)?
+    let expected = StateInfrastructureMapInfrastructure { building_type: MAP_TOKEN, level: 2, maximum: 5 }
+    assert fresh.proof.value() == expected
+    assert fresh.held == StateInfrastructureMapHeld { building: .Some(MAP_BUILDING), level: 2, has_country: false, controller: 0 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = numbered_rows(1)
+        StateInfrastructureMap.snapshot(0x1000, mut rows)
+        assert rows[0].infrastructure == .Some(expected)
+    }
+}
+test "a state that was taken over reads what is being built, but not the building" {
+    let held = fresh_map(map_world(true))?.held
+    let made = map_world(true)
+    made.put_i16(0x5900 + CONSTRUCTION_LEVEL, 1)
+    made.put_i16(MAP_BUILDING + MAXIMUM_BONUS, -2)
+    let expected = fresh_map(made)?.proof.value()
+    assert expected == StateInfrastructureMapInfrastructure { building_type: MAP_TOKEN, level: 2, maximum: 3 }
+    let status = MAP_STATE + State.BUILDING_STATUS.offset
+    for hole in [status + ProvinceBuildings.BUILDING_INDICES.offset, status + ProvinceBuildings.BUILDINGS.offset, status + ProvinceBuildings.COUNTRY.offset, MAP_BUILDING + Building.LEVEL.offset, MAP_BUILDING, MAP_STATE] {
+        provide { engine.memory.Memory.Recorded(made.image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let cache = StateInfrastructureMapCache.new()
+            cache.begin(0x1000, false)?
+            assert cache.carried(MAP_STATE, held)?.value() == expected
+        }
+    }
+}
+test "without its definition nothing is said of infrastructure" {
+    let made = map_world(true)
+    made.put_u64(MAP_KIND, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = numbered_rows(1)
+        StateInfrastructureMap.snapshot(0x1000, mut rows)
+        assert rows[0].infrastructure.is_none()
+        let cache = StateInfrastructureMapCache.new()
+        assert (try cache.begin(0x1000, true)).is_err()
+    }
+    let made = map_world(true)
+    made.put_i32(MAP_KIND + PROVINCE_MAXIMUM, 3)
+    assert why_of(try fresh_map(made)) == "infrastructure map province-capped definition unsupported"
+}
+test "a bonus that changed or a level being built is no proof" {
+    for is_busy in [false, true] {
+        let fresh = fresh_map(map_world(is_busy))?
+        let made = map_world(is_busy)
+        if !is_busy {
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let cache = StateInfrastructureMapCache.new()
+                cache.begin(0x1000, false)?
+                assert cache.quiet(fresh.held, fresh.proof, made_queue(made), 0x5000)
+            }
+            made.put_i16(MAP_BUILDING + MAXIMUM_BONUS, -1)
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let cache = StateInfrastructureMapCache.new()
+            cache.begin(0x1000, false)?
+            assert !cache.quiet(fresh.held, fresh.proof, made_queue(made), 0x5000)
+            if !is_busy { assert cache.carried(MAP_STATE, fresh.held)?.value().maximum == 4 }
+        }
+    }
+}

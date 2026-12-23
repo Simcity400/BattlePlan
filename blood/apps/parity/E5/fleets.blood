@@ -1,0 +1,305 @@
+/// Fleets, task forces and ships.
+namespace parity_e5
+
+/// What is kept between hours. In `kept` everything is said to stand, so that whatever was read in the last hour serves
+/// again.
+struct Kept { kept: Collectors, bare: Collectors, ships: Map<u64, engine.ship.HeldShip>, power: [engine.ship.NavalPowerCache; 2] }
+struct Collectors { motion: engine.ship.MapMotionCollector, missions: engine.ship.MissionCollector }
+
+priv fn new_collectors() -> Collectors { Collectors { motion: engine.ship.MapMotionCollector.new(), missions: engine.ship.MissionCollector.new() } }
+fn Kept.new() -> Kept { Kept { kept: new_collectors(), bare: new_collectors(), ships: Map.new(), power: [engine.ship.NavalPowerCache.new(), engine.ship.NavalPowerCache.new()] } }
+
+fn push_hour(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    push_census(state, mut kept, mut out)
+    push_counters(state, hour, mut kept, mut out)
+    push_visits(state, mut out)
+    push_battles(state, mut out)
+    push_navies(state, mut out)
+    push_speeds(state, mut out)
+}
+
+priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let fleets: Vec<engine.ship.FleetRow> = []
+    let tasks: Vec<engine.ship.TaskForceRow> = []
+    let ships: Vec<engine.ship.ShipRow> = []
+    let names: Vec<u8> = []
+    let naming = engine.ship.FleetShipNaming.new()
+    let seen: Vec<(u64, engine.ship.ShipRow)> = []
+    let visits = ""
+    let walk = engine.ship.Fleet.walk_timed_with_management_and_names(state, mut fleets, mut tasks, mut ships, { _ => 0u64 }, { pointer, mut row => seen.push((pointer, row.clone())) }, mut names, { visit =>
+        match visit {
+            .Country(country) => say(mut visits, "census country", country)
+            .Fleet { pointer, handle } => say_two(mut visits, "census fleet", pointer, handle)
+            .TaskForce { pointer, handle } => say_two(mut visits, "census task", pointer, handle)
+            .TaskForceFields(fields) => say(mut visits, "census fields", fields)
+        }
+    }, mut naming, { => Option<(u64, u64)>.None }).capture
+    out.push(visits)
+    push_ends(mut out, "fleets", walk)
+    for row in fleets { push_fleet(mut out, "fleet", row, names) }
+    for row in tasks { push_task(mut out, "task", row) }
+    for row in ships { push_ship(mut out, "ship", row, naming.ship_names, naming.ship_overrides) }
+    say(mut out, "visited", seen.len())
+    let leaders: Vec<u64> = [row.leader ?? 0 for row in fleets if (row.leader ?? 0) != 0]
+
+    fleets.clear()
+    tasks.clear()
+    ships.clear()
+    names.clear()
+    let count: u64 = 0
+    let walk = engine.ship.Fleet.walk_timed_with_names(state, mut fleets, mut tasks, mut ships, { _ => 0u64 }, { _, mut _row => count += 1 }, mut names).capture
+    out.push("plain fleets")
+    walk.fleets.ship_cells(mut out)
+    walk.task_forces.ship_cells(mut out)
+    walk.ships.ship_cells(mut out)
+    out.push(" $count\n")
+    for row in fleets { push_fleet(mut out, "plain fleet", row, names) }
+    for row in tasks { push_task(mut out, "plain task", row) }
+    for row in ships { push_ship(mut out, "plain ship", row, [], []) }
+    push_models(seen, mut kept, mut out)
+    push_leaders(leaders, mut out)
+}
+priv fn push_ends(mut out: str, tag: str, walk: engine.ship.FleetCapture) {
+    out.push(tag)
+    walk.fleets.ship_cells(mut out)
+    walk.task_forces.ship_cells(mut out)
+    walk.ships.ship_cells(mut out)
+    out.push("\n")
+}
+
+priv fn push_fleet(mut out: str, tag: str, row: engine.ship.FleetRow, names: [u8]) {
+    out.push("$tag ${row.id} ${row.owner} ${row.home_base}")
+    row.leader.ship_cells(mut out)
+    put_text(mut out, names[row.name_start..row.name_start + row.name_len])
+    row.name_known.ship_cells(mut out)
+    out.push("\n")
+}
+priv fn push_task(mut out: str, tag: str, row: engine.ship.TaskForceRow) {
+    out.push("$tag ${row.id} ${row.fleet} ${row.roster_owner} ${row.logical_owner} ${row.expeditionary_owner} ${row.province} ${row.mission} ${row.route_count} ${row.combat_references}\n")
+}
+priv fn push_ship(mut out: str, tag: str, row: engine.ship.ShipRow, names: [u8], overrides: [u8]) {
+    out.push("$tag ${row.id} ${row.task_force} ${row.strength} ${row.organisation} ${row.experience} ${row.category} ${row.sunk_convoys} ${row.class_id}")
+    row.acquired_manpower.ship_cells(mut out)
+    row.required_manpower.ship_cells(mut out)
+    row.roster_ordinal.ship_cells(mut out)
+    put_span(mut out, names, row.name)
+    out.push("\n")
+    let .Some(naming) = row.naming else { return }
+    out.push("naming ${naming.kind} ${naming.order} ${naming.ordered}")
+    put_span(mut out, overrides, .Some(naming.override_name))
+    naming.programmatic.ship_cells(mut out)
+    naming.equipment.ship_cells(mut out)
+    out.push("\n")
+}
+
+priv fn task_of(ship: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(ship.wrapping_add(engine.ship.Ship.TASK_FORCE.now().offset)) ?? 0 }
+
+priv fn push_models(seen: [(u64, engine.ship.ShipRow)], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let fields = engine.ship.ShipFields.new()
+    fields.enable_naval_power()
+    let plain = engine.ship.ShipFields.new()
+    let model = engine.ship.ModelMemo.new()
+    let organisation = engine.ship.OrganisationMemo.new()
+    let other = engine.ship.OrganisationMemo.new()
+    let last: Option<engine.ship.TaskTerms> = .None
+    let first = kept.power[0].prepare(.Some((1, 2, 3)))
+    say_two(mut out, "power", first, kept.power[1].prepare(.None))
+    for (pointer, row) in seen {
+        say_two(mut out, "at", pointer, row.id)
+        let cached: Vec<u8> = []
+        let found = try engine.ship.Ship.cached_name(pointer, row.id, mut cached)
+        out.push("cached")
+        match found {
+            .Ok(span) => put_text(mut out, cached[span.start..span.start + span.length])
+            .Err(refused) => out.push(" !${refused.why}")
+        }
+        out.push("\n")
+        say(mut out, "subunit", try engine.ship.Ship.read_model_subunit_index(pointer, row))
+        push_model(pointer, row, mut model, mut kept, mut out)
+        let maximum = try engine.ship.Ship.read_maximum_organisation_memo(pointer, mut organisation)
+        say(mut out, "organisation", maximum)
+        let own = organisation.organisation_operands(pointer)
+        if maximum.is_ok() {
+            out.push("operands")
+            if own is .Some(operands) { out.push(if operands.has_criticals() { " 1 ${operands.modifier_guard()}" } else { " 0 ${operands.modifier_guard()}" }) } else { out.push(" - -") }
+            organisation.country().ship_cells(mut out)
+            if organisation.weather() is .Some(weather) { weather.task().ship_cells(mut out) } else { out.push(" -") }
+            out.push("\n")
+        }
+        let task = plain.task_force_at(task_of(pointer))
+        say_two(mut out, "task", task, plain.game_state())
+        if task is .Some(force) { push_terms(pointer, force, own, mut other, mut last, mut out) }
+        push_held(pointer, row, mut fields, mut plain, mut kept, mut out)
+    }
+    let wanted: Vec<u64> = []
+    for (pointer, _) in seen {
+        let task = task_of(pointer)
+        if wanted.len() == 0 || wanted[wanted.len() - 1] != task { wanted.push(task) }
+    }
+    for answer in plain.gather_task_forces(wanted) { say(mut out, "gathered", answer) }
+}
+
+priv fn push_model(pointer: u64, row: engine.ship.ShipRow, mut memo: engine.ship.ModelMemo, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let read = try engine.ship.Ship.read_model_with_selection(pointer, row, mut memo)
+    if read is .Err(refused) {
+        out.push("model !${refused.why}\n")
+        return
+    }
+    let .Ok((model, selected)) = move read else { return }
+    out.push("model ${model.ship} ${model.variant}")
+    put_text(mut out, model.hull_sprite)
+    put_text(mut out, model.fallback_sprite)
+    out.push(" ${model.model_number} ${model.formation_flags} ${model.roster_ordinal} ${model.definition_valid} ${model.carrier_air_base} ${model.maximum_strength} ${model.anti_air_base} ${model.maximum_organisation}")
+    model.has_criticals.ship_cells(mut out)
+    model.air_capacity_kind.ship_cells(mut out)
+    model.positive_equipment_flags.ship_cells(mut out)
+    model.subunit_index.ship_cells(mut out)
+    model.hull_variant.ship_cells(mut out)
+    if model.naval_power is .Some(power) { all(mut out, power) } else { out.push(" -") }
+    out.push("\n")
+    say(mut out, "capacity", try engine.ship.ShipAirCapacity.air_capacity_kind(pointer, model.formation_flags))
+    let .Some(design) = selected else { return }
+    say(mut out, "hull", engine.ship.ShipHullVariant.read_hull_variant(design, mut memo))
+    out.push("power")
+    for i in 0u64..2 {
+        let power = engine.ship.ShipNavalPower.read_naval_power(design, mut kept.power[i])
+        if power is .Some(values) { all(mut out, values) } else { out.push(" -") }
+    }
+    out.push("\n")
+}
+
+priv fn push_terms(ship: u64, task: engine.ship.TaskForceFields, own: Option<engine.ship.OrganisationOperands>, mut memo: engine.ship.OrganisationMemo, mut last: Option<engine.ship.TaskTerms>, mut out: str) needs { engine.memory.Game } {
+    let read = try engine.ship.Ship.read_task_terms(task, mut memo)
+    match read {
+        .Err(refused) => out.push("terms !${refused.why}\n")
+        .Ok(found) => {
+            if found is .Some(terms) {
+                out.push("terms")
+                let (state, owner, country) = terms.owner()
+                out.push(" $state $owner $country")
+                all(mut out, terms.pride())
+                all(mut out, terms.support())
+                terms.leader().ship_cells(mut out)
+                if last is .Some(before) { terms.differences(before).ship_cells(mut out) } else { out.push(" -") }
+                out.push("\n")
+                if own is .Some(operands) {
+                    say(mut out, "again", try engine.ship.Ship.read_maximum_organisation_from_terms(ship, operands, terms, mut memo))
+                    let mine = try engine.ship.Ship.organisation_modifier_guard_matches(operands.modifier_guard(), mut memo)
+                    let made_up = try engine.ship.Ship.organisation_modifier_guard_matches(5, mut memo)
+                    say_two(mut out, "guard", mine, made_up)
+                }
+                last = .Some(terms)
+            } else { out.push("terms -\n") }
+        }
+    }
+    out.push("memo")
+    memo.task_terms(task).is_some().ship_cells(mut out)
+    if memo.doctrine(task.pointer) is .Some(values) { all(mut out, values) } else { out.push(" -") }
+    if memo.country_terms() is .Some((country, values)) {
+        country.ship_cells(mut out)
+        all(mut out, values)
+    } else { out.push(" -") }
+    memo.location_source(task.location).ship_cells(mut out)
+    if memo.fleet_source(task.fleet) is .Some((leader, values)) {
+        leader.ship_cells(mut out)
+        all(mut out, values)
+    } else { out.push(" -") }
+    if memo.weather() is .Some(weather) {
+        out.push(" ${weather.area()} ${weather.night_factor()}")
+        weather.province_weather_unchanged(memo).ship_cells(mut out)
+    } else { out.push(" -") }
+    if memo.read_pride(memo.country() ?? 0) is .Some(pride) { all(mut out, pride) } else { out.push(" -") }
+    out.push("\n")
+}
+
+priv fn push_held(pointer: u64, row: engine.ship.ShipRow, mut fields: engine.ship.ShipFields, mut plain: engine.ship.ShipFields, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    fields.visit(pointer)
+    plain.visit(pointer)
+    let now = fields.held()
+    out.push("held")
+    now.variants_complete().ship_cells(mut out)
+    now.revalidation_complete().ship_cells(mut out)
+    out.push(" ${now.task_force()} ${now.carrier_air_base()} ${now.medal_store()}")
+    if now.revalidation_complete() { all(mut out, now.accumulators()) } else { out.push(" -") }
+    fields.task_force().ship_cells(mut out)
+    out.push("\n")
+    for design in now.variants() {
+        if design.pointer() == 0 { continue }
+        out.push("design ${design.pointer()}")
+        design.complete().ship_cells(mut out)
+        fields.held_variant_unchanged(design).ship_cells(mut out)
+        out.push("\n")
+    }
+    if kept.ships.get_view(row.id) is .Some(before) {
+        out.push("since")
+        now.same(before).ship_cells(mut out)
+        before.same(now).ship_cells(mut out)
+        now.same_model(before, row.class_id).ship_cells(mut out)
+        now.same_model(before, row.class_id + 1).ship_cells(mut out)
+        fields.same_variants(before).ship_cells(mut out)
+        fields.held_variants_unchanged(before).ship_cells(mut out)
+        plain.same_variants(before).ship_cells(mut out)
+        plain.held_variants_unchanged(before).ship_cells(mut out)
+        out.push("\n")
+        fields.visit_held(before)
+        push_visited(mut out, "visited held", fields, now, before)
+        // The designs may have changed all the same, so what is said to stand must not serve the ships after this one.
+        let certified = engine.ship.ShipFields.new()
+        certified.enable_naval_power()
+        certified.visit_held_certified(before)
+        push_visited(mut out, "visited certified", certified, now, before)
+    }
+    kept.ships.insert(row.id, move now)
+}
+priv fn push_visited(mut out: str, tag: str, fields: engine.ship.ShipFields, now: engine.ship.HeldShip, before: engine.ship.HeldShip) {
+    out.push(tag)
+    fields.held().same(now).ship_cells(mut out)
+    fields.same_variants(before).ship_cells(mut out)
+    fields.task_force().ship_cells(mut out)
+    out.push("\n")
+}
+
+priv fn push_leaders(leaders: [u64], mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let timed: Vec<engine.army.TimedTrait> = []
+    for leader in leaders {
+        let before = timed.len()
+        let read = try engine.ship.NavalCommanderInputs.capture(leader, mut timed)
+        match read {
+            .Ok(row) => push_commander(mut out, row, before)
+            .Err(refused) => out.push("leader $leader !${refused.why}\n")
+        }
+    }
+    say(mut out, "timed", timed.len())
+    for row in timed { out.push("timed trait ${row.token_id} ${row.definition_ordinal} ${row.remaining_days}\n") }
+}
+priv fn push_trait(mut out: str, tag: str, row: engine.army.CommanderTrait) { out.push("$tag ${row.token_id} ${row.definition_ordinal} ${row.kind} ${row.relevant} ${row.token_start} ${row.token_len}\n") }
+
+/// `timed` is where the caller's list of timed traits began.
+fn push_commander(mut out: str, row: engine.ship.NavalCommanderInputsRow, timed: u64) {
+    out.push("commander ${row.commander} ${row.country} ${row.category} ${row.experience}")
+    all(mut out, row.skills)
+    all(mut out, row.skill_definitions)
+    row.next_skill.ship_cells(mut out)
+    put_text(mut out, row.name)
+    put_text(mut out, row.description)
+    out.push(" ${row.timed_traits[0] - timed} ${row.timed_traits[1]} ${row.learning_threshold} ${row.modifier_feature_flags} ${row.modifier_callback_kind}\n")
+    let shown = row.presentation
+    out.push("presentation ${shown.character} ${shown.character_state} ${shown.character_country} ${shown.character_gender} ${shown.character_role_leader} ${shown.character_fallback_leader} ${shown.character_role_source}")
+    for i in 0u64..3 { put_text(mut out, shown.fallback_text[i]) }
+    out.push("\n")
+    for entry in shown.portraits { out.push("portrait ${entry.role} ${entry.size} ${entry.is_set} ${entry.kind} ${entry.text_start} ${entry.text_len}\n") }
+    for entry in shown.role_traits { push_trait(mut out, "role trait", entry) }
+    out.push("texts")
+    put_text(mut out, shown.portrait_text)
+    put_text(mut out, shown.role_trait_text)
+    out.push("\n")
+    for entry in row.traits { push_trait(mut out, "trait", entry) }
+    for entry in row.learning_traits { out.push("learning ${entry.token_id} ${entry.definition_ordinal} ${entry.required_experience} ${entry.experience} ${entry.token_start} ${entry.token_len}\n") }
+    for entry in row.modifiers { out.push("modifier ${entry.source} ${entry.id} ${entry.value} ${entry.metadata_flags} ${entry.category_mask} ${entry.feature_selector}\n") }
+    for entry in row.tooltips { out.push("tooltip ${entry.source} ${entry.bucket} ${entry.key} ${entry.text_start} ${entry.text_len}\n") }
+    out.push("texts")
+    put_text(mut out, row.trait_text)
+    put_text(mut out, row.learning_text)
+    put_text(mut out, row.tooltip_text)
+    out.push("\n")
+}

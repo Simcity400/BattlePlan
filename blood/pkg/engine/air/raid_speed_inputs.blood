@@ -1,3 +1,4 @@
+/// What decides how fast a raid under way moves: its wing or army, the transports it took along, and its ace.
 namespace engine.air
 
 @derive(Copy)
@@ -6,30 +7,164 @@ pub struct RaidSpeedInputs {}
 @derive(Copy)
 pub struct RaidSpeedInputsRaid { pub pointer: u64, pub reference_type: u32, pub id: u32, pub phase: i32, pub outcome: i32, pub end_hour: Option<i32> }
 
-@derive(Eq)
+/// `transport_len` speeds from `transport_start` on are those of the transports, from the raid's own planes or, with
+/// `transport_from_country`, from the stockpile. With `transport_fallback` there are none at all.
+@derive(Copy, Eq)
 pub struct RaidSpeedInputsRow {
     pub reference_type: u32
     pub id: u32
     pub phase: i32
     pub outcome: i32
     pub end_hour: Option<i32>
-    pub wing_max_speed: Option<i64>
-    pub army_max_speed: Option<i64>
-    pub transport_start: u64
-    pub transport_len: u64
-    pub transport_from_country: u8
-    pub transport_fallback: u8
-    pub ace_present: u8
-    pub ace_alive: u8
-    pub ace_speed: i64
-    pub ace_type_speed: i64
-    pub ace_wing_planes: Option<i32>
-    pub ace_owner: Option<u32>
-    pub wing_country: Option<u32>
+    pub wing_max_speed: Option<i64> = .None
+    pub army_max_speed: Option<i64> = .None
+    pub transport_start: u64 = 0
+    pub transport_len: u64 = 0
+    pub transport_from_country: u8 = 0
+    pub transport_fallback: u8 = 0
+    pub ace_present: u8 = 0
+    pub ace_alive: u8 = 0
+    pub ace_speed: i64 = 0
+    pub ace_type_speed: i64 = 0
+    pub ace_wing_planes: Option<i32> = .None
+    pub ace_owner: Option<u32> = .None
+    pub wing_country: Option<u32> = .None
+}
+pub fn RaidSpeedInputsRow.key(row: RaidSpeedInputsRow) -> u64 { (row.id.to_u64() << 32) | row.reference_type.to_u64() }
+
+/// Whether the raid is under way, or ended within the last hour.
+pub fn RaidSpeedInputs.live(phase: i32, outcome: i32, end_hour: Option<i32>, hour: i32) -> bool {
+    if phase == game.values.raids.PHASE_IN_PROGRESS { return true }
+    let .Some(end) = end_hour else { return false }
+    phase == game.values.raids.PHASE_ENDED && outcome != game.values.raids.OUTCOME_CANCELED && end >= hour.saturating_sub(1)
 }
 
-pub struct RaidSpeedInputsWalk { pub outcome: engine.memory.Outcome, pub transport_len: u64, pub required_transport: u64 }
+priv const NO_SPEED: str = "raid speed input unreadable"
+priv const TRANSPORT_FLAG: u64 = 0x10_0000
+/// References lead into the middle of a wing or an army.
+priv const REFERENCE_OFFSET: u64 = 0x10
 
-pub fn RaidSpeedInputs.live(phase: i32, outcome: i32, end_hour: Option<i32>, hour: i32) -> bool { sys.missing() }
-pub fn RaidSpeedInputs.walk<A: engine.equipment.StatWitness>(game_state: u64, memo: engine.world.DefinitionMemo, mut rows: Vec<RaidSpeedInputsRow>, mut arena: Vec<i64>, witness: A) -> RaidSpeedInputsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn RaidSpeedInputsRow.key(row: RaidSpeedInputsRow) -> u64 { sys.missing() }
+/// Every raid of every country, with the hour at hand.
+fn each_raid(game_state: u64, visit: (i32, RaidSpeedInputsRaid) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let hour = state.expect(engine.world.GameState.CURRENT_HOUR, NO_SPEED)?
+    let system: engine.memory.Object<engine.parts.RaidSystem> = field(state, engine.world.GameState.RAID_SYSTEM, NO_SPEED)?
+    if system.address == 0 { return refused("raid system unreadable or null")? }
+    expect_table(system, engine.parts.RaidSystem.VTABLE_RVA, "raid system vtable withheld", "raid system vtable mismatch")?
+    let roster = list_of(system, engine.parts.RaidSystem.COUNTRY_STATUSES, engine.world.CountryRaidStatus.STRIDE, "raid parent array unreadable or invalid")?
+    let table = site(RaidInstance.VTABLE_RVA, "raid instance vtable withheld")?
+    let bytes = engine.world.CountryRaidStatus.PARENT_BYTES
+    let records = Vec.zeroed_u8(PAGE.to_u64() * bytes)
+    for ordinal in 0..roster.count {
+        let at = (ordinal % PAGE).to_u64() * bytes
+        if at == 0 { engine.world.CountryRaidStatus.copy_parents(roster, ordinal, std.num.min(roster.count - ordinal, PAGE).to_u64(), mut records)? }
+        let instances = need(engine.memory.List.from_header(records[at + 12..at + 28], 8), "raid instance array invalid")?
+        instances.pointers(NO_SPEED) { _, address =>
+            if address == 0 || engine.memory.read<u64>(address) != .Some(table) { return refused("raid instance pointer null or not a raid")? }
+            let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address }
+            let has_ended = raid.expect(RaidInstance.END_PRESENT, NO_SPEED)? != 0
+            let reference_type = raid.expect(RaidInstance.REFERENCE_TYPE, NO_SPEED)?
+            let id = raid.expect(RaidInstance.ID, NO_SPEED)?
+            let phase = raid.expect(RaidInstance.PHASE, NO_SPEED)?
+            let outcome = raid.expect(RaidInstance.OUTCOME, NO_SPEED)?
+            let end_hour: Option<i32> = .None
+            if has_ended { end_hour = .Some(raid.expect(RaidInstance.END_HOUR, NO_SPEED)?) }
+            visit(hour, RaidSpeedInputsRaid { pointer: address, reference_type, id, phase, outcome, end_hour })?
+        }?
+    }
+}
+
+/// `witness` sees the game write to designs, so that a speed is not read while it changes.
+pub fn RaidSpeedInputs.walk<A: engine.equipment.StatWitness>(game_state: u64, memo: engine.world.DefinitionMemo, mut rows: Vec<RaidSpeedInputsRow>, mut speeds: Vec<i64>, witness: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    memo.clear()
+    let countries = engine.country.CountryReader.new(game_state)?
+    each_raid(game_state) { hour, raid =>
+        if RaidSpeedInputs.live(raid.phase, raid.outcome, raid.end_hour, hour) { rows.push(speed_row(raid, countries, memo, mut speeds, witness)?) }
+    }?
+}
+
+priv fn speed_row<A: engine.equipment.StatWitness>(live: RaidSpeedInputsRaid, countries: engine.country.CountryReader, memo: engine.world.DefinitionMemo, mut speeds: Vec<i64>, witness: A) -> RaidSpeedInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = RaidSpeedInputsRow { reference_type: live.reference_type, id: live.id, phase: live.phase, outcome: live.outcome, end_hour: live.end_hour }
+    let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address: live.pointer }
+    let wing = unit_behind(raid.expect(RaidInstance.AIR_WING, NO_SPEED)?)?
+    let army = unit_behind(raid.expect(RaidInstance.UNIT, NO_SPEED)?)?
+    if army is .Some(address) {
+        let unit: engine.memory.Object<engine.army.Unit> = engine.memory.Object { address }
+        let stats = unit.expect(engine.army.Unit.STAT_BLOCK, NO_SPEED)?
+        row.army_max_speed = .Some(need(engine.memory.read<i64>(stats.wrapping_add(behind_strength<i64>(engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset).offset)), NO_SPEED)?)
+    }
+    row.transport_start = speeds.len()
+    push_transports(raid.address_of(RaidInstance.EQUIPMENT), mut speeds, witness)?
+    if speeds.len() == row.transport_start {
+        let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: raid.expect(RaidInstance.OWNER_OBJECT, NO_SPEED)? }
+        let raw: u32 = field(owner, engine.country.Country.ID, NO_SPEED)?
+        if linked_country(countries, raw)? is .Some(country) {
+            let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+            let status: engine.memory.Object<engine.equipment.ProductionStatus> = engine.memory.Object { address: object.expect(engine.country.Country.PRODUCTION_STATUS, NO_SPEED)? }
+            push_transports(status.address_of(engine.equipment.ProductionStatus.STOCKPILE_POOL), mut speeds, witness)?
+            row.transport_from_country = 1
+        }
+        row.transport_fallback = if speeds.len() == row.transport_start { 1 } else { 0 }
+    }
+    row.transport_len = speeds.len() - row.transport_start
+    if wing is .Some(address) { add_wing(engine.memory.Object { address }, countries, memo, mut row)? }
+    row
+}
+priv fn unit_behind(reference: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return .None }
+    if pointer <= REFERENCE_OFFSET { .None } else { .Some(pointer - REFERENCE_OFFSET) }
+}
+priv fn linked_country(countries: engine.country.CountryReader, raw: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return .None }
+    let .Some(slot) = countries.link(raw)? else { return .None }
+    countries.at(slot)?
+}
+
+/// The speeds of the transport planes in a pool.
+priv fn push_transports<A: engine.equipment.StatWitness>(address: u64, mut speeds: Vec<i64>, witness: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool: engine.memory.Object<engine.equipment.EquipmentVariantPool> = engine.memory.Object { address }
+    let items = list_of(pool, engine.equipment.EquipmentVariantPool.ITEMS, engine.equipment.EquipmentEntry.STRIDE, "raid pool header unreadable or invalid")?
+    for index in 0..items.count {
+        let entry = pool_entry(items, index)?
+        if entry.1 == 0 || entry.0 == 0 { continue }
+        let flags = need(engine.memory.read<u64>(entry.0.wrapping_add(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now().offset)), NO_SPEED)?
+        if flags & TRANSPORT_FLAG == 0 { continue }
+        let stat = engine.equipment.EquipmentVariant.verified_cached_stat(entry.0, 4, witness)?
+        if stat.classifier_flags & TRANSPORT_FLAG == 0 { return refused("raid transport classifier changed during read")? }
+        if stat.value < 0 { return refused("raid transport speed stat negative")? }
+        speeds.push(stat.value)
+    }
+}
+/// The design of an entry and how many there are.
+priv fn pool_entry(items: engine.memory.List, index: u32) -> (u64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "raid pool entry unreadable"
+    let at = need(items.element(index, engine.equipment.EquipmentEntry.STRIDE), unreadable)?
+    (need(engine.memory.read<u64>(at + engine.equipment.EquipmentEntry.VARIANT.offset), unreadable)?, need(engine.memory.read<i64>(at + engine.equipment.EquipmentEntry.AMOUNT.offset), unreadable)?)
+}
+
+priv fn add_wing(wing: engine.memory.Object<engine.parts.AirWing>, countries: engine.country.CountryReader, memo: engine.world.DefinitionMemo, mut row: RaidSpeedInputsRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.wing_max_speed = .Some(wing.expect(engine.parts.AirWing.MAXIMUM_SPEED.now(), NO_SPEED)?)
+    let .Some(address) = engine.equipment.ReferenceRegistry.resolve(wing.expect(engine.parts.AirWing.ACE_REFERENCE, NO_SPEED)?)? else { return }
+    let ace: engine.memory.Object<engine.parts.Ace> = engine.memory.Object { address }
+    row.ace_present = 1
+    row.ace_alive = ace.expect(engine.parts.Ace.ALIVE, NO_SPEED)?
+    if row.ace_alive == 0 { return }
+    let key = game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR
+    let own = engine.world.ModifierAccumulator.lookup_at(ace.address_of(engine.parts.Ace.MODIFIERS), key)?
+    row.ace_speed = effective_or_zero(key, own, memo)?
+    let kind = word(ace, engine.parts.Ace.TYPE_DEFINITION, NO_SPEED)?
+    let of_type = engine.world.ModifierAccumulator.lookup_at(kind.wrapping_add(ACE_TYPE_MODIFIERS), key)?
+    row.ace_type_speed = effective_or_zero(key, of_type, memo)?
+    if engine.equipment.ReferenceRegistry.resolve(ace.expect(engine.parts.Ace.ASSIGNED_WING_REFERENCE, NO_SPEED)?)? is .Some(second) && second != REFERENCE_OFFSET {
+        let its_wing: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: second.wrapping_sub(REFERENCE_OFFSET) }
+        row.ace_wing_planes = .Some(its_wing.expect(engine.parts.AirWing.PLANE_COUNT, NO_SPEED)?)
+    }
+    row.ace_owner = .Some(countries.of_pointer(ace.expect(engine.parts.Ace.OWNER_COUNTRY, NO_SPEED)?)?.canonical_slot)
+    let raw = wing.expect(engine.parts.AirWing.COUNTRY_OVERRIDE.now(), NO_SPEED)?.to_u32()
+    if raw.to_i32() <= 0 {
+        let pool: engine.memory.Object<engine.parts.AirWingPool> = field(wing, engine.parts.AirWing.POOL, NO_SPEED)?
+        let holder: engine.memory.Object<engine.world.StrategicAir> = field(pool, engine.parts.AirWingPool.OWNER, NO_SPEED)?
+        raw = holder.expect(engine.world.StrategicAir.COUNTRY, NO_SPEED)?
+    }
+    row.wing_country = .Some(need(linked_country(countries, raw)?, "raid wing country unresolved")?.canonical_slot)
+}

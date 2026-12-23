@@ -1,30 +1,446 @@
+/// The infrastructure of a state, and how far it may still be built, as the construction view shows it.
 namespace engine.world
 
 @derive(Copy)
 pub struct StateInfrastructureMap {}
 
-pub const StateInfrastructureMap.QUEUE_BYTES: u64 = 34
-
-pub struct StateInfrastructureMapCache {}
-
-pub struct StateInfrastructureMapHeld {}
-
-pub struct StateInfrastructureMapHour {}
-
 @derive(Copy, Eq)
 pub struct StateInfrastructureMapInfrastructure { pub building_type: u32, pub level: i32, pub maximum: i32 }
 
-pub struct StateInfrastructureMapProof {}
+priv const NO_OPERAND: str = "infrastructure map operand unreadable"
+priv const BAD_ARRAY: str = "infrastructure map array invalid"
 
-pub fn StateInfrastructureMap.gather_queues(instances: [u64], mut bytes: [u8], mut complete: [bool]) needs { engine.memory.Game } { sys.missing() }
-pub fn StateInfrastructureMap.snapshot(game: u64, census: engine.memory.Outcome, mut rows: [StateRow]) needs { engine.memory.Game } { sys.missing() }
-pub fn StateInfrastructureMapCache.forget(mut cache: StateInfrastructureMapCache) { sys.missing() }
-pub fn StateInfrastructureMapCache.allocated_bytes(cache: StateInfrastructureMapCache) -> u64 { sys.missing() }
-pub fn StateInfrastructureMapHeld.instance(held: StateInfrastructureMapHeld) -> Option<u64> { sys.missing() }
-pub fn StateInfrastructureMapHour.new(game: u64, mut cache: StateInfrastructureMapCache, reuse: bool) -> StateInfrastructureMapHour needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StateInfrastructureMapHour.proves(hour: StateInfrastructureMapHour) -> bool { sys.missing() }
-pub fn StateInfrastructureMapHour.state_of(mut hour: StateInfrastructureMapHour, id: u32) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn StateInfrastructureMapHour.fresh(mut hour: StateInfrastructureMapHour, state: u64) -> (StateInfrastructureMapHeld, StateInfrastructureMapProof) fails { engine.memory.Refused } { sys.missing() }
-pub fn StateInfrastructureMapHour.quiet(mut hour: StateInfrastructureMapHour, held: StateInfrastructureMapHeld, proof: StateInfrastructureMapProof, queue: Option<view [u8; 34]>, category: u64) -> bool { sys.missing() }
-pub fn StateInfrastructureMapHour.carried(mut hour: StateInfrastructureMapHour, state: u64, move held: StateInfrastructureMapHeld) -> StateInfrastructureMapProof fails { engine.memory.Refused } { sys.missing() }
-pub fn StateInfrastructureMapProof.value(proof: StateInfrastructureMapProof) -> StateInfrastructureMapInfrastructure { sys.missing() }
+/// Offsets of a kind of building.
+priv const SHARES_SLOTS: u64 = 0x2c0
+priv const BUILDING_GROUP: u64 = 0x2c4
+priv const EXCLUSIVE_WITH: u64 = 0x2c8
+priv const ENABLE_TECHNOLOGIES: u64 = 0x1ec
+priv const FORT_WEIGHTS: [u64; 2] = [0x304, 0x308]
+priv const INFRASTRUCTURE_DEFINITIONS: u64 = 0x280
+priv const MAXIMUM_SHARED_SLOTS: exe.Rva = exe.Rva { at: 0x33e59cc }
+/// The rules of the game, the largest fort they allow, and the largest levels a country has researched.
+priv const GAME_RULES: u64 = 0x440
+priv const FORT_MAXIMUM: u64 = 0x24
+priv const TECHNOLOGY_LIMITS: u64 = 0x58
+/// A category of states: whether it has levels of its own, and the table that holds them.
+priv const CATEGORY_HAS_OVERRIDES: u64 = 0x10
+priv const CATEGORY_OVERRIDES: u64 = 0x128
+priv const CATEGORY_ENTRY: u64 = 12
+/// A building under construction: more levels allowed, the lists of construction, and an entry of them.
+priv const MAXIMUM_BONUS: u64 = 0x1e8
+priv const CONSTRUCTION_LEVEL: u64 = 0x48
+priv const CONVERSION: u64 = 0x94
+
+/// The modifiers that add slots for buildings.
+priv const GLOBAL_BUILDING_SLOTS: u32 = 0xa1
+priv const GLOBAL_BUILDING_SLOTS_FACTOR: u32 = 0xa2
+priv const LOCAL_BUILDING_SLOTS: u32 = 0xa3
+priv const LOCAL_BUILDING_SLOTS_FACTOR: u32 = 0xa4
+
+/// What a queue of construction looks like: the headers of its two lists, and the levels allowed on top.
+pub const StateInfrastructureMap.QUEUE_BYTES: u64 = 34
+priv const QUEUE_SHAPE: engine.memory.Shape<Building> = engine.memory.Shape.new([
+    engine.memory.Part { from: Building.PRIMARY_CONSTRUCTION_LINES.offset, length: 16 }
+    engine.memory.Part { from: Building.SECONDARY_CONSTRUCTION_LINES.offset, length: 16 }
+    engine.memory.Part { from: MAXIMUM_BONUS, length: 2 }
+])
+
+priv fn operand<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<T>(object.wrapping_add(offset)), NO_OPERAND)? }
+priv fn operand_list(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.List.read(object.wrapping_add(offset), stride), BAD_ARRAY)? }
+priv fn authenticate(object: u64, own_table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object == 0 || operand<u64>(object, 0)? != site(own_table, "infrastructure map vtable overflow")? { fail engine.memory.Refused { why: "infrastructure map object identity invalid" } }
+}
+
+/// The building of a kind in one place, if there is one.
+priv fn building_of(status: u64, definition: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if operand<u8>(definition, engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset)? == 0 || operand<i32>(status, ProvinceBuildings.BUILDING_INDEX_COUNT.offset)? == 0 { return .None }
+    let indices = operand_list(status, ProvinceBuildings.BUILDING_INDICES.offset, 4)?
+    let ordinal = operand<u32>(definition, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?
+    let index = some(engine.memory.read<i32>(indices.element(ordinal, 4) ?? 0), "infrastructure map building index invalid")?
+    if index == ProvinceBuildings.NO_BUILDING_INDEX { return .None }
+    let building = building_at(operand_list(status, ProvinceBuildings.BUILDINGS.offset, 8)?, index)?
+    if building == 0 { return .None }
+    authenticate(building, Building.VTABLE_RVA)?
+    if operand<u64>(building, Building.TEMPLATE.offset)? != definition { fail engine.memory.Refused { why: "infrastructure map building template mismatch" } }
+    .Some(building)
+}
+priv fn building_at(buildings: engine.memory.List, index: i32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry = if index < 0 { 0u64 } else { buildings.element(index.to_u32(), 8) ?? 0 }
+    some(engine.memory.read<u64>(entry), "infrastructure map building pointer invalid")?
+}
+
+/// The levels being built: new ones, and those that another building is converted to.
+@overflow(wrap)
+priv fn construction(primary: engine.memory.List, secondary: engine.memory.List) -> (i16, i16) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let new_levels: i16 = 0
+    let converted: i16 = 0
+    for second in 0..2u64 {
+        let entries = if second == 0 { primary } else { secondary }
+        let levels: i16 = 0
+        for i in 0..entries.count {
+            let entry = target(engine.memory.read<u64>(entries.element(i, 8) ?? 0), "infrastructure map construction pointer invalid")?
+            let level = operand<i16>(entry, CONSTRUCTION_LEVEL)?
+            if operand<u8>(entry, CONVERSION)? == 0 { levels = if second == 1 { levels + level } else { std.num.max(levels, level) } }
+            else if second == 0 { converted = std.num.max(converted, level) }
+        }
+        new_levels += levels
+    }
+    (new_levels, converted)
+}
+priv fn construction_at(building: u64) -> (i16, i16) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let primary = operand_list(building, Building.PRIMARY_CONSTRUCTION_LINES.offset, 8)?
+    construction(primary, operand_list(building, Building.SECONDARY_CONSTRUCTION_LINES.offset, 8)?)?
+}
+
+/// The largest level that a category of states allows a kind of building.
+@overflow(wrap)
+priv fn category_limit(category: u64, kind: u32, fallback: i32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if operand<u8>(category, CATEGORY_HAS_OVERRIDES)? == 0 { return fallback }
+    let data = operand<u64>(category, CATEGORY_OVERRIDES)?
+    let mask = operand<u32>(category, CATEGORY_OVERRIDES + 12)?
+    let overflow = operand<u8>(category, CATEGORY_OVERRIDES + 16)?
+    if mask == std.u32.MAX || mask & (mask + 1) != 0 { fail engine.memory.Refused { why: "infrastructure map category mask invalid" } }
+    let end = mask.to_u64() + 1 + overflow.to_u64()
+    let hash = ((kind >> 16) ^ kind) * 0x45d9f3bu32
+    hash = ((hash >> 16) ^ hash) * 0x45d9f3bu32
+    let index = (((hash >> 16) ^ hash) & mask).to_u64()
+    for distance in 1..256u32 {
+        if index >= end { break }
+        let entry = data + index * CATEGORY_ENTRY
+        let probe = operand<u8>(entry, 0)?
+        if probe == 255 || probe.to_u32() < distance { return fallback }
+        if operand<u32>(entry, 4)? == kind { return operand<i32>(entry, 8)? }
+        index += 1
+    }
+    fail engine.memory.Refused { why: "infrastructure map category probe exceeds storage" }
+}
+
+/// Calls `visit` with every building of one place and its kind.
+priv fn visit_buildings(status: u64, visit: (u64, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let buildings = operand_list(status, ProvinceBuildings.BUILDINGS.offset, 8)?
+    for i in 0..buildings.count {
+        let building = target(engine.memory.read<u64>(buildings.element(i, 8) ?? 0), "infrastructure map grouped building invalid")?
+        authenticate(building, Building.VTABLE_RVA)?
+        let definition = operand<u64>(building, Building.TEMPLATE.offset)?
+        authenticate(definition, engine.parts.BuildingTemplate.VTABLE_RVA)?
+        visit(building, definition)?
+    }
+}
+/// The levels of a building with those being built.
+priv fn planned_levels(building: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let queued = construction_at(building)?.0
+    operand<i16>(building, Building.LEVEL.offset)?.to_i32() + queued.to_i32()
+}
+/// The same for all buildings of the group in one place. The game's sum wraps.
+priv fn grouped_levels(status: u64, definition: u64, group: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { return if building_of(status, definition)? is .Some(building) { planned_levels(building)? } else { 0 } }
+    let total: i32 = 0
+    visit_buildings(status) { building, other => if operand<u32>(other, BUILDING_GROUP)? == group { total = total.wrapping_add(planned_levels(building)?) } }?
+    total
+}
+
+/// How many more buildings the shared slots of a state take.
+priv fn free_slots(game: u64, state: u64, countries: engine.country.CountryReader) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = operand<u32>(state, State.OWNER.offset)?
+    let country = countries.resolve(owner)?
+    let local = State.country_modifier_accumulator(game, state, owner)?
+    let global = country_accumulator(country.pointer)
+    let slots = ModifierAccumulator.lookup_effective_at(local, LOCAL_BUILDING_SLOTS)?.effective.wrapping_add(ModifierAccumulator.lookup_effective_at(global, GLOBAL_BUILDING_SLOTS)?.effective)
+    if slots > 0 {
+        let factor = 100_000i64.wrapping_add(ModifierAccumulator.lookup_effective_at(local, LOCAL_BUILDING_SLOTS_FACTOR)?.effective).wrapping_add(ModifierAccumulator.lookup_effective_at(global, GLOBAL_BUILDING_SLOTS_FACTOR)?.effective)
+        slots = factor.wrapping_mul(slots) / 100_000
+    }
+    let extra = operand<i32>(state, State.EXTRA_SHARED_SLOTS.offset)?
+    let maximum = std.num.min(std.num.max((slots / 100_000).to_i32().wrapping_add(extra), 0), some(global_i32(MAXIMUM_SHARED_SLOTS), NO_OPERAND)?)
+    let occupied: i32 = 0
+    visit_buildings(state.wrapping_add(State.BUILDING_STATUS.offset)) { building, definition => if operand<u8>(definition, SHARES_SLOTS)? != 0 { occupied = occupied.wrapping_add(planned_levels(building)?) } }?
+    std.num.max(maximum.wrapping_sub(occupied), 0)
+}
+
+/// What the kind `infrastructure` asks of a state.
+priv struct InfrastructurePlan {
+    database: u64
+    definition: u64
+    ordinal: u32
+    kind: u32
+    maximum: i32
+    state_maximum: i32
+    group: u32
+    exclusive: Vec<u32>
+    shares_slots: bool
+    has_technology: bool
+    has_fort: bool
+}
+/// The building database, and the kind.
+priv fn locate_plan() -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = some(pointer_at_site(engine.parts.BuildingDatabase.SINGLETON_RVA), NO_OPERAND)?
+    let definitions = operand_list(database, INFRASTRUCTURE_DEFINITIONS, 8)?
+    (database, some(engine.memory.read<u64>(definitions.element(0, 8) ?? 0), "infrastructure map definition unavailable")?)
+}
+priv fn read_plan(database: u64, definition: u64) -> InfrastructurePlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    authenticate(definition, engine.parts.BuildingTemplate.VTABLE_RVA)?
+    if operand<i32>(definition, PROVINCE_MAXIMUM)? > 0 { fail engine.memory.Refused { why: "infrastructure map province-capped definition unsupported" } }
+    let state_maximum = operand<i32>(definition, STATE_MAXIMUM)?
+    let maximum = if state_maximum > 0 { state_maximum } else { some(global_i32(DEFAULT_BUILDING_MAXIMUM), NO_OPERAND)? }
+    let entries = operand_list(definition, EXCLUSIVE_WITH, 4)?
+    let exclusive: Vec<u32> = []
+    entries.push_numbers(mut exclusive, "infrastructure map exclusivity token unreadable")?
+    InfrastructurePlan {
+        database
+        definition
+        ordinal: operand<u32>(definition, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?
+        kind: operand<u32>(definition, engine.parts.BuildingTemplate.TYPE_ID.offset)?
+        maximum
+        state_maximum
+        group: operand<u32>(definition, BUILDING_GROUP)?
+        exclusive: move exclusive
+        shares_slots: operand<u8>(definition, SHARES_SLOTS)? != 0
+        has_technology: operand<i32>(definition, ENABLE_TECHNOLOGIES)? != 0
+        has_fort: operand<i32>(definition, FORT_WEIGHTS[0])? > 0 || operand<i32>(definition, FORT_WEIGHTS[1])? > 0
+    }
+}
+/// Whether a building that rules out infrastructure is being built in a state.
+priv fn InfrastructurePlan.is_ruled_out(plan: InfrastructurePlan, status: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let templates = operand_list(plan.database, engine.parts.BuildingDatabase.TEMPLATES.offset, engine.parts.BuildingDatabase.TEMPLATE_STRIDE)?
+    let indices = operand_list(status, ProvinceBuildings.BUILDING_INDICES.offset, 4)?
+    let buildings = operand_list(status, ProvinceBuildings.BUILDINGS.offset, 8)?
+    for i in 1..std.num.max(templates.count, 1) {
+        let definition = some(engine.memory.read<u64>(templates.element(i, engine.parts.BuildingDatabase.TEMPLATE_STRIDE) ?? 0), "infrastructure map building template unreadable")?
+        if !lists(plan.exclusive, operand<u32>(definition, engine.parts.BuildingTemplate.TYPE_ID.offset)?) { continue }
+        let ordinal = operand<u32>(definition, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?
+        let index = some(engine.memory.read<i32>(indices.element(ordinal, 4) ?? 0), "infrastructure map building index invalid")?
+        if index == ProvinceBuildings.NO_BUILDING_INDEX { continue }
+        let building = building_at(buildings, index)?
+        if building == 0 { continue }
+        let (new_levels, converted) = construction_at(building)?
+        if new_levels.wrapping_add(converted) > 0 { return true }
+    }
+    false
+}
+
+/// What a state has of infrastructure, which stands until the state is marked as changed.
+@derive(Copy, Eq)
+pub struct StateInfrastructureMapHeld { priv building: Option<u64>, priv level: i16, priv has_country: bool, priv controller: u32 }
+/// The building, whose queue `gather_queues` looks at.
+pub fn StateInfrastructureMapHeld.instance(held: StateInfrastructureMapHeld) -> Option<u64> { held.building }
+
+/// A value, and what it was worked out from.
+@derive(Copy, Eq)
+pub struct StateInfrastructureMapProof {
+    priv queue: Option<[u8; 34]>
+    priv category: u64
+    priv fort: Option<i32>
+    priv technology: Option<i32>
+    priv value: StateInfrastructureMapInfrastructure
+}
+pub fn StateInfrastructureMapProof.value(proof: StateInfrastructureMapProof) -> StateInfrastructureMapInfrastructure { proof.value }
+
+/// Copies the queues of these buildings, `QUEUE_BYTES` each, and says for each whether it could be read.
+pub fn StateInfrastructureMap.gather_queues(instances: [u64], mut bytes: [u8], mut complete: [bool]) needs { engine.memory.Game } {
+    let records = engine.memory.gather(instances.to_vec(), QUEUE_SHAPE)
+    for i in 0..instances.len() {
+        let queue = queue_of(records, i)
+        complete[i] = queue.is_some()
+        if queue is .Some(own) { sys.bytes.copy(mut bytes[i * StateInfrastructureMap.QUEUE_BYTES..(i + 1) * StateInfrastructureMap.QUEUE_BYTES], own) }
+    }
+}
+priv fn queue_of(records: engine.memory.Gathered<Building>, at: u64) -> Option<[u8; 34]> {
+    let queue: [u8; 34] = [0; 34]
+    sys.bytes.copy(mut queue[..16], records.bytes(at, Building.PRIMARY_CONSTRUCTION_LINES.offset, 16)?)
+    sys.bytes.copy(mut queue[16..32], records.bytes(at, Building.SECONDARY_CONSTRUCTION_LINES.offset, 16)?)
+    sys.bytes.copy(mut queue[32..], records.bytes(at, MAXIMUM_BONUS, 2)?)
+    .Some(queue)
+}
+
+/// What the states of an hour share. The kind is kept from hour to hour while the game's database stays.
+pub struct StateInfrastructureMapCache {
+    /// None or one.
+    priv plan: Vec<InfrastructurePlan>
+    priv game: u64
+    /// By the slot of a country, by the address of a category, and by a country's number.
+    priv technologies: Map<u32, i32>
+    priv categories: Map<u64, i32>
+    priv controllers: Map<u32, engine.memory.Country>
+    priv countries: Vec<engine.country.CountryReader>
+    priv fort: Option<i32>
+    priv states: Option<engine.memory.List>
+}
+
+pub fn StateInfrastructureMapCache.new() -> StateInfrastructureMapCache {
+    StateInfrastructureMapCache { plan: [], game: 0, technologies: Map.new(), categories: Map.new(), controllers: Map.new(), countries: [], fort: .None, states: .None }
+}
+pub fn StateInfrastructureMapCache.forget(mut cache: StateInfrastructureMapCache) { cache.plan.clear() }
+
+/// Starts the hour of the game at `game`. With `reuse` the kind is not read again while it lies where it did.
+pub fn StateInfrastructureMapCache.begin(mut cache: StateInfrastructureMapCache, game: u64, reuse: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let located = try locate_plan()
+    let is_held = false
+    if reuse && located is .Ok(at) && cache.plan.len() > 0 { is_held = cache.plan[0].database == at.0 && cache.plan[0].definition == at.1 }
+    if !is_held {
+        cache.plan.clear()
+        if located is .Err(refusal) { return refused(refusal.why)? }
+        if located is .Ok(at) { cache.plan.push(read_plan(at.0, at.1)?) }
+    }
+    cache.game = game
+    cache.technologies.clear()
+    cache.categories.clear()
+    cache.controllers.clear()
+    cache.countries.clear()
+    cache.fort = .None
+    cache.states = .None
+}
+
+/// Whether what a value was worked out from says all: no other building and no other place has a part in it.
+pub fn StateInfrastructureMapCache.proves(cache: StateInfrastructureMapCache) -> bool needs { exe.sites.Sites } {
+    cache.plan[0].exclusive.is_empty() && !cache.plan[0].shares_slots && (cache.plan[0].state_maximum <= 0 || cache.plan[0].group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition))
+}
+
+/// The largest fort that the rules allow.
+priv fn StateInfrastructureMapCache.fort(mut cache: StateInfrastructureMapCache) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.fort is .Some(fort) { return fort }
+    let fort = operand<i32>(operand<u64>(cache.game, GAME_RULES)?, FORT_MAXIMUM)?
+    cache.fort = .Some(fort)
+    fort
+}
+priv fn StateInfrastructureMapCache.category(mut cache: StateInfrastructureMapCache, category: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.categories.lookup(category) is .Some(limit) { return limit }
+    authenticate(category, State.CATEGORY_VTABLE_RVA)?
+    let limit = category_limit(category, cache.plan[0].kind, cache.plan[0].maximum)?
+    cache.categories.insert(category, limit)
+    limit
+}
+priv fn StateInfrastructureMapCache.ask_countries(mut cache: StateInfrastructureMapCache) needs { engine.memory.Game } fails { engine.memory.Refused } { if cache.countries.is_empty() { cache.countries.push(engine.country.CountryReader.new(cache.game)?) } }
+/// The level that the research of a state's controller allows.
+priv fn StateInfrastructureMapCache.technology(mut cache: StateInfrastructureMapCache, raw: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !cache.controllers.contains(raw) {
+        cache.ask_countries()?
+        let country = cache.countries[0].resolve(raw)?
+        cache.controllers.insert(raw, country)
+    }
+    let controller = some(cache.controllers.lookup(raw), NO_OPERAND)?
+    if cache.technologies.lookup(controller.canonical_slot) is .Some(limit) { return limit }
+    let status = operand<u64>(controller.pointer, engine.country.Country.TECHNOLOGY_STATUS.offset)?
+    let limits = operand_list(status, TECHNOLOGY_LIMITS, 4)?
+    let limit = some(engine.memory.read<i32>(limits.element(cache.plan[0].ordinal, 4) ?? 0), "infrastructure map technology limit unavailable")?
+    cache.technologies.insert(controller.canonical_slot, limit)
+    limit
+}
+
+/// Where the state with this number lies.
+pub fn StateInfrastructureMapCache.state_of(mut cache: StateInfrastructureMapCache, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.states.is_none() { cache.states = .Some(operand_list(cache.game, GameState.STATES.offset, 8)?) }
+    let list = cache.states ?? engine.memory.List {}
+    let state = some(engine.memory.read<u64>(list.element(id, 8) ?? 0), "infrastructure map state pointer unreadable")?
+    authenticate(state, State.VTABLE_RVA)?
+    if operand<u32>(state, State.ID.offset)? != id { fail engine.memory.Refused { why: "infrastructure map state identity mismatch" } }
+    state
+}
+
+/// Reads a state for the first time, or again after it was marked.
+pub fn StateInfrastructureMapCache.fresh(mut cache: StateInfrastructureMapCache, state: u64) -> (StateInfrastructureMapHeld, StateInfrastructureMapProof) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = state.wrapping_add(State.BUILDING_STATUS.offset)
+    let building = building_of(status, cache.plan[0].definition)?
+    let level = if building is .Some(own) { operand<i16>(own, Building.LEVEL.offset)? } else { 0i16 }
+    let has_country = operand<i32>(status, ProvinceBuildings.COUNTRY.offset)? > 0
+    let controller = if cache.plan[0].has_technology { operand<u32>(state, State.CONTROLLER.offset)? } else { 0u32 }
+    let held = StateInfrastructureMapHeld { building, level, has_country, controller }
+    (held, cache.carried(state, held)?)
+}
+
+/// Whether the value of an unmarked state stands: its queue is empty as before, and what the hour shares is the same.
+pub fn StateInfrastructureMapCache.quiet(mut cache: StateInfrastructureMapCache, held: StateInfrastructureMapHeld, proof: StateInfrastructureMapProof, queue: Option<[u8; 34]>, category: u64) -> bool needs { engine.memory.Game } {
+    if !cache.proves() || proof.category != category || queue != proof.queue || held.building.is_some() != queue.is_some() { return false }
+    if queue is .Some(own) {
+        let primary = engine.memory.List.from_header(own[..16], 8)
+        let secondary = engine.memory.List.from_header(own[16..32], 8)
+        if primary.is_none() || secondary.is_none() || (primary ?? engine.memory.List {}).count != 0 || (secondary ?? engine.memory.List {}).count != 0 { return false }
+    }
+    if held.has_country { return true }
+    if cache.plan[0].has_fort && (try cache.fort()).ok() != proof.fort { return false }
+    !cache.plan[0].has_technology || (try cache.technology(held.controller)).ok() == proof.technology
+}
+
+/// Works out the value of a state that was not marked, from its queue and what the hour shares.
+pub fn StateInfrastructureMapCache.carried(mut cache: StateInfrastructureMapCache, state: u64, held: StateInfrastructureMapHeld) -> StateInfrastructureMapProof needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = state.wrapping_add(State.BUILDING_STATUS.offset)
+    let queue: Option<[u8; 34]> = .None
+    let new_levels: i16 = 0
+    let converted: i16 = 0
+    let bonus: i32 = 0
+    if held.building is .Some(building) {
+        let records = engine.memory.gather([building], QUEUE_SHAPE)
+        let own = some(queue_of(records, 0), "infrastructure map construction queue unreadable")?
+        let primary = some(engine.memory.List.from_header(own[..16], 8), BAD_ARRAY)?
+        let planned = construction(primary, some(engine.memory.List.from_header(own[16..32], 8), BAD_ARRAY)?)?
+        new_levels = planned.0
+        converted = planned.1
+        bonus = std.bytes.load_u16_le(own, 32).to_i16().to_i32()
+        queue = .Some(own)
+    }
+    let level = held.level.to_i32()
+    let aggregate = held.level.wrapping_add(new_levels).wrapping_add(converted).to_i32()
+    let category = operand<u64>(state, State.CATEGORY.offset)?
+    let maximum = std.num.min(cache.plan[0].maximum, cache.category(category)?.wrapping_add(bonus))
+    let fort: Option<i32> = .None
+    let technology: Option<i32> = .None
+    if held.has_country { maximum = std.i32.MAX }
+    else {
+        if cache.plan[0].has_fort {
+            let largest = cache.fort()?
+            fort = .Some(largest)
+            if largest >= 0 { maximum = largest }
+        }
+        if cache.plan[0].has_technology {
+            let limit = cache.technology(held.controller)?
+            technology = .Some(limit)
+            maximum = std.num.min(maximum, limit)
+        }
+    }
+    let kind = cache.plan[0].kind
+    if !cache.plan[0].exclusive.is_empty() && is_excluded(cache.plan[0], status)? { maximum = 0 }
+    else {
+        if cache.plan[0].state_maximum > 0 {
+            let used = if cache.plan[0].group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { level.wrapping_add(new_levels.to_i32()) } else { group_levels(cache.plan[0], state, status)? }
+            maximum = std.num.min(maximum, aggregate.wrapping_add(std.num.max(cache.plan[0].state_maximum.wrapping_add(bonus).wrapping_sub(used), 0)))
+        }
+        if cache.plan[0].shares_slots {
+            cache.ask_countries()?
+            maximum = std.num.min(maximum, aggregate.wrapping_add(free_slots(cache.game, state, cache.countries[0])?))
+        }
+    }
+    StateInfrastructureMapProof { queue, category, fort, technology, value: StateInfrastructureMapInfrastructure { building_type: kind, level, maximum } }
+}
+/// Whether a building that rules out infrastructure stands in a state or is being built there.
+priv fn is_excluded(plan: InfrastructurePlan, status: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let active = operand_list(status, ProvinceBuildings.ACTIVE_BUILDINGS.offset, 8)?
+    let is_found = false
+    for i in 0..active.count {
+        let building = some(engine.memory.read<u64>(active.element(i, 8) ?? 0), "infrastructure map active building unreadable")?
+        authenticate(building, Building.VTABLE_RVA)?
+        if lists(plan.exclusive, operand<u32>(building, Building.TYPE_ID.offset)?) { is_found = true }
+    }
+    is_found || plan.is_ruled_out(status)?
+}
+/// The levels of the kind's group in a state and in all its provinces.
+priv fn group_levels(plan: InfrastructurePlan, state: u64, status: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let used = grouped_levels(status, plan.definition, plan.group)?
+    let provinces = operand_list(state, State.PROVINCES.offset, 8)?
+    for i in 0..provinces.count {
+        let province = some(engine.memory.read<u64>(provinces.element(i, 8) ?? 0), "infrastructure map province pointer unreadable")?
+        authenticate(province, Province.VTABLE_RVA)?
+        used = used.wrapping_add(grouped_levels(province.wrapping_add(Province.BUILDING_STATUS.offset), plan.definition, plan.group)?)
+    }
+    used
+}
+
+/// Fills in the infrastructure of every row, each read anew. What cannot be read is `.None`.
+pub fn StateInfrastructureMap.snapshot(game: u64, mut rows: [StateRow]) needs { engine.memory.Game } {
+    for i in 0..rows.len() { rows[i].infrastructure = .None }
+    let cache = StateInfrastructureMapCache.new()
+    if (try cache.begin(game, false)).is_err() { return }
+    for i in 0..rows.len() { rows[i].infrastructure = (try infrastructure_of(mut cache, rows[i].id)).ok() }
+}
+priv fn infrastructure_of(mut cache: StateInfrastructureMapCache, id: u32) -> StateInfrastructureMapInfrastructure needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = cache.state_of(id)?
+    cache.fresh(state)?.1.value
+}

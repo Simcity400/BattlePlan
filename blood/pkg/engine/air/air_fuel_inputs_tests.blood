@@ -1,0 +1,234 @@
+namespace engine.air
+
+priv const FUEL_WING: u64 = 0x50_0000
+priv const FUEL_POOL: u64 = 0x51_0000
+priv const FUEL_AIR: u64 = 0x52_0000
+priv const FUEL_KIND: u64 = 0x53_0000
+priv const FUEL_AREA: u64 = 0x54_0000
+priv const FUEL_PROVINCE: u64 = 0x55_0000
+priv const FUEL_WEATHER: u64 = 0x56_0000
+priv const FUEL_CLOCK: u64 = 0x57_0000
+priv const FUEL_BASE: u64 = 0x58_0000
+priv const FUEL_HOST: u64 = 0x59_0000
+priv const FUEL_COSTS: u64 = 0x5a_0000
+priv const FUEL_LIMITS: u64 = 0x5a_1000
+priv const FUEL_DEFINITIONS: u64 = 0x60_0000
+priv const FUEL_BASE_REFERENCE: u64 = (9u64 << 32) | 65
+priv const FUEL_MISSION: u64 = FUEL_WING + engine.parts.AirWing.MISSION.offset
+
+priv fn define_at(rva: exe.Rva) -> u64 { BASE + rva.at }
+
+/// One wing of three planes, two of them on a mission that costs 2, with 1 as the fuel of a plane.
+priv fn fuel_game() -> Made {
+    let made = Made.new()
+    made.countries(3, 0)
+    for slot in 1..3u32 { made.list(country_at(slot) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0, 0) }
+    made.u32(FUEL_AIR + engine.world.StrategicAir.COUNTRY.offset, 1)
+    made.table(FUEL_MISSION, engine.parts.AirMission.VTABLE_RVA)
+    made.u32(FUEL_MISSION + engine.parts.AirMission.CURRENT_TYPE.offset, 2)
+    made.u32(FUEL_MISSION + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, 2)
+    made.i32(FUEL_WING + engine.parts.AirWing.PLANE_COUNT.offset, 3)
+    made.i64(FUEL_WING + engine.parts.AirWing.BASE_FUEL.original, 100_000)
+    made.u64(FUEL_WING + engine.parts.AirWing.ACE_REFERENCE.offset, 0)
+    made.i32(FUEL_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 0)
+    made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 2)
+    made.u64(FUEL_MISSION + engine.parts.AirMission.REGION.offset, 0)
+    made.list(define_at(engine.parts.AirFuelDefines.MISSION_COSTS_RVA), FUEL_COSTS, 19)
+    for i in 0..19u64 { made.i64(FUEL_COSTS + i * 8, 100_000) }
+    made.i64(FUEL_COSTS + 8, 200_000)
+    // Behind the kinds of mission that the game asks for.
+    made.i64(FUEL_COSTS + 18 * 8, 9_000_000)
+    made.i64(define_at(engine.parts.AirFuelDefines.AIR_WEIGHT_RVA), 100_000)
+    made.u64(define_at(engine.world.ModifierDefinition.TABLE_RVA), FUEL_DEFINITIONS)
+    made.list(define_at(engine.parts.AirFuelDefines.CAPACITY_THRESHOLDS_RVA), FUEL_LIMITS, 1)
+    made.i64(FUEL_LIMITS, 50_000)
+    made
+}
+priv fn fuel_of(made: Made, wings: [u64]) -> AirFuelInputsPacket fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(GAME)?
+        let reader = AirFuelReader.new(GAME, countries)
+        let sums = reader.begin_pool(FuelPool { pointer: FUEL_POOL, owner: FUEL_AIR, base_reference: FUEL_BASE_REFERENCE, definition: FUEL_KIND, wing_count: wings.len().to_u32() })
+        for wing in wings { reader.wing(mut sums, wing) }
+        sums.finish()
+    }
+}
+/// A flight by night over a region with this many provinces, all of them the same.
+priv fn Made.night_flight(mut made: Made, provinces: u32) {
+    made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 1)
+    made.u64(FUEL_MISSION + engine.parts.AirMission.REGION.offset, FUEL_AREA)
+    made.table(FUEL_AREA, engine.world.StrategicRegion.VTABLE_RVA)
+    made.table(FUEL_AREA + engine.world.StrategicRegion.SECONDARY.offset, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA)
+    made.u32(FUEL_AREA + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 0)
+    made.list(GAME + engine.world.GameState.STRATEGIC_REGIONS.offset, 0x5b_0000, 1)
+    made.u64(0x5b_0000, FUEL_AREA)
+    made.list(FUEL_AREA + engine.world.StrategicRegion.PROVINCES.offset, 0x5b_1000, provinces)
+    for i in 0..provinces.to_u64() { made.u64(0x5b_1000 + i * 8, FUEL_PROVINCE) }
+    made.i64(define_at(engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA), 50_000)
+}
+/// Six dark hours in the next 24.
+priv fn Made.weather(mut made: Made) {
+    made.u64(GAME + engine.world.GameState.WEATHER_MANAGER.offset, FUEL_WEATHER)
+    made.table(FUEL_WEATHER, engine.world.WeatherManager.VTABLE_RVA)
+    made.i64(FUEL_WEATHER + FORECAST_COEFFICIENTS.offset, 100_000)
+    made.zeros(FUEL_WEATHER + FORECAST_COEFFICIENTS.offset + 8, 16)
+    made.i64(define_at(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA), 0)
+    made.i64(define_at(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA), 100_000)
+    made.list(FUEL_WEATHER + PROVINCE_CLOCKS.offset, FUEL_CLOCK, 1)
+    made.list(GAME + engine.world.GameState.PROVINCES.offset, 0x5b_2000, 1)
+    made.u64(0x5b_2000, FUEL_PROVINCE)
+    made.table(FUEL_PROVINCE, engine.world.Province.VTABLE_RVA)
+    made.u32(FUEL_PROVINCE + engine.world.Province.ID.offset, 0)
+    made.zeros(FUEL_CLOCK, 24 * 24)
+    for hour in 0..6u64 { made.i64(FUEL_CLOCK + hour * 24, 100_000) }
+}
+/// The wing trains at a base on a ship that leads a formation and has room for six.
+priv fn Made.training(mut made: Made) {
+    made.u32(FUEL_MISSION + engine.parts.AirMission.CURRENT_TYPE.offset, 0)
+    made.u32(FUEL_MISSION + engine.parts.AirMission.ENABLED_MASK.offset, engine.parts.AirMission.TRAINING_MASK)
+    made.u8(FUEL_WING + engine.parts.AirWing.ELIGIBILITY_VETO.offset, 0)
+    made.zeros(FUEL_WING + engine.parts.AirWing.ELIGIBILITY_COUNTER.offset, 8)
+    made.u64(FUEL_WING + engine.parts.AirWing.BASE_OVERRIDE.offset, 0)
+    made.u64(FUEL_MISSION + engine.parts.AirMission.WING.offset, FUEL_WING)
+    made.i32(FUEL_MISSION + engine.parts.AirMission.CAPACITY_CLASS.offset, 0)
+    made.references([(FUEL_BASE_REFERENCE, FUEL_BASE)])
+    made.table(FUEL_BASE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(FUEL_BASE + engine.parts.AirBase.HANDLE.offset, FUEL_BASE_REFERENCE)
+    made.u64(FUEL_BASE + engine.parts.AirBase.STATE.offset, 0)
+    let host: u64 = (17u64 << 32) | 51
+    made.references([(host, FUEL_HOST)])
+    made.table(FUEL_HOST, engine.ship.Ship.VTABLE_RVA)
+    made.u64(FUEL_HOST + engine.ship.Ship.HANDLE.offset, host)
+    made.u64(FUEL_BASE + engine.parts.AirBase.HOST_REFERENCE.offset, host)
+    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.original, 0x80)
+    made.u64(FUEL_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 1u64 << 10)
+    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original + 12, 6)
+}
+
+test "an empty pool burns nothing and asks for nothing" {
+    let made = fuel_game()
+    made.forget(define_at(engine.parts.AirFuelDefines.MISSION_COSTS_RVA))
+    assert fuel_of(made, [])? == AirFuelInputsPacket { current: .Some(0), maximum: .Some(0) }
+}
+
+test "a pool burns by the planes that fly now, and at most by all of them" {
+    assert fuel_of(fuel_game(), [FUEL_WING])? == AirFuelInputsPacket { current: .Some(400_000), maximum: .Some(600_000) }
+}
+
+test "the game's fuel sums keep their signs and wrap" {
+    let made = fuel_game()
+    made.i32(FUEL_WING + engine.parts.AirWing.PLANE_COUNT.offset, -3)
+    assert fuel_of(made, [FUEL_WING, FUEL_WING])?.maximum == Option.Some(-1_200_000)
+    for i in 0..18u64 { made.i64(FUEL_COSTS + i * 8, -100_000) }
+    assert fuel_of(made, [FUEL_WING])?.maximum == Option.Some(0)
+    assert maximum_term(std.i32.MAX, 100_000, 100_000, 100_000) == 30_280_923_962_904
+    assert modified_base(100_001, 0, -1) == 99_999
+    assert current_term(-100_001, 99_999, 100_001) == -99_999
+}
+
+test "a forecast that is missing takes only the fuel of now" {
+    let made = fuel_game()
+    made.night_flight(1)
+    let sums = fuel_of(made, [FUEL_WING])?
+    assert sums.maximum == Option.Some(600_000) && sums.current.is_none() && sums.current_failure.is_some()
+    made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 2)
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(400_000)
+}
+
+test "a region is dark when its provinces are, each as often as it is listed" {
+    let made = fuel_game()
+    made.night_flight(2)
+    made.weather()
+    assert fuel_of(made, [FUEL_WING, FUEL_WING])?.current == Option.Some(200_000)
+    for hour in 0..24u64 { made.i64(FUEL_CLOCK + hour * 24, 50_000) }
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(0)
+    made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 0)
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(400_000)
+}
+
+test "a region without provinces is always dark" {
+    let made = fuel_game()
+    made.night_flight(0)
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(400_000)
+    made.u8(FUEL_MISSION + engine.parts.AirMission.CONTEXT_MODE.offset, 0)
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(0)
+    assert region_average(0, 0) == NO_NUMBER
+    let none = engine.memory.List {}
+    assert province_forecast([100_001, -2, 3], ForecastSource { clocks: none, provinces: none, coefficients: [100_000; 3], subtract: 0, scale: 100_000 }) == 100_000
+}
+
+test "a wing trains only when its base is full enough" {
+    let made = fuel_game()
+    made.training()
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(300_000)
+    made.u64(FUEL_MISSION + engine.parts.AirMission.WING.offset, FUEL_WING + 1)
+    let sums = fuel_of(made, [FUEL_WING])?
+    assert sums.current_failure == Option.Some("carrier training mission wing backlink mismatch") && sums.maximum == Option.Some(600_000)
+    assert capacity_gate(3, 0, 100_000) && !capacity_gate(3, 0, 100_001) && !capacity_gate(3, -6, 0)
+}
+
+test "a ship whose modules the game has not looked at is asked for them" {
+    let made = fuel_game()
+    made.training()
+    made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.original, 0)
+    made.u8(FUEL_HOST + engine.ship.ShipAirCapacity.MODULE_PREDICATE.original + 1, 0)
+    let pool = FUEL_HOST + engine.ship.Ship.EQUIPMENT_POOL.offset
+    made.table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0x5c_0000, 2)
+    for i in 0..2u64 {
+        let variant = 0x5c_1000 + i * 0x1000
+        made.u64(0x5c_0000 + i * 16, variant)
+        made.table(variant, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        made.u64(variant + engine.equipment.EquipmentVariant.TYPE.offset, ((21 + i) << 32) | 70)
+        made.list(variant + engine.equipment.EquipmentVariant.MODULES.offset + 8, 0x5c_4000 + i * 0x1000, if i == 0 { 1 } else { 0 })
+    }
+    made.u64(0x5c_4008, 0x5c_8000)
+    made.table(0x5c_8000, engine.parts.EquipmentModule.VTABLE_RVA)
+    made.u8(0x5c_8000 + MODULE_IS_CARRIER.offset, 1)
+    made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original + 8, 6)
+    assert fuel_of(made, [FUEL_WING])?.current == Option.Some(300_000)
+    // Every design is looked at, also behind the one that decided.
+    made.forget(0x5c_2000)
+    let sums = fuel_of(made, [FUEL_WING])?
+    assert sums.current.is_none() && sums.maximum == Option.Some(600_000)
+}
+
+test "an ace counts by the planes he flies with and by how good his country's aces are" {
+    let made = fuel_game()
+    let ace: u64 = 0x5d_0000
+    let flown: u64 = 0x5e_0000
+    let reference: u64 = (19u64 << 32) | 7
+    let second = flown + engine.parts.AirWing.SECONDARY.offset
+    let flown_reference: u64 = (23u64 << 32) | 69
+    made.references([(reference, ace)])
+    made.references([(flown_reference, second)])
+    made.table(ace, engine.parts.Ace.VTABLE_RVA)
+    made.u64(ace + engine.parts.Ace.REFERENCE.offset, reference)
+    made.u8(ace + engine.parts.Ace.ALIVE.offset, 1)
+    made.u64(ace + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, flown_reference)
+    made.u64(ace + engine.parts.Ace.OWNER_COUNTRY.offset, country_at(2))
+    made.table(flown, engine.parts.AirWing.VTABLE_RVA)
+    made.table(second, engine.parts.AirWing.SECONDARY_VTABLE_RVA)
+    made.u64(flown + engine.parts.AirWing.REFERENCE_TYPE.offset, flown_reference)
+    made.i32(flown + engine.parts.AirWing.PLANE_COUNT.offset, 5)
+    made.i64(define_at(engine.parts.AirFuelDefines.ACE_COUNT_RVA), 2_000_000)
+    made.i64(define_at(engine.parts.AirFuelDefines.ACE_CAP_RVA), 1_000_000)
+    let modifiers = [(ace + engine.parts.Ace.MODIFIERS.offset, FUEL_KEY, 10_000i64), (country_at(2) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR, 50_000)]
+    for i in 0..modifiers.len() {
+        let (at, key, raw) = modifiers[i]
+        made.list(at, 0x5f_0000 + i * 0x100, 1)
+        made.u32(0x5f_0000 + i * 0x100, key)
+        made.i64(0x5f_0008 + i * 0x100, raw)
+        let definition = FUEL_DEFINITIONS + key.to_u64() * engine.world.ModifierDefinition.STRIDE
+        made.u32(definition + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 0)
+        made.u32(definition + engine.world.ModifierDefinition.FLAGS.offset, 0)
+    }
+    made.u64(FUEL_WING + engine.parts.AirWing.ACE_REFERENCE.offset, reference)
+    assert fuel_of(made, [FUEL_WING, FUEL_WING])? == AirFuelInputsPacket { current: .Some(1_280_000), maximum: .Some(1_920_000) }
+    // Without a plane the count does not matter, and nobody asks for it.
+    made.i32(flown + engine.parts.AirWing.PLANE_COUNT.offset, 0)
+    made.forget(define_at(engine.parts.AirFuelDefines.ACE_COUNT_RVA))
+    assert fuel_of(made, [FUEL_WING])?.maximum == Option.Some(690_000)
+    made.u64(second, 0)
+    assert fuel_of(made, [FUEL_WING])?.maximum.is_none()
+}

@@ -1,0 +1,123 @@
+/// Sea battles.
+namespace parity_e5
+
+fn push_battles(state: u64, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let combats: Vec<engine.ship.NavalCombatRow> = []
+    let members: Vec<engine.ship.NavalCombatantRow> = []
+    let walk = engine.ship.NavalCombat.walk_timed(state, mut combats, mut members, { _ => 0u64 }).capture
+    say_two(mut out, "combats", walk.combats, walk.participants)
+    for row in combats { out.push("combat ${row.id} ${row.province} ${row.attacker_positioning} ${row.defender_positioning} ${row.attacker_anti_air} ${row.defender_anti_air} ${row.registry_ordinal}\n") }
+    for row in members { push_member(mut out, "participant", row) }
+
+    let details: Vec<engine.ship.NavalCombatDetailsRow> = []
+    let ships: Vec<engine.ship.NavalMemberDetailsRow> = []
+    let lists = engine.ship.DetailBuffers.new()
+    let walk = engine.ship.NavalCombatDetails.walk_details_timed(state, mut details, mut ships, mut lists, { _ => 0u64 }).capture
+    say_two(mut out, "details", walk.combats, walk.participants)
+    if walk.combats is .Unavailable(_) { return }
+    for row in details {
+        out.push("battle ${row.combat} ${row.native_combat} ${row.province} ${row.day} ${row.duration} ${row.progress}")
+        if row.custom_sea is .Some(place) { all(mut out, place) } else { out.push(" -") }
+        if row.custom_sea_error is .Some(why) { out.push(" !$why") } else { out.push(" -") }
+        out.push("\n")
+        for i in 0u64..2 { push_side(mut out, row.sides[i]) }
+    }
+    if walk.participants is .Unavailable(_) { return }
+    for row in ships { push_ship_details(mut out, row) }
+    for row in lists.damage { out.push("damage ${row.source} ${row.country} ${row.damage}\n") }
+    for row in lists.air_hits { push_air_hit(mut out, "air hit", row) }
+    for row in lists.naval_hits { push_naval_hit(mut out, "naval hit", row) }
+    for row in lists.planes { push_plane(mut out, row) }
+    for row in lists.plane_air_hits { push_air_hit(mut out, "plane air hit", row) }
+    for row in lists.plane_naval_hits { push_naval_hit(mut out, "plane naval hit", row) }
+    for row in lists.plane_kills { out.push("kill ${row.wing} ${row.index} ${row.category} ${row.count}\n") }
+    for row in lists.weapons.sources {
+        out.push("source ${row.scope} ${row.index} ${row.selector} ${row.reference}")
+        all(mut out, row.weights)
+        row.movement.ship_cells(mut out)
+        all(mut out, row.dynamic_keys)
+        all(mut out, row.terms)
+        row.accumulator.ship_cells(mut out)
+        out.push("\n")
+    }
+    for row in lists.weapons.terms { out.push("term ${row.key} ${row.raw} ${row.metadata_flags} ${row.feature_selector}\n") }
+    for row in lists.commander_inputs { push_commander(mut out, row, 0) }
+    for row in lists.commander_timed_traits { out.push("timed trait ${row.token_id} ${row.definition_ordinal} ${row.remaining_days}\n") }
+    for row in lists.side_units { say(mut out, "unit", row) }
+    for row in lists.summary_countries { say(mut out, "country", row) }
+    for row in lists.custom_sea { say(mut out, "sea", row) }
+    for row in lists.damage_sources { say(mut out, "damage source", row) }
+    for row in lists.wing_types { say(mut out, "wing type", row) }
+    for row in lists.plane_wings { say(mut out, "wing", row) }
+}
+
+priv fn push_member(mut out: str, tag: str, row: engine.ship.NavalCombatantRow) { out.push("$tag ${row.combat} ${row.side} ${row.battle_slot} ${row.ship} ${row.owner} ${row.state}\n") }
+priv fn push_air_hit(mut out: str, tag: str, row: engine.ship.NavalCombatAirHitRow) { out.push("$tag ${row.variant} ${row.count} ${row.country}\n") }
+priv fn push_naval_hit(mut out: str, tag: str, row: engine.ship.NavalCombatHitRow) {
+    out.push("$tag ${row.target_slot}")
+    put_text(mut out, row.target_name)
+    out.push(" ${row.convoy} ${row.damage} ${row.denominator} ${row.last_hit}\n")
+}
+
+priv fn push_side(mut out: str, row: engine.ship.NavalSideDetailsRow) {
+    out.push("side")
+    for i in 0u64..6 { all(mut out, row.damage_history[i]) }
+    out.push(" ${row.original_health} ${row.total_damage}")
+    all(mut out, row.damage_by_type)
+    out.push(" ${row.commander} ${row.engaged} ${row.retreating} ${row.capital_screening} ${row.carrier_screening} ${row.positioning} ${row.anti_air}")
+    all(mut out, row.planes)
+    all(mut out, row.commander_inputs)
+    all(mut out, row.units)
+    let summary = row.summary
+    out.push("\nsummary ${summary.recent_join_penalty} ${summary.escort_bonus}")
+    all(mut out, summary.countries)
+    all(mut out, summary.secondary_countries)
+    for i in 0u64..5 { all(mut out, summary.modifiers[i]) }
+    for i in 0u64..5 { all(mut out, summary.modifier_metadata[i]) }
+    out.push(" ${summary.feature_flags} ${summary.eligibility_callback}\n")
+}
+
+priv fn push_ship_details(mut out: str, row: engine.ship.NavalMemberDetailsRow) {
+    push_member(mut out, "member", row.member)
+    out.push("ship details ${row.native_group} ${row.member_source} ${row.group_index} ${row.member_index} ${row.convoy} ${row.subunit_index} ${row.formation_type} ${row.build_cost_ic} ${row.cached_strength_ratio} ${row.pride} ${row.is_convoy}")
+    put_text(mut out, row.name)
+    put_text(mut out, row.type_name)
+    put_text(mut out, row.sprite)
+    put_text(mut out, row.sunk_by)
+    out.push(" ${row.variant} ${row.arrival_hours} ${row.received_criticals} ${row.evacuation_state} ${row.detection_state} ${row.escape_progress} ${row.escape_speed_base} ${row.last_target.present} ${row.last_target.is_convoy} ${row.last_target.target_group_member_count}")
+    all(mut out, row.received_damage)
+    out.push(" ${row.live_ship} ${row.live_convoy} ${row.strength} ${row.organisation} ${row.base_organisation} ${row.maximum_hit_points} ${row.formation_flags}")
+    all(mut out, row.damage_entries)
+    for i in 0u64..2 { all(mut out, row.air_hits[i]) }
+    all(mut out, row.naval_hits)
+    out.push("\n")
+    push_context(mut out, row.weapon_context)
+}
+priv fn push_context(mut out: str, row: engine.ship.ContextRow) {
+    out.push("context ${row.task_force} ${row.country} ${row.commander} ${row.ship_class} ${row.subunit}")
+    all(mut out, row.weapon_bases)
+    row.weather_factor.ship_cells(mut out)
+    all(mut out, row.fuel)
+    out.push(" ${row.night} ${row.formation_flags} ${row.detection_base} ${row.air_base} ${row.air_base_maximum} ${row.air_detection_base}")
+    put_text(mut out, row.terrain_name)
+    all(mut out, row.sources)
+    out.push("\n")
+}
+
+priv fn push_plane(mut out: str, row: engine.ship.NavalAirDetailsRow) {
+    out.push("plane")
+    all(mut out, row.wing_types)
+    out.push(" ${row.source} ${row.group_index} ${row.index} ${row.carrier_slot} ${row.carrier_member_present} ${row.carrier_state} ${row.air_base}")
+    for i in 0u64..2 { all(mut out, row.wings[i]) }
+    out.push(" ${row.initial_planes} ${row.current_planes} ${row.casualties} ${row.time_duration} ${row.country} ${row.date}")
+    all(mut out, row.flags)
+    row.variant.ship_cells(mut out)
+    all(mut out, row.naval_hits)
+    for i in 0u64..2 { all(mut out, row.air_hits[i]) }
+    all(mut out, row.kills)
+    let efficiency = row.efficiency
+    out.push(" ${efficiency.source} ${efficiency.pool_type_flags} ${efficiency.mission} ${efficiency.container_present} ${efficiency.base_crowding} ${efficiency.night}")
+    all(mut out, efficiency.modifiers)
+    for i in 0u64..4 { all(mut out, efficiency.modifier_metadata[i]) }
+    out.push(" ${efficiency.feature_flags} ${efficiency.eligibility_callback}\n")
+}

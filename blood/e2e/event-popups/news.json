@@ -1,0 +1,16 @@
+{
+ "about": "A world news event: its picture, its text and who saw it",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "event-feed/default"],
+  ["app", "widget", "Event Feed", "--expand"],
+  {"row": "The Fall of Moscow", "in": "Event Feed"},
+  {"keep": "news"},
+  {"hover": "Seen By 47 Countries", "in": "Event"},
+  {"keep": "seen-by"}
+ ]
+}

@@ -1,0 +1,88 @@
+/// The memory of the trace in which some words have changed or are gone, always the same ones for a seed. `Game` in
+/// `countries.rs` of the Rust side does the same.
+namespace parity_e4
+
+@overflow(wrap)
+priv fn mixed(word: u64, seed: u64) -> u64 {
+    let h = word ^ (seed * 0x9e37_79b9_7f4a_7c15)
+    h = (h ^ (h >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+/// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
+priv fn change_of(h: u64) -> Option<(u64, u64)> {
+    match (h >> 32) % 8 {
+        0 | 1 => .None
+        2 => .Some((0, 0))
+        3 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 64)))
+        4 => .Some((0, (h >> 40) & 0xff))
+        5 => .Some((0xffff_ffff, 0))
+        6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
+        _ => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+    }
+}
+
+layer Damaged(seed: u64, rate: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_damaged(address, mut bytes[..width], seed, rate) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, seed, rate) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], seed, rate) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if !engine.memory.Memory.copy(address, mut to) { return false }
+    for word in address / 8..=(address + length - 1) / 8 {
+        let h = mixed(word, seed)
+        if h % rate != 0 { continue }
+        let .Some((keep, turn)) = change_of(h) else { return false }
+        for i in 0..length {
+            let place = address + i
+            if place / 8 != word { continue }
+            let shift = place % 8 * 8
+            to[i] = (to[i] & ((keep >> shift) & 0xff).to_u8()) ^ ((turn >> shift) & 0xff).to_u8()
+        }
+    }
+    true
+}
+
+/// Reads one table with damage, and says how many lines it has, a digest of them and the first refusal in them.
+fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed: u64, rate: u64, mut cache: engine.country.DiscoveryCache, full: str) needs { engine.memory.Memory, exe.sites.Sites, engine.memory.Known, std.sys.Stdio } {
+    let lines = Lines { hour, name: "", only: table.clone(), not_held: Map.new(), text: std.bytes.Bytes.new() }
+    provide { Damaged(seed, rate) } { lines.read_all(state, mut cache) }
+    if full == "$table $seed" { std.sys.Stdio.eprintln(std.text.from_utf8_lossy(lines.text.view_of())) }
+    let count: u64 = 0
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in lines.text.view_of() {
+        if byte == 10 { count += 1 }
+        hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3)
+    }
+    to.push_str(" $count ${std.text.fmt_hex_u64(hash, 16)} ${first_refusal(lines.text.view_of())}")
+}
+/// What stands between the quotes behind the first "refused".
+priv fn first_refusal(text: [u8]) -> str {
+    let mark = std.bytes.of_str("refused '")
+    let from: u64 = 0
+    while from + mark.len() <= text.len() {
+        if text[from] == mark[0] && text[from..from + mark.len()] == mark.view_of() {
+            let start = from + mark.len()
+            let end = start
+            while end < text.len() && text[end] != 39 { end += 1 }
+            return std.text.from_utf8_lossy(text[start..end])
+        }
+        from += 1
+    }
+    ""
+}

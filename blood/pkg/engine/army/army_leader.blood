@@ -1,15 +1,30 @@
+/// A general or a field marshal, `CArmyLeader`, and which of his two sets of modifiers a division of his goes by: the
+/// ordinary one, or the one for divisions whose order is not that of his headquarters.
 namespace engine.army
 
 @derive(Copy)
 pub struct ArmyLeader {}
 
-pub const ArmyLeader.CAPTOR_COUNTRY: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0x105c }
-pub const ArmyLeader.FORMATION_REFERENCE: engine.memory.Field<ArmyLeader, u64> = engine.memory.Field { offset: 0x1048 }
-pub const ArmyLeader.MODIFIER_ACCUMULATOR: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ArmyLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029d_2648 }
+priv const TERRAIN_DATA: u64 = 0x248
+priv const ATTACK_NIGHT: engine.memory.Field<ArmyLeader, i64> = engine.memory.Field { offset: 0x270 }
+/// The two sets, and where the list of values begins in each.
 pub const ArmyLeader.MOVEMENT_MODIFIER: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x408 }
 pub const ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x4c8 }
-pub const ArmyLeader.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d2648 }
+pub const ArmyLeader.MODIFIER_ACCUMULATOR: u64 = 0x10
+pub const ArmyLeader.ATTACK: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf58 }
+pub const ArmyLeader.DEFENSE: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf68 }
+pub const ArmyLeader.PLANNING: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf78 }
+pub const ArmyLeader.LOGISTICS: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf88 }
+priv const ATTACK_FORT: u64 = 0xfb8
+priv const ATTACK_RIVER: u64 = 0xfe0
+priv const ATTACK_SNOW: u64 = 0x1030
+pub const ArmyLeader.FORMATION_REFERENCE: engine.memory.Field<ArmyLeader, u64> = engine.memory.Field { offset: 0x1048 }
+pub const ArmyLeader.CAPTURED: engine.memory.Field<ArmyLeader, u8> = engine.memory.Field { offset: 0x1059 }
+pub const ArmyLeader.CAPTOR_COUNTRY: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0x105c }
+pub const ArmyLeader.DEPLOYMENT_COMMAND_POWER_COST: engine.memory.Field<ArmyLeader, i64> = engine.memory.Field { offset: 0x1070 }
 
+/// What a commander adds to an attack in each terrain, against forts, over rivers, in snow and at night.
 @derive(Eq)
 pub struct ArmyLeaderAttackStats {
     pub leader: u64
@@ -21,44 +36,216 @@ pub struct ArmyLeaderAttackStats {
     pub movement_terrain: Vec<i64>
 }
 
-@derive(Eq)
-pub struct ArmyLeaderSelected {
-    pub leader: Option<Result<u64, engine.memory.Refused>>
-    pub handle: Option<u64>
-    pub group_identity: bool
-    pub block: Result<Option<(u64, bool)>, engine.memory.Refused>
-    pub training: Option<Result<u8, engine.memory.Refused>>
+pub fn ArmyLeader.attack_stats(leader: u64) -> ArmyLeaderAttackStats needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let handle = UnitLeader.handle(leader)?
+    // From the fort's number to the end of the snow's.
+    let numbers: [u8; 128] = [0; 128]
+    if !engine.memory.read_bytes(leader.wrapping_add(ATTACK_FORT), mut numbers) { return refused("commander attack operands unreadable")? }
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(leader.wrapping_add(TERRAIN_DATA), mut header) { return refused("commander terrain adjuster header unreadable")? }
+    let data = std.bytes.load_u64_le(header, 0)
+    // The game looks at the first entry even when the list says that it is empty.
+    let count = if data == 0 { 0 } else { std.num.max(std.bytes.load_i32_le(header, 12), 1).to_u64() }
+    let terrain: Vec<i64> = []
+    let movement_terrain: Vec<i64> = []
+    let stride = SubUnitDefinition.UNIT_ADJUSTER_STRIDE
+    let bytes: [u8; 1280] = [0; 1280]
+    let first: u64 = 0
+    while first < count {
+        let some = std.num.min(count - first, 32)
+        if !engine.memory.read_bytes(data.wrapping_add(first * stride), mut bytes[..some * stride]) { return refused("commander terrain adjusters unreadable")? }
+        for i in 0..some {
+            terrain.push(std.bytes.load_i64_le(bytes, i * stride + SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset))
+            movement_terrain.push(std.bytes.load_i64_le(bytes, i * stride + SubUnitDefinition.UNIT_ADJUSTER_MOVEMENT.offset))
+        }
+        first += some
+    }
+    ArmyLeaderAttackStats {
+        leader: handle
+        terrain: move terrain
+        fort: std.bytes.load_i64_le(numbers, 0)
+        river: std.bytes.load_i64_le(numbers, ATTACK_RIVER - ATTACK_FORT)
+        snow: std.bytes.load_i64_le(numbers, ATTACK_SNOW - ATTACK_FORT)
+        night: object<ArmyLeader>(leader).expect(ATTACK_NIGHT, "commander attack operand unreadable")?
+        movement_terrain: move movement_terrain
+    }
 }
 
+priv const LEADER_FIELD: str = "movement leader field unreadable"
+priv const LEADER_ADDRESS: str = "movement leader address overflow"
+priv const HQ_ROOT: SearchWords = SearchWords {
+    identity: LEADER_FIELD
+    field: LEADER_FIELD
+    group: "movement leader group identity mismatch"
+    roots: "movement primary roots invalid"
+    order_identity: LEADER_FIELD
+    order: "movement primary root identity mismatch"
+    members: "movement assigned members invalid"
+    page: "movement assigned members unreadable"
+    lists: 1
+}
+/// With this feature of the game, divisions away from their headquarters' order go by the second set.
+priv const SEPARATE_HQ_FEATURE: u32 = 1 << 17
+
+/// The set of modifiers of a division: where its list of values lies in the leader, and whether it is the second one.
 @derive(Copy, Eq)
-pub struct GroupFields { pub leader: u64, pub training: u8, pub hq_provider: u64 }
+pub struct MovementBlock { pub accumulator: u64, pub is_separate_hq: bool }
 
-pub struct LeaderMemo {}
-
-pub struct MovementPreparation {}
-
-@derive(Eq)
-pub struct RetreatBans { pub leader: u64, pub ordinary: u8, pub alternate: u8, pub movement: [[Option<i64>; 6]; 2] }
-
-@derive(Copy, Eq)
-pub struct SelectionCounts { pub groups: u64, pub carried_groups: u64, pub leaders: u64, pub carried: u64, pub calls: u64 }
-
-pub trait SelectionCarry {
-    fn leader(mut own: Self, leader: u64) -> Option<u64>
-    fn group(mut own: Self, group: u64) -> Option<GroupFields>
-    fn group_read(mut own: Self, group: u64, fields: GroupFields)
+/// What a pass over divisions knows of their armies and leaders.
+pub struct LeaderMemo {
+    priv leaders: Map<u64, Result<u64, engine.memory.Refused>>
+    /// The division that carries an army's headquarters, where it is known without reading.
+    priv providers: Map<u64, u64>
+    /// The order of an army's headquarters, `.None` for an army without one.
+    priv headquarters: Map<u64, Result<Option<u64>, engine.memory.Refused>>
+    priv features: Option<Result<u32, engine.memory.Refused>>
+    priv orders: OrderSearches
 }
 
-pub fn ArmyLeader.attack_stats_into(leader: u64, mut out: ArmyLeaderAttackStats) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ArmyLeader.capture_selections<A: SelectionCarry>(mut seeds: [DivisionSeed], mut carry: A) -> SelectionCounts needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ArmyLeader.movement_accumulator(army: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ArmyLeader.movement_accumulator_seeded(seed: DivisionSeed) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ArmyLeader.movement_block_prepared(seed: DivisionSeed, mut memo: LeaderMemo, prepared: Option<MovementPreparation>) -> Option<(u64, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ArmyLeader.separate_hq_order(unit: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LeaderMemo.try_with_capacity(groups: u64) -> LeaderMemo { sys.missing() }
-pub fn LeaderMemo.vacant() -> LeaderMemo { sys.missing() }
-pub fn LeaderMemo.capacity(memo: LeaderMemo) -> u64 { sys.missing() }
-pub fn LeaderMemo.allocated_bytes(memo: LeaderMemo) -> u64 { sys.missing() }
-pub fn LeaderMemo.clear(mut memo: LeaderMemo) { sys.missing() }
-pub fn MovementPreparation.capture(seed: DivisionSeed, mut memo: LeaderMemo) -> MovementPreparation needs { engine.memory.Game } { sys.missing() }
-pub fn MovementPreparation.leader(preparation: MovementPreparation) -> Option<u64> { sys.missing() }
+pub fn LeaderMemo.new() -> LeaderMemo { LeaderMemo { leaders: Map.new(), providers: Map.new(), headquarters: Map.new(), features: .None, orders: OrderSearches.new() } }
+pub fn LeaderMemo.clear(mut memo: LeaderMemo) {
+    memo.leaders.clear()
+    memo.providers.clear()
+    memo.headquarters.clear()
+    memo.features = .None
+    memo.orders.clear()
+}
+/// Tells the memo what is known of an army already.
+pub fn LeaderMemo.know(mut memo: LeaderMemo, group: u64, leader: Result<u64, engine.memory.Refused>, hq_provider: Option<u64>) {
+    memo.leaders.insert(group, leader.clone())
+    if hq_provider is .Some(provider) { memo.providers.insert(group, provider) }
+}
+
+/// The leader that an army names, 0 for none.
+priv fn group_leader(group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let army = object<OrdersGroup>(group)
+    if !is_group_table(army.expect(OrdersGroup.VTABLE_FIELD, LEADER_FIELD)?) { return refused(HQ_ROOT.group)? }
+    let .Some(kind) = engine.memory.read<u32>(army.address_of(OrdersGroup.HANDLE)) else { return refused(LEADER_FIELD)? }
+    if kind != game.values.native.orders_group.REFERENCE_TYPE { return refused(HQ_ROOT.group)? }
+    army.expect(OrdersGroup.LEADER, LEADER_FIELD)?
+}
+/// Refuses anybody but a general or a field marshal.
+priv fn check_leader(leader: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = engine.memory.read<u64>(leader) else { return refused(LEADER_FIELD)? }
+    if table != site(ArmyLeader.VTABLE_RVA, LEADER_ADDRESS)? { return refused("movement army leader identity mismatch")? }
+    if object<UnitLeader>(leader).expect(UnitLeader.TYPE, LEADER_FIELD)? != UnitLeader.REFERENCE_TYPE { return refused("movement army leader identity mismatch")? }
+}
+
+/// The leader of an army, 0 for none.
+pub fn LeaderMemo.leader(mut memo: LeaderMemo, group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.leaders.lookup(group) is .Some(known) { return settled(known)? }
+    let read = try checked_leader(group)
+    memo.leaders.insert(group, read.clone())
+    settled(read)?
+}
+priv fn checked_leader(group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let leader = group_leader(group)?
+    if leader != 0 { check_leader(leader)? }
+    leader
+}
+/// The set that a division goes by, `.None` for a division without an army or an army without a leader.
+pub fn LeaderMemo.block(mut memo: LeaderMemo, seed: DivisionSeed) -> Option<MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(group) = seed.orders_group else { return refused(LEADER_FIELD)? }
+    memo.block_of(seed.pointer, group, seed.class)?
+}
+priv fn LeaderMemo.block_of(mut memo: LeaderMemo, army: u64, group: u64, class: Option<u32>) -> Option<MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == 0 { return .None }
+    let leader = memo.leader(group)?
+    if leader == 0 { return .None }
+    let .Some(kind) = class else { return refused(LEADER_FIELD)? }
+    let is_separate_hq = kind == game.values.native.land_combat.DIVISION_CLASS && memo.is_separate(army, group)?
+    let modifier = if is_separate_hq { ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER } else { ArmyLeader.MOVEMENT_MODIFIER }
+    .Some(MovementBlock { accumulator: leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR), is_separate_hq })
+}
+
+/// Whether a division's order is another one than that of its army's headquarters.
+priv fn LeaderMemo.is_separate(mut memo: LeaderMemo, army: u64, group: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.features.is_none() { memo.features = .Some(try features()) }
+    let on = settled(memo.features.clone() ?? .Ok(0))?
+    if on & SEPARATE_HQ_FEATURE == 0 { return false }
+    let known = memo.headquarters.lookup(group)
+    let read = known ?? try memo.read_headquarters(group)
+    if known.is_none() { memo.headquarters.insert(group, read.clone()) }
+    let .Some(order) = settled(read.clone())? else { return false }
+    order != primary_order(army.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset), mut memo.orders)?
+}
+priv fn features() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(flags) = engine.memory.read<u32>(site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, LEADER_ADDRESS)?) else { return refused(LEADER_FIELD)? }
+    flags
+}
+priv fn LeaderMemo.read_headquarters(mut memo: LeaderMemo, group: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = memo.providers.lookup(group)
+    let member = if known is .Some(provider) { provider } else { object<OrdersGroup>(group).expect(OrdersGroup.HQ_PROVIDER, LEADER_FIELD)? }
+    if member == 0 { return .None }
+    if member < OrdersGroupMember.HOST_OFFSET.offset { return refused("movement HQ host underflow")? }
+    let host = object<Army>(member - OrdersGroupMember.HOST_OFFSET.offset)
+    let .Some(table) = engine.memory.read<u64>(host.address) else { return refused(LEADER_FIELD)? }
+    let mismatch = "movement HQ host identity mismatch"
+    if table != site(Army.VTABLE_RVA, LEADER_ADDRESS)? { return refused(mismatch)? }
+    if host.expect(Army.SECONDARY_BASE, LEADER_FIELD)? != site(Army.SECONDARY_VTABLE_RVA, LEADER_ADDRESS)? { return refused(mismatch)? }
+    if object<Unit>(host.address).expect(Unit.HANDLE, LEADER_FIELD)? == 0 { return refused(mismatch)? }
+    if object<OrdersGroupMember>(member).expect(OrdersGroupMember.GROUP, LEADER_FIELD)? != group { return refused(mismatch)? }
+    .Some(primary_order(member, mut memo.orders)?)
+}
+
+/// The order that a division has been given, 0 for none. It has to be the one that the game keeps with the division,
+/// unless the game means to look for it again.
+priv fn primary_order(member: u64, mut orders: OrderSearches) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.Known.movement_root(member) is .Some(known) { return settled(known)? }
+    let part = object<OrdersGroupMember>(member)
+    let group = part.expect(OrdersGroupMember.GROUP, LEADER_FIELD)?
+    let is_dirty = part.expect(OrdersGroupMember.ORDER_CACHE_DIRTY, LEADER_FIELD)? != 0
+    let kept = part.expect(OrdersGroupMember.ROOT_ORDER, LEADER_FIELD)?
+    let order = orders.find(group, member, HQ_ROOT)?.order
+    if !is_dirty && kept != order { return refused("movement primary root clean cache is stale")? }
+    order
+}
+
+/// The set of a division that is known by its address alone.
+pub fn ArmyLeader.movement_block(army: u64) -> Option<MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let group = object<Army>(army).expect(Army.ORDERS_GROUP, LEADER_FIELD)?
+    if group == 0 { return .None }
+    let memo = LeaderMemo.new()
+    if memo.leader(group)? == 0 { return .None }
+    memo.block_of(army, group, .Some(object<Unit>(army).expect(Unit.CLASS, LEADER_FIELD)?))?
+}
+pub fn ArmyLeader.separate_hq_order(unit: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object<Unit>(unit).expect(Unit.CLASS, LEADER_FIELD)? != game.values.native.land_combat.DIVISION_CLASS || features()? & SEPARATE_HQ_FEATURE == 0 { return false }
+    let group = object<Army>(unit).expect(Army.ORDERS_GROUP, LEADER_FIELD)?
+    if group == 0 || group_leader(group)? == 0 { return false }
+    let memo = LeaderMemo.new()
+    memo.is_separate(unit, group)?
+}
+
+/// How much a commander's modifiers add to digging in.
+pub fn ArmyLeader.entrenchment(accumulator: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.world.ModifierAccumulator.requested_effective_at(accumulator, game.values.modifier_keys.COMBAT_ENTRENCHMENT)?
+}
+/// How fast a division digs in, 100,000 being the ordinary speed, by its set of modifiers.
+pub struct DigInMemo { priv values: Map<u64, Result<i64, engine.memory.Refused>>, priv leaders: LeaderMemo }
+
+pub fn DigInMemo.new() -> DigInMemo { DigInMemo { values: Map.new(), leaders: LeaderMemo.new() } }
+pub fn DigInMemo.clear(mut memo: DigInMemo) {
+    memo.values.clear()
+    memo.leaders.clear()
+}
+/// The factor and the set it comes from. `entrenchment` answers for a set that the memo has not met.
+pub fn DigInMemo.factor(mut memo: DigInMemo, seed: DivisionSeed, entrenchment: u64 -> Result<i64, engine.memory.Refused>) -> (i64, CommanderBlock) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let block = if seed.selected is .Some(selected) { settled(selected.block.clone())? } else { memo.leaders.block(seed)? }
+    let .Some(found) = block else { return (100_000, .Nobody) }
+    let known = memo.values.lookup(found.accumulator)
+    let value = known ?? entrenchment(found.accumulator)
+    if known.is_none() { memo.values.insert(found.accumulator, value.clone()) }
+    ((100_000i64).wrapping_add(settled(value.clone())?), if found.is_separate_hq { .SeparateHq } else { .Ordinary })
+}
+
+/// Whose modifiers a division goes by, as the recording numbers them.
+@derive(Copy, Eq)
+pub enum CommanderBlock { Nobody, Ordinary, SeparateHq }
+pub fn CommanderBlock.number(block: CommanderBlock) -> u8 {
+    match block {
+        .Nobody => 0
+        .Ordinary => 1
+        .SeparateHq => 2
+    }
+}

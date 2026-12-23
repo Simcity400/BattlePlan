@@ -1,0 +1,109 @@
+/// Lists of modifiers that were copied whole, for the time of one hour. Each is read once, however many keys are asked.
+namespace engine.world
+
+/// How many lists and entries memory is kept ready for.
+@derive(Copy, Eq)
+pub struct SnapshotCapacity { pub nodes: u64, pub entries: u64 }
+
+pub struct SnapshotArena {
+    priv nodes: Vec<SnapshotNode>
+    /// The place of a list in `nodes`, by its address.
+    priv places: Map<u64, u64>
+    priv entries: Vec<u8>
+    priv hour: u64
+}
+/// A list by its bytes in `entries`, or why it could not be copied.
+priv struct SnapshotNode { start: u64, length: u64, refusal: Option<str> }
+
+/// A key of a list that is in the arena until the next `clear`.
+@derive(Copy, Eq)
+pub struct SnapshotObservation { priv node: u64, priv key: u32, priv hour: u64 }
+
+pub fn SnapshotArena.vacant() -> SnapshotArena { SnapshotArena { nodes: [], places: Map.new(), entries: [], hour: 0 } }
+pub fn SnapshotArena.try_new(capacity: SnapshotCapacity) -> SnapshotArena {
+    let arena = SnapshotArena.vacant()
+    arena.nodes.reserve(capacity.nodes)
+    arena.entries.reserve_u8(capacity.entries * engine.parts.ModifierEntry.STRIDE)
+    arena
+}
+/// What this hour has used, to make another arena that fits.
+pub fn SnapshotArena.required_capacity(arena: SnapshotArena) -> SnapshotCapacity {
+    SnapshotCapacity { nodes: arena.nodes.len(), entries: arena.entries.len() / engine.parts.ModifierEntry.STRIDE }
+}
+
+/// Ends the hour. An observation from before is refused.
+pub fn SnapshotArena.clear(mut arena: SnapshotArena) {
+    arena.nodes.clear()
+    arena.places.clear()
+    arena.entries.clear()
+    arena.hour = arena.hour.wrapping_add(1)
+}
+
+/// Copies the modifiers of a country, unless they are here.
+pub fn SnapshotArena.capture(mut arena: SnapshotArena, country: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } { arena.capture_at(country_accumulator(country), key)? }
+pub fn SnapshotArena.capture_at(mut arena: SnapshotArena, address: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_keys([key], 1)?
+    let node = arena.node_of(address)
+    if arena.nodes[node].refusal is .Some(why) { return refused(why)? }
+    SnapshotObservation { node, key, hour: arena.hour }
+}
+priv fn SnapshotArena.node_of(mut arena: SnapshotArena, address: u64) -> u64 needs { engine.memory.Game } {
+    if arena.places.lookup(address) is .Some(node) { return node }
+    let start = arena.entries.len()
+    let copied = try copy_entries(address, mut arena.entries)
+    let refusal: Option<str> = if copied is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
+    arena.insert(address, start, move refusal)
+}
+priv fn copy_entries(address: u64, mut entries: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let previous: u32 = 0
+    entry_pages(accumulator_list(address)?) { page =>
+        entries.push_bytes(page)
+        for i in 0..page.len() / engine.parts.ModifierEntry.STRIDE {
+            let key = entry_key(page, i)
+            if key <= previous { return refused(NOT_RISING)? }
+            previous = key
+        }
+    }?
+}
+/// The entries from `start` on are those of a new list.
+priv fn SnapshotArena.insert(mut arena: SnapshotArena, address: u64, start: u64, move refusal: Option<str>) -> u64 {
+    let node = arena.nodes.len()
+    arena.nodes.push(SnapshotNode { start, length: arena.entries.len() - start, refusal: move refusal })
+    arena.places.insert(address, node)
+    node
+}
+
+/// Puts in the entries of a list that somebody has already copied and checked.
+pub fn SnapshotArena.hold(mut arena: SnapshotArena, address: u64, entries: [u8]) {
+    if arena.places.contains(address) { return }
+    let start = arena.entries.len()
+    arena.entries.push_bytes(entries)
+    let _ = arena.insert(address, start, .None)
+}
+
+/// All entries of a list, copied now if they are not here.
+pub fn SnapshotArena.observe(mut arena: SnapshotArena, address: u64) -> Option<[u8]> from { arena } needs { engine.memory.Game } {
+    let _ = arena.node_of(address)
+    arena.observed(address)
+}
+pub fn SnapshotArena.observed(arena: SnapshotArena, address: u64) -> Option<[u8]> from { arena } {
+    let node = arena.places.lookup(address)?
+    if arena.nodes[node].refusal.is_some() { return .None }
+    .Some(arena.entries_of(node))
+}
+priv fn SnapshotArena.entries_of(arena: SnapshotArena, node: u64) -> [u8] from { arena } {
+    arena.entries.view_of()[arena.nodes[node].start..arena.nodes[node].start + arena.nodes[node].length]
+}
+
+/// The value of a key, if its list is here.
+pub fn SnapshotArena.existing_at(arena: SnapshotArena, address: u64, key: u32) -> Option<Result<engine.memory.ModifierValue, engine.memory.Refused>> {
+    let checked = try check_keys([key], 1)
+    if checked is .Err(refusal) { return .Some(.Err(refusal)) }
+    let node = arena.places.lookup(address)?
+    .Some(try arena.value(SnapshotObservation { node, key, hour: arena.hour }))
+}
+pub fn SnapshotArena.value(arena: SnapshotArena, observation: SnapshotObservation) -> engine.memory.ModifierValue fails { engine.memory.Refused } {
+    if observation.hour != arena.hour { fail engine.memory.Refused { why: "modifier snapshot observation expired" } }
+    if arena.nodes[observation.node].refusal is .Some(why) { return refused(why)? }
+    ModifierAccumulator.lookup_snapshot(arena.entries_of(observation.node), observation.key)?
+}

@@ -1,11 +1,14 @@
+/// Aircraft that fly in a sea battle.
 namespace engine.ship
 
+/// `source` is 0 for the planes of a group, 1 for those it lost, 2 for those of the whole side. Pairs like
+/// `wing_types` are the first entry in the list of the buffers and the number of them.
 @derive(Eq)
 pub struct NavalAirDetailsRow {
     pub wing_types: [u64; 2]
-    pub source: u8
-    pub group_index: u32
-    pub index: u32
+    pub source: u8 = 0
+    pub group_index: u32 = 0
+    pub index: u32 = 0
     pub carrier_slot: i32
     pub carrier_member_present: u8
     pub carrier_state: u32
@@ -19,11 +22,113 @@ pub struct NavalAirDetailsRow {
     pub date: i32
     pub flags: [u8; 2]
     pub variant: u64
-    pub naval_hits: [u64; 2]
-    pub air_hits: [[u64; 2]; 2]
-    pub kills: [u64; 2]
-    pub efficiency: NavalAirEfficiencyInputsRow
+    pub naval_hits: [u64; 2] = [0, 0]
+    pub air_hits: [[u64; 2]; 2] = [[0, 0], [0, 0]]
+    pub kills: [u64; 2] = [0, 0]
+    pub efficiency: NavalAirEfficiencyInputsRow = NavalAirEfficiencyInputsRow {}
 }
 
-pub fn NavalAirDetailsRow.key(move row: NavalAirDetailsRow) -> uint.U128 { sys.missing() }
-pub fn NavalAirDetailsRow.allocated_bytes(row: NavalAirDetailsRow) -> u64 { sys.missing() }
+priv const PLANE_CARRIER: engine.memory.Field<engine.army.FexAir, u64> = engine.memory.Field { offset: 0x10 }
+priv const PLANE_CARRIER_SLOT: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0x18 }
+/// The wings that the planes came from, and those that fly now.
+priv const PLANE_WING_LISTS: [u64; 2] = [0x28, 0x40]
+priv const PLANE_INITIAL: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0x58 }
+priv const PLANE_CURRENT: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0x5c }
+priv const PLANE_CASUALTIES: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0x60 }
+priv const PLANE_DATE: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0x70 }
+priv const PLANE_FIRST_FLAG: engine.memory.Field<engine.army.FexAir, u8> = engine.memory.Field { offset: 0x80 }
+priv const PLANE_SECOND_FLAG: engine.memory.Field<engine.army.FexAir, u8> = engine.memory.Field { offset: 0x81 }
+priv const PLANE_VARIANT: engine.memory.Field<engine.army.FexAir, u64> = engine.memory.Field { offset: 0xf0 }
+priv const PLANE_DURATION: engine.memory.Field<engine.army.FexAir, i32> = engine.memory.Field { offset: 0xf8 }
+priv const PLANE_NAVAL_HITS: u64 = 0x100
+priv const PLANE_AIR_HITS: [u64; 2] = [0x118, 0x130]
+priv const PLANE_LENGTH: u64 = 0x148
+priv const SUBUNIT_NUMBER: engine.memory.Moved<engine.army.SubUnitDefinition, u32> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DATABASE_INDEX.offset }
+/// The kind of a wing that is gone.
+priv const NO_WING: u32 = 0xffff_ffff
+
+/// A plane of `group`, without its hits, its efficiency and what it shot down.
+priv fn plane_details(pointer: u64, group: u64, mut wings: Vec<u64>, mut wing_types: Vec<u32>) -> NavalAirDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plane = the<engine.army.FexAir>(pointer)
+    if table_of(pointer)? != site(engine.army.FexAir.VTABLE_RVA, "naval plane module overflow")? || naval(plane, PLANE_GROUP)? != group { fail engine.memory.Refused { why: "naval plane identity or group mismatch" } }
+    let carrier = naval(plane, PLANE_CARRIER)?
+    let carrier_slot = naval(plane, PLANE_CARRIER_SLOT)?
+    let carrier_state: u32 = 0
+    if carrier != 0 {
+        let member = the<engine.army.FexMember>(carrier)
+        if table_of(carrier)? != site(engine.army.FexMember.VTABLE_RVA, "naval plane carrier module overflow")? || naval(member, engine.army.FexMember.BATTLE_SLOT)? != carrier_slot || naval(member, engine.army.FexMember.GROUP)? != group {
+            fail engine.memory.Refused { why: "naval plane carrier identity mismatch" }
+        }
+        carrier_state = naval(member, engine.army.FexMember.STATE)?
+    }
+    let row = NavalAirDetailsRow {
+        wing_types: [0, 0]
+        carrier_slot
+        carrier_member_present: flag(carrier != 0)
+        carrier_state
+        air_base: naval(plane, PLANE_AIR_BASE)?
+        wings: [[0, 0], [0, 0]]
+        initial_planes: naval(plane, PLANE_INITIAL)?
+        current_planes: naval(plane, PLANE_CURRENT)?
+        casualties: naval(plane, PLANE_CASUALTIES)?
+        time_duration: naval(plane, PLANE_DURATION)?
+        country: naval(plane, PLANE_COUNTRY)?
+        date: naval(plane, PLANE_DATE)?
+        flags: [naval(plane, PLANE_FIRST_FLAG)?, naval(plane, PLANE_SECOND_FLAG)?]
+        variant: 0
+    }
+    let variant = naval(plane, PLANE_VARIANT)?
+    if variant != 0 {
+        if table_of(variant)? != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "naval plane variant module overflow")? { fail engine.memory.Refused { why: "naval plane variant identity mismatch" } }
+        row.variant = naval(the<engine.equipment.EquipmentVariant>(variant), VARIANT_HANDLE)?
+    }
+    for lane in 0u64..2 {
+        let listed = detail_list(pointer, PLANE_WING_LISTS[lane], 8, "naval plane wing array invalid")?
+        row.wings[lane] = [wings.len(), listed.count.to_u64()]
+        listed.pointers("naval plane wing unreadable") { _, wing => wings.push(wing) }?
+    }
+    row.wing_types = [wing_types.len(), row.wings[1][1]]
+    for i in 0..row.wings[1][1] { wing_types.push(wing_type(wings[row.wings[1][0] + i])?) }
+    row
+}
+
+/// The number of the unit type that a wing flies.
+priv fn wing_type(reference: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(secondary) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return NO_WING }
+    if secondary < engine.parts.AirWing.SECONDARY.offset { fail engine.memory.Refused { why: "naval air wing primary address underflow" } }
+    let primary = secondary - engine.parts.AirWing.SECONDARY.offset
+    let wing = the<engine.parts.AirWing>(primary)
+    if table_of(primary)? != site(engine.parts.AirWing.VTABLE_RVA, "naval air wing module overflow")? || table_of(secondary)? != site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, "naval air wing secondary module overflow")? || naval(wing, engine.parts.AirWing.REFERENCE_TYPE)? != reference {
+        fail engine.memory.Refused { why: "naval air wing identity mismatch" }
+    }
+    let pool = naval(wing, engine.parts.AirWing.POOL)?
+    if table_of(pool)? != site(engine.parts.AirWingPool.VTABLE_RVA, "naval air wing pool module overflow")? { fail engine.memory.Refused { why: "naval air wing pool identity mismatch" } }
+    let definition = naval(the<engine.parts.AirWingPool>(pool), engine.parts.AirWingPool.DEFINITION)?
+    naval(the<engine.army.SubUnitDefinition>(definition), SUBUNIT_NUMBER.now())?
+}
+
+/// Pushes what the planes of a list did and suffered. `owner` is the group they belong to. For the planes of the whole
+/// side it is `.None`, and each may belong to one of `groups` or to no group.
+priv fn push_planes(state: u64, combat: u64, listed_at: u64, owner: Option<u64>, groups: Set<u64>, source: u8, group_index: u32, mut buffers: DetailBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(listed) = engine.memory.List.read(listed_at, 8) else { fail engine.memory.Refused { why: "naval plane array invalid" } }
+    for index in 0..listed.count {
+        let pointer = naval_pointer(listed, index)?
+        engine.memory.Memory.hint(pointer, PLANE_LENGTH)
+        let group = owner ?? 0
+        if owner.is_none() {
+            group = naval(the<engine.army.FexAir>(pointer), PLANE_GROUP)?
+            if group != 0 && !groups.contains(group) { fail engine.memory.Refused { why: "naval side plane owned by another side's group" } }
+        }
+        let row = plane_details(pointer, group, mut buffers.plane_wings, mut buffers.wing_types)?
+        let hits = detail_list(pointer, PLANE_NAVAL_HITS, 8, "naval plane hit array invalid")?
+        let air = [detail_list(pointer, PLANE_AIR_HITS[0], 8, "naval plane hit array invalid")?, detail_list(pointer, PLANE_AIR_HITS[1], 8, "naval plane hit array invalid")?]
+        row.naval_hits = push_entries(hits, mut buffers.plane_naval_hits) { hit => NavalCombatHit.read(hit)? }?
+        for lane in 0u64..2 { row.air_hits[lane] = push_entries(air[lane], mut buffers.plane_air_hits) { hit => NavalCombatAirHit.read(hit)? }? }
+        row.efficiency = NavalAirEfficiencyInputs.read(state, pointer, group, combat)?
+        row.kills = push_kills(pointer, mut buffers.plane_kills)?
+        row.source = source
+        row.group_index = group_index
+        row.index = index
+        buffers.planes.push(move row)
+    }
+}

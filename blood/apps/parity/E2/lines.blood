@@ -1,0 +1,147 @@
+/// One line for each row. `armies.rs` writes the same ones.
+namespace parity_e2
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+trait Cells { fn cells(value: Self, mut out: str) }
+impl Cells for () { fn cells(_value: (), mut _out: str) { } }
+impl Cells for u8 { fn cells(value: u8, mut out: str) { out.push(" $value") } }
+impl Cells for u32 { fn cells(value: u32, mut out: str) { out.push(" $value") } }
+impl Cells for i32 { fn cells(value: i32, mut out: str) { out.push(" $value") } }
+impl Cells for u64 { fn cells(value: u64, mut out: str) { out.push(" $value") } }
+impl Cells for i64 { fn cells(value: i64, mut out: str) { out.push(" $value") } }
+impl Cells for bool { fn cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+impl<T: Cells> Cells for Option<T> { fn cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.cells(mut out) } else { out.push(" -") } } }
+impl<T: Cells> Cells for Vec<T> {
+    fn cells(value: Vec<T>, mut out: str) {
+        value.len().cells(mut out)
+        for inner in value { inner.cells(mut out) }
+    }
+}
+impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
+    fn cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<T: Cells> Cells for Result<T, engine.army.UnitSupplyInputsFailure> {
+    fn cells(value: Result<T, engine.army.UnitSupplyInputsFailure>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.cells(mut out)
+            .Err(failure) => failure.cells(mut out)
+        }
+    }
+}
+impl<A: Cells, B: Cells> Cells for (A, B) {
+    fn cells(value: (A, B), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+    }
+}
+impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
+    fn cells(value: (A, B, C), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+        value.2.cells(mut out)
+    }
+}
+impl Cells for engine.memory.List { fn cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Cells for engine.memory.Span { fn cells(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl Cells for engine.memory.Outcome {
+    fn cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+impl Cells for engine.army.UnitSupplyInputsFailure {
+    fn cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
+        out.push(match value {
+            .Unreadable => " unreadable"
+            .InvalidOrigins => " invalid"
+            .OriginsChanged => " changed"
+        })
+    }
+}
+impl Cells for game.values.strategic_action.StrategicAction {
+    fn cells(value: game.values.strategic_action.StrategicAction, mut out: str) {
+        match value {
+            .Unreached => out.push(" unreached")
+            .Available(inputs) => {
+                inputs.country_modifier.cells(mut out)
+                inputs.state_modifier.cells(mut out)
+                inputs.friendly_state_modifier.cells(mut out)
+            }
+            .Withheld(failure) => {
+                out.push(" !")
+                out.push(failure.reason())
+            }
+        }
+    }
+}
+impl Cells for engine.army.MovementBlock {
+    fn cells(value: engine.army.MovementBlock, mut out: str) {
+        value.accumulator.cells(mut out)
+        value.is_separate_hq.cells(mut out)
+    }
+}
+impl Cells for engine.army.CommanderBlock { fn cells(value: engine.army.CommanderBlock, mut out: str) { value.number().cells(mut out) } }
+impl Cells for engine.army.ArmyLeaderSelected {
+    fn cells(value: engine.army.ArmyLeaderSelected, mut out: str) {
+        value.leader.cells(mut out)
+        value.handle.cells(mut out)
+        value.block.cells(mut out)
+        value.training.cells(mut out)
+    }
+}
+
+fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.cells(mut out) } }
+
+/// A line of one value.
+fn say<T: Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.cells(mut out)
+    out.push("\n")
+}
+fn say_two<A: Cells, B: Cells>(mut out: str, tag: str, one: A, two: B) {
+    out.push(tag)
+    one.cells(mut out)
+    two.cells(mut out)
+    out.push("\n")
+}
+fn say_three<A: Cells, B: Cells, C: Cells>(mut out: str, tag: str, one: A, two: B, three: C) {
+    out.push(tag)
+    one.cells(mut out)
+    two.cells(mut out)
+    three.cells(mut out)
+    out.push("\n")
+}
+
+/// Some bytes of a list of texts.
+@derive(Eq)
+struct Hex { digits: str }
+impl Cells for Hex {
+    fn cells(value: Hex, mut out: str) {
+        out.push(" x")
+        out.push(value.digits)
+    }
+}
+priv const DIGITS: str = "0123456789abcdef"
+fn hex(bytes: [u8]) -> Hex {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    Hex { digits: digits.into_str() ?? "" }
+}
+fn text_at(bytes: [u8], place: engine.memory.Span) -> Hex { hex(bytes[place.start..place.start + place.length]) }

@@ -1,0 +1,155 @@
+namespace engine.air
+
+priv fn empty_history(roll_up: i32, capacities: [u32; 3]) -> MenuHistory {
+    let windows: [MenuHistoryWindow; 3] = [MenuHistoryWindow {}; 3]
+    for i in 0..3u64 { windows[i].capacity = capacities[i] }
+    MenuHistory { roll_up, windows, records: [] }
+}
+priv fn amount(value: i64) -> [i64; 89] {
+    let values = NO_VALUES
+    values[3] = value
+    values
+}
+
+test "a sparse advance rolls days into months and years like the queue" {
+    let held = empty_history(0, [3, 2, 2])
+    for day in 0..12i64 {
+        let slot = held.windows[0].current
+        held.set(0, slot, amount(day + 1))
+        held.advance(1)?
+    }
+    assert held.windows[0] == MenuHistoryWindow { capacity: 3, current: 0, wrapped: true }
+    for i in 0..held.records.len() {
+        assert held.records[i].values[..] != NO_VALUES[..]
+        if i > 0 {
+            let before = held.records[i - 1]
+            let record = held.records[i]
+            assert before.level < record.level || (before.level == record.level && before.slot < record.slot)
+        }
+    }
+    let at = held.place(0, 0)
+    assert !held.holds(at, 0, 0)
+    // The last month holds its three days, the last year its two months.
+    assert held.values_at(1, 1)[3] == 10 + 11 + 12
+    assert held.values_at(2, 0)[3] == 0 + 1 + 2 + 3 + 4 + 5 + 6 || held.values_at(2, 1)[3] == 7 + 8 + 9 + 10 + 11 + 12
+    let same = held.clone()
+    same.advance(0)?
+    assert same == held
+}
+
+test "roll up one keeps the newest positive record" {
+    let held = empty_history(1, [3, 2, 2])
+    held.set(0, 0, amount(5))
+    held.advance(1)?
+    held.set(0, 1, amount(-2))
+    held.advance(1)?
+    assert held.values_at(1, 0)[..] == amount(5)[..]
+}
+
+test "a current read applies only where every window stands" {
+    let held = empty_history(0, [3, 2, 2])
+    let current = MenuHistoryCurrent { roll_up: 0, windows: held.windows, values: amount(7) }
+    assert held.apply_current(current)?
+    assert !held.apply_current(current)?
+    let moved = current.clone()
+    moved.windows[0].current = 1
+    assert (try held.apply_current(moved)).is_err()
+    current.values = NO_VALUES
+    assert held.apply_current(current)?
+    assert held.records.len() == 0
+}
+
+/// A history at `at` with windows of 3, 2 and 2 records. Record `slot` of `level` holds `level * 100 + slot` in sum 5.
+priv fn put_history(mut made: Made, at: u64) {
+    made.table(at, engine.parts.LoopHistory.VTABLE_RVA)
+    made.u64(at + engine.parts.LoopHistory.SELF_REFERENCE.offset, at)
+    made.u32(at + engine.parts.LoopHistory.ROLL_UP.offset, 0)
+    made.u32(at + engine.parts.LoopHistory.FIELD_COUNT.offset, 89)
+    for level in 0..3u64 {
+        let window = at + 0x1000 * (level + 1)
+        let capacity = if level == 0 { 3u32 } else { 2 }
+        made.u64(at + engine.parts.LoopHistory.DAILY_WINDOW.offset + level * 8, window)
+        made.table(window, engine.parts.LoopHistoryWindow.VTABLE_RVA)
+        made.list(window + engine.parts.LoopHistoryWindow.RECORDS.offset, window + 0x100, capacity)
+        made.u32(window + engine.parts.LoopHistoryWindow.CAPACITY.offset, capacity)
+        made.u32(window + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 1)
+        made.u8(window + engine.parts.LoopHistoryWindow.WRAPPED.offset, if level == 0 { 1u8 } else { 0 })
+        made.u64(window + engine.parts.LoopHistoryWindow.HISTORY.offset, at)
+        for slot in 0..capacity.to_u64() {
+            let record = window + 0x200 + slot * 0x400
+            made.u64(window + 0x100 + slot * 8, record)
+            made.list(record + engine.parts.LoopHistoryRecordFields.VALUES.offset, record + 0x40, 89)
+            made.u64(record + engine.parts.LoopHistoryRecordFields.HISTORY.offset, at)
+            made.zeros(record + 0x40, 89 * 8)
+            made.u64(record + 0x40 + 5 * 8, level * 100 + slot)
+        }
+    }
+}
+
+test "histories are read whole, and one that is refused does not stop the rest" {
+    let made = Made.new()
+    for i in 0..3u64 { put_history(mut made, 0x10_0000 * (i + 1)) }
+    made.forget(0x20_0000 + 0x2000 + 0x100 + 8)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let scratch = MenuHistoryScratch.new()
+        let seen: Vec<u64> = []
+        MenuHistory.capture([0x10_0000, 0x20_0000, 0x30_0000], mut scratch) { at, move result =>
+            seen.push(at)
+            if at == 1 { assert why(result) == MenuHistory.REFUSALS[4] }
+            else {
+                let .Ok(history) = result else { assert false; return }
+                assert history.windows[0] == MenuHistoryWindow { capacity: 3, current: 1, wrapped: true }
+                assert history.windows[1] == MenuHistoryWindow { capacity: 2, current: 1, wrapped: false }
+                // Record 0 of the days holds nothing but zeros.
+                assert history.records.len() == 6
+                assert history.records[0].level == 0 && history.records[0].slot == 1 && history.records[0].values[5] == 1
+                assert history.records[5].level == 2 && history.records[5].slot == 1 && history.records[5].values[5] == 201
+            }
+        }?
+        assert seen == [0u64, 1, 2]
+        let days: Vec<i64> = []
+        MenuHistory.capture_current([0x10_0000, 0x20_0000], mut scratch) { _, move result =>
+            let .Ok(current) = result else { assert false; return }
+            days.push(current.values[5])
+        }?
+        // The current day of the second history can be read, though one of its months cannot.
+        assert days == [1i64, 1]
+    }
+}
+
+/// What the first history is refused for after `change`.
+priv fn refusal_after(change: (mut Made) -> ()) -> str {
+    let made = Made.new()
+    put_history(mut made, 0x10_0000)
+    change(mut made)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let scratch = MenuHistoryScratch.new()
+        let refusal = ""
+        let ended = try { MenuHistory.capture([0x10_0000], mut scratch) { _, move result => refusal = why(result) }? }
+        assert ended.is_ok()
+        refusal
+    }
+}
+
+test "each check of a history and its windows refuses it" {
+    let history: u64 = 0x10_0000
+    let days: u64 = 0x10_1000
+    let record: u64 = 0x10_1200
+    let refusals = MenuHistory.REFUSALS
+    assert refusal_after() { mut _made => () } == ""
+    assert refusal_after() { mut made => made.forget(history + 0x28) } == refusals[0]
+    assert refusal_after() { mut made => made.u64(history, 1) } == refusals[1]
+    assert refusal_after() { mut made => made.u64(history + 0x28, 1) } == refusals[1]
+    assert refusal_after() { mut made => made.u32(history + 0x30, 2) } == refusals[1]
+    assert refusal_after() { mut made => made.u32(history + 0x34, 88) } == refusals[1]
+    assert refusal_after() { mut made => made.forget(days) } == refusals[2]
+    assert refusal_after() { mut made => made.u64(days, 1) } == refusals[3]
+    assert refusal_after() { mut made => made.u32(days + 0x20, 4) } == refusals[3]
+    assert refusal_after() { mut made => made.u32(days + 0x24, 3) } == refusals[3]
+    assert refusal_after() { mut made => made.u8(days + 0x28, 2) } == refusals[3]
+    assert refusal_after() { mut made => made.u64(days + 0x38, 1) } == refusals[3]
+    assert refusal_after() { mut made => made.forget(days + 0x100) } == refusals[4]
+    assert refusal_after() { mut made => made.u64(record + 0x18, 1) } == refusals[5]
+    assert refusal_after() { mut made => made.list(record, record + 0x40, 88) } == refusals[5]
+    assert refusal_after() { mut made => made.forget(record + 0x40 + 88 * 8) } == refusals[6]
+}

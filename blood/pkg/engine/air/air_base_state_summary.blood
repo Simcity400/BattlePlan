@@ -1,8 +1,0 @@
-namespace engine.air
-
-@derive(Copy)
-pub struct AirBaseStateSummary {}
-
-pub fn AirBaseStateSummary.state_country_order(pointer: u64, source: AirBaseRow, countries: engine.country.CountryReader, mut resolved: [Option<engine.memory.Country>], mut output: [CountryOccurrence], mut scratch: [u8]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirBaseStateSummary.state_country_order_demand(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirBaseStateSummary.verify_country_occurrences(countries: engine.country.CountryReader, mut resolved: [Option<engine.memory.Country>], items: [CountryOccurrence]) -> bool { sys.missing() }

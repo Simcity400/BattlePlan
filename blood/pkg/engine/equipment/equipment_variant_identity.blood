@@ -1,3 +1,4 @@
+/// Which design an object is.
 namespace engine.equipment
 
 @derive(Copy)
@@ -5,5 +6,16 @@ pub struct EquipmentVariantIdentity {}
 
 pub const EquipmentVariantIdentity.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ce250 }
 
-pub fn EquipmentVariantIdentity.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantIdentity.identity_from_header(expected: u64, bytes: [u8; 16]) -> u64 fails { engine.memory.Refused } { sys.missing() }
+/// The handle of the design at an address.
+pub fn EquipmentVariantIdentity.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")?
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "variant identity unreadable")?
+    EquipmentVariantIdentity.identity_from_header(expected, head)?
+}
+/// The same from the first 16 bytes of the design. `expected` is where the method table of designs lies.
+pub fn EquipmentVariantIdentity.identity_from_header(expected: u64, bytes: [u8; 16]) -> u64 fails { engine.memory.Refused } {
+    let handle = std.bytes.load_u64_le(bytes, 8)
+    if std.bytes.load_u64_le(bytes, 0) != expected || handle.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { return refuse("variant vtable or reference type mismatch")? }
+    handle
+}

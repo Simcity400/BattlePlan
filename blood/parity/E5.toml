@@ -1,0 +1,24 @@
+# What unit E5 is compared by. `python blood/apps/parity/E5/compare.py OUT ...` runs one case and says how many places differ.
+# The Rust side needs the crates of trace-replay (branch blood/Z6-recorder), built for release.
+
+[[case]]
+kind = "trace"
+what = "every reader of engine.ship at each of 25 hours of a recorded day of the game: 1.5 million lines"
+rust = "blood/apps/parity/E5/ships.rs"
+blood = "parity_e5 GAME_FILE day.trace 25 0 20000 OUT"
+
+[[case]]
+kind = "trace"
+what = "the same over one hour, and again 120 times with one word in 5,000 changed or gone: 3 million lines"
+rust = "blood/apps/parity/E5/ships.rs"
+blood = "parity_e5 GAME_FILE paused.trace 1 120 5000 OUT"
+
+[[case]]
+kind = "vectors"
+what = "made-up sea battles with admirals, officers, planes, hits and custom seas, which the recorded games have not; 40 times damaged each"
+rust = "blood/apps/parity/E5/made.rs"
+blood = "parity_e5 made 16 40 3000 OUT"
+
+# Where two things are broken at once each side may name another one as the reason. The script counts those by themselves.
+# Only the unit tests reach: transports under threat, stays in port with a target, links between battles, arrival with
+# fuel, terrain and officers, critical hits outside battles, the value of targeted spotting.
