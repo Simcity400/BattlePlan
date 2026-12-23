@@ -1,0 +1,385 @@
+/// The same as the Rust program `window-oracle`, through the window package:
+///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it; on Linux
+///                        `linux.py` looks and lets it go on after each step
+///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
+///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
+///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
+///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
+///   x7 hold              keeps the pointer in the window and prints how far it is pulled
+///   x7 overlay           lays the controls over a full screen and paints them
+///   x7 fetch ADDRESS ..  fetches each and prints a sum of what came; `fetch.py` is the server
+///   x7 proxies FILE      reads settings as they stand in the environment and says which proxy counts
+///   x7 names             prints the keys
+///   x7 copy FILE         puts a file on the clipboard
+///   x7 tray FOLDER       puts up the icon with the pictures that `window-oracle icons FOLDER` wrote; `tray.py` clicks it
+///   x7 pick file|any|save|folder TITLE [ENDING] [NAME|FOLDER]   opens a file dialog and prints the answer
+///   x7 alert TITLE TEXT  says that something went wrong
+///   x7 drag              asks for things while Windows moves the window in a loop of its own
+///   x7 told              as `shapes`, but prints what the package tells
+namespace parity_x7
+
+const MAIN: window.Id = window.Id { number: 1 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, window.System, Look, std.tasks.PoolTasks } {
+        let given = std.os.args()
+        let what: str = if given.len() > 0 { given[0].clone() } else { "" }
+        if what == "names" { return names() }
+        if what == "fetch" { provide { window.Downloads } { for i in 1..given.len() { fetch(given[i]) } }
+            return 0
+        }
+        if what == "alert" { window.dialog.alert(given[1], given[2]); return 0 }
+        if what == "proxies" { return proxies(given[1]) }
+        if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
+        if what == "headers" { headers(); return 0 }
+        if std.os.target() is .Windows { provide { std.Unsafe } { focus_within_the_thread() } }
+        let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
+        let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
+        let code: u8 = 1
+        let opened = try window.Desk.open(window.About { name: "X7", identifier: "org.example.x7" }, asks, told)
+        match move opened {
+            .Ok(desk) => {
+                let bell = desk.bell
+                scope {
+                    let work = fork { work_of(what, given, asks, told, bell) }
+                    let ran = try desk.run()
+                    if ran is .Err(window.Failed { why }) { say("run ended: $why") }
+                    code = work.join_ok()
+                }
+                desk.close()
+            }
+            .Err(window.Failed { why }) => say("no desktop: $why")
+        }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move told)
+        code
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+priv fn work_of(
+    what: str, given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell,
+) -> u8 needs { window.System, Look, std.sys.Fs, std.sys.Stdio } {
+    match what {
+        "shapes" => shapes(asks, told, bell, true, false)
+        "popout" => shapes(asks, told, bell, false, false)
+        "told" => shapes(asks, told, bell, true, true)
+        "keys" => keys(asks, told, bell)
+        "speak" => speak(given[1], asks, told, bell)
+        "drag" => drag(asks, told, bell)
+        "grab" => grab(asks, told, bell)
+        "hold" => hold(asks, told, bell)
+        "overlay" => overlay(asks, told, bell)
+        "tray" => tray(given[1], asks, told, bell)
+        "pick" => pick(given, asks, told, bell)
+        "copy" => {
+            settle(asks, told, bell, false)
+            bell.ask(asks, .CopyFile(given[1].clone()))
+            settle(asks, told, bell, true)
+            // On Linux the text is ours to give for as long as somebody may paste it.
+            if !(std.os.target() is .Windows) { for _ in 0..6 { settle(asks, told, bell, true) } }
+        }
+        _ => say("nothing to do")
+    }
+    bell.ask(asks, .Leave)
+    0
+}
+
+/// Takes everything until what was asked before is done and nothing came for a while. Asks are carried out in order, so one
+/// that has to be refused says when it is its turn.
+priv fn settle(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, loud: bool) needs { window.System, std.sys.Stdio } {
+    bell.ask(asks, .CopyFile("the mark"))
+    while (try told.recv()).ok() is .Some(next) {
+        if next is .Refused { why: "the mark could not be opened", .. } { break }
+        if loud { say(told_text(next)) }
+    }
+    while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
+}
+
+/// Waits until the window is open. Its handle on Windows.
+priv fn opened(told: std.sync.Channel<window.Told>, loud: bool) -> u64 needs { std.sys.Stdio } {
+    while (try told.recv()).ok() is .Some(next) {
+        if loud { say(told_text(next)) }
+        match next {
+            .Opened { native: .Windows { window: at, .. }, .. } => { return at }
+            .Opened { .. } | .NotOpened { .. } => { return 0 }
+            _ => {}
+        }
+    }
+    0
+}
+
+priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, shadow: bool, loud: bool) needs { window.System, Look, std.sys.Stdio } {
+    settle(asks, told, bell, loud)
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }), shadow }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let handle = opened(told, loud)
+    settle(asks, told, bell, loud)
+    if std.os.target() is .Windows { say(facts(handle)) }
+    for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
+        say("-- $step")
+        match step {
+            "show" => bell.ask(asks, .Show(MAIN))
+            "resize" => bell.ask(asks, .Resize { window: MAIN, size: window.Size { width: 800, height: 500 } })
+            "place" => bell.ask(asks, .Place { window: MAIN, at: window.Place { x: 300, y: 200 } })
+            "maximise" | "maximise again" => bell.ask(asks, .Maximise(MAIN))
+            "restore" => bell.ask(asks, .Restore(MAIN))
+            "minimise" => bell.ask(asks, .Minimise(MAIN))
+            "to front" => bell.ask(asks, .ToFront(MAIN))
+            "full screen" | "full screen from maximised" => bell.ask(asks, .FullScreen { window: MAIN, on: true })
+            "window again" | "maximised again" => bell.ask(asks, .FullScreen { window: MAIN, on: false })
+            _ => {}
+        }
+        settle(asks, told, bell, loud)
+        if std.os.target() is .Windows { say(facts(handle)) } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
+    }
+}
+
+priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let _ = opened(told, false)
+    bell.ask(asks, .Show(MAIN))
+    settle(asks, told, bell, false)
+    say("ready")
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Input { event, .. } => { if event_text(event) is .Some(line) { say(line) } }
+            .CloseAsked(_) => { say("close"); return }
+            _ => {}
+        }
+    }
+}
+
+priv fn tray(folder: str, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Fs, std.sys.Stdio } {
+    let (idle, recording, error) = ((std.sys.Fs.read("$folder/idle.rgba") ?? []), (std.sys.Fs.read("$folder/recording.rgba") ?? []), (std.sys.Fs.read("$folder/error.rgba") ?? []))
+    let name = "BattlePlan Recorder (Test)"
+    let long = std.text.join(["x" for _ in 0..200], "")
+    bell.ask(asks, .Tray(look(move idle, "$name\nWaiting For The Game")))
+    bell.ask(asks, .Tray(look(recording.clone(), "$name\nRecording \u{b7} Österreich \u{1f600}")))
+    bell.ask(asks, .Tray(look(move recording, long)))
+    bell.ask(asks, .Tray(look(move error, long)))
+    bell.ask(asks, .Notify { title: name, text: std.text.join(["Hours were not recorded. " for _ in 0..20], "") })
+    settle(asks, told, bell, false)
+    say("ready")
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            // The recorder hands out what its own code calls these; the same words here make the two comparable.
+            .Tray(.Clicked { icon, .. }) => {
+                if icon is .Some(area) { say("Toggle ${area.x},${area.y} ${area.width}x${area.height}") } else { say("Toggle without a place") }
+            }
+            .Tray(.Keyed) => say("Menu(Show)")
+            .Tray(.MessageClicked) | .Tray(.Called) => say("Open { prompted: false }")
+            .Tray(.ThemeChanged) => say("Tray")
+            .Tray(.Chosen { id }) => {
+                say("Menu(${["", "Show", "OpenBattlePlan", "Start", "Save", "Discard", "Quit"][id.to_u64()]})")
+                if id == 6 { return }
+            }
+            .Refused { ask, why } => say("refused $ask: $why")
+            _ => {}
+        }
+    }
+}
+
+priv fn look(move icon: Vec<u8>, tip: str) -> window.tray.Look {
+    window.tray.Look {
+        class: "BattlePlanRecorderTray", call: "BattlePlan.Recorder.Show", icon: move icon, tip: tip.clone()
+        menu: [
+            .Main { id: 1, text: "Show BattlePlan Recorder" }, .Item { id: 2, text: "Open BattlePlan", enabled: true }, .Line
+            .Under { text: "Stop Recording", items: [(4, "Save"), (5, "Discard")] }, .Line, .Item { id: 6, text: "Quit", enabled: true }
+        ]
+    }
+}
+
+priv fn pick(given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+    let title = given[2].clone()
+    let asked = match given[1].clone() {
+        "file" => window.dialog.Pick { what: .File, title, filter: .Some(window.dialog.Filter { name: given[3].clone(), endings: [given[3].clone()] }) }
+        "any" => window.dialog.Pick { what: .File, title }
+        "save" => window.dialog.Pick { what: .SaveFile, title, name: given[4].clone(), filter: .Some(window.dialog.Filter { name: "JSON", endings: [given[3].clone()] }) }
+        _ => window.dialog.Pick { what: .Folder, title, start: .Some(given[3].clone()) }
+    }
+    bell.ask(asks, .Pick { ticket: 7, pick: asked })
+    while (try told.recv()).ok() is .Some(next) {
+        if next is .Picked { ticket: 7, picked } {
+            say(match picked { .Path(path) => path, .Nothing => "nothing", .Failed { why } => "failed: $why" })
+            return
+        }
+    }
+}
+
+priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    bell.ask(asks, .Show(MAIN))
+    let below: Option<(u64, u64)> = .None
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Opened { native, .. } => {
+                if native is .Wayland { display, surface } { below = .Some((display, surface)) }
+                say("ready")
+            }
+            .Redraw(_) => { if below is .Some((display, surface)) { Look.paint(display, surface, 640, 400) } }
+            .Shaped { shape, .. } => {
+                say("size ${shape.size.width}x${shape.size.height}")
+                if below is .Some((display, surface)) { Look.paint(display, surface, shape.size.width.to_i32(), shape.size.height.to_i32()) }
+            }
+            .Input { event: .Moved(at), .. } => say("at ${at.x} ${at.y}")
+            .Input { event: .Button { at, button: .Primary, pressed: true, .. }, .. } =>
+                bell.ask(asks, if at.x > 500.0 && at.y > 300.0 { .DragEdge { window: MAIN, edge: .SouthEast } } else { .Drag(MAIN) })
+            .Refused { ask, why } => say("refused $ask: $why")
+            .CloseAsked(_) => { return }
+            _ => {}
+        }
+    }
+}
+
+priv fn hold(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    bell.ask(asks, .Show(MAIN))
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Opened { .. } => say("ready")
+            .Input { event: .Focused(true), .. } => {
+                bell.ask(asks, .Hold { window: MAIN, on: true })
+                say("held true")
+            }
+            .Input { event: .Pulled(by), .. } => say("pulled ${by.x} ${by.y}")
+            .CloseAsked(_) => { return }
+            _ => {}
+        }
+    }
+}
+
+const CONTROLS: window.Id = window.Id { number: 2 }
+
+priv fn overlay(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let size = window.Size { width: 640, height: 400 }
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size } })
+    let below = opened(told, false)
+    bell.ask(asks, .Show(MAIN))
+    bell.ask(asks, .FullScreen { window: MAIN, on: true })
+    settle(asks, told, bell, false)
+    bell.ask(asks, .Open { window: CONTROLS, wish: window.Wish { title: "BattlePlan Map", size, kind: .Controls { over: MAIN } } })
+    let (handle, whole): (u64, window.Size) = (0, size)
+    while (told.recv_timeout(2_000_000_000)).ok() is .Some(next) {
+        match next {
+            .Opened { window: id, native: .Windows { window: at, .. }, shape } if id == CONTROLS => {
+                handle = at
+                whole = shape.size
+                break
+            }
+            .Refused { ask, why } => say("refused $ask: $why")
+            .NotOpened { why, .. } => { say("not opened: $why"); return }
+            _ => {}
+        }
+    }
+    bell.ask(asks, .ShowQuietly(CONTROLS))
+    settle(asks, told, bell, false)
+    say("open: ${cover_facts(handle, below)}")
+    let all = window.Area { x: 0, y: 0, width: whole.width.to_i32(), height: whole.height.to_i32() }
+    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part: all, bytes: [0u8 for _ in 0..whole.width.to_u64() * whole.height.to_u64() * 4] } })
+    say("whole ${not_refused(told)}")
+    let part = window.Area { x: 100, y: 200, width: 64, height: 32 }
+    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part, bytes: [0x80u8 for _ in 0..8192u64] } })
+    say("part ${not_refused(told)}")
+    say("painted: ${cover_facts(handle, below)}")
+    let outside = window.Area { x: whole.width.to_i32() - 10, y: 0, width: 64, height: 32 }
+    bell.ask(asks, .Paint { window: CONTROLS, picture: window.Picture { whole, part: outside, bytes: [0x80u8 for _ in 0..8192u64] } })
+    if not_refused(told) { say("A PART OUTSIDE WAS TAKEN") }
+}
+
+priv fn not_refused(told: std.sync.Channel<window.Told>) -> bool {
+    let fine = true
+    while (told.recv_timeout(500_000_000)).ok() is .Some(next) { if next is .Refused { .. } { fine = false } }
+    fine
+}
+
+priv fn cover_facts(handle: u64, below: u64) -> str needs { window.System, Look } {
+    let affinity: u32 = 0
+    let _ = Look.affinity(handle, mut affinity)
+    "${facts(handle)} owned ${window.win32.Win32.long(handle, -8).to_u64() == below} affinity Some($affinity)"
+}
+
+/// The title bar is held, so the main thread sits in Windows' own loop. What is asked now must still happen now.
+priv fn drag(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let handle = opened(told, false)
+    bell.ask(asks, .Show(MAIN))
+    settle(asks, told, bell, false)
+    // The button is not really down, so a drag with it ends at once, and the program has to hear that it is up again.
+    let _ = window.win32.Win32.post(handle, 0x200, 1, 0x0010_0010)
+    let _ = window.win32.Win32.post(handle, 0x201, 1, 0x0010_0010)
+    bell.ask(asks, .Drag(MAIN))
+    settle(asks, told, bell, true)
+    // "Move" of the window's menu, which goes on until a key ends it.
+    let _ = window.win32.Win32.post(handle, 0x112, 0xf010, 0)
+    settle(asks, told, bell, true)
+    say("in the system's loop: ${in_the_systems_loop(handle)}")
+    bell.ask(asks, .Resize { window: MAIN, size: window.Size { width: 700, height: 450 } })
+    settle(asks, told, bell, true)
+    say("still in it: ${in_the_systems_loop(handle)}")
+    let _ = window.win32.Win32.post(handle, 0x100, 0x1b, 0x0001_0001)
+    settle(asks, told, bell, true)
+    say("in it after Escape: ${in_the_systems_loop(handle)}")
+}
+
+priv fn names() -> u8 needs { std.sys.Stdio } {
+    for number in 0..window.input.Key.IntlBackslash.number() + 1 {
+        let key: window.input.Key = std.arena.Ordinal.of(number.to_u64())
+        say("$number ${key.name()} ${key.symbol()}")
+    }
+    0
+}
+
+priv fn told_text(told: window.Told) -> str {
+    match told {
+        .Opened { shape, .. } => "opened ${shape_text(shape)}"
+        .NotOpened { why, .. } => "not opened: $why"
+        .Closed(id) => "closed ${id.number}"
+        .CloseAsked(_) => "close asked"
+        .Input { event, .. } => event_text(event) ?? "another event"
+        .Shaped { shape, .. } => "shape ${shape_text(shape)}"
+        .Redraw(_) => "redraw"
+        .Theme { dark } => "theme dark=$dark"
+        .Screens(screens) => "screens ${screens.len()}"
+        .Refused { ask, why } => "refused $ask: $why"
+        _ => "other"
+    }
+}
+
+priv fn shape_text(shape: window.Shape) -> str {
+    "${shape.size.width}x${shape.size.height} at ${shape.at.x},${shape.at.y} scale ${shape.scale} min ${shape.minimised} max ${shape.maximised} full ${shape.full_screen} focus ${shape.focused} screen ${(shape.screen ?? 99)}"
+}
+
+priv fn mods_text(mods: window.input.Mods) -> str { "ctrl=${mods.ctrl} shift=${mods.shift} alt=${mods.alt}" }
+
+/// As egui prints its events.
+priv fn event_text(event: window.input.Event) -> Option<str> {
+    .Some(match event {
+        .Moved(at) => "moved ${at.x} ${at.y}"
+        .Pulled(by) => "pulled ${by.x} ${by.y}"
+        .Left => "left"
+        .Button { at, button, pressed, mods } => {
+            let name = match button { .Primary => "Primary", .Secondary => "Secondary", .Middle => "Middle", .Back => "Extra1", .Forward => "Extra2" }
+            "button $name pressed=$pressed ${at.x} ${at.y} ${mods_text(mods)}"
+        }
+        .Wheel { by, unit, mods } => "wheel ${if unit is .Lines { "Line" } else { "Point" }} ${by.x} ${by.y} ${mods_text(mods)}"
+        .Key { key: .Menu, pressed, .. } => "menu pressed=$pressed"
+        .Key { key, physical, pad, pressed, repeat, mods } => {
+            let place = if physical is .Some(key) { key.name().to_owned() } else { "none" }
+            "key ${key.name()} $place pad=$pad pressed=$pressed repeat=$repeat ${mods_text(mods)}"
+        }
+        .Mods(mods) => "mods ${mods_text(mods)}"
+        .Text(text) => "text \"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        .Composing { text, active } => "composing \"$text\" ${if active is .Some((from, to)) { "Some($from..$to)" } else { "None" }}"
+        .Composed(text) => "composed \"$text\""
+        .Cut => "cut"
+        .Copy => "copy"
+        .Paste(text) => "paste \"$text\""
+        .Focused(on) => "focused $on"
+    })
+}

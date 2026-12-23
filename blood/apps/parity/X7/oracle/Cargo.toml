@@ -1,0 +1,27 @@
+# The Rust side of the comparison of unit X7. It is built as crates/window-oracle, because it takes the app's own files by their
+# place: copy this folder there, `python tools/cargo.py --local build -p window-oracle`, and do not commit the copy.
+[package]
+name = "window-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "window-oracle"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+egui.workspace = true
+egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
+winit.workspace = true
+arboard = { version = "3.6.1", default-features = false }
+ureq = { version = "3.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+rfd.workspace = true
+app_update = { package = "window-oracle-names", path = "names" }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }

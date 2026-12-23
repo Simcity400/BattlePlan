@@ -1,0 +1,12 @@
+# AccessKit's C library passes our tree of nodes on to screen readers: UI Automation on Windows, AT-SPI on Linux.
+version = "0.24.0"
+address = "https://github.com/AccessKit/accesskit-c/releases/download/0.24.0/accesskit-c-0.24.0.zip"
+sha256 = "648da01c966ad94aef91d15b3af3ffb1f988c137368608b441e3ca4e949cc186"
+into = "pkg/window/native/accesskit"
+
+[take]    # folder or file of the archive = its place
+"accesskit-c-0.24.0/lib/windows/x86_64/msvc/static/accesskit.lib" = "accesskit.lib"
+"accesskit-c-0.24.0/lib/linux/x86_64/static/libaccesskit.a" = "libaccesskit.a"
+"accesskit-c-0.24.0/include/accesskit.h" = "include/accesskit.h"
+"accesskit-c-0.24.0/LICENSE-APACHE" = "LICENSE-APACHE"
+"accesskit-c-0.24.0/LICENSE-MIT" = "LICENSE-MIT"

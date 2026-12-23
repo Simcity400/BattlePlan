@@ -1,0 +1,438 @@
+/// What the main thread does: what SDL and Windows report becomes `Told`, what the program asks becomes calls.
+///
+/// While a person drags or resizes a window, Windows keeps the main thread in a loop of its own. So nothing here waits for
+/// SDL's queue: SDL calls `heard` for each event as it happens, and `Told` goes out from there. The state such a call needs
+/// lies in boxes of `std.hot`, which a number finds again. A box is held only while nothing can call back.
+namespace window.desk
+
+/// What events need. Its box is only ever held for the time of one event.
+pub linear struct Ear {
+    told: std.sync.Sink<window.Told>
+    windows: Vec<Heard>
+    cursors: Vec<(window.Cursor, window.sdl.Cursor)>
+    screens: Vec<window.Screen>
+    bell: u64
+    /// Whether a window covers another one and has to follow it.
+    covering: bool
+}
+
+/// An open window.
+pub struct Heard {
+    id: window.Id
+    number: u32
+    handle: window.sdl.Window
+    /// `HWND` on Windows.
+    native: u64
+    reader: window.input.Reader
+    shape: window.Shape
+    cursor: window.Cursor
+    held: Held
+    mouse: Mouse
+    /// What passes the window on to screen readers.
+    reader_at: u64
+}
+
+/// Whether the pointer is kept in the window.
+@derive(Copy, Eq)
+pub enum Held {
+    Free
+    /// Its moves are read off the pointer, which goes back to the middle each time.
+    Centred
+    /// The system reports moves without a pointer.
+    Relative
+}
+
+/// What is left to do for an event once the box is back in its place.
+@derive(Copy)
+pub enum Then { Nothing, Paste(window.Id), Follow }
+
+/// SDL's event filter. What it returns `true` for waits in the queue, where `run` finds it.
+@c_fn("window_heard")
+pub fn heard(ear: u64, event: std.ffi.Ptr<window.sdl.Event>) -> bool {
+    provide { window.System, std.Unsafe } {
+        let kind = event.read().kind
+        if kind >= window.sdl.USER { return true }
+        if !window.sdl.Sdl.is_main_thread() { return true }
+        !take(ear, event)
+    }
+}
+
+/// Passes one event on. `false`: the box is held right now.
+pub fn take(ear: u64, event: std.ffi.Ptr<window.sdl.Event>) -> bool needs { window.System, std.Unsafe } {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return false }
+    let then = held.hear(event)
+    let (bell, covering) = (held.bell, held.covering)
+    std.hot.box_put(ear, move held)
+    match then {
+        .Paste(id) => paste(ear, id)
+        .Follow => { if covering { ring(bell) } }
+        .Nothing => {}
+    }
+    true
+}
+
+/// On X11 reading the clipboard lets other events in, so it happens while the box is free.
+priv fn paste(ear: u64, id: window.Id) needs { window.sdl.Sdl } {
+    let text = window.clipboard.text()
+    if !text.is_empty() { say(ear, .Input { window: id, event: .Paste(text.replace("\r\n", "\n")) }) }
+}
+
+/// Tells the program something from the main thread.
+pub fn say(ear: u64, move told: window.Told) {
+    std.hot.with_box(ear) { held: Ear => held.tell(move told) }
+}
+
+/// The program that no longer listens has no use for it.
+pub fn Ear.tell(ear: Ear, move told: window.Told) { let _ = ear.told.send(move told) }
+
+pub fn Ear.find(ear: Ear, id: window.Id) -> Option<u64> {
+    for i in 0..ear.windows.len() { if ear.windows[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Ear.numbered(ear: Ear, number: u32) -> Option<u64> {
+    for i in 0..ear.windows.len() { if ear.windows[i].number == number { return .Some(i) } }
+    .None
+}
+
+priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then needs { window.System, std.Unsafe } {
+    let kind = event.read().kind
+    if kind == window.sdl.THEME_CHANGED {
+        ear.tell(.Theme { dark: dark() })
+        return .Nothing
+    }
+    if kind >= window.sdl.DISPLAY_FIRST && kind <= window.sdl.DISPLAY_LAST {
+        ear.look_at_screens()
+        return .Follow
+    }
+    // Every event of a window has the window's number at the same place, but a finger's.
+    let finger = kind >= window.sdl.FINGER_DOWN && kind <= window.sdl.FINGER_CANCELED
+    let number = if finger { as_finger(event).window } else { as_window(event).window }
+    let .Some(at) = ear.numbered(number) else { return .Nothing }
+    let id = ear.windows[at].id
+    let events: Vec<window.input.Event> = []
+    let then: Then = .Nothing
+    if kind >= window.sdl.WINDOW_FIRST && kind <= window.sdl.WINDOW_LAST {
+        let reported = as_window(event)
+        match kind {
+            window.sdl.CLOSE_REQUESTED => ear.tell(.CloseAsked(id))
+            window.sdl.EXPOSED => { if reported.one == 0 { ear.tell(.Redraw(id)) } }
+            window.sdl.MOUSE_ENTER => {
+                ear.point(at)
+                // On X11 SDL knows where it came in but says so only with the next move.
+                if ear.windows[at].held is .Free && ear.asked_pointer(at) is .Some((x, y)) { ear.pointer_at(at, x, y, mut events) }
+            }
+            window.sdl.MOUSE_LEAVE => { if !(std.os.target() is .Windows) { ear.windows[at].reader.left(mut events) } }
+            window.sdl.FOCUS_GAINED => {
+                ear.windows[at].reader.focused(true, mut events)
+                ear.tell_readers(at, true)
+            }
+            window.sdl.FOCUS_LOST => {
+                ear.let_go(at)
+                ear.windows[at].reader.focused(false, mut events)
+                ear.tell_readers(at, false)
+            }
+            _ => {}
+        }
+        if ear.look_at(at) { then = .Follow }
+    } else {
+        match kind {
+            window.sdl.KEY_DOWN | window.sdl.KEY_UP => {
+                let key = std.ffi.Ptr.from_raw<window.sdl.KeyEvent>(event.raw()).read()
+                let press = window.input.Press {
+                    scancode: key.scancode
+                    typed: typed_by(key.scancode, key.mods)
+                    mods: key.mods.to_u32()
+                    down: key.down
+                    repeat: key.repeat
+                }
+                if ear.windows[at].reader.key(press, mut events) is .Pasting { then = .Paste(id) }
+            }
+            window.sdl.TEXT_INPUT => {
+                let text = std.ffi.Ptr.from_raw<window.sdl.TextEvent>(event.raw()).read().text
+                ear.windows[at].reader.typed(window.sdl.text_at(text), mut events)
+            }
+            window.sdl.TEXT_EDITING => {
+                let editing = std.ffi.Ptr.from_raw<window.sdl.EditingEvent>(event.raw()).read()
+                ear.windows[at].reader.composing(window.sdl.text_at(editing.text), editing.start, editing.length, mut events)
+            }
+            window.sdl.MOUSE_MOTION => {
+                let motion = std.ffi.Ptr.from_raw<window.sdl.MotionEvent>(event.raw()).read()
+                if from_pointer(motion.which) {
+                    if ear.windows[at].held is .Relative {
+                        events.push(.Pulled(window.input.Point { x: motion.by_x, y: motion.by_y }))
+                    } else {
+                        let density = window.sdl.Sdl.density(ear.windows[at].handle)
+                        let (x, y) = (motion.x * density, motion.y * density)
+                        if !ear.only_at_the_edge(at, x, y, motion.buttons) { ear.pointer_at(at, x, y, mut events) }
+                    }
+                }
+            }
+            window.sdl.MOUSE_DOWN | window.sdl.MOUSE_UP => {
+                let button = std.ffi.Ptr.from_raw<window.sdl.ButtonEvent>(event.raw()).read()
+                if from_pointer(button.which) { ear.windows[at].reader.button(button.button, button.down, mut events) }
+            }
+            window.sdl.MOUSE_WHEEL => {
+                // SDL counts to the right, winit to the left.
+                let wheel = std.ffi.Ptr.from_raw<window.sdl.WheelEvent>(event.raw()).read()
+                if from_pointer(wheel.which) { ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, mut events) }
+            }
+            window.sdl.FINGER_DOWN | window.sdl.FINGER_UP | window.sdl.FINGER_MOTION | window.sdl.FINGER_CANCELED => {
+                let finger = as_finger(event)
+                let touch: window.input.Touch = match kind {
+                    window.sdl.FINGER_DOWN => .Down
+                    window.sdl.FINGER_UP => .Up
+                    window.sdl.FINGER_MOTION => .Moved
+                    _ => .Lost
+                }
+                let shape = ear.windows[at].shape
+                let (x, y) = (finger.x * shape.size.width.to_f32(), finger.y * shape.size.height.to_f32())
+                ear.windows[at].reader.touch(finger.finger, touch, x, y, shape.scale, mut events)
+            }
+            window.sdl.DROP_FILE => {
+                let drop = std.ffi.Ptr.from_raw<window.sdl.DropEvent>(event.raw()).read()
+                ear.tell(.Dropped { window: id, path: window.sdl.text_at(drop.data) })
+            }
+            _ => {}
+        }
+    }
+    for one in move events { ear.tell(.Input { window: id, event: one }) }
+    then
+}
+
+/// On Linux a reader cannot see for itself which window has the keyboard.
+priv fn Ear.tell_readers(ear: Ear, at: u64, focused: bool) needs { window.access.Kit } {
+    if !(std.os.target() is .Windows) && ear.windows[at].reader_at != 0 { window.access.Kit.focus_linux(ear.windows[at].reader_at, focused) }
+}
+
+/// The mouse's own number for a pen that acts as one.
+const PEN: u32 = 0xffff_fffe
+
+/// On Windows the mouse is read from the window's messages (`pointed`); a pen comes only through SDL.
+priv fn from_pointer(which: u32) -> bool { !(std.os.target() is .Windows) || which == PEN }
+
+/// Where the pointer really is in a window of X11, in pixels. `.None` elsewhere and when it is not inside.
+priv fn Ear.asked_pointer(ear: Ear, at: u64) -> Option<(f32, f32)> needs { window.sdl.Sdl } {
+    if std.os.target() is .Windows || wayland() { return .None }
+    let (x, y, left, top): (f32, f32, i32, i32) = (0.0, 0.0, 0, 0)
+    let _ = window.sdl.Sdl.pointer(mut x, mut y)
+    let _ = window.sdl.Sdl.position(ear.windows[at].handle, mut left, mut top)
+    let (inside_x, inside_y, size) = (x - left.to_f32(), y - top.to_f32(), ear.windows[at].shape.size)
+    if inside_x < 0.0 || inside_y < 0.0 || inside_x >= size.width.to_f32() || inside_y >= size.height.to_f32() { return .None }
+    .Some((inside_x, inside_y))
+}
+
+/// On X11 SDL reports a pointer that leaves as one that stops at the edge.
+priv fn Ear.only_at_the_edge(ear: Ear, at: u64, x: f32, y: f32, buttons: u32) -> bool needs { window.sdl.Sdl } {
+    let size = ear.windows[at].shape.size
+    let edge = x <= 0.0 || y <= 0.0 || x >= size.width.to_f32() - 1.0 || y >= size.height.to_f32() - 1.0
+    edge && buttons == 0 && !(std.os.target() is .Windows) && !wayland() && ear.asked_pointer(at).is_none()
+}
+
+/// The pointer is at these pixels of the window, or moved there while it is held.
+pub fn Ear.pointer_at(mut ear: Ear, at: u64, x: f32, y: f32, mut events: Vec<window.input.Event>) needs { window.sdl.Sdl } {
+    if ear.windows[at].held is .Free {
+        ear.windows[at].reader.moved(x, y, ear.windows[at].shape.scale, mut events)
+        return
+    }
+    let middle = middle_of(ear.windows[at].shape.size)
+    let by = window.input.Point { x: x - middle.x, y: y - middle.y }
+    if by.x != 0.0 || by.y != 0.0 {
+        events.push(.Pulled(by))
+        let density = window.sdl.Sdl.density(ear.windows[at].handle)
+        window.sdl.Sdl.warp(ear.windows[at].handle, middle.x / density, middle.y / density)
+    }
+}
+
+priv fn as_window(event: std.ffi.Ptr<window.sdl.Event>) -> window.sdl.WindowEvent needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<window.sdl.WindowEvent>(event.raw()).read()
+}
+priv fn as_finger(event: std.ffi.Ptr<window.sdl.Event>) -> window.sdl.FingerEvent needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<window.sdl.FingerEvent>(event.raw()).read()
+}
+
+/// What the key types with the held Shift, Caps Lock and AltGr. SDL has no character for the decimal point of the number
+/// block; on Windows the layout says whether it is a comma.
+priv fn typed_by(scancode: u32, mods: u16) -> u32 needs { window.System } {
+    if scancode == DECIMAL { return if std.os.target() is .Windows { window.win32.Win32.map_key(0x6e, 2) } else { '.' } }
+    window.sdl.Sdl.key_of(scancode, window.input.typing(mods.to_u32()).to_u16(), false)
+}
+const DECIMAL: u32 = 99
+
+pub fn text_of(text: Option<std.ffi.CStr>) -> str {
+    let .Some(held) = text else { return "" }
+    (try held.to_str()).ok() ?? ""
+}
+
+priv fn middle_of(size: window.Size) -> window.input.Point {
+    window.input.Point { x: (size.width / 2).to_f32(), y: (size.height / 2).to_f32() }
+}
+
+/// Dark unless the system says light.
+pub fn dark() -> bool needs { window.sdl.Sdl } { window.sdl.Sdl.theme() != window.sdl.LIGHT }
+
+/// Whether something about the window is different from what was told last.
+pub fn Ear.look_at(mut ear: Ear, at: u64) -> bool needs { window.System } {
+    let shape = shape_of(ear.windows[at].handle, ear.windows[at].native, ear.screens)
+    if shape == ear.windows[at].shape { return false }
+    ear.windows[at].shape = shape
+    let reader = ear.windows[at].reader_at
+    if !(std.os.target() is .Windows) && reader != 0 {
+        let (left, top) = (shape.at.x.to_f64(), shape.at.y.to_f64())
+        let area = window.access.Box { left, top, right: left + shape.size.width.to_f64(), bottom: top + shape.size.height.to_f64() }
+        window.access.Kit.bounds_linux(reader, area, area)
+    }
+    ear.tell(.Shaped { window: ear.windows[at].id, shape })
+    true
+}
+
+pub fn shape_of(handle: window.sdl.Window, native: u64, screens: Vec<window.Screen>) -> window.Shape needs { window.System } {
+    let flags = window.sdl.Sdl.flags(handle)
+    let (width, height, x, y): (i32, i32, i32, i32) = (0, 0, 0, 0)
+    let _ = window.sdl.Sdl.size_in_pixels(handle, mut width, mut height)
+    let _ = window.sdl.Sdl.position(handle, mut x, mut y)
+    if native != 0 {
+        // SDL says where the inside begins.
+        let outer = window.win32.Rect {}
+        if window.win32.Win32.window_area(native, mut outer) != 0 {
+            x = outer.left
+            y = outer.top
+        }
+    }
+    window.Shape {
+        size: window.Size { width: width.to_u32(), height: height.to_u32() }
+        scale: window.sdl.Sdl.scale(handle)
+        at: window.Place { x, y }
+        minimised: flags & window.sdl.MINIMIZED != 0
+        maximised: flags & window.sdl.MAXIMIZED != 0
+        full_screen: flags & window.sdl.FULL_SCREEN != 0
+        // Windows never said so to the Rust app either.
+        covered: flags & window.sdl.OCCLUDED != 0 && !(std.os.target() is .Windows)
+        focused: flags & window.sdl.INPUT_FOCUS != 0
+        screen: screen_at(handle, screens)
+        placeable: !wayland()
+    }
+}
+
+pub fn wayland() -> bool needs { window.sdl.Sdl } { text_of(window.sdl.Sdl.driver()) == "wayland" }
+
+priv fn screen_at(handle: window.sdl.Window, screens: Vec<window.Screen>) -> Option<u32> needs { window.sdl.Sdl } {
+    let area = area_of(window.sdl.Sdl.display_of(handle))
+    for i in 0..screens.len() { if screens[i].area == area { return .Some(i.to_u32()) } }
+    .None
+}
+
+priv fn area_of(display: u32) -> window.Area needs { window.sdl.Sdl } {
+    let area = window.sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+    let _ = window.sdl.Sdl.display_area(display, mut area)
+    window.Area { x: area.x, y: area.y, width: area.w, height: area.h }
+}
+
+pub fn Ear.look_at_screens(mut ear: Ear) needs { window.System } {
+    let screens = all_screens()
+    if screens == ear.screens { return }
+    ear.screens = screens.clone()
+    ear.tell(.Screens(move screens))
+    for at in 0..ear.windows.len() { let _ = ear.look_at(at) }
+}
+
+/// The main screen first.
+priv fn all_screens() -> Vec<window.Screen> needs { window.sdl.Sdl } {
+    let screens: Vec<window.Screen> = []
+    let count: i32 = 0
+    let .Some(displays) = window.sdl.Sdl.displays(mut count) else { return screens }
+    let first = window.sdl.Sdl.primary_display()
+    let numbers: Vec<u32> = []
+    for _ in 0..count { numbers.push(0) }
+    window.sdl.Sdl.copy_numbers(mut numbers, displays, count.to_u64() * 4)
+    screens.push(screen_of(first))
+    for display in numbers { if display != first { screens.push(screen_of(display)) } }
+    window.sdl.Sdl.free(displays.raw())
+    screens
+}
+
+priv fn screen_of(display: u32) -> window.Screen needs { window.sdl.Sdl } {
+    let area = area_of(display)
+    let free = window.sdl.Rect { x: area.x, y: area.y, w: area.width, h: area.height }
+    let _ = window.sdl.Sdl.display_free(display, mut free)
+    let rate: f64 = 0.0
+    if window.sdl.Sdl.display_mode(display) is .Some(at) {
+        let mode = window.sdl.DisplayMode.new()
+        window.sdl.Sdl.copy_mode(mut mode, at, std.mem.size_of<window.sdl.DisplayMode>())
+        rate = if mode.rate_denominator != 0 { mode.rate_numerator.to_f64() / mode.rate_denominator.to_f64() } else { mode.rate.to_f64() }
+    }
+    window.Screen { area, free: window.Area { x: free.x, y: free.y, width: free.w, height: free.h }, scale: window.sdl.Sdl.display_scale(display), rate }
+}
+
+/// Gives the pointer the looks the window at `at` asked for.
+pub fn Ear.point(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
+    let wanted = ear.windows[at].cursor
+    if wanted is .None || !(ear.windows[at].held is .Free) {
+        let _ = window.sdl.Sdl.hide_cursor()
+        return
+    }
+    let found: Option<window.sdl.Cursor> = .None
+    for i in 0..ear.cursors.len() { if ear.cursors[i].0 == wanted { found = .Some(ear.cursors[i].1) } }
+    let cursor = if found is .Some(cursor) { cursor } else {
+        let made = window.sdl.Sdl.system_cursor(number_of(wanted))
+        ear.cursors.push((wanted, made))
+        made
+    }
+    let _ = window.sdl.Sdl.set_cursor(cursor)
+    let _ = window.sdl.Sdl.show_cursor()
+}
+
+/// `SDL_SystemCursor`. Windows has no open or closed hand; winit showed the four arrows there, and so does this.
+priv fn number_of(cursor: window.Cursor) -> i32 {
+    match cursor {
+        .Default | .None => 0
+        .Text => 1
+        .Wait => 2
+        .Crosshair => 3
+        .Progress => 4
+        .ResizeNorthWestSouthEast => 5
+        .ResizeNorthEastSouthWest => 6
+        .ResizeHorizontal => 7
+        .ResizeVertical => 8
+        .Move | .Grab | .Grabbing => 9
+        .Forbidden => 10
+        .Hand => 11
+        .ResizeNorthWest => 12
+        .ResizeNorth => 13
+        .ResizeNorthEast => 14
+        .ResizeEast => 15
+        .ResizeSouthEast => 16
+        .ResizeSouth => 17
+        .ResizeSouthWest => 18
+        .ResizeWest => 19
+    }
+}
+
+/// Keeps the pointer in the window. Where the system lets nobody place it, moves come without a pointer.
+pub fn Ear.hold(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
+    if !(ear.windows[at].held is .Free) { return }
+    let handle = ear.windows[at].handle
+    if wayland() {
+        ear.windows[at].held = if window.sdl.Sdl.set_relative(handle, true) { .Relative } else { .Free }
+    } else {
+        ear.windows[at].held = .Centred
+        let _ = window.sdl.Sdl.set_mouse_grab(handle, true)
+        let middle = middle_of(ear.windows[at].shape.size)
+        let density = window.sdl.Sdl.density(handle)
+        window.sdl.Sdl.warp(handle, middle.x / density, middle.y / density)
+    }
+    ear.point(at)
+}
+
+pub fn Ear.let_go(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
+    let handle = ear.windows[at].handle
+    match ear.windows[at].held {
+        .Free => { return }
+        .Centred => { let _ = window.sdl.Sdl.set_mouse_grab(handle, false) }
+        .Relative => { let _ = window.sdl.Sdl.set_relative(handle, false) }
+    }
+    ear.windows[at].held = .Free
+    ear.point(at)
+}
+
+pub fn Ear.close(move ear: Ear) { let Ear { told, .. } = move ear; std.sync.Sink.release(move told) }

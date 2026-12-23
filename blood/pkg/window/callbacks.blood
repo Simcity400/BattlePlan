@@ -1,0 +1,29 @@
+namespace window
+
+/// Where C finds the functions of ours that it calls. Each stands beside the code that hands it out.
+pub shareable extern service Callbacks {
+    @c_symbol("window_heard") fn heard() -> std.ffi.CFn<|u64, std.ffi.Ptr<window.sdl.Event>| -> bool>
+    @c_symbol("window_rung") fn rung() -> std.ffi.CFn<u64>
+    @c_symbol("window_framed") fn framed() -> std.ffi.CFn<u64>
+    @c_symbol("window_pointed") fn pointed() -> std.ffi.CFn<u64>
+    @c_symbol("window_tray") fn tray() -> std.ffi.CFn<u64>
+    @c_symbol("window_picked") fn picked() -> std.ffi.CFn<u64>
+    @c_symbol("window_reader_came") fn reader_came() -> std.ffi.CFn<u64>
+    @c_symbol("window_reader_left") fn reader_left() -> std.ffi.CFn<u64>
+    @c_symbol("window_reader_asks") fn reader_asks() -> std.ffi.CFn<u64>
+    @c_symbol("window_reader_gets") fn reader_gets() -> std.ffi.CFn<u64>
+    @c_symbol("window_on_x11") fn on_x11() -> std.ffi.CFn<u64>
+    @c_symbol("window_on_wayland") fn on_wayland() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_global") fn wayland_global() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_seat") fn wayland_seat() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_button") fn wayland_button() -> std.ffi.CFn<u64>
+    @c_symbol("window_wayland_nothing") fn wayland_nothing() -> std.ffi.CFn<u64>
+    @c_symbol("window_pasted") fn pasted() -> std.ffi.CFn<u64>
+    @c_symbol("window_copied_over") fn copied_over() -> std.ffi.CFn<u64>
+    @c_symbol("window_dialog") fn dialog() -> std.ffi.CFn<u64>
+}
+
+/// Everything this package needs of the system. `main` provides it.
+pub bundle System = { window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, Callbacks }
+/// What downloads need besides `std.sys.Env`. Only a program that downloads provides it.
+pub bundle Downloads = { window.download.Http, window.download.Curl }

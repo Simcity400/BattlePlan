@@ -1,0 +1,12 @@
+# SDL3 opens windows and the sound device on both systems. On Windows it is the project's own build, a DLL that lies beside
+# our programs; on Linux tools/blood/sdl_linux.sh builds it from the source of the same version.
+version = "3.4.22"
+address = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip"
+sha256 = "8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b"
+into = "pkg/window/native/sdl"
+
+[take]    # folder or file of the archive = its place
+"SDL3-3.4.22/lib/x64/SDL3.dll" = "SDL3.dll"
+"SDL3-3.4.22/lib/x64/SDL3.lib" = "SDL3.lib"
+"SDL3-3.4.22/include/SDL3" = "include/SDL3"
+"SDL3-3.4.22/LICENSE.txt" = "LICENSE.txt"

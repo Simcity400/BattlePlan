@@ -1,0 +1,73 @@
+/// What Windows itself holds of a window.
+namespace parity_x7
+
+/// `GUITHREADINFO`.
+@repr(C)
+pub struct ThreadState { pub size: u32 = 72, pub flags: u32 = 0, pub windows: [u64; 6] = [0; 6], pub caret: [i32; 4] = [0; 4] }
+
+pub shareable extern service Look {
+    fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
+    fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
+    /// Fills a surface of Wayland with grey, so that the compositor shows it.
+    fn paint(display: u64, surface: u64, width: i32, height: i32) = "parity_x7_paint"
+    fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
+    fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
+    fn zoomed(window: u64) -> i32 = "IsZoomed"
+    fn iconic(window: u64) -> i32 = "IsIconic"
+    fn visible(window: u64) -> i32 = "IsWindowVisible"
+    fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
+    fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn protect(at: u64, bytes: u64, how: u32, mut before: u32) -> i32 = "VirtualProtect"
+}
+
+pub fn facts(handle: u64) -> str needs { window.System, Look } {
+    let (outer, client, frame) = (window.win32.Rect {}, window.win32.Rect {}, window.win32.Rect {})
+    let origin = window.win32.Point {}
+    let _ = window.win32.Win32.window_area(handle, mut outer)
+    let _ = window.win32.Win32.client_area(handle, mut client)
+    let _ = window.win32.Win32.client_to_screen(handle, mut origin)
+    let _ = Look.frame(handle, 9, mut frame, 16)
+    let style = window.win32.Win32.long(handle, -16).to_u32()
+    let extended = window.win32.Win32.long(handle, -20).to_u32()
+    "window ${outer.left},${outer.top} ${outer.right - outer.left}x${outer.bottom - outer.top} client ${origin.x},${origin.y} ${client.right}x${client.bottom} frame ${frame.left},${frame.top} ${frame.right - frame.left}x${frame.bottom - frame.top} style ${hex(style)} ${hex(extended)} visible ${Look.visible(handle)} zoomed ${Look.zoomed(handle)} iconic ${Look.iconic(handle)}"
+}
+
+/// Whether Windows moves or resizes the window in its own loop right now.
+pub fn in_the_systems_loop(handle: u64) -> bool needs { Look } {
+    let state = ThreadState {}
+    Look.thread_state(Look.thread_of(handle, 0), mut state) != 0 && state.flags & 2 != 0
+}
+
+priv fn hex(number: u32) -> str {
+    if number == 0 { return "0" }
+    let out = ""
+    let started = false
+    for i in 0..8u32 {
+        let digit = (number >> (28 - 4 * i)) & 15
+        if digit != 0 { started = true }
+        if started { out.push("0123456789abcdef"[digit.to_u64()..digit.to_u64() + 1]) }
+    }
+    out
+}
+
+/// On a desktop that is not shown no window is the foreground window, and SDL gives the keyboard to none. For the test SDL
+/// asks which window of its own thread is active instead: its import of `GetForegroundWindow` becomes `GetActiveWindow`.
+pub fn focus_within_the_thread() needs { Look, std.Unsafe } {
+    let base = Look.module(.Some(window.win32.wide("SDL3.dll")))
+    let user = Look.module(.Some(window.win32.wide("user32.dll")))
+    let (asked, instead) = (Look.find(user, c"GetForegroundWindow"), Look.find(user, c"GetActiveWindow"))
+    if base == 0 || asked == 0 || instead == 0 { return }
+    // The table of addresses is directory 12 of the optional header, which begins 24 bytes into the NT header.
+    let header = base + number_at(base + 0x3c).to_u64() + 24
+    let table = base + number_at(header + 112 + 12 * 8).to_u64()
+    let bytes = number_at(header + 112 + 12 * 8 + 4).to_u64()
+    let before: u32 = 0
+    if Look.protect(table, bytes, 4, mut before) == 0 { return }
+    for i in 0..bytes / 8 {
+        let slot = std.ffi.MutPtr.from_raw<u64>(table + i * 8)
+        if slot.read() == asked { slot.write(instead) }
+    }
+    let _ = Look.protect(table, bytes, before, mut before)
+}
+
+priv fn number_at(address: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(address).read() }

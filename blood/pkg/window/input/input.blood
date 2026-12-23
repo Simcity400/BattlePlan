@@ -1,0 +1,314 @@
+/// What a person does with keys, pointer and input method, worked out from what the system reports. No calls to the system.
+///
+/// The rules are those of egui-winit, which the Rust app used: which key a press names on a keyboard without Latin letters,
+/// what counts as a clipboard command, what of a key is text.
+namespace window.input
+
+/// In points: pixels divided by the scale of the window.
+@derive(Copy, Eq)
+pub struct Point { pub x: f32, pub y: f32 }
+
+@derive(Copy, Eq)
+pub struct Mods { pub ctrl: bool = false, pub shift: bool = false, pub alt: bool = false }
+
+@derive(Copy, Eq, Hash)
+pub enum Button { Primary, Secondary, Middle, Back, Forward }
+
+@derive(Copy, Eq)
+pub enum WheelUnit { Lines, Points }
+
+@derive(Eq)
+pub enum Event {
+    Moved(Point)
+    /// How far the held pointer went (`Ask.Hold`), in pixels.
+    Pulled(Point)
+    /// The pointer left the window.
+    Left
+    Button { at: Point, button: Button, pressed: bool, mods: Mods }
+    Wheel { by: Point, unit: WheelUnit, mods: Mods }
+    /// `physical` is the key at this place of a keyboard with the US layout; `pad` says that it lies in the number block.
+    Key { key: Key, physical: Option<Key>, pad: bool, pressed: bool, repeat: bool, mods: Mods }
+    Mods(Mods)
+    Text(str)
+    /// What an input method holds before it is done. `active` counts characters from the start: the part being changed.
+    Composing { text: str, active: Option<(u32, u32)> }
+    Composed(str)
+    Cut
+    Copy
+    Paste(str)
+    Focused(bool)
+}
+
+/// One key goes down or up, as SDL numbers keys and modifiers.
+@derive(Copy)
+pub struct Press {
+    pub scancode: u32
+    /// The key with the held Shift, Caps Lock and AltGr, but without Ctrl and Alt: a character, or a number from 2^30 on.
+    pub typed: u32
+    pub mods: u32
+    pub down: bool
+    pub repeat: bool
+}
+
+/// What a press asks of the clipboard. Only the caller can read it, so it adds `Event.Paste` itself.
+@derive(Copy, Eq)
+pub enum Wants { Nothing, Pasting }
+
+/// What the next event of one window depends on.
+@derive(Eq)
+pub struct Reader {
+    priv windows: bool
+    priv mods: Mods
+    priv logo: bool
+    priv at: Option<Point>
+    priv finger: Option<u64>
+    priv composing: bool
+}
+
+pub fn Reader.new(windows: bool) -> Reader { Reader { windows, mods: Mods {}, logo: false, at: .None, finger: .None, composing: false } }
+
+/// Whether the pointer is over the window.
+pub fn Reader.inside(reader: Reader) -> bool { reader.at.is_some() }
+pub fn Reader.held(reader: Reader) -> Mods { reader.mods }
+
+/// The pointer came to these pixels of the window.
+pub fn Reader.moved(mut reader: Reader, x: f32, y: f32, scale: f32, mut out: Vec<Event>) {
+    let at = Point { x: x / scale, y: y / scale }
+    reader.at = .Some(at)
+    out.push(.Moved(at))
+}
+
+pub fn Reader.left(mut reader: Reader, mut out: Vec<Event>) {
+    reader.at = .None
+    out.push(.Left)
+}
+
+/// `number` is SDL's. A press before the pointer was seen in the window has no place, so it counts for nothing.
+pub fn Reader.button(reader: Reader, number: u8, pressed: bool, mut out: Vec<Event>) {
+    let .Some(at) = reader.at else { return }
+    let button: Button = match number {
+        1 => .Primary
+        2 => .Middle
+        3 => .Secondary
+        4 => .Back
+        5 => .Forward
+        _ => { return }
+    }
+    out.push(.Button { at, button, pressed, mods: reader.mods })
+}
+
+/// In turns of a notch, upwards and to the left.
+pub fn Reader.wheel(reader: Reader, x: f32, y: f32, mut out: Vec<Event>) {
+    out.push(.Wheel { by: Point { x, y }, unit: .Lines, mods: reader.mods })
+}
+
+@derive(Copy, Eq)
+pub enum Touch { Down, Moved, Up, Lost }
+
+/// The first finger is the pointer; more of them count for nothing. The place is in pixels.
+pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f32, scale: f32, mut out: Vec<Event>) {
+    if reader.finger is .Some(held) && held != finger { return }
+    match touch {
+        .Down => {
+            reader.finger = .Some(finger)
+            reader.moved(x, y, scale, mut out)
+            reader.button(1, true, mut out)
+        }
+        .Moved => reader.moved(x, y, scale, mut out)
+        .Up => {
+            reader.finger = .None
+            reader.button(1, false, mut out)
+            reader.left(mut out)
+        }
+        .Lost => {
+            reader.finger = .None
+            reader.left(mut out)
+        }
+    }
+}
+
+pub fn Reader.focused(mut reader: Reader, on: bool, mut out: Vec<Event>) {
+    if !on {
+        reader.mods = Mods {}
+        reader.logo = false
+    }
+    out.push(.Focused(on))
+}
+
+pub fn Reader.key(mut reader: Reader, press: Press, mut out: Vec<Event>) -> Wants {
+    reader.modifiers(press.mods, mut out)
+    let physical = physical_key(press.scancode)
+    let named = named_key(press)
+    let active = if named is .Some(key) { Option.Some(key) } else { physical }
+    let mods = reader.mods
+    if active is .Some(key) {
+        if press.down {
+            if key is .Cut || (mods.ctrl && key is .X) || (reader.windows && mods.shift && key is .Delete) {
+                out.push(.Cut)
+                return .Nothing
+            }
+            if key is .Copy || (mods.ctrl && key is .C) || (reader.windows && mods.ctrl && key is .Insert) {
+                out.push(.Copy)
+                return .Nothing
+            }
+            if key is .Paste || (mods.ctrl && key is .V) || (reader.windows && mods.shift && key is .Insert) { return .Pasting }
+        }
+        out.push(.Key { key, physical, pad: in_number_block(press.scancode), pressed: press.down, repeat: press.repeat, mods })
+    }
+    // Windows does not call it text when Alt is down, so SDL sends none. The Rust app took it as text.
+    if reader.windows && press.down && mods.alt && std.text.Char.check(press.typed) is .Some(typed) {
+        let text = ""
+        text.push_char(typed)
+        reader.typed(text, mut out)
+    }
+    .Nothing
+}
+
+/// Text that keys typed or an input method finished. Commands and what no font shows are left out.
+pub fn Reader.typed(mut reader: Reader, text: str, mut out: Vec<Event>) {
+    if reader.composing {
+        reader.composing = false
+        out.push(.Composing { text: "", active: .None })
+        out.push(.Composed(text.clone()))
+        return
+    }
+    if text.is_empty() || reader.mods.ctrl { return }
+    for c in text.chars() { if !printable(c) { return } }
+    out.push(.Text(text.clone()))
+}
+
+/// `start` and `length` count characters, and are negative when the input method does not say.
+pub fn Reader.composing(mut reader: Reader, text: str, start: i32, length: i32, mut out: Vec<Event>) {
+    if text.is_empty() && !reader.composing { return }
+    reader.composing = !text.is_empty()
+    let count: i64 = 0
+    for _ in text.chars() { count += 1 }
+    let (from, long) = (start.to_i64(), length.to_i64())
+    let known = from >= 0 && long >= 0 && from + long <= count
+    // On Windows a caret at the start only means that nobody set one.
+    let active: Option<(u32, u32)> = if !known || (reader.windows && from == 0 && long == 0) {
+        .None
+    } else {
+        .Some((from.to_u32(), (from + long).to_u32()))
+    }
+    out.push(.Composing { text: text.clone(), active })
+}
+
+/// `SDL_Keymod`: either of the two keys.
+pub const SHIFT: u32 = 0x3
+pub const CTRL: u32 = 0xc0
+pub const ALT: u32 = 0x300
+pub const LOGO: u32 = 0xc00
+pub const NUM_LOCK: u32 = 0x1000
+
+/// The keys that are down now. AltGr is none of ours: it only picks another character.
+pub fn Reader.modifiers(mut reader: Reader, mods: u32, mut out: Vec<Event>) {
+    let now = Mods { ctrl: mods & CTRL != 0, shift: mods & SHIFT != 0, alt: mods & ALT != 0 }
+    let logo = mods & LOGO != 0
+    if now != reader.mods || logo != reader.logo {
+        reader.mods = now
+        reader.logo = logo
+        out.push(.Mods(now))
+    }
+}
+
+/// Which of SDL's modifiers change what a key types.
+pub fn typing(mods: u32) -> u32 { mods & ~(CTRL | ALT | LOGO) }
+
+priv fn printable(c: u32) -> bool {
+    let private_use = (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xf0000 && c <= 0xffffd) || (c >= 0x100000 && c <= 0x10fffd)
+    !private_use && c >= 0x20 && c != 0x7f
+}
+
+priv fn in_number_block(scancode: u32) -> bool { scancode >= 84 && scancode <= 99 }
+
+/// What the press does on the keyboard layout in use.
+priv fn named_key(press: Press) -> Option<Key> {
+    let code = press.scancode
+    if in_number_block(code) && code >= 89 && press.mods & NUM_LOCK == 0 {
+        // The number block without Num Lock: 1 to 9, 0 and the decimal point.
+        return match code {
+            89 => .Some(.End)
+            90 => .Some(.Down)
+            91 => .Some(.PageDown)
+            92 => .Some(.Left)
+            94 => .Some(.Right)
+            95 => .Some(.Home)
+            96 => .Some(.Up)
+            97 => .Some(.PageUp)
+            98 => .Some(.Insert)
+            99 => .Some(.Delete)
+            _ => .None
+        }
+    }
+    if code >= 89 && code <= 98 { return physical_key(code) }
+    match code {
+        40 | 41 | 42 | 43 | 44 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 88 | 101 | 123 | 124 | 125 => { return physical_key(code) }
+        282 => { return .Some(.BrowserBack) }
+        84 => { return .Some(.Slash) }
+        85 => { return .None }
+        86 => { return .Some(.Minus) }
+        87 => { return .Some(.Plus) }
+        _ => {}
+    }
+    if (code >= 58 && code <= 69) || (code >= 104 && code <= 115) { return physical_key(code) }
+    let .Some(typed) = std.text.Char.check(press.typed) else { return .None }
+    let text = ""
+    text.push_char(typed)
+    Key.named(text)
+}
+
+priv fn at(first: Key, further: u32) -> Key { std.arena.Ordinal.of(first.number().to_u64() + further.to_u64()) }
+
+/// The key at this place on a US keyboard.
+priv fn physical_key(code: u32) -> Option<Key> {
+    if code >= 4 && code <= 29 { return .Some(at(Key.A, code - 4)) }
+    if code >= 30 && code <= 38 { return .Some(at(Key.Num1, code - 30)) }
+    if code >= 58 && code <= 69 { return .Some(at(Key.F1, code - 58)) }
+    if code >= 104 && code <= 115 { return .Some(at(Key.F13, code - 104)) }
+    if code >= 89 && code <= 97 { return .Some(at(Key.Num1, code - 89)) }
+    match code {
+        39 | 98 => .Some(.Num0)
+        40 | 88 => .Some(.Enter)
+        41 => .Some(.Escape)
+        42 => .Some(.Backspace)
+        43 => .Some(.Tab)
+        44 => .Some(.Space)
+        45 | 86 => .Some(.Minus)
+        46 => .Some(.Equals)
+        47 => .Some(.OpenBracket)
+        48 => .Some(.CloseBracket)
+        49 | 50 => .Some(.Backslash)
+        51 => .Some(.Semicolon)
+        52 => .Some(.Quote)
+        53 => .Some(.Backtick)
+        54 => .Some(.Comma)
+        55 => .Some(.Period)
+        56 | 84 => .Some(.Slash)
+        73 => .Some(.Insert)
+        74 => .Some(.Home)
+        75 => .Some(.PageUp)
+        76 => .Some(.Delete)
+        77 => .Some(.End)
+        78 => .Some(.PageDown)
+        79 => .Some(.Right)
+        80 => .Some(.Left)
+        81 => .Some(.Down)
+        82 => .Some(.Up)
+        87 => .Some(.Plus)
+        100 => .Some(.IntlBackslash)
+        101 => .Some(.Menu)
+        123 => .Some(.Cut)
+        124 => .Some(.Copy)
+        125 => .Some(.Paste)
+        224 => .Some(.ControlLeft)
+        225 => .Some(.ShiftLeft)
+        226 => .Some(.AltLeft)
+        227 => .Some(.SuperLeft)
+        228 => .Some(.ControlRight)
+        229 => .Some(.ShiftRight)
+        230 => .Some(.AltRight)
+        231 => .Some(.SuperRight)
+        _ => .None
+    }
+}

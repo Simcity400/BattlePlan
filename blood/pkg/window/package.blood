@@ -1,0 +1,34 @@
+/// What the desktop gives a program on Windows and Linux: windows, input, clipboard, dialogs, watched folders, tray, sound
+/// output, screen readers and downloads. No drawing, and nothing that knows what BattlePlan is.
+Package {
+    name: "window"
+    ffi: Ffi {
+        symbols: [
+            "SDL_*", "accesskit_*", "window_*", "@indirect",
+            "GetLastError", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
+            "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
+            "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
+            "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
+            "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "SetCursorPos", "ClipCursor", "ReleaseCapture",
+            "SetWindowDisplayAffinity", "UpdateLayeredWindowIndirect", "SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass",
+            "CreatePopupMenu", "AppendMenuW", "SetMenuInfo", "SetMenuDefaultItem", "TrackPopupMenuEx", "DestroyMenu",
+            "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "Shell_NotifyIconGetRect",
+            "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard",
+            "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "CreateBitmap", "SelectObject", "DeleteObject",
+            "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "SHCreateItemFromParsingName", "CreateThread", "CloseHandle",
+            "CreateFileW", "GetFinalPathNameByHandleW",
+            "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "ReadDirectoryChangesW", "GetOverlappedResult", "CancelIoEx",
+            "RtlMoveMemory",
+            "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "__errno_location", "realpath", "free",
+            "WinHttp*", "bsearch", "dlopen", "dlsym",
+            "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
+        ]
+        common: Link { c_sources: ["native/elsewhere.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        // libs/sdl3-linux.sh builds the first. SDL loads the desktop's own libraries when it runs.
+        linux: Link { lib_dirs: ["native/sdl-linux", "native/accesskit"], libs: ["SDL3", "accesskit", "m", "dl", "pthread", "gcc_s"] }
+        windows: Link {
+            lib_dirs: ["native/sdl", "native/accesskit"]
+            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32", "ole32", "winhttp", "accesskit", "bcrypt", "ntdll", "uiautomationcore", "userenv", "ws2_32", "oleaut32"]
+        }
+    }
+}

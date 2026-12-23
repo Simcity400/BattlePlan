@@ -1,0 +1,51 @@
+# Nodes for `speak`: id, role, children, box, label, value, description, actions, toggled, selected, expanded, value/least/most/step, place/count, live, flags. - is nothing.
+1	Window	10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58	0,0,640,400	X7	-	-	-	-	-	-	-	-	-	-
+10	Unknown	-	5,5,55,45	Unknown Ünï 0	-	-	-	-	-	-	-	-	-	-
+11	Window	-	65,5,115,45	Window Ünï 1	-	-	-	-	-	-	-	-	-	-
+12	Dialog	-	125,5,175,45	Dialog Ünï 2	-	-	-	-	-	-	-	-	-	modal
+13	AlertDialog	-	185,5,235,45	AlertDialog Ünï 3	-	-	-	-	-	-	-	-	-	-
+14	Alert	-	245,5,295,45	Alert Ünï 4	-	-	-	-	-	-	-	-	Assertive	-
+15	Group	-	305,5,355,45	Group Ünï 5	-	-	-	-	-	-	-	-	-	-
+16	Pane	-	365,5,415,45	Pane Ünï 6	-	-	-	-	-	-	-	-	-	-
+17	Label	-	425,5,475,45	Label Ünï 7	value 7	-	-	-	-	-	-	-	-	-
+18	Heading	-	485,5,535,45	Heading Ünï 8	value 8	-	-	-	-	-	-	-	-	-
+19	Paragraph	-	545,5,595,45	Paragraph Ünï 9	value 9	-	-	-	-	-	-	-	-	-
+20	Image	-	5,65,55,105	Image Ünï 10	-	-	-	-	-	-	-	-	-	disabled
+21	Button	-	65,65,115,105	Button Ünï 11	-	opens the page	Click,Focus	On	-	-	-	-	-	-
+22	CheckBox	-	125,65,175,105	CheckBox Ünï 12	-	-	Click,Focus	Off	-	-	-	-	-	-
+23	RadioButton	-	185,65,235,105	RadioButton Ünï 13	-	-	Click,Focus	-	true	-	-	1/4	-	-
+24	RadioGroup	-	245,65,295,105	RadioGroup Ünï 14	-	-	-	-	-	-	-	-	-	-
+25	Switch	-	305,65,355,105	Switch Ünï 15	-	-	Click,Focus	Off	-	-	-	-	-	-
+26	Slider	-	365,65,415,105	Slider Ünï 16	-	-	Focus,Increment,Decrement,SetValue	-	-	-	3.5/0/10/0.5	-	-	-
+27	SpinButton	-	425,65,475,105	SpinButton Ünï 17	-	-	Focus,Increment,Decrement,SetValue	-	-	-	3.5/0/10/0.5	-	-	-
+28	ProgressIndicator	-	485,65,535,105	ProgressIndicator Ünï 18	-	-	-	-	-	-	40/0/100/-	-	-	-
+29	Link	-	545,65,595,105	Link Ünï 19	-	-	Click,Focus	-	-	-	-	-	-	-
+30	TextInput	-	5,125,55,165	TextInput Ünï 20	typed text	-	Focus,SetValue	-	-	-	-	-	-	-
+31	MultilineTextInput	-	65,125,115,165	MultilineTextInput Ünï 21	typed text	-	Focus,SetValue	-	-	-	-	-	-	-
+32	PasswordInput	-	125,125,175,165	PasswordInput Ünï 22	typed text	-	Focus,SetValue	-	-	-	-	-	-	-
+33	ComboBox	-	185,125,235,165	ComboBox Ünï 23	chosen	-	Click,Focus,Expand,Collapse	-	-	false	-	-	-	-
+34	ListBox	-	245,125,295,165	ListBox Ünï 24	-	-	-	-	-	-	-	-	-	-
+35	ListBoxOption	-	305,125,355,165	ListBoxOption Ünï 25	-	-	-	-	true	-	-	1/4	-	-
+36	List	-	365,125,415,165	List Ünï 26	-	-	-	-	-	-	-	-	-	-
+37	ListItem	-	425,125,475,165	ListItem Ünï 27	-	-	Click,Focus	-	-	-	-	2/7	-	-
+38	Menu	-	485,125,535,165	Menu Ünï 28	-	-	-	-	-	-	-	-	-	-
+39	MenuItem	-	545,125,595,165	MenuItem Ünï 29	-	-	Click,Focus	-	-	-	-	-	-	-
+40	MenuItemCheckBox	-	5,185,55,225	MenuItemCheckBox Ünï 30	-	-	Click,Focus	Off	-	-	-	-	-	-
+41	MenuItemRadio	-	65,185,115,225	MenuItemRadio Ünï 31	-	-	Click,Focus	-	-	-	-	-	-	-
+42	Tab	-	125,185,175,225	Tab Ünï 32	-	-	Click,Focus	-	false	-	-	1/4	-	-
+43	TabList	-	185,185,235,225	TabList Ünï 33	-	-	-	-	-	-	-	-	-	-
+44	TabPanel	-	245,185,295,225	TabPanel Ünï 34	-	-	-	-	-	-	-	-	-	-
+45	Table	-	305,185,355,225	Table Ünï 35	-	-	-	-	-	-	-	-	-	-
+46	Row	-	365,185,415,225	Row Ünï 36	-	-	Click,Focus	-	-	-	-	-	-	-
+47	Cell	-	425,185,475,225	Cell Ünï 37	value 37	-	-	-	-	-	-	-	-	-
+48	ColumnHeader	-	485,185,535,225	ColumnHeader Ünï 38	-	-	-	-	-	-	-	-	-	-
+49	RowHeader	-	545,185,595,225	RowHeader Ünï 39	-	-	-	-	-	-	-	-	-	-
+50	Toolbar	-	5,245,55,285	Toolbar Ünï 40	-	-	-	-	-	-	-	-	-	-
+51	Tooltip	-	65,245,115,285	Tooltip Ünï 41	-	-	-	-	-	-	-	-	-	-
+52	Status	-	125,245,175,285	Status Ünï 42	value 42	-	-	-	-	-	-	-	Polite	-
+53	Canvas	-	185,245,235,285	Canvas Ünï 43	-	-	-	-	-	-	-	-	-	hidden
+54	Splitter	-	245,245,295,285	Splitter Ünï 44	-	-	-	-	-	-	-	-	-	-
+55	ScrollView	-	305,245,355,285	ScrollView Ünï 45	-	-	-	-	-	-	-	-	-	-
+56	ColorWell	-	365,245,415,285	ColorWell Ünï 46	-	-	Click,Focus	-	-	-	-	-	-	-
+57	GenericContainer	-	425,245,475,285	GenericContainer Ünï 47	-	-	-	-	-	-	-	-	-	-
+58	TextRun	-	485,245,535,285	TextRun Ünï 48	-	-	-	-	-	-	-	-	-	-

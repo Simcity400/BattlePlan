@@ -1,0 +1,232 @@
+/// What of the Windows interface SDL does not cover, as the Windows SDK has it. Handles are plain numbers.
+namespace window.win32
+
+/// `WNDCLASSEXW`. The procedure is a `WNDPROC`.
+@repr(C)
+pub struct Class {
+    pub size: u32
+    pub style: u32 = 0
+    pub procedure: u64
+    pub class_extra: i32 = 0
+    pub window_extra: i32 = 0
+    pub instance: u64
+    pub icon: u64 = 0
+    pub cursor: u64 = 0
+    pub background: u64 = 0
+    pub menu: u64 = 0
+    pub name: u64
+    pub small_icon: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub left: i32 = 0, pub top: i32 = 0, pub right: i32 = 0, pub bottom: i32 = 0 }
+@repr(C) @derive(Copy)
+pub struct Point { pub x: i32 = 0, pub y: i32 = 0 }
+@repr(C) @derive(Copy)
+pub struct MonitorInfo { pub size: u32 = 40, pub all: Rect = Rect {}, pub work: Rect = Rect {}, pub flags: u32 = 0 }
+@repr(C) @derive(Copy)
+pub struct Placement { pub length: u32 = 44, pub flags: u32 = 0, pub show: u32 = 0, pub least: Point = Point {}, pub most: Point = Point {}, pub normal: Rect = Rect {} }
+
+/// `NOTIFYICONDATAW`.
+@repr(C)
+pub struct IconData {
+    pub size: u32
+    pub window: u64
+    pub id: u32
+    pub flags: u32 = 0
+    pub message: u32 = 0
+    pub icon: u64 = 0
+    pub tip: [u16; 128] = [0; 128]
+    pub state: u32 = 0
+    pub state_mask: u32 = 0
+    pub info: [u16; 256] = [0; 256]
+    /// `uTimeout` or `uVersion`.
+    pub version: u32 = 0
+    pub info_title: [u16; 64] = [0; 64]
+    pub info_flags: u32 = 0
+    pub guid: [u32; 4] = [0; 4]
+    pub balloon_icon: u64 = 0
+}
+@repr(C) @derive(Copy)
+pub struct IconPlace { pub size: u32 = 40, pub window: u64, pub id: u32, pub guid: [u32; 4] = [0; 4] }
+/// `ICONINFO`.
+@repr(C) @derive(Copy)
+pub struct IconParts { pub icon: i32 = 1, pub x: u32 = 0, pub y: u32 = 0, pub mask: u64, pub color: u64 }
+/// `BITMAPINFO` without colours.
+@repr(C) @derive(Copy)
+pub struct Bitmap {
+    pub size: u32 = 40, pub width: i32, pub height: i32, pub planes: u16 = 1, pub bits: u16 = 32, pub compression: u32 = 0
+    pub image: u32 = 0, pub x_per_metre: i32 = 0, pub y_per_metre: i32 = 0, pub used: u32 = 0, pub important: u32 = 0
+    pub color: u32 = 0
+}
+@repr(C) @derive(Copy)
+pub struct MenuInfo { pub size: u32 = 40, pub mask: u32, pub style: u32 = 0, pub most: u32 = 0, pub background: u64 = 0, pub help: u32 = 0, pub data: u64 = 0 }
+/// `UPDATELAYEREDWINDOWINFO`.
+@repr(C)
+pub struct LayeredUpdate {
+    pub size: u32 = 80
+    pub screen: u64
+    /// The addresses of a `POINT`, a `SIZE`, and further down another `POINT`, a `BLENDFUNCTION` and a `RECT`.
+    pub place: u64
+    pub extent: u64
+    pub source: u64
+    pub source_place: u64
+    pub key: u32 = 0
+    pub blend: u64
+    pub flags: u32
+    pub dirty: u64
+}
+/// `DROPFILES`.
+@repr(C) @derive(Copy)
+pub struct DropFiles { pub files: u32 = 20, pub x: i32 = 0, pub y: i32 = 0, pub outside: i32 = 0, pub wide: i32 = 1 }
+
+/// `INPUT` with a key in it.
+@repr(C) @derive(Copy)
+pub struct KeyInput {
+    pub kind: u32 = 1, pub padding: u32 = 0, pub key: u16, pub scan: u16, pub flags: u32, pub time: u32 = 0
+    pub more: u64 = 0, pub rest: u64 = 0
+}
+
+pub shareable extern service Win32 {
+    fn last_error() -> u32 = "GetLastError"
+    fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
+    fn allocate(flags: u32, size: u64) -> u64 = "GlobalAlloc"
+    fn lock(memory: u64) -> Option<std.ffi.MutPtr<u8>> = "GlobalLock"
+    fn unlock(memory: u64) -> i32 = "GlobalUnlock"
+    fn release(memory: u64) -> u64 = "GlobalFree"
+
+    fn register_class(mut class: Class) -> u16 = "RegisterClassExW"
+    fn create_window(
+        extended: u32, @ptr class: [u16], @ptr name: Option<[u16]>, style: u32, x: i32, y: i32, width: i32, height: i32,
+        parent: u64, menu: u64, instance: u64, param: u64,
+    ) -> u64 = "CreateWindowExW"
+    fn destroy_window(window: u64) -> i32 = "DestroyWindow"
+    fn default_procedure(window: u64, message: u32, wide: u64, long: i64) -> i64 = "DefWindowProcW"
+    fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
+    fn send(window: u64, message: u32, wide: u64, long: i64) -> i64 = "SendMessageW"
+    fn message_named(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn message_time() -> i32 = "GetMessageTime"
+    fn find_window(@ptr class: [u16], @ptr name: Option<[u16]>) -> u64 = "FindWindowW"
+    fn long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_long(window: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    fn set_position(window: u64, after: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    fn to_front(window: u64) -> i32 = "SetForegroundWindow"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn visible(window: u64) -> i32 = "IsWindowVisible"
+    fn iconic(window: u64) -> i32 = "IsIconic"
+    fn map_key(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    fn send_input(count: u32, @ptr keys: [KeyInput], size: i32) -> u32 = "SendInput"
+    fn window_area(window: u64, mut area: Rect) -> i32 = "GetWindowRect"
+    fn client_area(window: u64, mut area: Rect) -> i32 = "GetClientRect"
+    fn client_to_screen(window: u64, mut point: Point) -> i32 = "ClientToScreen"
+    fn placement(window: u64, mut placement: Placement) -> i32 = "GetWindowPlacement"
+    fn monitor_of(mut area: Rect, otherwise: u32) -> u64 = "MonitorFromRect"
+    fn monitor(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    fn pointer(mut point: Point) -> i32 = "GetCursorPos"
+    fn set_pointer(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn clip_pointer(@ptr area: Option<[Rect]>) -> i32 = "ClipCursor"
+    fn release_capture() -> i32 = "ReleaseCapture"
+    fn set_affinity(window: u64, affinity: u32) -> i32 = "SetWindowDisplayAffinity"
+    fn update_layered(window: u64, mut update: LayeredUpdate) -> i32 = "UpdateLayeredWindowIndirect"
+
+    fn subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64, data: u64) -> i32 = "SetWindowSubclass"
+    fn next_procedure(window: u64, message: u32, wide: u64, long: i64) -> i64 = "DefSubclassProc"
+    fn end_subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64) -> i32 = "RemoveWindowSubclass"
+
+    fn create_menu() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, id: u64, @ptr text: Option<[u16]>) -> i32 = "AppendMenuW"
+    fn set_menu(menu: u64, mut info: MenuInfo) -> i32 = "SetMenuInfo"
+    fn set_main_item(menu: u64, item: u32, by_place: u32) -> i32 = "SetMenuDefaultItem"
+    fn choose(menu: u64, flags: u32, x: i32, y: i32, window: u64, exclude: u64) -> i32 = "TrackPopupMenuEx"
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn create_icon(mut parts: IconParts) -> u64 = "CreateIconIndirect"
+    fn destroy_icon(icon: u64) -> i32 = "DestroyIcon"
+    fn notify_icon(what: u32, mut data: IconData) -> i32 = "Shell_NotifyIconW"
+    fn icon_place(mut icon: IconPlace, mut area: Rect) -> i32 = "Shell_NotifyIconGetRect"
+
+    fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn path_of(file: u64, @ptr mut path: [u16], room: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn begin_com(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    fn end_com() = "CoUninitialize"
+    fn create_object(mut class: Guid, outer: u64, where_: u32, mut interface: Guid, mut out: u64) -> i32 = "CoCreateInstance"
+    fn free_com(memory: u64) = "CoTaskMemFree"
+    fn item_of(@ptr path: [u16], context: u64, mut interface: Guid, mut out: u64) -> i32 = "SHCreateItemFromParsingName"
+    fn start_thread(security: u64, stack: u64, entry: std.ffi.CFn<u64>, argument: u64, flags: u32, thread: u64) -> u64 = "CreateThread"
+    fn open_clipboard(window: u64) -> i32 = "OpenClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn give_clipboard(format: u32, memory: u64) -> u64 = "SetClipboardData"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+
+    fn screen_context(window: u64) -> u64 = "GetDC"
+    fn release_context(window: u64, context: u64) -> i32 = "ReleaseDC"
+    fn create_context(like: u64) -> u64 = "CreateCompatibleDC"
+    fn delete_context(context: u64) -> i32 = "DeleteDC"
+    fn create_section(context: u64, mut bitmap: Bitmap, usage: u32, mut bits: Option<std.ffi.MutPtr<u8>>, section: u64, offset: u32) -> u64 = "CreateDIBSection"
+    fn create_bitmap(width: i32, height: i32, planes: u32, bits: u32, @ptr data: [u8]) -> u64 = "CreateBitmap"
+    fn select(context: u64, object: u64) -> u64 = "SelectObject"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+
+    fn set_input_method(window: u64, context: u64, flags: u32) -> i32 = "ImmAssociateContextEx"
+    fn set_frame(window: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
+}
+
+/// UTF-16 with the zero that ends it. A zero inside the text would end it early, so it is left out.
+pub fn wide(text: str) -> Vec<u16> {
+    let units: Vec<u16> = Vec.with_capacity(text.len() + 1)
+    for c in text.chars() {
+        if c == 0 { continue }
+        if c < 0x10000 {
+            units.push(c.to_u16())
+        } else {
+            let above = c - 0x10000
+            units.push((0xd800 + (above >> 10u32)).to_u16())
+            units.push((0xdc00 + (above & 0x3ff)).to_u16())
+        }
+    }
+    units.push(0)
+    units
+}
+
+/// The text up to the first zero. A half pair becomes the replacement character.
+pub fn narrow(units: [u16]) -> str {
+    let text = ""
+    let i: u64 = 0
+    while i < units.len() && units[i] != 0 {
+        let unit = units[i].to_u32()
+        let pair = unit >= 0xd800 && unit < 0xdc00 && i + 1 < units.len() && units[i + 1] >= 0xdc00 && units[i + 1] < 0xe000
+        let c = if pair { 0x10000 + ((unit - 0xd800) << 10u32) + (units[i + 1].to_u32() - 0xdc00) } else { unit }
+        if std.text.Char.check(c) is .Some(c) { text.push_char(c) } else { text.push("\u{fffd}") }
+        i += if pair { 2 } else { 1 }
+    }
+    text
+}
+
+/// Rust's text for the system's last error, `why (os error 5)`, without the words: they are in the person's language.
+pub fn error() -> str needs { Win32 } { "Windows error ${Win32.last_error()}" }
+
+/// The file's own path as Windows writes it, links followed, with the zero that ends it. `.None` when there is no such file.
+pub fn full_path(path: str) -> Option<Vec<u16>> needs { Win32 } {
+    // No access, shared with everybody, only if it is there; the flag opens folders too.
+    let file = Win32.open_file(wide(path), 0, 0x7, 0, 3, 0x0200_0000, 0)
+    if file == 0 || file == 0xffff_ffff_ffff_ffff { return .None }
+    let units: Vec<u16> = [0 for _ in 0..512]
+    let length = Win32.path_of(file, mut units, 512, 0).to_u64()
+    if length > 512 {
+        units = [0 for _ in 0..length]
+        length = Win32.path_of(file, mut units, length.to_u32(), 0).to_u64()
+    }
+    let _ = Win32.close(file)
+    if length == 0 || length >= units.len() { return .None }
+    let text = narrow(units)
+    // `\\?\C:\..` is `C:\..`, and `\\?\UNC\server\..` is `\\server\..`.
+    let from: u64 = if text.starts_with(r"\\?\UNC\") { 6 } else if text.starts_with(r"\\?\") && length > 5 && units[5] == ':' { 4 } else { 0 }
+    let out: Vec<u16> = Vec.with_capacity(length - from + 1)
+    for i in from..length { out.push(units[i]) }
+    if from == 6 { out[0] = '\\' }
+    out.push(0)
+    .Some(out)
+}

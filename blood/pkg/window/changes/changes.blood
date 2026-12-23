@@ -1,0 +1,61 @@
+/// Tells when something below a folder changed, so that a list of files is read again only then.
+///
+/// ```
+/// let watch = window.changes.Watch.open(folder)?
+/// fork { while watch.next() is .Some(change) { .. } }      // sleeps in between
+/// stopper.stop()                                            // from any thread: `next` answers `.None`
+/// ```
+namespace window.changes
+
+@derive(Copy, Eq)
+pub enum Change {
+    /// A file or folder came, went or got another name, or a file was written. On Linux a file counts when its writer closes
+    /// it, on Windows with every write. Also when so much happened that the system stopped counting.
+    Listing
+    /// The folder itself is gone, or the system no longer reports. Watching ends here.
+    Lost
+}
+
+pub struct Failed { pub why: str }
+
+/// What a watch keeps of the system: on Windows the folder, two events and the memory a report is written to; on Linux the
+/// list of what is watched and an event.
+pub linear struct Watch {
+    priv folder: str
+    priv handle: u64
+    priv changed: u64
+    priv stopped: u64
+    priv room: u64
+}
+
+/// Lets `Watch.next` return. Stopping twice does no harm; after `close` it must not be used.
+@derive(Copy)
+pub struct Stopper { priv event: u64 }
+
+/// Watches the folder and everything below it.
+pub fn Watch.open(folder: str) -> Watch needs { Windows, Linux, std.sys.Fs } fails { Failed } {
+    if std.os.target() is .Windows { open_on_windows(folder)? } else if std.os.target() is .Linux { open_on_linux(folder)? } else {
+        fail Failed { why: "this system reports no changes" }
+    }
+}
+
+/// Waits for the next change. What happens meanwhile counts as one. `.None` after `stop`.
+pub fn Watch.next(watch: Watch) -> Option<Change> needs { Windows, Linux, std.sys.Fs } {
+    let change = if std.os.target() is .Windows { next_on_windows(watch) } else { next_on_linux(watch) }
+    if change is .Some(.Listing) && !(std.sys.Fs.exists(watch.folder) ?? false) { return .Some(.Lost) }
+    change
+}
+
+pub fn Watch.stopper(watch: Watch) -> Stopper { Stopper { event: watch.stopped } }
+
+pub fn Stopper.stop(stopper: Stopper) needs { Windows, Linux } {
+    if std.os.target() is .Windows { let _ = Windows.set_event(stopper.event) } else { let _ = Linux.tell(stopper.event.to_i32(), 1) }
+}
+
+pub fn Watch.close(move watch: Watch) needs { Windows, Linux } {
+    let Watch { handle, changed, stopped, room, .. } = move watch
+    if std.os.target() is .Windows { close_on_windows(handle, changed, stopped, room) } else {
+        let _ = Linux.close(handle.to_i32())
+        let _ = Linux.close(stopped.to_i32())
+    }
+}

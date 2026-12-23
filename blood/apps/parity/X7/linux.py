@@ -1,0 +1,358 @@
+"""Compares x7 with the Rust program on Linux: python3 linux.py BLOOD RUST WORK [CASE ..]
+
+Starts an X server and a window manager (openbox) that nobody sees, sends both programs the same input through XTEST with
+xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
+`grab` how a press on our own title bar or corner moves and resizes it,
+`hold` how far a held pointer was pulled, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
+`proxies` and `fetch` are the downloads, as in compare.py.
+Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip and weston.
+"""
+import difflib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import fetch
+import proxies
+
+DISPLAY = ":77"
+MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440"]
+KEYS = """
+say pointer
+mousemove 150 150
+mousemove 151 152
+click 1
+click 3
+click 2
+click 8
+click 9
+click 4
+click 5
+click 6
+click 7
+say leaves and comes back
+mousemove 1200 900
+mousemove 160 170
+say letters
+key a
+key shift+a
+key 1
+key shift+1
+key comma
+key period
+key slash
+key minus
+key equal
+key bracketleft
+key backslash
+key semicolon
+key apostrophe
+key grave
+key space
+say commands
+key ctrl+c
+key ctrl+x
+key ctrl+a
+key ctrl+z
+key ctrl+Insert
+key shift+Delete
+key shift+Insert
+say named
+key Return
+key Escape
+key Tab
+key BackSpace
+key Left
+key Up
+key Right
+key Down
+key Insert
+key Delete
+key Home
+key End
+key Prior
+key Next
+key F1
+key F5
+key F11
+key F12
+key Menu
+say number block
+key Num_Lock
+key KP_1
+key KP_Add
+key KP_Subtract
+key KP_Divide
+key KP_Enter
+say modifiers
+key alt
+key Super_L
+key Shift_R
+key Control_R
+"""
+
+
+def run(*command):
+    return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout
+
+
+def begin(command):
+    """The program, the lines it prints, an event for its first `ready`, and the thread that listens."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines, ready = [], threading.Event()
+
+    def listen():
+        for line in process.stdout:
+            lines.append(line.rstrip("\n"))
+            if lines[-1] == "ready":
+                ready.set()
+        ready.set()
+
+    listener = threading.Thread(target=listen)
+    listener.start()
+    return process, lines, ready, listener
+
+
+def window():
+    found = run("xdotool", "search", "--name", "^X7$").split()
+    return found[-1] if found else None
+
+
+def keys(program):
+    process, lines, ready, listener = begin([program, "keys"])
+    ready.wait(20)
+    time.sleep(0.5)
+    at = window()
+    if at:
+        run("xdotool", "windowmove", "--sync", at, "100", "100")
+        run("xdotool", "windowfocus", "--sync", at)
+        time.sleep(0.3)
+        lines.clear()
+        for step in KEYS.strip().splitlines():
+            what, rest = step.split(" ", 1)
+            if what == "say":
+                time.sleep(0.1)
+                lines.append(f"## {rest}")
+            else:
+                run("xdotool", what, *rest.split())
+            time.sleep(0.04)
+        time.sleep(0.3)
+    out = []
+    for line in lines:
+        # On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every
+        # other line says which were held.
+        if line.startswith("mods "):
+            continue
+        if re.match(r"key (Shift|Control|Alt)(Left|Right) ", line):
+            line = line.split(" ctrl=")[0]
+        # Under openbox winit reports moves and turns of the wheel twice, once from each of the two pointers of X11.
+        if out and line == out[-1] and line.startswith(("moved ", "wheel ")):
+            continue
+        out.append(line)
+    process.kill()
+    listener.join(5)
+    return out
+
+
+def held(at):
+    """Place, size and state of the window as the X server and the window manager have them."""
+    info = run("xwininfo", "-id", at)
+    place = [re.search(rf"{name}:\s+(-?\d+)", info) for name in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height")]
+    if None in place:
+        return "gone"
+    x, y, width, height = (found[1] for found in place)
+    state = run("xprop", "-id", at, "_NET_WM_STATE", "WM_STATE", "_MOTIF_WM_HINTS")
+    names = sorted(name for name in re.findall(r"_NET_WM_STATE_\w+", state) if name != "_NET_WM_STATE_FOCUSED")
+    hints = re.search(r"_MOTIF_WM_HINTS\(\w+\) = (.*)", state)
+    bare = hints is not None and hints[1].split(", ")[2] == "0x0"
+    return f"{x},{y} {width}x{height} {re.search(r'Map State: (\w+)', info)[1]} {','.join(names)} {'iconic' if 'window state: Iconic' in state else ''} {'bare' if bare else 'TITLE BAR'}"
+
+
+def shapes(program):
+    process, lines, _, listener = begin([program, "shapes"])
+    out, seen = [], 0
+    while process.poll() is None:
+        steps = [line for line in list(lines) if line.startswith("-- ")]
+        if len(steps) > seen:
+            seen += 1
+            time.sleep(0.35)
+            at = window()
+            state = held(at) if at else "no window"
+            print(file=process.stdin, flush=True)
+            if steps[seen - 1] in ("-- show", "-- resize"):
+                # winit forgets where a window is to open; ours opens there.
+                state = state.partition(" ")[2]
+            out += [steps[seen - 1], state]
+        time.sleep(0.01)
+    listener.join(5)
+    return out
+
+
+def grab(program):
+    """Moves the window by its inside and resizes it by its corner, and says where window and pointer are afterwards."""
+    process, lines, ready, listener = begin([program, "grab"])
+    ready.wait(20)
+    time.sleep(0.6)
+    at = window()
+    out = []
+    if at:
+        run("xdotool", "windowmove", "--sync", at, "100", "100")
+        for name, start, end in [("move", (300, 200), (420, 260)), ("resize", (840, 540), (910, 590))]:
+            run("xdotool", "mousemove", *map(str, start))
+            time.sleep(0.2)
+            run("xdotool", "mousedown", "1")
+            time.sleep(0.2)
+            for part in range(1, 6):
+                run("xdotool", "mousemove", *(str(a + (b - a) * part // 5) for a, b in zip(start, end)))
+                time.sleep(0.05)
+            run("xdotool", "mouseup", "1")
+            time.sleep(0.4)
+            # One more step, so that the program says where the pointer is in the window now.
+            run("xdotool", "mousemove_relative", "--", "-3", "-3")
+            time.sleep(0.2)
+            out += [f"-- {name}", held(at), *[line for line in lines if line.startswith("at ")][-1:], *[line for line in lines if line.startswith("refused")]]
+    process.kill()
+    listener.join(5)
+    return out
+
+
+def hold(program):
+    """Moves a pointer that the window holds: how far it was pulled in all, and that it is in the middle again."""
+    process, lines, ready, listener = begin([program, "hold"])
+    ready.wait(20)
+    time.sleep(0.6)
+    at = window()
+    out = []
+    if at:
+        run("xdotool", "windowmove", "--sync", at, "100", "100")
+        run("xdotool", "windowfocus", "--sync", at)
+        time.sleep(0.4)
+        before = len(lines)
+        for x, y in [(10, 0), (-25, 7), (0, -40), (3, 3)]:
+            run("xdotool", "mousemove_relative", "--", str(x), str(y))
+            time.sleep(0.1)
+        pulled = [tuple(map(float, line.split()[1:])) for line in lines[before:] if line.startswith("pulled")]
+        place = re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))
+        out = [f"held {'held true' in lines}", *[f"pulled {x} {y}" for x, y in pulled], f"pointer at {place}"]
+    process.kill()
+    listener.join(5)
+    return out
+
+
+def copy(program):
+    folder = Path("/tmp/x7 Übung")
+    folder.mkdir(exist_ok=True)
+    out = []
+    for name in ("film.mp4", "Straße 日本 [1] #2;{ä}%.mp4"):
+        (folder / name).write_text("a")
+        process, _, _, listener = begin([program, "copy", str(folder / name)])
+        time.sleep(1.8)
+        out.append("offered" if "text/uri-list" in run("xclip", "-selection", "clipboard", "-o", "-t", "TARGETS") else "NOT OFFERED")
+        out.append(run("xclip", "-selection", "clipboard", "-o", "-t", "text/uri-list"))
+        process.wait(20)
+        listener.join(5)
+    return out
+
+
+def wayland(program):
+    """The same drag under weston. A window's place is secret there, but not where the pointer is in it. The Rust test program
+    draws nothing and so has no window to compare with; the numbers wanted follow from the gesture."""
+    server = subprocess.Popen(["weston", "--backend=x11", "--renderer=pixman", "--width=1400", "--height=900", "--socket=x7", "--no-config"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    time.sleep(3)
+    held_before = dict(os.environ)
+    os.environ.update(WAYLAND_DISPLAY="x7", SDL_VIDEO_DRIVER="wayland")
+    process, lines, ready, listener = begin([program, "grab"])
+    os.environ.clear()
+    os.environ.update(held_before)
+    ready.wait(20)
+    time.sleep(1)
+    pointer = lambda: [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("at ")][-1]
+    by = lambda x, y: (run("xdotool", "mousemove_relative", "--", str(x), str(y)), time.sleep(0.1))
+
+    def drag(x, y):
+        run("xdotool", "mousedown", "1")
+        time.sleep(0.3)
+        for _ in range(5):
+            by(x // 5, y // 5)
+        run("xdotool", "mouseup", "1")
+        time.sleep(0.4)
+        by(-2, -2)
+
+    out = []
+    try:
+        # Weston opens it anywhere; look until the pointer is in it, with room on every side.
+        for x, y in [(x, y) for y in range(150, 900, 150) for x in range(200, 1400, 150)]:
+            run("xdotool", "mousemove", str(x), str(y))
+            by(1, 1)
+            if any(line.startswith("at ") and line != "at 0.0 0.0" for line in lines):
+                break
+        time.sleep(0.3)
+        # To the upper left of the screen, so that there is room to grow.
+        origin = [int(number) for number in re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))]
+        start = pointer()
+        drag(*(int((wanted - (at - inside)) // 5 * 5) for wanted, at, inside in zip((200, 150), origin, start)))
+        end = pointer()
+        out.append(f"after a move the pointer is where it was in the window: {abs(end[0] - start[0]) <= 3 and abs(end[1] - start[1]) <= 3}")
+        by(int(630 - end[0]), int(390 - end[1]))
+        time.sleep(0.3)
+        drag(50, 40)
+        out.append([line for line in lines if line.startswith("size ")][-1])
+        out += [line for line in lines if line.startswith("refused")]
+        if out != MOVED:
+            print("  what the program said:", *lines[-14:], sep="\n    ")
+    except IndexError:
+        out.append("the pointer never came into the window")
+    process.kill()
+    server.kill()
+    listener.join(5)
+    return out
+
+
+def settings(program):
+    path = "/tmp/x7 settings.txt"
+    proxies.main(path)
+    return run(program, "proxies", path).splitlines()
+
+
+def main(arguments):
+    blood, rust, work = arguments[0], arguments[1], Path(arguments[2])
+    wanted = arguments[3:]
+    work.mkdir(parents=True, exist_ok=True)
+    os.environ.update(DISPLAY=DISPLAY, SDL_VIDEO_DRIVER="x11", WINIT_X11_SCALE_FACTOR="1")
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    server = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1600x1000x24"], stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    manager = subprocess.Popen(["openbox"], stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    compared = differ = count = 0
+    try:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("hold", hold), ("copy", copy), ("wayland", wayland), ("proxies", settings), ("fetch", None)]:
+            if wanted and name not in wanted:
+                continue
+            if name == "fetch":
+                left = fetch.WANTED
+                right = subprocess.run([sys.executable, str(Path(fetch.__file__)), blood, rust], capture_output=True, text=True).stdout.splitlines()
+            else:
+                left, right = case(rust) if case is not wayland else list(MOVED), case(blood)
+            for side, lines in (("rust", left), ("blood", right)):
+                (work / f"{name}.{side}.txt").write_text("\n".join(lines))
+            wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]
+            if not any(left):
+                wrong.append("the Rust program printed nothing")
+            count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
+            print(f"{name}: {len(left)} lines, {len(wrong)} differ")
+            for line in wrong[:16]:
+                print(f"  {line}")
+    finally:
+        manager.kill()
+        server.kill()
+    print(f"X7 on Linux: {count} cases, {compared} lines compared, {differ} differ")
+    return 1 if differ or not count else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

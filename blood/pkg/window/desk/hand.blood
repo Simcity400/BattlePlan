@@ -1,0 +1,416 @@
+namespace window.desk
+
+/// What carries out the asks. Its box is held while one is carried out; events that come from it reach the `Ear` meanwhile.
+pub linear struct Hand {
+    asks: std.sync.Receiver<window.Ask>
+    ear: u64
+    bell: u64
+    windows: Vec<Open>
+    /// The number of the second listener on Wayland, or 0.
+    seats: u64
+    /// The number of the icon at the clock, or 0.
+    icon: u64
+    left: bool
+}
+
+pub struct Open {
+    id: window.Id
+    handle: window.sdl.Window
+    /// `HWND` on Windows.
+    native: u64
+    frame: window.win32.Frame
+    /// The window it covers, and its picture.
+    over: Option<window.Id>
+    canvas: Option<window.overlay.Canvas>
+    /// What passes the window on to screen readers.
+    reader: u64
+    /// Where the window was before it filled the screen, on Windows.
+    before: Option<window.win32.Rect>
+}
+
+/// Carries out what is waiting. Called from `run`, and while Windows runs a loop of its own, from the bell.
+pub fn serve(hand: u64) needs { window.System } {
+    let .Claimed { value: held } = std.hot.try_box_claim<Hand>(hand) else { return }
+    while (held.asks.try_recv()).ok() is .Some(ask) { held.carry_out(move ask) }
+    held.follow()
+    std.hot.box_put(hand, move held)
+}
+
+priv fn Hand.find(hand: Hand, id: window.Id) -> Option<u64> {
+    for i in 0..hand.windows.len() { if hand.windows[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Hand.tell(hand: Hand, move told: window.Told) { say(hand.ear, move told) }
+
+priv fn Hand.refuse(hand: Hand, ask: str, why: str) { hand.tell(.Refused { ask: ask.clone(), why: why.clone() }) }
+
+priv fn Hand.point(hand: Hand, id: window.Id, cursor: window.Cursor) needs { window.sdl.Sdl } {
+    let ear: Ear = std.hot.box_take(hand.ear)
+    if ear.find(id) is .Some(at) {
+        ear.windows[at].cursor = cursor
+        if ear.windows[at].reader.inside() { ear.point(at) }
+    }
+    std.hot.box_put(hand.ear, move ear)
+}
+
+priv fn Hand.hold(hand: Hand, id: window.Id, on: bool) needs { window.sdl.Sdl } {
+    let ear: Ear = std.hot.box_take(hand.ear)
+    if ear.find(id) is .Some(at) { if on { ear.hold(at) } else { ear.let_go(at) } }
+    std.hot.box_put(hand.ear, move ear)
+}
+
+priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.System } {
+    let windows = std.os.target() is .Windows
+    match move ask {
+        .Open { window: id, wish } => {
+            let opened = try hand.open(id, wish)
+            if opened is .Err(window.Failed { why }) { hand.tell(.NotOpened { window: id, why }) }
+        }
+        .Close(id) => { if hand.find(id) is .Some(at) { hand.close_window(at) } }
+        .Show(id) => {
+            if hand.find(id) is .Some(at) {
+                let _ = window.sdl.Sdl.show(hand.windows[at].handle)
+                hand.keep_off_the_taskbar(at)
+            }
+        }
+        .ShowQuietly(id) => {
+            if hand.find(id) is .Some(at) {
+                let _ = window.sdl.Sdl.set_hint(c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"0")
+                let _ = window.sdl.Sdl.show(hand.windows[at].handle)
+                let _ = window.sdl.Sdl.set_hint(c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"1")
+                hand.keep_off_the_taskbar(at)
+            }
+        }
+        .Hide(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.hide(hand.windows[at].handle) } }
+        .ToFront(id) => {
+            if hand.find(id) is .Some(at) {
+                let handle = hand.windows[at].handle
+                if window.sdl.Sdl.flags(handle) & window.sdl.MINIMIZED != 0 { let _ = window.sdl.Sdl.restore(handle) }
+                if windows { window.win32.force_to_front(hand.windows[at].native) } else { let _ = window.sdl.Sdl.raise(handle) }
+            }
+        }
+        .Nudge(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.flash(hand.windows[at].handle, window.sdl.BRIEFLY) } }
+        .Resize { window: id, size } => {
+            if hand.find(id) is .Some(at) {
+                let handle = hand.windows[at].handle
+                let density = window.sdl.Sdl.density(handle)
+                let _ = window.sdl.Sdl.set_size(handle, units(size.width.to_i32(), density), units(size.height.to_i32(), density))
+            }
+        }
+        .Place { window: id, at: place } => {
+            if hand.find(id) is .Some(at) {
+                if window.desk.wayland() { hand.refuse("Place", "Wayland lets no program place its windows") }
+                else { let _ = window.sdl.Sdl.set_position(hand.windows[at].handle, place.x, place.y) }
+            }
+        }
+        .Minimise(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.minimize(hand.windows[at].handle) } }
+        .Maximise(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.maximize(hand.windows[at].handle) } }
+        .Restore(id) => { if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.restore(hand.windows[at].handle) } }
+        .FullScreen { window: id, on } => { if hand.find(id) is .Some(at) { hand.full_screen(at, on) } }
+        .Drag(id) => hand.drag(id, .None)
+        .DragEdge { window: id, edge } => hand.drag(id, .Some(edge))
+        .Click { window: id, at: place } => hand.click(id, place)
+        .Point { window: id, cursor } => hand.point(id, cursor)
+        .Hold { window: id, on } => hand.hold(id, on)
+        .Write { window: id, at: caret } => { if hand.find(id) is .Some(at) { hand.write(at, caret) } }
+        .WriteAnew(id) => {
+            if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.clear_composition(hand.windows[at].handle) }
+        }
+        .Paint { window: id, picture } => { if hand.find(id) is .Some(at) { hand.paint(at, picture) } }
+        .CopyText(text) => {
+            if !window.clipboard.set_text(text) { hand.refuse("CopyText", window.sdl.why()) }
+        }
+        .CopyFile(path) => {
+            let copied = try window.clipboard.set_file(path)
+            if copied is .Err(window.Failed { why }) { hand.tell(.Refused { ask: "CopyFile", why }) }
+        }
+        .Speak { window: id, tree } => { if hand.find(id) is .Some(at) { window.access.speak(hand.windows[at].reader, tree) } }
+        .Pick { ticket, pick } => hand.pick(ticket, move pick)
+        .Tray(look) => hand.show_icon(move look)
+        .Notify { title, text } => {
+            let told = if hand.icon == 0 { Result<(), window.Failed>.Err(window.Failed { why: "there is no icon" }) } else { try window.tray.notify(hand.icon, title, text) }
+            if told is .Err(window.Failed { why }) { hand.refuse("Notify", why) }
+        }
+        .Leave => {
+            if hand.icon != 0 { window.tray.close(hand.icon) }
+            hand.icon = 0
+            while hand.windows.len() > 0 { hand.close_window(hand.windows.len() - 1) }
+            hand.left = true
+            wake()
+        }
+    }
+}
+
+priv fn Hand.keep_off_the_taskbar(hand: Hand, at: u64) needs { window.System } {
+    if std.os.target() is .Windows && !hand.windows[at].frame.in_taskbar { take_off_the_taskbar(hand.bell, hand.windows[at].native) }
+}
+
+/// SDL takes the inner edge of the window for the outer one, so on Windows one with a frame of ours would come back a pixel
+/// lower each time. It goes back to where it was.
+priv fn Hand.full_screen(mut hand: Hand, at: u64, on: bool) needs { window.System } {
+    let (handle, native) = (hand.windows[at].handle, hand.windows[at].native)
+    let flags = window.sdl.Sdl.flags(handle)
+    if (flags & window.sdl.FULL_SCREEN != 0) == on { return }
+    if on && hand.windows[at].frame.shadow && flags & window.sdl.MAXIMIZED == 0 && std.os.target() is .Windows {
+        let area = window.win32.Rect {}
+        if window.win32.Win32.window_area(native, mut area) != 0 { hand.windows[at].before = .Some(area) }
+    }
+    let _ = window.sdl.Sdl.set_full_screen(handle, on)
+    if !on {
+        let before = hand.windows[at].before
+        hand.windows[at].before = .None
+        if before is .Some(area) { window.win32.move_to(native, area) }
+    }
+}
+
+/// Pixels in the units SDL counts a window in. They are the same but on Wayland.
+priv fn units(pixels: i32, density: f32) -> i32 { (pixels.to_f32() / density).round().to_i32() }
+
+/// Lets `run` look at what is new.
+pub fn wake() needs { window.sdl.Sdl } {
+    let event = window.sdl.UserEvent { kind: window.sdl.USER, reserved: 0, at: 0, window: 0, code: 0, one: 0, two: 0 }
+    let _ = window.sdl.Sdl.push(mut event)
+}
+
+priv fn Hand.open(mut hand: Hand, id: window.Id, wish: window.Wish) needs { window.System } fails { window.Failed } {
+    if hand.find(id).is_some() { fail window.Failed { why: "it is open already" } }
+    let windows = std.os.target() is .Windows
+    let flags = window.sdl.HIDDEN | window.sdl.HIGH_PIXEL_DENSITY
+    if !wish.decorated { flags |= window.sdl.BORDERLESS }
+    if wish.resizable { flags |= window.sdl.RESIZABLE }
+    if wish.on_top { flags |= window.sdl.ALWAYS_ON_TOP }
+    let (size, place, over): (window.Size, Option<window.Place>, Option<window.Id>) = (wish.size, wish.at, .None)
+    let owner: u64 = 0
+    if wish.kind is .Controls { over: below } {
+        if !windows { fail window.Failed { why: "only Windows blends a window of controls over another one" } }
+        let .Some(at) = hand.find(below) else { fail window.Failed { why: "the window below is not open" } }
+        let area = window.sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+        if !window.sdl.Sdl.display_area(window.sdl.Sdl.display_of(hand.windows[at].handle), mut area) { fail window.Failed { why: "the full-screen window is on no monitor" } }
+        size = window.Size { width: area.w.to_u32(), height: area.h.to_u32() }
+        place = .Some(window.Place { x: area.x, y: area.y })
+        over = .Some(below)
+        owner = hand.windows[at].native
+        flags = window.sdl.HIDDEN | window.sdl.HIGH_PIXEL_DENSITY | window.sdl.BORDERLESS | window.sdl.NOT_FOCUSABLE | window.sdl.UTILITY
+    }
+    let properties = window.sdl.Sdl.create_properties()
+    defer window.sdl.Sdl.destroy_properties(properties)
+    provide { std.mem.Arena } { let _ = window.sdl.Sdl.set_text(properties, c"SDL.window.create.title", window.sdl.text(wish.title)) }
+    let (x, y): (i64, i64) = if place is .Some(at) { (at.x.to_i64(), at.y.to_i64()) } else { (window.sdl.ANYWHERE, window.sdl.ANYWHERE) }
+    let _ = window.sdl.Sdl.set_number(properties, c"SDL.window.create.x", x)
+    let _ = window.sdl.Sdl.set_number(properties, c"SDL.window.create.y", y)
+    let _ = window.sdl.Sdl.set_number(properties, c"SDL.window.create.width", size.width.to_i64())
+    let _ = window.sdl.Sdl.set_number(properties, c"SDL.window.create.height", size.height.to_i64())
+    let _ = window.sdl.Sdl.set_number(properties, c"SDL.window.create.flags", flags.to_i64())
+    let handle = window.sdl.Sdl.create_window(properties)
+    if handle.missing() { fail window.Failed { why: window.sdl.why() } }
+    let native = native_of(handle)
+    let address = if native is .Windows { window: address, .. } { address } else { 0 }
+    let frame = window.win32.Frame { shadow: wish.shadow && !wish.decorated, in_taskbar: wish.in_taskbar }
+    if windows && over.is_some() {
+        if window.overlay.dress(address, owner) is .Some(why) { hand.refuse("NotCaptured", why) }
+    } else if windows && !wish.decorated {
+        window.win32.frame(address, frame)
+    }
+    // Keys type from the start. Input methods only join when a text field asks.
+    let _ = window.sdl.Sdl.start_text(handle)
+    if windows { let _ = window.win32.Win32.set_input_method(address, 0, NO_CONTEXT) }
+    let density = window.sdl.Sdl.density(handle)
+    if density != 1.0 {
+        let _ = window.sdl.Sdl.set_size(handle, units(size.width.to_i32(), density), units(size.height.to_i32(), density))
+    }
+    if wish.maximised { let _ = window.sdl.Sdl.maximize(handle) }
+    let reader = if over.is_some() { 0 } else { window.access.open(address, id) }
+    hand.windows.push(Open { id, handle, native: address, frame, over, canvas: .None, reader, before: .None })
+    let ear: Ear = std.hot.box_take(hand.ear)
+    let shape = shape_of(handle, address, ear.screens)
+    ear.windows.push(Heard {
+        id, number: window.sdl.Sdl.window_number(handle), handle, native: address, reader: window.input.Reader.new(windows), shape, cursor: .Default, held: .Free, mouse: Mouse {}, reader_at: reader
+    })
+    if over.is_some() { ear.covering = true }
+    ear.tell(.Opened { window: id, native, shape })
+    std.hot.box_put(hand.ear, move ear)
+    if windows { listen_to_pointer(address, hand.ear) } else if hand.seats == 0 && wayland() { hand.seats = listen_to_seats(handle) }
+}
+
+/// `IACE_IGNORENOCONTEXT` is not set, so a window without a context loses the one it had. `IACE_DEFAULT` gives it back.
+const NO_CONTEXT: u32 = 0
+const OWN_CONTEXT: u32 = 0x10
+
+priv fn native_of(handle: window.sdl.Window) -> window.Native needs { window.sdl.Sdl } {
+    let properties = window.sdl.Sdl.window_properties(handle)
+    let window_at = window.sdl.Sdl.address(properties, c"SDL.window.win32.hwnd", 0)
+    if window_at != 0 { return .Windows { instance: window.sdl.Sdl.address(properties, c"SDL.window.win32.instance", 0), window: window_at } }
+    let surface = window.sdl.Sdl.address(properties, c"SDL.window.wayland.surface", 0)
+    if surface != 0 { return .Wayland { display: window.sdl.Sdl.address(properties, c"SDL.window.wayland.display", 0), surface } }
+    .X11 { display: window.sdl.Sdl.address(properties, c"SDL.window.x11.display", 0), window: window.sdl.Sdl.number(properties, c"SDL.window.x11.window", 0).to_u64() }
+}
+
+priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
+    let (id, handle, canvas, reader) = (hand.windows[at].id, hand.windows[at].handle, hand.windows[at].canvas, hand.windows[at].reader)
+    let _ = (try hand.windows.remove(at)).ok()
+    if canvas is .Some(canvas) { canvas.close() }
+    let ear: Ear = std.hot.box_take(hand.ear)
+    if ear.find(id) is .Some(heard) {
+        ear.let_go(heard)
+        let _ = (try ear.windows.remove(heard)).ok()
+    }
+    std.hot.box_put(hand.ear, move ear)
+    window.access.close(reader)
+    window.sdl.Sdl.destroy_window(handle)
+    hand.tell(.Closed(id))
+}
+
+/// The system moves the window, or the edge, with the pointer from here on.
+priv fn Hand.drag(hand: Hand, id: window.Id, edge: Option<window.Edge>) needs { window.System } {
+    let .Some(at) = hand.find(id) else { return }
+    if std.os.target() is .Windows {
+        let part: u64 = if edge is .Some(which) {
+            match which { .West => 10, .East => 11, .North => 12, .NorthWest => 13, .NorthEast => 14, .South => 15, .SouthWest => 16, .SouthEast => 17 }
+        } else { 2 }
+        window.win32.drag(hand.windows[at].native, part, hand.windows[at].frame)
+    } else {
+        if wayland() {
+            let edges: u64 = if edge is .Some(which) {
+                match which { .North => 1, .South => 2, .West => 4, .NorthWest => 5, .SouthWest => 6, .East => 8, .NorthEast => 9, .SouthEast => 10 }
+            } else { 0 }
+            if !drag_on_wayland(hand.seats, hand.windows[at].handle, edges) { hand.refuse("Drag", "no press of a button is known") }
+            return
+        }
+        let direction: i64 = if edge is .Some(which) {
+            match which { .NorthWest => 0, .North => 1, .NorthEast => 2, .East => 3, .SouthEast => 4, .South => 5, .SouthWest => 6, .West => 7 }
+        } else { 8 }
+        if on_x11(hand.windows[at].handle, .Drag { direction }) is .Some(why) { hand.refuse("Drag", why) }
+    }
+}
+
+priv fn Hand.click(hand: Hand, id: window.Id, place: window.Place) needs { window.System } {
+    let .Some(at) = hand.find(id) else { return }
+    if std.os.target() is .Windows {
+        let there = ((place.x.to_u32() & 0xffff) | ((place.y.to_u32() & 0xffff) << 16u32)).to_i64()
+        // Moved, down with the left button held, up.
+        for (message, held) in [(0x200u32, 0u64), (0x201u32, 1u64), (0x202u32, 0u64)] {
+            if window.win32.Win32.post(hand.windows[at].native, message, held, there) == 0 { return hand.refuse("Click", window.win32.error()) }
+        }
+        return
+    }
+    if wayland() {
+        return hand.refuse("Click", "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)")
+    }
+    if on_x11(hand.windows[at].handle, .Click { x: place.x, y: place.y }) is .Some(why) { hand.refuse("Click", why) }
+}
+
+priv fn Hand.pick(hand: Hand, ticket: u64, move pick: window.dialog.Pick) needs { window.System } {
+    let told = std.hot.with_box(hand.ear) { ear: Ear => ear.told.share() }
+    let over: Option<u64> = if pick.over is .Some(id) { hand.find(id) } else { .None }
+    if std.os.target() is .Windows {
+        window.dialog.begin(ticket, move pick, if over is .Some(at) { hand.windows[at].native } else { 0 }, move told)
+    } else {
+        window.dialog.begin_with_sdl(ticket, move pick, if over is .Some(at) { hand.windows[at].handle } else { window.sdl.Window.none() }, move told)
+    }
+}
+
+priv fn Hand.show_icon(mut hand: Hand, move look: window.tray.Look) needs { window.System } {
+    if !(std.os.target() is .Windows) { return hand.refuse("Tray", "only Windows has a place for the icon") }
+    if hand.icon == 0 {
+        let opened = try window.tray.open(move look, std.hot.with_box(hand.ear, { ear: Ear => ear.told.share() }))
+        match opened {
+            .Ok(number) => { hand.icon = number }
+            .Err(window.Failed { why }) => hand.refuse("Tray", why)
+        }
+    } else {
+        let changed = try window.tray.change(hand.icon, move look)
+        if changed is .Err(window.Failed { why }) { hand.refuse("Tray", why) }
+    }
+}
+
+/// Lets input methods write at the caret, or keeps them out.
+priv fn Hand.write(hand: Hand, at: u64, asked: Option<window.Area>) needs { window.System } {
+    let handle = hand.windows[at].handle
+    let windows = std.os.target() is .Windows
+    let .Some(caret) = asked else {
+        let _ = window.sdl.Sdl.clear_composition(handle)
+        if windows { let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, NO_CONTEXT) }
+        return
+    }
+    if windows { let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, OWN_CONTEXT) }
+    let density = window.sdl.Sdl.density(handle)
+    let area = window.sdl.Rect { x: units(caret.x, density), y: units(caret.y, density), w: units(caret.width, density), h: units(caret.height, density) }
+    let _ = window.sdl.Sdl.set_text_area(handle, mut area, 0)
+}
+
+priv fn Hand.paint(mut hand: Hand, at: u64, picture: window.Picture) needs { window.System } {
+    if hand.windows[at].over.is_none() { return hand.refuse("Paint", "only a window of controls takes a picture") }
+    if hand.windows[at].canvas is .Some(canvas) && canvas.size != picture.whole {
+        canvas.close()
+        hand.windows[at].canvas = .None
+    }
+    if hand.windows[at].canvas.is_none() {
+        let made = try window.overlay.Canvas.open(picture.whole)
+        match made {
+            .Ok(canvas) => { hand.windows[at].canvas = .Some(canvas) }
+            .Err(window.Failed { why }) => { return hand.refuse("Paint", why) }
+        }
+    }
+    let .Some(canvas) = hand.windows[at].canvas else { return }
+    let (x, y): (i32, i32) = (0, 0)
+    let _ = window.sdl.Sdl.position(hand.windows[at].handle, mut x, mut y)
+    let painted = try canvas.paint(hand.windows[at].native, window.Place { x, y }, picture)
+    if painted is .Err(window.Failed { why }) { hand.refuse("Paint", why) }
+}
+
+/// Lays each window that covers another one over the screen that one is on now.
+priv fn Hand.follow(hand: Hand) needs { window.sdl.Sdl } {
+    for cover in hand.windows {
+        let .Some(below) = cover.over else { continue }
+        let .Some(at) = hand.find(below) else { continue }
+        let area = window.sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+        if !window.sdl.Sdl.display_area(window.sdl.Sdl.display_of(hand.windows[at].handle), mut area) { continue }
+        let (x, y, w, h): (i32, i32, i32, i32) = (0, 0, 0, 0)
+        let _ = window.sdl.Sdl.position(cover.handle, mut x, mut y)
+        let _ = window.sdl.Sdl.size(cover.handle, mut w, mut h)
+        if x != area.x || y != area.y { let _ = window.sdl.Sdl.set_position(cover.handle, area.x, area.y) }
+        if w != area.w || h != area.h { let _ = window.sdl.Sdl.set_size(cover.handle, area.w, area.h) }
+    }
+}
+
+/// Makes both sides and lets SDL call the ear. The answer is the number of the hand.
+pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receiver<window.Ask>, bell: u64) -> u64 needs { window.System } {
+    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false }
+    made.look_at_screens()
+    made.tell(.Theme { dark: dark() })
+    let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
+    let hand = match std.hot.try_box_new_shared(Hand { asks: move asks, ear, bell, windows: [], seats: 0, icon: 0, left: false }) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }
+    // `std.hot` has room for 65,536 boxes.
+    assert ear != 0 && hand != 0
+    window.sdl.Sdl.set_filter(.Some(window.Callbacks.heard()), ear)
+    hand
+}
+
+pub fn left(hand: u64) -> bool { std.hot.with_box(hand) { held: Hand => held.left } }
+
+/// What a reader said (`window.access.reader_asks` and its like), on its way to the program.
+pub fn pass_on(hand: u64, event: window.sdl.UserEvent) {
+    let ear = std.hot.with_box(hand) { held: Hand => held.ear }
+    let id = window.Id { number: event.window }
+    match event.code {
+        window.access.CAME => say(ear, .ReaderCame(id))
+        window.access.LEFT => say(ear, .ReaderLeft(id))
+        window.access.ASKS => say(ear, .ReaderAsks { window: id, request: std.hot.box_into_inner<window.access.Request>(event.one) })
+        _ => {}
+    }
+}
+
+/// After `run`: closes what is still open and takes the bell down.
+pub fn clear_away(hand: u64, bell: u64) needs { window.System } {
+    window.sdl.Sdl.set_filter(.None, 0)
+    let held: Hand = std.hot.box_into_inner(hand)
+    while held.windows.len() > 0 { held.close_window(held.windows.len() - 1) }
+    leave_seats(held.seats)
+    take_down(bell)
+    let ear: Ear = std.hot.box_into_inner(held.ear)
+    ear.close()
+    held.close()
+}
+
+priv fn Hand.close(move hand: Hand) { let Hand { asks, .. } = move hand; std.sync.Receiver.release(move asks) }

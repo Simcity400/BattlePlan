@@ -1,0 +1,113 @@
+/// The edges of a window without the system's title bar. SDL gives such a window its whole rectangle, and then Windows draws
+/// no shadow and no edge around it. winit left a line of one pixel to Windows, which brings both back; so does this. A window
+/// that fills the screen gets all of it. (winit kept the line there, and only the free part of the screen when the window was
+/// maximised before.)
+namespace window.win32
+
+const STYLECHANGING: u32 = 0x7c
+const NCCALCSIZE: u32 = 0x83
+const EXITSIZEMOVE: u32 = 0x232
+const LBUTTONUP: u32 = 0x202
+const NCLBUTTONDOWN: u32 = 0xa1
+const SHOWN_MAXIMISED: u32 = 3
+
+/// `GWL_STYLE` and `GWL_EXSTYLE`, and bits of them.
+const STYLE: i32 = -16
+const EXTENDED: i32 = -20
+const POPUP: u32 = 0x8000_0000
+const CAPTION: u32 = 0xc0_0000
+const APPWINDOW: u32 = 0x4_0000
+
+/// The bits a frame keeps with its window.
+const SHADOW: u64 = 1
+const DRAGGED: u64 = 2
+const IN_TASKBAR: u64 = 4
+const FRAME: u64 = 1
+
+/// `STYLESTRUCT`.
+@repr(C) @derive(Copy)
+priv struct Styles { before: u32, after: u32 }
+
+/// What a frame has to know about its window.
+@derive(Copy, Eq)
+pub struct Frame { pub shadow: bool, pub in_taskbar: bool }
+
+priv fn Frame.bits(frame: Frame) -> u64 { (if frame.shadow { SHADOW } else { 0 }) | if frame.in_taskbar { IN_TASKBAR } else { 0 } }
+
+@c_fn("window_framed")
+pub fn framed(handle: u64, message: u32, wide: u64, long: i64, _id: u64, bits: u64) -> i64 {
+    provide { Win32, window.Callbacks, std.Unsafe } {
+        if message == NCCALCSIZE && wide != 0 {
+            let area = std.ffi.MutPtr.from_raw<Rect>(long.to_u64())
+            let placement = Placement {}
+            if Win32.placement(handle, mut placement) != 0 && placement.show == SHOWN_MAXIMISED {
+                let whole = area.read()
+                let info = MonitorInfo {}
+                if Win32.monitor(Win32.monitor_of(mut whole, 0), mut info) != 0 { area.write(info.work) }
+            } else if bits & SHADOW != 0 && Win32.long(handle, STYLE).to_u32() & CAPTION != 0 {
+                let whole = area.read()
+                area.write(Rect { top: whole.top + 1, bottom: whole.bottom + 1, ..whole })
+            }
+            return 0
+        }
+        if message == STYLECHANGING {
+            // SDL makes a window without a title bar a popup. It is a window like any other, with a place in the taskbar.
+            let styles = std.ffi.MutPtr.from_raw<Styles>(long.to_u64())
+            let asked = styles.read()
+            if wide.to_i32() == STYLE { styles.write(Styles { after: asked.after & ~POPUP, ..asked }) }
+            if wide.to_i32() == EXTENDED && bits & IN_TASKBAR != 0 { styles.write(Styles { after: asked.after | APPWINDOW, ..asked }) }
+        }
+        if message == EXITSIZEMOVE && bits & DRAGGED != 0 {
+            // Windows kept the release of the button that began this. The program still waits for it.
+            let _ = Win32.subclass(handle, window.Callbacks.framed(), FRAME, bits & ~DRAGGED)
+            let _ = Win32.post(handle, LBUTTONUP, 0, long)
+        }
+        Win32.next_procedure(handle, message, wide, long)
+    }
+}
+
+/// Takes over the edges of an undecorated window.
+pub fn frame(handle: u64, frame: Frame) needs { Win32, window.Callbacks } {
+    let _ = Win32.subclass(handle, window.Callbacks.framed(), FRAME, frame.bits())
+    let _ = Win32.set_long(handle, STYLE, Win32.long(handle, STYLE))
+    let _ = Win32.set_long(handle, EXTENDED, Win32.long(handle, EXTENDED))
+    // Its rectangle was worked out before; have it done again: no move, no size, no order, no activation, frame changed.
+    let _ = Win32.set_position(handle, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
+}
+
+/// Puts the outer edge there, without touching order or focus.
+pub fn move_to(handle: u64, area: Rect) needs { Win32 } {
+    let _ = Win32.set_position(handle, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, 0x4 | 0x10)
+}
+
+/// The system moves (`part` 2) or resizes the window with the pointer from here on. `part` is a `HT` number.
+pub fn drag(handle: u64, part: u64, frame: Frame) needs { Win32, window.Callbacks } {
+    let _ = Win32.subclass(handle, window.Callbacks.framed(), FRAME, DRAGGED | frame.bits())
+    let at = Point {}
+    let _ = Win32.pointer(mut at)
+    let _ = Win32.release_capture()
+    let place = (at.x.to_u32() & 0xffff) | ((at.y.to_u32() & 0xffff) << 16u32)
+    let _ = Win32.post(handle, NCLBUTTONDOWN, part, place.to_i64())
+}
+
+/// To the front with the keyboard, also when another program has it: Windows lets a program do so right after a key, so one
+/// press of Alt comes first. winit did the same.
+pub fn force_to_front(handle: u64) needs { Win32 } {
+    if Win32.foreground() == handle || Win32.visible(handle) == 0 || Win32.iconic(handle) != 0 { return }
+    let scan = Win32.map_key(0x12, 0).to_u16()
+    let keys = [KeyInput { key: 0xa4, scan, flags: 1 }, KeyInput { key: 0xa4, scan, flags: 3 }]
+    let _ = Win32.send_input(2, keys, 40)
+    let _ = Win32.to_front(handle)
+}
+
+/// A window for messages, of a class of its own. 0 when Windows refuses.
+pub fn open_window(class: str, procedure: std.ffi.CFn<u64>, extended: u32, style: u32, parent: u64) -> u64 needs { Win32, window.sdl.Sdl } {
+    let name = wide(class)
+    let instance = Win32.module(.None)
+    let held = window.sdl.keep_wide(name)
+    let described = Class { size: 80, procedure: procedure.raw(), instance, name: held }
+    // A second window of the class finds it registered already.
+    let _ = Win32.register_class(mut described)
+    window.sdl.Sdl.free(held)
+    Win32.create_window(extended, name, .None, style, 0, 0, 0, 0, parent, 0, instance, 0)
+}

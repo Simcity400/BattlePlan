@@ -1,0 +1,73 @@
+namespace window
+
+/// The desktop as the main thread has it. The two channels belong to `main`, because a task may borrow a channel but not a
+/// struct that holds one.
+pub linear struct Desk { priv hand: u64, pub bell: Bell }
+
+/// Lets the main thread look at `asks`. Any thread may copy and use it.
+@derive(Copy)
+pub struct Bell { priv at: u64 }
+
+/// On the main thread, once. `told` holds the screens and the theme right away.
+pub fn Desk.open(about: About, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) -> Desk needs { System } fails { Failed } {
+    set_hints()
+    provide { std.mem.Arena } {
+        let _ = window.sdl.Sdl.set_metadata(window.sdl.text(about.name), .None, window.sdl.text(about.identifier))
+    }
+    if !window.sdl.Sdl.init(window.sdl.VIDEO) { fail Failed { why: window.sdl.why() } }
+    let .Some(at) = window.desk.hang() else {
+        window.sdl.Sdl.quit()
+        fail Failed { why: window.win32.error() }
+    }
+    let hand = window.desk.set_up(told.sink(), asks.with_receiver { asks => asks.share() }, at)
+    window.desk.give(at, hand)
+    Desk { hand, bell: Bell { at } }
+}
+
+/// How SDL is to behave: as the Rust app's window library did.
+priv fn set_hints() needs { window.sdl.Sdl } {
+    let hints: [(std.ffi.CStr, std.ffi.CStr); 12] = [
+        (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0")
+        (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1")
+        (c"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", c"0")
+        // The click that brings a window to the front counts as a click in it.
+        (c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1")
+        // `window.input` makes a pointer of the first finger itself.
+        (c"SDL_TOUCH_MOUSE_EVENTS", c"0")
+        (c"SDL_MOUSE_TOUCH_EVENTS", c"0")
+        // We draw the text that an input method holds; the list to choose from stays the system's.
+        (c"SDL_IME_IMPLEMENTED_UI", c"composition")
+        (c"SDL_WINDOWS_ERASE_BACKGROUND_MODE", c"never")
+        // The program's icon is number 1 of its resources.
+        (c"SDL_WINDOWS_INTRESOURCE_ICON", c"1")
+        (c"SDL_WINDOWS_INTRESOURCE_ICON_SMALL", c"1")
+        (c"SDL_NO_SIGNAL_HANDLERS", c"1")
+        (c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"1")
+    ]
+    for hint in hints { let _ = window.sdl.Sdl.set_hint(hint.0, hint.1) }
+}
+
+/// Puts an ask on the list; `run` takes them in order. After `Ask.Leave` they count for nothing.
+pub fn Bell.ask(bell: Bell, asks: std.sync.Channel<Ask>, move ask: Ask) needs { System } {
+    let _ = asks.send(move ask)
+    window.desk.ring(bell.at)
+}
+
+/// Keeps the main thread until `Ask.Leave`.
+pub fn Desk.run(desk: Desk) needs { System } fails { Failed } {
+    loop {
+        window.desk.serve(desk.hand)
+        if window.desk.left(desk.hand) { return }
+        let event = window.sdl.Event.new()
+        if !window.sdl.Sdl.wait(mut event) { fail Failed { why: window.sdl.why() } }
+        // It came while the ear was busy or from another thread, so it goes past the ear once more.
+        if event.kind < window.sdl.USER { let _ = window.sdl.Sdl.push_again(mut event) } else { window.desk.pass_on(desk.hand, event.as_user()) }
+    }
+}
+
+/// On the main thread, after `run`. No task may ask any more.
+pub fn Desk.close(move desk: Desk) needs { System } {
+    let Desk { hand, bell } = move desk
+    window.desk.clear_away(hand, bell.at)
+    window.sdl.Sdl.quit()
+}
