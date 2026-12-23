@@ -7,7 +7,7 @@ pub struct LandCombat {}
 
 pub const LandCombat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x02a2_37b8 }
 pub const LandCombat.BODY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x02a2_3898 }
-priv const LandCombat.VTABLE: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0 }
+pub const LandCombat.VTABLE_FIELD: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0 }
 pub const LandCombat.BODY: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0x10 }
 /// The type of the object in the low half and its own number in the high half.
 pub const LandCombat.HANDLE: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0x18 }
@@ -33,18 +33,15 @@ pub struct MovementCombatSide { pub land: bool, pub complete: Result<(), engine.
 pub fn LandCombat.movement_combat_side(combat: u64, mut attackers: Vec<u64>) -> MovementCombatSide needs { engine.memory.Game } fails { engine.memory.Refused } {
     let unreadable = "movement combat field unreadable"
     let battle = object<LandCombat>(combat)
-    let vtable: Option<u64> = .Some(battle.expect(LandCombat.VTABLE, unreadable)?)
+    let vtable: Option<u64> = .Some(battle.expect(LandCombat.VTABLE_FIELD, unreadable)?)
     let land = vtable == exe.sites.at(LandCombat.VTABLE_RVA) || vtable == exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA)
     if !land && vtable != exe.sites.at(engine.ship.NavalCombat.VTABLE_RVA) { return refused("movement combat identity mismatch")? }
     let side = object<LandCombatant>(battle.expect(LandCombat.ATTACKER, unreadable)?)
-    let table: Option<u64> = .Some(side.expect(SIDE_VTABLE, unreadable)?)
-    let is_side = table == exe.sites.at(LandCombatant.VTABLE_RVA) || table == exe.sites.at(engine.parts.LandBorderWarCombatant.VTABLE_RVA) || table == exe.sites.at(engine.ship.NavalCombatant.VTABLE_RVA)
-    if !is_side || side.expect(LandCombatant.COMBAT, unreadable)? != combat { return refused("movement combat side identity mismatch")? }
+    let table: Option<u64> = .Some(side.expect(LandCombatant.VTABLE_FIELD, unreadable)?)
+    if !is_combatant(table) || side.expect(LandCombatant.COMBAT, unreadable)? != combat { return refused("movement combat side identity mismatch")? }
     let .Some(units) = side.list(LandCombatant.UNITS, 8) else { return refused("movement combat side units invalid")? }
     MovementCombatSide { land, complete: try units.pointers(unreadable) { _, unit => attackers.push(unit) } }
 }
-priv const SIDE_VTABLE: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0 }
-
 /// What a land battle adds to its attackers' speed. A battle at sea has no such number.
 pub fn LandCombat.movement_combat_word(combat: u64, land: bool) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !land { return .None }
@@ -300,7 +297,7 @@ pub fn LandCombatReader.vtable(_reader: LandCombatReader, pointer: u64, offset: 
 /// Whether a battle on land is a border war. `.None` for a battle at sea.
 pub fn LandCombatReader.class(reader: LandCombatReader, pointer: u64) -> Option<bool> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let battle = object<LandCombat>(pointer)
-    let vtable = reader.field(battle, LandCombat.VTABLE)?
+    let vtable = reader.field(battle, LandCombat.VTABLE_FIELD)?
     let class = exe.sites.which(vtable, [LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.ship.NavalCombat.VTABLE_RVA])
     if class == .Some(LandCombat.VTABLE_RVA) { return .Some(false) }
     if class == .Some(engine.parts.LandBorderWarCombat.VTABLE_RVA) { return .Some(true) }
