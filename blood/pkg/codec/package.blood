@@ -1,0 +1,13 @@
+/// Packed bytes: the zstd library, and later pictures and sound.
+Package {
+    name: "codec"
+    caps: []
+    ffi: Ffi {
+        symbols: ["ZSTD_*"]
+        common: Link {
+            c_sources: ["native/zstd.c"]
+            include_dirs: ["native/zstd"]
+            c_flags: ["-std=c17", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
+        }
+    }
+}
