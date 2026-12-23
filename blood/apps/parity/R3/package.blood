@@ -3,5 +3,5 @@ Package {
     name: "parity_r3"
     entry: "parity_r3.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
-    deps: [Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "codec", allow_ffi: true }]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
 }
