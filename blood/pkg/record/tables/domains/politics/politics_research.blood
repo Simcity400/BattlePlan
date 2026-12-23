@@ -1,0 +1,40 @@
+/// What research is worked out from.
+namespace record.tables.domains.politics
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TransportSubjectAccess {
+    pub sample_hour: record.tables.base.PacketHour
+    pub complete_owner: bool
+    pub target_raw: Option<u32>
+    pub subject: Option<record.tables.base.ZeroSubjectInputs>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ScriptVariableEntry {
+    pub name: Vec<u8>
+    pub value_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OccupationGroupLaw {
+    pub occupied: u32
+    pub scope_country: Option<u32>
+    pub law: Option<Vec<u8>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct GarrisonEquipment {
+    pub equipment_token: u32
+    pub archetype_token: u32
+    pub archetype_active: u8
+    pub required_raw: i64
+    pub required_lookup_raw: i64
+    pub allocated_raw: i64
+    pub weight_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct GarrisonEquipmentInputs {
+    pub rows: Vec<GarrisonEquipment>
+    pub failure: Option<Vec<u8>>
+}
