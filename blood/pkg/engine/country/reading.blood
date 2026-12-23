@@ -1,0 +1,33 @@
+/// What the readers of this folder share: refusals in the words of the table that asks, and the way from a country to
+/// its diplomacy.
+namespace engine.country
+
+/// A refusal in the place of any value.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+/// The value of an answer that was kept.
+priv fn settled<T: std.Copy>(kept: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match kept {
+        .Ok(value) => value
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// Fails unless the method table at the start of an object is the one that lies at `table` in the program.
+priv fn expect_table<Of>(at: engine.memory.Object<Of>, table: exe.Rva, withheld: str, mismatch: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(expected) = exe.sites.at(table) else { return refused(withheld)? }
+    if engine.memory.read<u64>(at.address) != .Some(expected) { return refused(mismatch)? }
+}
+
+/// What a table says when it cannot have a country's diplomacy.
+priv struct DiplomacyWords { unreadable: str, null: str, withheld: str, table: str, owner_unreadable: str, owner: str }
+
+/// The diplomacy of the country at `country`, which must name that country as its own.
+priv fn diplomacy_of(country: u64, words: DiplomacyWords) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus> = object(object<Country>(country).expect(Country.DIPLOMACY_STATUS, words.unreadable)?)
+    if diplomacy.address == 0 { return refused(words.null)? }
+    expect_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, words.withheld, words.table)?
+    if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, words.owner_unreadable)? != country { return refused(words.owner)? }
+    diplomacy
+}

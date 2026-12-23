@@ -25,8 +25,10 @@ pub struct World {
     pub adjacent: Map<u32, Vec<u32>>
     pub factions: Map<u32, u64>
     pub scores: Map<u32, Score>
+    /// Always empty: the list of a country that has none.
+    priv nobody: Vec<u32>
 }
-pub fn World.new() -> World { World { owned: Map.new(), relations: Map.new(), adjacent: Map.new(), factions: Map.new(), scores: Map.new() } }
+pub fn World.new() -> World { World { owned: Map.new(), relations: Map.new(), adjacent: Map.new(), factions: Map.new(), scores: Map.new(), nobody: [] } }
 
 /// A war as the overview draws it: everybody on the first side against everybody on the second.
 @derive(Eq)
@@ -41,36 +43,326 @@ pub fn World.same_faction(world: World, a: u32, b: u32) -> bool {
     let own = world.factions.get(a) ?? 0
     own != 0 && (world.factions.get(b) ?? 0) == own
 }
-pub fn World.blobs(world: World, view: u32) -> Vec<Blob> { sys.missing() }
-pub fn World.grouping(world: World, view: u32) -> Grouping { sys.missing() }
+pub fn World.blobs(world: World, view: u32) -> Vec<Blob> {
+    let out: Vec<Blob> = []
+    let shapes: Vec<Shape> = []
+    let enemies = enemies_of(world, view)
+    let times: Map<u32, u64> = Map.new()
+    for enemy in enemies { times.insert(enemy, (times.get(enemy) ?? 0) + 1) }
+    // An enemy whose whole situation was seen before leads to the same blob, if that one held.
+    let settled: Map<Situation, bool> = Map.new()
+    let covered: Set<u32> = Set.new()
+    for enemy in enemies {
+        if covered.contains(enemy) || !world.active(view, enemy) { continue }
+        let neighbours = fought_by(world, enemy).to_vec()
+        neighbours.sort()
+        let situation = Situation { owned: enemies_of(world, enemy).to_vec(), neighbours, faction: world.factions.get(enemy) ?? 0 }
+        if (times.get(enemy) ?? 0) == 1 && (settled.get(situation) ?? false) { continue }
+        let first = candidate(world, view, enemy)
+        let whole = true
+        for ally in first.view_of()[1..] { whole = whole && world.active(enemy, ally) }
+        settled.insert(situation, whole)
+        let second = facing(world, first, candidate(world, enemy, view))
+
+        let shape = Shape { first: members_of(first), second: members_of(second), lengths: (first.len(), second.len()) }
+        let unique = shape.first.len() == first.len() && shape.second.len() == second.len()
+        if shapes.any({ held => is_within(held, shape, unique) }) { continue }
+        let blob = Blob { first, second }
+        if closed(world, blob) { for country in blob.second { let _ = covered.insert(country) } }
+        shapes.push(shape)
+        out.push(blob)
+    }
+    out
+}
+
+priv fn enemies_of(world: World, country: u32) -> [u32] { if world.owned.get_view(country) is .Some(held) { held.view_of() } else { world.nobody.view_of() } }
+priv fn fought_by(world: World, country: u32) -> [u32] { if world.adjacent.get_view(country) is .Some(held) { held.view_of() } else { world.nobody.view_of() } }
+
+@derive(Eq, Hash)
+priv struct Situation { owned: Vec<u32>, neighbours: Vec<u32>, faction: u64 }
+/// A blob by its countries, sorted and each once, and by how long its two lists are.
+@derive(Eq)
+priv struct Shape { first: Vec<u32>, second: Vec<u32>, lengths: (u64, u64) }
+
+priv fn members_of(side: [u32]) -> Vec<u32> {
+    let members = side.to_vec()
+    members.sort()
+    members.dedup()
+    members
+}
+/// Whether a new blob says nothing new beside `held`. One that names each country once is only measured against
+/// blobs that do not.
+priv fn is_within(held: Shape, new: Shape, unique: bool) -> bool {
+    if held == new { return true }
+    if held.lengths != new.lengths || (unique && held.first.len() == held.lengths.0 && held.second.len() == held.lengths.1) { return false }
+    subset(held.first, new.first) && subset(held.second, new.second)
+}
+/// Both ascend.
+priv fn subset(part: [u32], whole: [u32]) -> bool {
+    let at: u64 = 0
+    for member in part {
+        while at < whole.len() && whole[at] < member { at += 1 }
+        if at == whole.len() || whole[at] != member { return false }
+    }
+    true
+}
+
+/// `a` and those enemies of `b` that `a` does not fight, less some of those that fight each other.
+priv fn candidate(world: World, a: u32, b: u32) -> Vec<u32> {
+    let side: Vec<u32> = [a]
+    for other in enemies_of(world, b) { if other != a && !world.active(a, other) { side.push(other) } }
+    let places: Map<u32, Vec<u64>> = Map.new()
+    for at in 1..side.len() { places.push_entry(side[at], at) }
+    let gone: Set<u64> = Set.new()
+    for at in 1..side.len() {
+        let x = side[at]
+        for y in fought_by(world, x) {
+            if x >= y { continue }
+            let .Some(theirs) = places.get_view(y) else { continue }
+            let (mine_allied, theirs_allied) = (world.same_faction(a, x), world.same_faction(a, y))
+            if !mine_allied || theirs_allied { let _ = gone.insert(at) }
+            if !theirs_allied || mine_allied { for place in theirs.view_of() { let _ = gone.insert(place) } }
+        }
+    }
+    without(move side, gone)
+}
+/// Those of `second` who fight everybody on the first side.
+priv fn facing(world: World, first: [u32], move second: Vec<u32>) -> Vec<u32> {
+    let counts: Map<u32, u64> = Map.new()
+    for country in first[1..] { counts.insert(country, (counts.get(country) ?? 0) + 1) }
+    let gone: Set<u64> = Set.new()
+    for at in 1..second.len() {
+        let fought: u64 = 0
+        for enemy in fought_by(world, second[at]) { fought += counts.get(enemy) ?? 0 }
+        if fought != first.len() - 1 { let _ = gone.insert(at) }
+    }
+    without(move second, gone)
+}
+/// Takes places out as the game does: from the last on, each filled with the country at the end.
+priv fn without(move side: Vec<u32>, gone: Set<u64>) -> Vec<u32> {
+    let places = gone.items_view().to_vec()
+    places.sort()
+    places.reverse()
+    for at in places { let _ = (try side.swap_remove(at)).ok() }
+    side
+}
+/// Whether everybody on each side fights exactly the other side, so that no other blob can hold them.
+priv fn closed(world: World, blob: Blob) -> bool {
+    let (first, second) = (members_of(blob.first), members_of(blob.second))
+    if first.len() != blob.first.len() || second.len() != blob.second.len() { return false }
+    faces_only(world, first, second) && faces_only(world, second, first)
+}
+priv fn faces_only(world: World, side: [u32], opposite: [u32]) -> bool {
+    for country in side {
+        let (owned, adjacent) = (enemies_of(world, country), fought_by(world, country))
+        if owned.len() != opposite.len() || adjacent.len() != opposite.len() || !(members_of(owned).view_of() == opposite) || !subset(members_of(adjacent), opposite) { return false }
+    }
+    true
+}
+pub fn World.grouping(world: World, view: u32) -> Grouping {
+    let countries: Set<u32> = Set.new()
+    let _ = countries.insert(view)
+    for enemy in enemies_of(world, view) {
+        let _ = countries.insert(enemy)
+        if world.active(view, enemy) { for other in enemies_of(world, enemy) { let _ = countries.insert(other) } }
+    }
+    let blobs: Vec<GroupedBlob> = []
+    for blob in move world.blobs(view) {
+        let pairs = world.inside(blob)
+        blobs.push(GroupedBlob { blob, pairs })
+    }
+    Grouping { view, countries, blobs }
+}
 /// The wars between the two sides.
-pub fn World.inside(world: World, blob: Blob) -> Vec<(u32, u32)> { sys.missing() }
+pub fn World.inside(world: World, blob: Blob) -> Vec<(u32, u32)> {
+    let second = members_of(blob.second)
+    let seen: Set<(u32, u32)> = Set.new()
+    let out: Vec<(u32, u32)> = []
+    for a in blob.first {
+        for b in fought_by(world, a) { if second.contains(b) && seen.insert(pair(a, b)) { out.push(pair(a, b)) } }
+    }
+    out
+}
 /// Whether the country is a major one, and its size.
-pub fn World.score(world: World, country: u32) -> (u8, i32) fails { game.Refused } { sys.missing() }
+pub fn World.score(world: World, country: u32) -> (u8, i32) fails { game.Refused } {
+    let .Some(score) = world.scores.get_view(country) else { fail game.Refused { why: "Not recorded: war overview score for country slot $country" } }
+    if score.score_available != 1 { fail game.Refused { why: "Not recorded: war overview score outside captured viewpoint reach for country slot $country" } }
+    (score.major, score.divisions.wrapping_add(score.factories))
+}
 /// The war that names the whole blob. `orders` gets every comparison the choice rested on.
-pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut orders: Vec<ScoreOrder>) -> (u32, u32) fails { game.Refused } { sys.missing() }
+pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut orders: Vec<ScoreOrder>) -> (u32, u32) fails { game.Refused } {
+    let oldest = oldest_war(world, blob, pairs)?
+    let original = relation_of(world, oldest)
+    let major_first = world.score(original.first_country)?.0 != 0
+    let major_second = world.score(original.second_country)?.0 != 0
+    if major_first && major_second { return oldest }
+    let turned = !blob.first.contains(original.first_country)
+    let first = ranked(world, if turned { blob.second } else { blob.first })?
+    let second = ranked(world, if turned { blob.first } else { blob.second })?
+    for country in first { if country.major > 1 { fail game.Refused { why: "Not recorded: unsupported nonboolean native major byte" } } }
+    for country in second { if country.major > 1 { fail game.Refused { why: "Not recorded: unsupported nonboolean native major byte" } } }
+    note_orders(first, mut orders)
+    note_orders(second, mut orders)
+    // From the largest on each side down, a step on the side whose country is the larger one.
+    let (i, j): (u64, u64) = (0, 0)
+    while i < first.len() && j < second.len() {
+        let a = if major_first { original.first_country } else { first[i].country }
+        let b = if major_second { original.second_country } else { second[j].country }
+        if world.active(a, b) { return pair(a, b) }
+        let order = first[i].size.cmp(second[j].size)
+        orders.push(ScoreOrder { first: first[i].country, second: second[j].country, order })
+        if order is .Greater { i += 1 } else { j += 1 }
+    }
+    if i == first.len() {
+        let a = if major_first { original.first_country } else { first[first.len() - 1].country }
+        for at in j..second.len() {
+            let b = if major_second { original.second_country } else { second[at].country }
+            if world.active(a, b) { return pair(a, b) }
+        }
+    } else {
+        let b = if major_second { original.second_country } else { second[second.len() - 1].country }
+        for at in i..first.len() {
+            let a = if major_first { original.first_country } else { first[at].country }
+            if world.active(a, b) { return pair(a, b) }
+        }
+    }
+    oldest
+}
+priv fn relation_of(world: World, war: (u32, u32)) -> Relation { world.relations.get(war) ?? Relation { first_country: war.0, second_country: war.1, start_hour: 0, first_was_instigator: 0 } }
+/// The first war to begin; of several the one whose countries stand first in the blob.
+priv fn oldest_war(world: World, blob: Blob, pairs: [(u32, u32)]) -> (u32, u32) fails { game.Refused } {
+    let best: Option<((i32, u64, u64), (u32, u32))> = .None
+    for war in pairs {
+        let at_first = place_in(blob.first, war.0)
+        let turned = at_first is .None
+        let key = (relation_of(world, war).start_hour, (if turned { place_in(blob.first, war.1) } else { at_first }) ?? std.u64.MAX, place_in(blob.second, if turned { war.0 } else { war.1 }) ?? std.u64.MAX)
+        if best is .Some(held) && !(std.Ord.cmp(key, held.0) is .Less) { continue }
+        best = .Some((key, war))
+    }
+    let .Some(found) = best else { fail game.Refused { why: "Not recorded: blob has no active representative" } }
+    found.1
+}
+priv fn place_in(side: [u32], country: u32) -> Option<u64> {
+    for at in 0..side.len() { if side[at] == country { return .Some(at) } }
+    .None
+}
+@derive(Copy)
+priv struct Ranked { country: u32, major: u8, size: i32 }
+/// The major countries first, then the larger ones.
+priv fn ranked(world: World, side: [u32]) -> Vec<Ranked> fails { game.Refused } {
+    let out: Vec<Ranked> = []
+    for country in side {
+        let (major, size) = world.score(country)?
+        out.push(Ranked { country, major, size })
+    }
+    out.sort_by { a, b => b.major.cmp(a.major).then(b.size.cmp(a.size)) }
+    out
+}
+priv fn note_orders(side: [Ranked], mut orders: Vec<ScoreOrder>) {
+    for at in 1..side.len() {
+        if side[at - 1].major == side[at].major { orders.push(ScoreOrder { first: side[at - 1].country, second: side[at].country, order: side[at - 1].size.cmp(side[at].size) }) }
+    }
+}
 /// Whether the game counts `target` to the viewer's own side when it names a war.
-pub fn World.allied(world: World, view: u32, recorded_view: Option<u32>, target: u32) -> bool fails { game.Refused } { sys.missing() }
+pub fn World.allied(world: World, view: u32, recorded_view: Option<u32>, target: u32) -> bool fails { game.Refused } {
+    if view == target { return true }
+    if world.active(view, target) { return false }
+    if world.same_faction(view, target) { return true }
+    if recorded_view != .Some(view) { fail game.Refused { why: "Not recorded: cached subject naming predicate for the selected viewpoint (only the recording client's is captured)" } }
+    if world.scores.get_view(target) is .Some(score) && score.score_available == 1 { return score.view_subject != 0 }
+    fail game.Refused { why: "Not recorded: cached subject naming predicate" }
+}
 
 /// A war that was open the hour before, by its number and the relations it held.
 pub struct OpenWar<K> { pub id: u64, pub relations: Vec<K> }
 /// A group seen now, and the relation that names it.
 pub struct SeenGroup<K> { pub relations: Vec<K>, pub representative: Option<K> }
 /// The number of the war that each group goes on. New ones count on from `wars`.
-pub fn assignment<K: std.Eq + std.Hash + std.Clone>(wars: u64, open: [OpenWar<K>], current: [SeenGroup<K>]) -> Vec<u64> { sys.missing() }
+pub fn assignment<K: std.Eq + std.Hash + std.Clone>(wars: u64, open: [OpenWar<K>], current: [SeenGroup<K>]) -> Vec<u64> {
+    let by_relation: Map<K, Vec<u64>> = Map.new()
+    for war in open { for relation in war.relations { by_relation.push_entry(relation.clone(), war.id) } }
+    let used: Set<u64> = Set.new()
+    let ids: Vec<Option<u64>> = []
+    for group in current {
+        let counts: Map<u64, u64> = Map.new()
+        for relation in group.relations {
+            if by_relation.get_view(relation) is .Some(wars_of) { for id in wars_of.view_of() { if !used.contains(id) { counts.insert(id, (counts.get(id) ?? 0) + 1) } } }
+        }
+        let id = most_shared(counts)
+        if id is .Some(war) { let _ = used.insert(war) }
+        ids.push(id)
+    }
+    // What each war holds by now: groups that go on no war look here for their own relation.
+    let held: Map<u64, Set<K>> = Map.new()
+    for at in 0..current.len() { if ids[at] is .Some(id) { take_in(mut held, id, current[at].relations) } }
+    let next = wars
+    let out: Vec<u64> = []
+    for at in 0..current.len() {
+        if ids[at] is .Some(id) {
+            out.push(id)
+            continue
+        }
+        let shared: Map<u64, u64> = Map.new()
+        if current[at].representative is .Some(named) {
+            held.for_each { id, relations => if relations.contains(named) { shared.insert(id, current[at].relations.count({ relation => relations.contains(relation) })) } }
+        }
+        let joined = most_shared(shared)
+        let id = joined ?? next
+        if joined is .None { next += 1 }
+        take_in(mut held, id, current[at].relations)
+        out.push(id)
+    }
+    out
+}
+/// The war with the largest count, of several the first in number.
+priv fn most_shared(counts: Map<u64, u64>) -> Option<u64> {
+    let best: Option<(u64, u64)> = .None
+    counts.for_each { id, count => if best is .None || (best is .Some(held) && (count > held.1 || (count == held.1 && id < held.0))) { best = .Some((id, count)) } }
+    if best is .Some(held) { .Some(held.0) } else { .None }
+}
+priv fn take_in<K: std.Eq + std.Hash + std.Clone>(mut held: Map<u64, Set<K>>, id: u64, relations: Vec<K>) {
+    let set = held.remove(id) ?? Set.new<K>()
+    for relation in relations { let _ = set.insert(relation.clone()) }
+    held.insert(id, move set)
+}
 
 /// Two sides of a war. `T` is what stands for a country.
 @derive(Eq)
 pub struct Sides<T> { pub first: Vec<T>, pub second: Vec<T> }
 /// All groups as one, each country once, in the order in which they come.
-pub fn merge_sides<T: std.Eq + std.Hash + std.Clone>(groups: [Sides<T>]) -> Sides<T> { sys.missing() }
+pub fn merge_sides<T: std.Eq + std.Hash + std.Clone>(groups: [Sides<T>]) -> Sides<T> {
+    let out: Sides<T> = Sides { first: [], second: [] }
+    let (seen_first, seen_second): (Set<T>, Set<T>) = (Set.new(), Set.new())
+    for at in 0..groups.len() {
+        // The first group stays as it is, even with a country twice.
+        for who in groups[at].first { if seen_first.insert(who.clone()) || at == 0 { out.first.push(who.clone()) } }
+        for who in groups[at].second { if seen_second.insert(who.clone()) || at == 0 { out.second.push(who.clone()) } }
+    }
+    out
+}
 /// The largest of the game's own groups that lies within the merged one, or nothing when one of them is the same.
-pub fn contribution_group<T: std.Eq + std.Hash>(merged: Sides<T>, native: [Sides<T>]) -> Option<u64> { sys.missing() }
+pub fn contribution_group<T: std.Eq + std.Hash>(merged: Sides<T>, native: [Sides<T>]) -> Option<u64> {
+    let best: Option<(u64, u64)> = .None
+    for at in 0..native.len() {
+        if native[at] == merged { return .None }
+        let size = native[at].first.len() + native[at].second.len()
+        if best is .Some(held) && size <= held.1 { continue }
+        if native[at].first.all({ who => merged.first.contains(who) }) && native[at].second.all({ who => merged.second.contains(who) }) { best = .Some((at, size)) }
+    }
+    if best is .Some(held) { .Some(held.0) } else { .None }
+}
 
 @derive(Copy, Eq)
 pub struct Candidate { pub active: bool, pub participants: u64, pub last: i32, pub id: u64 }
 /// The war to show first: one that goes on, then the largest, the latest and the first in number.
-pub fn main_war(candidates: [Candidate]) -> Option<Candidate> { sys.missing() }
+pub fn main_war(candidates: [Candidate]) -> Option<Candidate> {
+    let best: Option<Candidate> = .None
+    for war in candidates { if best is .None || (best is .Some(held) && is_before(war, held)) { best = .Some(war) } }
+    best
+}
+priv fn is_before(war: Candidate, held: Candidate) -> bool {
+    if war.active != held.active { war.active } else if war.participants != held.participants { war.participants > held.participants } else if war.last != held.last { war.last > held.last } else { war.id < held.id }
+}
 
 pub fn goal_count(first_goal_count: u32, second_goal_count: u32, side: u32) -> u32 { if side == 0 { first_goal_count } else { second_goal_count } }
 pub fn goal_key(owner: u32, ordinal: u32, side: u32) -> uint.U128 { uint.U128.from_halves((owner.to_u64() << 32) | ordinal.to_u64(), side.to_u64() << 32) }
@@ -106,7 +398,22 @@ pub fn WarGoal.country(goal: WarGoal) -> Option<GoalCountry> {
 /// What the game puts into a war's name. `country`: its name and its adjective.
 @derive(Eq)
 pub struct NameArguments { pub first: str, pub second: str, pub first_country: str, pub second_country: str, pub state: Option<str>, pub country: Option<(str, str)> }
-pub fn NameArguments.pairs(names: NameArguments) -> Vec<game.values.localisation.Argument> { sys.missing() }
+pub fn NameArguments.pairs(names: NameArguments) -> Vec<game.values.localisation.Argument> {
+    let out: Vec<game.values.localisation.Argument> = [
+        argument("FIRST", names.first)
+        argument("SECOND", names.second)
+        argument("FIRST_COUNTRY", names.first_country)
+        argument("SECOND_COUNTRY", names.second_country)
+        argument("ORDER", "")
+    ]
+    if names.state is .Some(state) { out.push(argument("STATE", state)) }
+    if names.country is .Some(country) {
+        out.push(argument("COUNTRY", country.0))
+        out.push(argument("COUNTRY_ADJ", country.1))
+    }
+    out
+}
+priv fn argument(name: str, text: str) -> game.values.localisation.Argument { game.values.localisation.Argument { name: name.clone(), text: text.clone() } }
 
 @derive(Copy, Eq)
 pub enum Capitulated<T> { New(T, i32), Again, Unobserved, Unknown }
@@ -115,18 +422,56 @@ pub struct Capitulations<T> { priv since: Map<u32, (T, i32)>, priv seen: Set<(T,
 pub fn Capitulations.new<T>() -> Capitulations<T> { Capitulations { since: Map.new(), seen: Set.new() } }
 pub fn Capitulations.forget_identities<T>(mut held: Capitulations<T>) { held.since = Map.new() }
 /// Who holds each raw number at this hour. `restart`: nothing before it counts.
-pub fn Capitulations.identities<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, holders: [(u32, T)], hour: i32, restart: bool) { sys.missing() }
-pub fn Capitulations.see<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, raw: u32, capitulated: i32, hour: i32) -> Capitulated<T> { sys.missing() }
+pub fn Capitulations.identities<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, holders: [(u32, T)], hour: i32, restart: bool) {
+    let since: Map<u32, (T, i32)> = Map.new()
+    for holder in holders {
+        let (raw, who) = (holder.0, holder.1.clone())
+        let kept: Option<(T, i32)> = if restart { .None } else { capitulations.since.get_cloned(raw) }
+        since.insert(raw, if kept is .Some(held) && held.0 == who { held.clone() } else { (who, hour) })
+    }
+    capitulations.since = since
+}
+pub fn Capitulations.see<T: std.Eq + std.Hash + std.Clone>(mut capitulations: Capitulations<T>, raw: u32, capitulated: i32, hour: i32) -> Capitulated<T> {
+    let .Some(held) = capitulations.since.get_cloned(raw) else { return .Unknown }
+    if capitulated < held.1 || capitulated > hour { return .Unobserved }
+    if !capitulations.seen.insert((held.0.clone(), capitulated)) { return .Again }
+    .New(held.0, capitulated)
+}
 pub fn capitulated_during(first: i32, last: i32, capitulated: i32) -> bool { first <= capitulated && capitulated <= last }
 
 /// Who a side is called after: the viewer if it is one of them, else a representative among those who joined first.
 /// `members`: each with the hour it joined.
-pub fn side_lead<T: std.Copy + std.Eq>(members: [(T, i32)], viewpoint: Option<T>, representative: [T]) -> Option<T> { sys.missing() }
+pub fn side_lead<T: std.Copy + std.Eq>(members: [(T, i32)], viewpoint: Option<T>, representative: [T]) -> Option<T> {
+    let earliest: Option<i32> = .None
+    for member in members {
+        if viewpoint == .Some(member.0) { return viewpoint }
+        earliest = .Some(std.num.min(earliest ?? member.1, member.1))
+    }
+    let first: Option<T> = .None
+    for member in members {
+        if earliest != .Some(member.1) { continue }
+        for named in representative { if named == member.0 { return .Some(member.0) } }
+        if first is .None { first = .Some(member.0) }
+    }
+    first
+}
 
 @derive(Copy, Eq)
 pub enum Ending<T> { Ongoing, LastRecorded, Capitulated { side: u64, lead: T, hour: i32 }, Ended }
 /// `sides`: each side's lead, and whether it lost. `capitulations`: who gave up and when.
-pub fn ending<T: std.Copy + std.Eq>(ongoing: bool, end_unseen: bool, sides: [(Option<T>, bool); 2], capitulations: [(T, i32)]) -> Ending<T> { sys.missing() }
+pub fn ending<T: std.Copy + std.Eq>(ongoing: bool, end_unseen: bool, sides: [(Option<T>, bool); 2], capitulations: [(T, i32)]) -> Ending<T> {
+    if ongoing { return .Ongoing }
+    if end_unseen { return .LastRecorded }
+    if capitulations.len() == 0 { return .Ended }
+    let hour = capitulations[0].1
+    for given_up in capitulations { hour = std.num.max(hour, given_up.1) }
+    for side in [1u64, 0] {
+        let .Some(lead) = sides[side].0 else { continue }
+        if !sides[side].1 { continue }
+        for given_up in capitulations { if given_up.0 == lead { return .Capitulated { side, lead: given_up.0, hour } } }
+    }
+    .Ended
+}
 
 pub const LEND_LEASE_SECTION: str = "NMilitary"
 pub const LEND_LEASE_FACTORS: [str; 4] = [
@@ -149,10 +494,33 @@ pub fn score_side(
     ledger: (u32, u32) -> Ledger,
     history: (u32, u32) -> game.values.war_participation.DeliveryHistory,
     breakdown: (Vec<game.values.war_participation.Scores>, Vec<game.values.war_participation.DeliveryHistory>) -> game.values.war_participation.Scores,
-) -> Result<Vec<game.values.war_participation.Scores>, LedgerGap> { sys.missing() }
+) -> Result<Vec<game.values.war_participation.Scores>, LedgerGap> {
+    let out: Vec<game.values.war_participation.Scores> = []
+    for country in own {
+        let against: Vec<game.values.war_participation.Scores> = []
+        for opponent in opponents {
+            if !active(country, opponent) { continue }
+            match ledger(country, opponent) {
+                .One(scores) => against.push(scores)
+                .Ambiguous => return .Err(.Ambiguous)
+                .Missing => return .Err(.Missing)
+            }
+        }
+        let deliveries: Vec<game.values.war_participation.DeliveryHistory> = []
+        for ally in own { if ally != country && !active(country, ally) { deliveries.push(history(country, ally)) } }
+        out.push(breakdown(against, deliveries))
+    }
+    .Ok(out)
+}
 
 /// Hundredths of a percent, rounded. The sign of `part` does not count.
-pub fn permyriad(part: game.number.Wide, whole: game.number.Wide) -> Option<u32> { sys.missing() }
+pub fn permyriad(part: game.number.Wide, whole: game.number.Wide) -> Option<u32> {
+    if whole.is_negative() || whole == game.number.Wide.ZERO { return .None }
+    let raised = size_of_number(part).wrapping_mul(game.number.Wide.from_i64(20_000)).wrapping_add(whole)
+    let share = (try raised.checked_div(whole.wrapping_mul(game.number.Wide.from_i64(2)))).ok()?
+    game.number.fit_u32((try share.to_i64()).ok()?)
+}
+priv fn size_of_number(x: game.number.Wide) -> game.number.Wide { if x.is_negative() { game.number.Wide.ZERO.wrapping_sub(x) } else { x } }
 
 /// A country's value; `unknown` is what of it could not be told.
 @derive(Eq)
@@ -163,8 +531,33 @@ pub struct MeasureMember<T> { pub who: T, pub value: i64, pub share_of_side: Opt
 pub struct MeasureSide<T> { pub total: Option<game.number.Wide>, pub share_of_war: Option<u32>, pub partial: bool, pub members: Vec<MeasureMember<T>> }
 
 /// The sum without the signs.
-pub fn magnitude(values: [i64]) -> game.number.Wide { sys.missing() }
+pub fn magnitude(values: [i64]) -> game.number.Wide {
+    let sum = game.number.Wide.ZERO
+    for value in values { sum = sum.wrapping_add(size_of_number(game.number.Wide.from_i64(value))) }
+    sum
+}
 /// What both sides did together, where that can be said.
-pub fn war_total(complete: bool, participation: bool, viewpoint: game.number.Wide, opposing: game.number.Wide) -> Option<game.number.Wide> { sys.missing() }
+pub fn war_total(complete: bool, participation: bool, viewpoint: game.number.Wide, opposing: game.number.Wide) -> Option<game.number.Wide> {
+    let whole = viewpoint.wrapping_add(opposing)
+    if !complete || participation || whole.is_negative() || whole == game.number.Wide.ZERO { .None } else { .Some(whole) }
+}
 /// A side's countries, the largest value first, with their shares. `participation`: the values are shares themselves, of 1/100,000.
-pub fn measure_side<T: std.Clone>(members: [Measured<T>], participation: bool, war_total: Option<game.number.Wide>) -> MeasureSide<T> { sys.missing() }
+pub fn measure_side<T: std.Clone>(members: [Measured<T>], participation: bool, war_total: Option<game.number.Wide>) -> MeasureSide<T> {
+    let (total, all) = (game.number.Wide.ZERO, game.number.Wide.ZERO)
+    for member in members {
+        total = total.wrapping_add(game.number.Wide.from_i64(member.value))
+        all = all.wrapping_add(size_of_number(game.number.Wide.from_i64(member.value)))
+    }
+    let side_whole = if participation { game.number.Wide.from_i64(100_000) } else { all }
+    let places: Vec<u64> = [at for at in 0..members.len()]
+    places.sort_by { a, b => members[b].value.unsigned_abs().cmp(members[a].value.unsigned_abs()).then(a.cmp(b)) }
+    let partial = false
+    let out: Vec<MeasureMember<T>> = []
+    for at in places {
+        let value = game.number.Wide.from_i64(members[at].value)
+        let share_of_war: Option<u32> = if war_total is .Some(whole) { permyriad(value, whole) } else { .None }
+        out.push(MeasureMember { who: members[at].who.clone(), value: members[at].value, share_of_side: permyriad(value, side_whole), share_of_war, partial: members[at].unknown != 0 })
+        partial = partial || members[at].unknown != 0
+    }
+    MeasureSide { total: if members.len() == 0 { .None } else { .Some(total) }, share_of_war: if war_total is .Some(whole) { permyriad(all, whole) } else { .None }, partial, members: out }
+}

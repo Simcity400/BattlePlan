@@ -10,8 +10,32 @@ pub const NO_DURATION: str = "The focus's duration was not recorded"
 pub struct ProgressFigures { pub elapsed_days: Option<u32> = .None, pub permyriad: Option<u32> = .None, pub days_left: Option<u32> = .None, pub missing: Option<str> = .None }
 
 /// `progress`: the days done, and what each day adds.
-pub fn progress_figures_fixed5(progress: Option<(i64, Option<i64>)>, total_fixed5: Option<i64>, paused: bool) -> ProgressFigures { sys.missing() }
+pub fn progress_figures_fixed5(progress: Option<(i64, Option<i64>)>, total_fixed5: Option<i64>, paused: bool) -> ProgressFigures {
+    let .Some((raw, gain)) = progress else { return ProgressFigures { missing: .Some(NO_GAIN) } }
+    let total = total_fixed5 ?? 0
+    if total <= 0 { return ProgressFigures { missing: .Some(NO_DURATION) } }
+    let done = std.num.clamp(raw, 0, total)
+    let elapsed_days: Option<u32> = .Some(game.number.fit_u32(done / FIXED) ?? 0)
+    let permyriad: Option<u32> = .Some(over(done, 10_000, 0, total).to_u32())
+    if paused { return ProgressFigures { elapsed_days, permyriad } }
+    let each = gain ?? 0
+    if each <= 0 { return ProgressFigures { elapsed_days, permyriad, missing: .Some(NO_GAIN) } }
+    let left = over(total - done, 1, each - 1, each)
+    ProgressFigures { elapsed_days, permyriad, days_left: .Some(if left > 0xffff_ffff { std.u32.MAX } else { left.to_u32() }) }
+}
+/// `(x * times + more) / by` in full width, for numbers that are not negative and a `by` that is not zero.
+priv fn over(x: i64, times: u64, more: i64, by: i64) -> u64 {
+    let raised = uint.U128.from_u64(x.to_u64()).wrapping_mul_u64(times).wrapping_add(uint.U128.from_u64(more.to_u64()))
+    (raised.div(uint.U128.from_u64(by.to_u64())) catch { std.DivByZero {} => uint.U128.ZERO }).to_u64_saturating()
+}
 /// The day the focus is in, counted from 1.
-pub fn current_day(elapsed_days: u32, total_fixed5: i64) -> u32 { sys.missing() }
+pub fn current_day(elapsed_days: u32, total_fixed5: i64) -> u32 {
+    let days: u64 = if total_fixed5 <= 0 { 1 } else { over(total_fixed5, 1, FIXED - 1, FIXED) }
+    std.num.min(elapsed_days.saturating_add(1), std.num.min(days, 0xffff_ffff).to_u32())
+}
 /// Days with up to two decimals, rounded.
-pub fn format_days_fixed5(total_fixed5: i64) -> str { sys.missing() }
+pub fn format_days_fixed5(total_fixed5: i64) -> str {
+    let hundredths = over(std.num.max(total_fixed5, 0), 100, FIXED / 2, FIXED)
+    let (whole, rest) = (hundredths / 100, hundredths % 100)
+    if rest == 0 { "$whole" } else if rest % 10 == 0 { "$whole.${rest / 10}" } else if rest < 10 { "$whole.0$rest" } else { "$whole.$rest" }
+}

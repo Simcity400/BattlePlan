@@ -101,16 +101,229 @@ pub struct LandBattleCourse {
 /// The end, unless it lies after `as_of`.
 pub fn LandBattleCourse.gated_end_hour(course: LandBattleCourse, as_of: i32) -> Option<i32> { if course.end_hour is .Some(hour) && hour <= as_of { .Some(hour) } else { .None } }
 /// Whether the battle is over at `local_hour`, the last one of `span`.
-pub fn LandBattleCourse.settled(course: LandBattleCourse, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool { sys.missing() }
-pub fn LandBattleCourse.countries_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> [SideCountries; 2] { sys.missing() }
-pub fn LandBattleCourse.figures_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, format_hour: i32 -> str) -> [SideFigures; 2] { sys.missing() }
-pub fn LandBattleCourse.result_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> ResultAt { sys.missing() }
+pub fn LandBattleCourse.settled(course: LandBattleCourse, local_hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> bool {
+    if course.result is .Ongoing { return false }
+    let .Some(shown) = span else { return false }
+    let decided = course.result is .AttackerWon | .DefenderWon
+    let ended = course.gated_end_hour(as_of) is .Some(_) || decided || course.end_seen || course.reads.any({ read => read.terminal && read.hour <= as_of })
+    ended && local_hour >= shown.last
+}
+
+/// The place of the run that covers the hour.
+priv fn run_covering(course: LandBattleCourse, hour: i32) -> Option<u64> {
+    for at in 0..course.runs.len() { if course.runs[at].first_hour <= hour && hour <= course.runs[at].last_hour { return .Some(at) } }
+    .None
+}
+/// The place of the last read up to the hour.
+priv fn latest_read(course: LandBattleCourse, reach: i32) -> Option<u64> {
+    let count: u64 = 0
+    while count < course.reads.len() && course.reads[count].hour <= reach { count += 1 }
+    if count > 0 { .Some(count - 1) } else { .None }
+}
+/// `unknown`: a country of the side is missing.
+priv fn listed(slots: Vec<u32>, unknown: bool) -> SideCountries {
+    SideCountries { slots: slots.clone(), missing_reason: if unknown || slots.is_empty() { .Some(COUNTRIES_INCOMPLETE) } else { .None } }
+}
+pub fn LandBattleCourse.countries_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> [SideCountries; 2] {
+    if settled { return [listed(course.final_countries[0], course.final_countries_unknown[0]), listed(course.final_countries[1], course.final_countries_unknown[1])] }
+    if run_covering(course, local_hour) is .Some(at) {
+        return [listed(course.runs[at].countries[0], course.runs[at].countries_unknown[0]), listed(course.runs[at].countries[1], course.runs[at].countries_unknown[1])]
+    }
+    let gap = SideCountries { slots: [], missing_reason: .Some(COUNTRIES_GAP) }
+    [gap.clone(), gap]
+}
+pub fn LandBattleCourse.figures_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, format_hour: i32 -> str) -> [SideFigures; 2] {
+    let run: Option<u64> = if !settled { run_covering(course, local_hour) } else if course.runs.is_empty() { .None } else { .Some(course.runs.len() - 1) }
+    let read = latest_read(course, if settled { as_of } else { std.num.min(local_hour, as_of) })
+    let attacker = side_figures(course, 0, run, read, local_hour, settled, format_hour)
+    let defender = side_figures(course, 1, run, read, local_hour, settled, format_hour)
+    [attacker, defender]
+}
+
+priv fn known<T: std.Copy>(value: Option<T>, missing: str) -> Figure<T> { if value is .Some(own) { .Known { value: own.clone(), so_far: false } } else { .Missing(missing.clone()) } }
+/// `run` and `read` are places in the course.
+priv fn side_figures(course: LandBattleCourse, side: u64, run: Option<u64>, read: Option<u64>, local_hour: i32, settled: bool, format_hour: i32 -> str) -> SideFigures {
+    if run is .None && !settled { return SideFigures { divisions: .Missing(NOT_AT_THIS_HOUR), men: .Missing(NOT_AT_THIS_HOUR), casualties: .Missing(NOT_AT_THIS_HOUR), ic_fixed5: .Missing(NOT_AT_THIS_HOUR) } }
+    let divisions = known(if run is .Some(at) { course.runs[at].divisions[side] } else { course.peak_divisions[side] }, DIVISIONS_NOT_RECORDED)
+    let men: Figure<i64> = .Missing(if course.men_missing is .Some(why) { why.clone() } else if course.key.result_only_hour is .Some(_) { RESULT_ONLY_MEN } else { MEN_UNREAD })
+    if run is .Some(at) { men = counted(course.runs[at].men[side], false) }
+    let .Some(last) = read else {
+        let (lost_from, ic_from): (Option<i32>, Option<i32>) = (.None, .None)
+        for later in course.reads {
+            if lost_from is .None && later.manpower[side] is .Ok(_) { lost_from = .Some(later.hour) }
+            if ic_from is .None && later.ic_fixed5[side] is .Ok(_) { ic_from = .Some(later.hour) }
+        }
+        let lost = if lost_from is .Some(hour) && hour > local_hour { " until ${format_hour(hour)}" } else { "" }
+        let ic = if ic_from is .Some(hour) && hour > local_hour { " until ${format_hour(hour)}" } else { "" }
+        return SideFigures { divisions, men, casualties: .Missing("$CASUALTIES_NOT_RECORDED$lost"), ic_fixed5: .Missing("IC lost not recorded$ic") }
+    }
+    let so_far = !course.reads[last].terminal
+    let ic_fixed5 = counted(course.reads[last].ic_fixed5[side], so_far)
+    if ic_fixed5 is .Missing(_) && course.ic_missing is .Some(why) { ic_fixed5 = .Missing(why.clone()) }
+    SideFigures { divisions, men, casualties: counted(course.reads[last].manpower[side], so_far), ic_fixed5 }
+}
+priv fn counted(value: Result<i64, str>, so_far: bool) -> Figure<i64> {
+    match value {
+        .Ok(own) => .Known { value: own, so_far }
+        .Err(why) => .Missing(why.clone())
+    }
+}
+pub fn LandBattleCourse.result_at(course: LandBattleCourse, local_hour: i32, settled: bool) -> ResultAt {
+    if !settled && run_covering(course, local_hour) is .None { return .Gap { reason: GAP_RESULT_REASON } }
+    match course.result {
+        .Ongoing => .Ongoing
+        .AttackerWon => if settled { .AttackerWon } else { .UnderWay }
+        .DefenderWon => if settled { .DefenderWon } else { .UnderWay }
+        .Unknown => if !settled { .UnderWay } else if course.result_missing is .Some(why) { .Unknown { reason: why.clone() } } else { .Unknown { reason: RESULT_NOT_RECORDED } }
+    }
+}
 /// The losses up to the hour `at`, broken where nothing was recorded.
-pub fn LandBattleCourse.casualty_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] { sys.missing() }
-pub fn LandBattleCourse.division_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] { sys.missing() }
+pub fn LandBattleCourse.casualty_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] {
+    let spans: Vec<game.model.battle_link.HourSpan> = []
+    for run in course.runs { if game.model.battle_link.HourSpan.new(run.first_hour, run.last_hour) is .Some(span) { spans.push(span) } }
+    for read in course.reads { if read.terminal { spans.push(game.model.battle_link.HourSpan { first: read.hour, last: read.hour }) } }
+    let covered = game.model.battle_link.merge_spans(spans)
+    [step_series(course.reads, 0, at, covered), step_series(course.reads, 1, at, covered)]
+}
+
+/// Each read's losses until the next one, cut to the hours that were recorded.
+priv fn step_series(reads: [LossRead], side: u64, at: i32, covered: [game.model.battle_link.HourSpan]) -> Vec<ChartRun> {
+    let points: Vec<u64> = [place for place in 0..reads.len() if reads[place].hour <= at]
+    let out: Vec<ChartRun> = []
+    let broken = false
+    for index in 0..points.len() {
+        let hour = reads[points[index]].hour
+        let .Ok(value) = reads[points[index]].manpower[side] else {
+            broken = true
+            continue
+        }
+        let next = if index + 1 < points.len() { reads[points[index + 1]].hour } else { at.saturating_add(1) }
+        let last = std.num.min(std.num.max(hour, next.saturating_sub(1)), at)
+        for span in covered {
+            let (from, to) = (std.num.max(hour, span.first), std.num.min(last, span.last))
+            if from > to { continue }
+            let before = out.len()
+            let break_before = before > 0 && (broken || from != hour || out[before - 1].last_hour.to_i64() + 1 < from.to_i64())
+            out.push(ChartRun { first_hour: from, last_hour: to, value, break_before })
+        }
+        broken = false
+    }
+    out
+}
+pub fn LandBattleCourse.division_series(course: LandBattleCourse, at: i32) -> [Vec<ChartRun>; 2] {
+    [divisions_of(course, 0, at), divisions_of(course, 1, at)]
+}
+priv fn divisions_of(course: LandBattleCourse, side: u64, at: i32) -> Vec<ChartRun> {
+    let out: Vec<ChartRun> = []
+    let previous: Option<i32> = .None
+    for run in course.runs {
+        if run.first_hour > at { break }
+        let .Some(count) = run.divisions[side] else {
+            previous = .None
+            continue
+        }
+        let last_hour = std.num.min(run.last_hour, at)
+        let break_before = if previous is .Some(before) { run.first_hour.to_i64() > before.to_i64() + 1 } else { !out.is_empty() }
+        out.push(ChartRun { first_hour: run.first_hour, last_hour, value: count.to_i64(), break_before })
+        previous = .Some(last_hour)
+    }
+    out
+}
 /// The equipment lost by then, one row a name, the most first. `named` knows better names.
-pub fn LandBattleCourse.equipment_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, named: u64 -> Option<str>) -> Option<EquipmentAt> { sys.missing() }
+pub fn LandBattleCourse.equipment_at(course: LandBattleCourse, local_hour: i32, settled: bool, as_of: i32, named: u64 -> Option<str>) -> Option<EquipmentAt> {
+    let at = latest_read(course, if settled { as_of } else { std.num.min(local_hour, as_of) })?
+    let zero_counts: [u64; 2] = [0, 0]
+    let sides: [Result<Vec<MergedDesignLoss>, str>; 2] = [.Ok([]), .Ok([])]
+    for side in 0..2 {
+        match course.reads[at].equipment[side] {
+            .Ok(entries) => {
+                let (merged, zeros) = merge_equipment(entries, named)
+                sides[side] = .Ok(merged)
+                zero_counts[side] = zeros
+            }
+            .Err(why) => sides[side] = .Err(why.clone())
+        }
+    }
+    .Some(EquipmentAt { hour: course.reads[at].hour, terminal: course.reads[at].terminal, sides, zero_counts })
+}
+/// One row a name, and how many names lost nothing.
+priv fn merge_equipment(entries: [EquipmentEntry], named: u64 -> Option<str>) -> (Vec<MergedDesignLoss>, u64) {
+    let rows: Vec<MergedDesignLoss> = []
+    let places: Map<str, u64> = Map.new()
+    for item in entries {
+        let name = named(item.variant) ?? (item.name.clone() ?? "Name not recorded")
+        let at = places.get(name) ?? rows.len()
+        if at == rows.len() {
+            places.insert(name.clone(), at)
+            rows.push(MergedDesignLoss { name, name_missing: item.name_missing.clone(), amount_raw: item.amount_raw, ic_fixed5: item.ic_fixed5, designs: 1 })
+            continue
+        }
+        rows[at].amount_raw = rows[at].amount_raw.saturating_add(item.amount_raw)
+        rows[at].ic_fixed5 = both(rows[at].ic_fixed5, item.ic_fixed5)
+        rows[at].designs += 1
+        if rows[at].name_missing is .None { rows[at].name_missing = item.name_missing.clone() }
+    }
+    let count = rows.len()
+    rows.retain { row => row.amount_raw != 0 }
+    rows.sort_by { a, b => b.amount_raw.cmp(a.amount_raw).then(a.name.cmp(b.name)) }
+    let zeros = count - rows.len()
+    (rows, zeros)
+}
+priv fn both(a: Option<i64>, b: Option<i64>) -> Option<i64> { (try (a?).checked_add(b?)).ok() }
 
 /// `eq:` and `variant|amount|ic|name|missing` rows with `;` between them.
-pub fn encode_equipment_entries(entries: [EquipmentEntry]) -> str { sys.missing() }
-pub fn decode_equipment_entries(encoded: str) -> Option<Vec<EquipmentEntry>> { sys.missing() }
+pub fn encode_equipment_entries(entries: [EquipmentEntry]) -> str {
+    let out = "eq:"
+    for at in 0..entries.len() {
+        if at > 0 { out.push(";") }
+        let ic = if entries[at].ic_fixed5 is .Some(own) { "$own" } else { "" }
+        out.push("${entries[at].variant}|${entries[at].amount_raw}|$ic|")
+        push_field(mut out, entries[at].name)
+        out.push("|")
+        push_field(mut out, entries[at].name_missing)
+    }
+    out
+}
+/// `0`, or `1` and the text without `|` and `;`.
+priv fn push_field(mut out: str, text: Option<str>) {
+    let .Some(own) = text else {
+        out.push("0")
+        return
+    }
+    out.push("1")
+    out.push(own.replace("\\", "\\\\").replace("|", "\\p").replace(";", "\\s"))
+}
+priv fn take_field(raw: str) -> Option<Option<str>> {
+    if raw == "0" { return .Some(.None) }
+    if !raw.starts_with("1") { return .None }
+    let out: str = ""
+    let (at, from): (u64, u64) = (1, 1)
+    while at < raw.len() {
+        if raw.byte(at) != '\\' {
+            at += 1
+            continue
+        }
+        out.push(raw[from..at])
+        if at + 1 == raw.len() { return .None }
+        let mark = raw.byte(at + 1)
+        out.push(if mark == '\\' { "\\" } else if mark == 'p' { "|" } else if mark == 's' { ";" } else { return .None })
+        at += 2
+        from = at
+    }
+    out.push(raw[from..])
+    .Some(.Some(out))
+}
+pub fn decode_equipment_entries(encoded: str) -> Option<Vec<EquipmentEntry>> {
+    if !encoded.starts_with("eq:") { return .None }
+    let out: Vec<EquipmentEntry> = []
+    if encoded.len() == 3 { return .Some(out) }
+    for part in "${encoded[3..]}".split(";") {
+        let fields = part.split("|")
+        if fields.len() != 5 { return .None }
+        let variant = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+        let amount_raw = std.num.parse_i64(fields[1]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+        let ic_fixed5: Option<i64> = if fields[2] == "" { .None } else { .Some(std.num.parse_i64(fields[2]) catch { std.Malformed { .. } | std.Overflow {} => return .None }) }
+        out.push(EquipmentEntry { variant, name: take_field(fields[3])?, name_missing: take_field(fields[4])?, amount_raw, ic_fixed5 })
+    }
+    .Some(out)
+}

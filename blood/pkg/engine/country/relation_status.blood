@@ -6,6 +6,7 @@ pub struct RelationStatus {}
 pub const RelationStatus.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xd79480 }
 pub const RelationStatus.DIPLOMACY_STATUS: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x1f0 }
 pub const RelationStatus.MODIFIER: engine.memory.Field<RelationStatus, engine.memory.Place> = engine.memory.Field { offset: 0x130 }
+pub const RelationStatus.MILITARY_ACCESS: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x2a0 }
 pub const RelationStatus.MODIFIER_ACCUMULATOR: engine.memory.Field<RelationStatus, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
 pub const RelationStatus.OPINION: engine.memory.Field<RelationStatus, i32> = engine.memory.Field { offset: 0x300 }
 pub const RelationStatus.SUBJECT_RELATION: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x288 }

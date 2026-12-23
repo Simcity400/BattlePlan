@@ -45,13 +45,55 @@ pub struct LifecycleEvidence {
     pub observed_hour: i32
 }
 /// The state after the change, only where both sources agree.
-pub fn resolve_lifecycle_change(evidence: LifecycleEvidence) -> Lifecycle { sys.missing() }
+pub fn resolve_lifecycle_change(evidence: LifecycleEvidence) -> Lifecycle {
+    let none: Lifecycle = .NotApplicable { reason: DECISION_NO_MISSION_LIFECYCLE }
+    let unknown: Lifecycle = .NotRecorded { reason: DECISION_CONTAINER_NOT_RECORDED }
+    if evidence.container is .Some(list) && (list == TAKEN || list == REENABLE || list == REMOVAL) { return none }
+    if evidence.event_lifecycle is .None && evidence.script_lifecycle is .None { return if evidence.expects_lifecycle { unknown } else { none } }
+    let .Some(list) = evidence.container else { return unknown }
+    let .Some(instance) = evidence.script_instance else { return unknown }
+    let .Some(state) = evidence.script_lifecycle else { return unknown }
+    if !evidence.valid_operation || (evidence.event_instance ?? instance) != instance || evidence.event_lifecycle != .Some(state) { return unknown }
+    let observed_hour = evidence.observed_hour
+    if list == TIMED {
+        return match state {
+            0 => .Active
+            1 => .Completed
+            2 => .Failed { observed_hour }
+            3 => .Aborted
+            4 => .ReEnableCooldown
+            _ => .Unsupported { raw: state }
+        }
+    }
+    if list == TARGETED || list == TARGETED_TIMED {
+        return match state {
+            0 => .Available
+            1 => .Completed
+            2 => .ReEnableCooldown
+            3 => .Failed { observed_hour }
+            4 => .Aborted
+            _ => .Unsupported { raw: state }
+        }
+    }
+    unknown
+}
 
 @derive(Copy, Eq)
 pub enum EndKind { Completed, Cancelled, TimedOut, Removed }
 @derive(Copy, Eq)
 pub enum CardStatus { Active, Available, Taken, Completed, Failed, Aborted, Cancelled, TimedOut, Removed, Unsupported(i32) }
-pub fn resolve_card_status(end: Option<EndKind>, has_timer: bool, has_active_edge: bool, has_selected_edge: bool, lifecycle: Option<Lifecycle>) -> CardStatus { sys.missing() }
+pub fn resolve_card_status(end: Option<EndKind>, has_timer: bool, has_active_edge: bool, has_selected_edge: bool, lifecycle: Option<Lifecycle>) -> CardStatus {
+    if end is .None && !has_timer && !has_selected_edge && lifecycle is .Some(.Available) { return .Available }
+    if lifecycle is .Some(.Failed { .. }) { return .Failed }
+    if lifecycle is .Some(.Unsupported { raw }) { return .Unsupported(raw) }
+    match end {
+        .Some(.Completed) => .Completed
+        .Some(.Cancelled) => .Cancelled
+        .Some(.TimedOut) => .TimedOut
+        .Some(.Removed) => .Removed
+        .None => if !has_timer && !has_active_edge { .Taken } else if lifecycle is .Some(.Completed) { .Completed } else if lifecycle is .Some(.Aborted) { .Aborted } else { .Active }
+    }
+}
 
 /// One read of what a decision takes: `.None` was not read, `.Some(.None)` has no such cost.
 @derive(Copy, Eq)
@@ -73,6 +115,38 @@ priv const NOTHING: Currency = Currency { sum: game.number.Wide.ZERO, seen_value
 @derive(Copy, Eq)
 pub struct CostAccumulator { priv any_chargeable: bool, priv any_proven: bool, priv political: Currency, priv command: Currency }
 pub fn CostAccumulator.new() -> CostAccumulator { CostAccumulator { any_chargeable: false, any_proven: false, political: NOTHING, command: NOTHING } }
-pub fn CostAccumulator.push(mut costs: CostAccumulator, reading: CostReading) { sys.missing() }
-pub fn CostAccumulator.political(costs: CostAccumulator) -> CurrencyCost { sys.missing() }
-pub fn CostAccumulator.command(costs: CostAccumulator) -> CurrencyCost { sys.missing() }
+pub fn CostAccumulator.push(mut costs: CostAccumulator, reading: CostReading) {
+    let political: Option<Option<i64>> = if reading.partial_read { .None } else { reading.political }
+    let command: Option<Option<i64>> = if reading.partial_read { .None } else { reading.command }
+    let proven = political is .Some(.Some(_)) || command is .Some(.Some(_))
+    costs.any_chargeable = costs.any_chargeable || reading.chargeable
+    costs.any_proven = costs.any_proven || proven
+    count(mut costs.political, political, reading.chargeable || proven)
+    count(mut costs.command, command, reading.chargeable || proven)
+}
+/// `counts`: the reading belongs to something that costs, so an unread price is a gap.
+priv fn count(mut currency: Currency, reading: Option<Option<i64>>, counts: bool) {
+    match reading {
+        .Some(.Some(raw)) => {
+            currency.sum = currency.sum.wrapping_add(game.number.Wide.from_i64(raw))
+            currency.seen_value = true
+            currency.nonzero = currency.nonzero || raw != 0
+        }
+        .Some(.None) => {}
+        .None => currency.unread = currency.unread || counts
+    }
+}
+priv fn cost(costs: CostAccumulator, currency: Currency, no_cost: str, missing: str, partial: str) -> CurrencyCost {
+    if !costs.any_chargeable && !costs.any_proven { return .NoSelectionCost }
+    if currency.seen_value && (currency.nonzero || currency.unread) {
+        let spent_raw = game.number.Wide.ZERO.wrapping_sub(currency.sum)
+        return if currency.unread { .Partial { spent_raw, reason: partial.clone() } } else { .Known(spent_raw) }
+    }
+    if currency.unread { .NotRecorded(missing.clone()) } else { .NotApplicable(no_cost.clone()) }
+}
+pub fn CostAccumulator.political(costs: CostAccumulator) -> CurrencyCost {
+    cost(costs, costs.political, "No political power cost", "Political power cost was not recorded", "Part of the political power cost was not recorded")
+}
+pub fn CostAccumulator.command(costs: CostAccumulator) -> CurrencyCost {
+    cost(costs, costs.command, "No command power cost", "Command power cost was not recorded", "Part of the command power cost was not recorded")
+}
