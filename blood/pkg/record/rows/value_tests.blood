@@ -23,3 +23,92 @@ test "a pair is written without a count" {
     let back: [i64; 2] = Value.take(out, mut at)?
     assert back == pair
 }
+
+priv fn written<T: Value>(x: T) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    Value.put(x, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn is_kept<T: Value + std.Eq>(x: T, stored: [u8]) -> bool fails { record.Invalid } {
+    let bytes = written(x)?
+    let at: u64 = 0
+    let back: T = Value.take(bytes, mut at)?
+    bytes == stored && back == x && at == bytes.len() && bytes.len() >= Value.least<T>()
+}
+
+test "plain values have the Rust app's bytes" {
+    assert is_kept(false, b"\x00")? && is_kept(true, b"\x01")?
+    assert is_kept(0xffu8, b"\xff")? && is_kept(-0x80i8, b"\x80")?
+    assert is_kept(0u16, b"\x00")? && is_kept(0xabcdu16, b"\xcd\xd7\x02")? && is_kept(-0x8000i16, b"\xff\xff\x03")?
+    assert is_kept(0x1234_abcdu32, b"\xcd\xd7\xd2\x91\x01")? && is_kept(std.i32.MIN, b"\xff\xff\xff\xff\x0f")?
+    assert is_kept(0u64, b"\x00\x00")? && is_kept(std.u64.MAX, b"\xff\xff\xff\xff\x0f\xff\xff\xff\xff\x0f")?
+    assert is_kept(std.i64.MIN, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01")? && is_kept(std.i64.MAX, b"\xfe\xff\xff\xff\xff\xff\xff\xff\xff\x01")?
+    let some: Option<i64> = .Some(0)
+    assert is_kept(some, b"\x01\x00")?
+}
+
+@derive(Eq, Value)
+struct Reading { name: Vec<u8>, flags: [bool; 2], raw: i64, samples: Vec<Option<[i16; 2]>> }
+
+test "nested values keep their order, and are refused when they are cut" {
+    let rows: Vec<Reading> = [
+        Reading { name: [0xff, 0, 0xc3, 0x28], flags: [true, false], raw: std.i64.MIN, samples: [.None, .Some([-0x8000, 0x7fff]), .None] }
+        Reading { name: [0xff, 0, 0xc3, 0x28], flags: [false, true], raw: std.i64.MAX, samples: [.Some([0, -1]), .Some([0, -1])] }
+        Reading { name: [], flags: [false, false], raw: 0, samples: [] }
+    ]
+    let bytes = written(rows)?
+    let at: u64 = 0
+    let back: Vec<Reading> = Value.take(bytes, mut at)?
+    assert back == rows && at == bytes.len()
+    for end in 0..bytes.len() {
+        at = 0
+        let cut: Result<Vec<Reading>, record.Invalid> = try Value.take(bytes[..end], mut at)
+        assert cut is .Err(_)
+    }
+    assert written(rows[2])? == b"\x00"
+    at = 0
+    let zero: Result<Reading, record.Invalid> = try Value.take(b"\x04\x00", mut at)
+    assert zero is .Err(record.Invalid { why }) && why == "non-canonical zero field in compact struct"
+    at = 0
+    let unknown: Result<Reading, record.Invalid> = try Value.take(b"\x10", mut at)
+    assert unknown is .Err(record.Invalid { why }) && why == "unknown field bits in compact struct"
+}
+
+@derive(Eq, Value)
+struct Told { sure: Recorded<u8>, more: u8 }
+
+test "a field without a zero must stand in its struct" {
+    assert is_kept(Told { sure: .Value(0), more: 0 }, b"\x01\x00")? && !Value.has_zero<Told>()
+    let at: u64 = 0
+    let missing: Result<Told, record.Invalid> = try Value.take(b"\x00", mut at)
+    assert missing is .Err(record.Invalid { why }) && why == "missing required field in compact struct"
+    assert (try written(Told { sure: .NotRecorded, more: 1 })) is .Err(record.Invalid { why }) && why == "nested field not recorded"
+}
+
+test "counts and tags that can't be are refused" {
+    let at: u64 = 0
+    let bytes: Result<Vec<u8>, record.Invalid> = try Value.take(b"\xff\xff\xff\xff\x0f", mut at)
+    at = 0
+    let numbers: Result<Vec<u64>, record.Invalid> = try Value.take(b"\x02\x00\x00\x00", mut at)
+    at = 0
+    let pairs: Result<Vec<[i64; 2]>, record.Invalid> = try Value.take(b"\x01\x00", mut at)
+    at = 0
+    let tag: Result<Option<i64>, record.Invalid> = try Value.take(b"\x02", mut at)
+    at = 0
+    let flag: Result<bool, record.Invalid> = try Value.take(b"\xff", mut at)
+    at = 0
+    let nothing: Result<Vec<Nothing>, record.Invalid> = try Value.take(b"\x01", mut at)
+    assert bytes is .Err(_) && numbers is .Err(_) && pairs is .Err(_) && tag is .Err(_) && flag is .Err(_) && nothing is .Err(_)
+    let empty: Vec<Nothing> = []
+    let one: Vec<Nothing> = [Nothing {}]
+    assert is_kept(empty, b"\x00")? && (try written(one)) is .Err(_)
+}
+
+test "a last value may be missing" {
+    let none: Witnessed<u64> = Witnessed { value: .None }
+    let some: Witnessed<u64> = Witnessed { value: .Some(5) }
+    assert is_kept(none, b"")? && is_kept(some, b"\x00\x05")?
+    let kept: Unwritten<u64> = Unwritten { value: .Some(5) }
+    assert written(kept)?.is_empty()
+}

@@ -1,0 +1,56 @@
+namespace record.rows
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct SlotRow { @Row(key_shift: 0) slot: u32, text: Vec<u8>, count: Option<u64>, level: i64 }
+
+priv fn slot(number: u32, text: str, level: i64) -> SlotRow { SlotRow { slot: number, text: std.bytes.of_str(text), count: .None, level } }
+
+priv fn changes(new: [SlotRow], old: [SlotRow]) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    let _ = put_changes_from(new, old, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "only what differs is written, and leads to the new rows" {
+    let old = [slot(1, "a", 5), slot(4, "b", 6), slot(9, "c", 7)]
+    let new = [slot(1, "a", 5), slot(2, "new", 0), slot(9, "c", std.i64.MIN)]
+    new[2].count = .Some(std.u64.MAX)
+    let found = changed_rows(new, old)
+    assert found.changed == [ChangedRow { row: 1, before: .None, columns: 7 }, ChangedRow { row: 2, before: .Some(2), columns: 6 }]
+    assert found.gone == [uint.U128.from_u64(4)]
+    let bytes = changes(new, old)?
+    let at: u64 = 0
+    assert take_changes_onto(old.to_vec(), bytes, mut at)? == new
+    assert at == bytes.len()
+    let out = std.bytes.Bytes.new()
+    assert !put_changes_from(old, old, mut out)?
+    assert out.view_of() == b"\x00\x00\x00\x00\x00\x00\x00\x00"
+}
+
+priv fn refusal(old: Vec<SlotRow>, bytes: [u8]) -> str {
+    let at: u64 = 0
+    if (try take_changes_onto(old.clone(), bytes, mut at)) is .Err(record.Invalid { why }) { why.clone() } else { "read" }
+}
+
+test "changes that fit no table are refused" {
+    let old: Vec<SlotRow> = [slot(1, "a", 5)]
+    // One change of slot 2 that names only its level; one of slot 1 that names no column, or a fourth; slot 3 deleted.
+    assert refusal(old, b"\x01\x00\x00\x00\x02\x04\x02\x00\x00\x00\x00") == "inserted row requires every field"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
+    assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x03") == "delta deletes an absent key"
+    assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x01") == "read"
+    assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x80\x80\x80\x80\x10") == "row key exceeds native width"
+    assert refusal(old, b"\x01\x00\x00") == "truncated field"
+    let highest: Vec<SlotRow> = [slot(1, "a", std.i64.MAX)]
+    assert refusal(highest, b"\x01\x00\x00\x00\x01\x04\x02\x00\x00\x00\x00") == "numeric delta exceeds native field range"
+}
+
+test "rows out of order or with one key twice are no table" {
+    assert (try check_rows([slot(2, "", 0), slot(1, "", 0)])) is .Err(_)
+    assert (try check_rows([slot(1, "", 0), slot(1, "", 0)])) is .Err(_)
+    check_rows([slot(1, "", 0), slot(2, "", 0)])?
+    let out = std.bytes.Bytes.new()
+    assert (try put_rows([slot(2, "", 0), slot(1, "", 0)], mut out)) is .Err(record.Invalid { why }) && why == "row keys decreased"
+}
