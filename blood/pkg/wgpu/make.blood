@@ -134,9 +134,12 @@ pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs
 /// What a shader finds at a binding.
 @derive(Copy, Eq)
 pub enum Reads {
+    /// `moves` takes an offset with each `set_group`.
     Uniform { size: u64, moves: bool }
-    /// `written` where the shader also writes it. `moves` in both takes an offset with each `set_group`.
-    Storage { size: u64, moves: bool, written: bool }
+    Storage { size: u64, moves: bool }
+    /// A buffer the shader also writes. It never moves: wgpu 29 forgets what was written at an offset, and the next
+    /// submission clears it (wgpu 30 does not). A group for each place does the same.
+    Written { size: u64 }
     Texture { sample: TextureSampleType, dimension: TextureViewDimension, multisampled: bool }
     StorageTexture { access: StorageTextureAccess, format: TextureFormat, dimension: TextureViewDimension }
     Sampler(SamplerBindingType)
@@ -160,7 +163,8 @@ priv fn Slot.raw(slot: Slot) -> CLayoutEntry {
     }
     match slot.reads {
         .Uniform { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .Uniform, dynamic: bit(moves), min_size: size }
-        .Storage { size, moves, written } => entry.buffer = CBufferLayout { next: 0, kind: if written { .Storage } else { .ReadOnlyStorage }, dynamic: bit(moves), min_size: size }
+        .Storage { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .ReadOnlyStorage, dynamic: bit(moves), min_size: size }
+        .Written { size } => entry.buffer = CBufferLayout { next: 0, kind: .Storage, dynamic: 0, min_size: size }
         .Texture { sample, dimension, multisampled } => entry.texture = CTextureLayout { next: 0, sample, dimension, multisampled: bit(multisampled) }
         .StorageTexture { access, format, dimension } => entry.storage_texture = CStorageTextureLayout { next: 0, access, format, dimension }
         .Sampler(kind) => entry.sampler = CSamplerLayout { next: 0, kind }
