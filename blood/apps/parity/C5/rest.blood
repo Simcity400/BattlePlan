@@ -6,14 +6,16 @@ const PLAYERS: u64 = 9
 fn show_config(config: content.settings.config.Config) -> str { one_line(config.text()) }
 fn configs(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } {
     for at in 0u64..16 {
-        let folders = sys.process.Folders.under("$work/chosen/$at/config", "$work/chosen/$at/local")
+        let folders = sys.process.Folders.under("$work\\chosen\\$at\\config", "$work\\chosen\\$at\\local")
         let own = "$work/chosen/$at/config"
+        let path = try content.settings.config.Config.path(folders)
+        out.push_str("path $at | ${match path { .Ok(path) => one_line(path), .Err(failure) => refused(failure.why) }}\n")
         let read = try content.settings.config.Config.load(folders)
         match read {
             .Ok(config) => {
                 out.push_str("chosen $at | ${show_config(config)}\n")
                 let options = try config.resolve_options(folders)
-                out.push_str("options $at | ${match options { .Ok(options) => one_line("${options.game_dir} ${options.user_dir} ${options.cache_dir}".replace("\\", "/")), .Err(failure) => refused(failure.why) }}\n")
+                out.push_str("options $at | ${match options { .Ok(options) => one_line("${options.game_dir} ${options.user_dir} ${options.cache_dir}"), .Err(failure) => refused(failure.why) }}\n")
             }
             .Err(failure) => out.push_str("chosen $at | !${told_config(failure.why, own)}\n")
         }

@@ -37,10 +37,11 @@ fn configs(out: &mut String, work: &Path, game: &str) {
         let path = Config::path_in(&folders).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         if let Some(text) = text { fs::write(&path, text).unwrap(); }
+        writeln!(out, "path {at} | {}", one_line(&path.display().to_string())).unwrap();
         let told = |why: String| { let why = why.replace(&path.display().to_string(), "FILE"); if why.contains(" at line ") || why.contains("not text") { "?".to_owned() } else { why } };
         let read = Config::load_in(&folders).map_err(|why| told(why.to_string()));
         writeln!(out, "chosen {at} | {}", said(read.clone(), |config| one_line(&serde_json::to_string_pretty(&config).unwrap()))).unwrap();
-        if let Ok(config) = read { writeln!(out, "options {at} | {}", said(config.resolve_options_in(&folders), |options| one_line(&format!("{} {} {}", options.game_dir.display(), options.user_dir.display(), options.cache_dir.display()).replace('\\', "/")))).unwrap(); }
+        if let Ok(config) = read { writeln!(out, "options {at} | {}", said(config.resolve_options_in(&folders), |options| one_line(&format!("{} {} {}", options.game_dir.display(), options.user_dir.display(), options.cache_dir.display())))).unwrap(); }
     }
 }
 fn findings(out: &mut String) {
