@@ -23,7 +23,7 @@ pub fn open(file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn FileSo
     Ok(Arc::new(crate::file::File::open(file)?))
 }
 
-pub fn capture_of(capture: recording_format::Capture) -> CaptureMode {
+pub(crate) fn capture_of(capture: recording_format::Capture) -> CaptureMode {
     match capture {
         recording_format::Capture::Full => CaptureMode::Full,
         recording_format::Capture::Map => CaptureMode::Map,

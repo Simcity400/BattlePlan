@@ -22,7 +22,7 @@ const MISSING_SUMMARY: &str = "land.division-choices is missing a required colum
 const SUMMARY_PLACE: &str = "The division summary has no place";
 const OWNER_UNNAMED: &str = "The recording names no country by this division's owner tag at this hour";
 
-pub const SHOW_OPTION: OptionSpec = OptionSpec {
+pub(crate) const SHOW_OPTION: OptionSpec = OptionSpec {
     name: "show",
     label: "Show",
     kind: OptionKind::Choice {
@@ -123,7 +123,7 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     }
 }
 
-pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let picked = views::choices::one(options, beside, &DIVISION_OPTION)?;
     let st = &picked.state.table;
     let col = |k: &str| st.column(k).ok_or_else(|| MISSING_SUMMARY.to_owned());

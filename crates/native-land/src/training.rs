@@ -26,16 +26,16 @@ pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Manpo
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "On an order's row, its recorded deployment priority named through the recording's interface definitions and localisation; not applicable on a division's row").label("Priority");
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The order's place in its country's training queue, or the division's place in its order, as the game orders them").label("Order");
 
-pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial Waves Remaining");
+pub(crate) const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial Waves Remaining");
 pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an order's row, one when the order is recorded as closed, zero when it is not; not applicable on a division's row").label("Closed");
-pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government In Exile");
+pub(crate) const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government In Exile");
 
 pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable when the game holds none for the order, and on a division's row").label("Location");
 pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "On an equipment type's row under a division, the items of the type the division holds, five decimals; not recorded with the reason while the held equipment cannot be compared with the need; not applicable on an order's or a division's row").label("Held").unit("Items").decimals(5);
 pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "On an equipment type's row under a division, the items of the type its template needs, five decimals; not applicable on an order's or a division's row").label("Need").unit("Items").decimals(5);
 pub const COLUMNS: [ColumnSpec; 17] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL, WAVES, CLOSED, EXILE, LOCATION, HELD, NEED];
 
-pub static TRAINING_QUEUE: Descriptor = Descriptor {
+pub(crate) static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
     version: 1,
     title: "Training queue",
@@ -97,7 +97,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const UNPLACED: &str = "Some training orders are not listed because their country is not known at this hour";
 const NO_MAXIMUM: &str = "Maximum training not recorded";
-pub const ZERO_MAXIMUM: &str = "The game holds this division's maximum training at zero at this hour";
+pub(crate) const ZERO_MAXIMUM: &str = "The game holds this division's maximum training at zero at this hour";
 pub const NO_LOCATION: &str = "The game holds no deployment province for this order";
 const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
 const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";

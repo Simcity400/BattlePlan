@@ -316,7 +316,7 @@ pub fn count_with_history(memory: &impl Memory, base: usize, game_state: usize) 
 }
 
 #[cfg(test)]
-pub fn walk_with_history(
+pub(crate) fn walk_with_history(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

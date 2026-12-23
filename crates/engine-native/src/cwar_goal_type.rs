@@ -4,7 +4,6 @@ use engine_native_memory::{Memory, read};
 
 pub const VTABLE_RVA: Rva = Rva(0x029b_9b20);
 pub const TOKEN: usize = 8;
-pub const WAR_NAME: usize = 0x2a8;
 
 pub fn token(memory: &impl Memory, base: usize, pointer: usize) -> Result<u32, &'static str> {
     if pointer == 0

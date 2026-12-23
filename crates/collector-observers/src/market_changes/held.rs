@@ -464,7 +464,7 @@ fn authenticate_country(
     }
     Ok(())
 }
-pub fn seed_country(memory: &impl Memory, base: usize, country: engine_native_memory::country_identity::Country, manager: usize) {
+pub(crate) fn seed_country(memory: &impl Memory, base: usize, country: engine_native_memory::country_identity::Country, manager: usize) {
     if !ENABLED.load(Ordering::SeqCst) {
         return;
     }

@@ -5,7 +5,7 @@ use webp_animation::{AnimParams, ColorMode, Encoder, EncoderOptions, EncodingCon
 use crate::Quality;
 use crate::loops::milliseconds;
 
-pub const TARGET_PASSES: usize = 6;
+pub(crate) const TARGET_PASSES: usize = 6;
 const BLOCK: usize = 8;
 
 pub fn quality(quality: Quality) -> f32 {

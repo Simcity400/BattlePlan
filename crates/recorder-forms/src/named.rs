@@ -12,7 +12,7 @@ pub fn label_of(name: &str) -> Option<Label> {
     catalogue::registry().labels.iter().find(|(dataset, _)| *dataset == name).map(|&(_, label)| label)
 }
 
-pub fn labels_bytes(labels: &[(Arc<str>, NameKey)]) -> Vec<u8> {
+pub(crate) fn labels_bytes(labels: &[(Arc<str>, NameKey)]) -> Vec<u8> {
     let mut w = Writer::default();
     w.list(labels, |w, (column, key)| {
         w.str(column);
@@ -40,15 +40,15 @@ pub fn labelled(dataset: &'static str, mut columns: Vec<Column>, stored: &[u8], 
     Ok(columns)
 }
 
-pub fn finish_of(name: &str) -> Option<Finish> {
+pub(crate) fn finish_of(name: &str) -> Option<Finish> {
     catalogue::registry().finishes.iter().find(|(dataset, _)| *dataset == name).map(|&(_, finish)| finish)
 }
 
-pub fn naming_of(name: &str) -> Option<&'static Naming> {
+pub(crate) fn naming_of(name: &str) -> Option<&'static Naming> {
     catalogue::registry().namings.iter().find(|naming| naming.dataset == name)
 }
 
-pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
+pub(crate) fn refused_cell(kind: CellKind, why: &str) -> Cell {
     let why = dataset::fold::reason(if why.is_empty() { UNRESOLVED } else { why });
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
@@ -125,7 +125,7 @@ impl Columns {
     }
 
     #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its cached cells, its mutable cells, the hour asked, the recording's facts and the countries held at that hour together")]
-    pub fn fill_pure_cached(&self, naming: &Naming, key: &str, found: Option<&[Cell]>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
+    pub(crate) fn fill_pure_cached(&self, naming: &Naming, key: &str, found: Option<&[Cell]>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
         for (at, cell) in &self.refused {
             cells[*at] = cell.clone();
         }
@@ -174,7 +174,7 @@ impl Columns {
     }
 
     #[expect(clippy::too_many_arguments, reason = "a shallow row fill checks the shallow resolver before falling back to full naming")]
-    pub fn fill_shallow(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
+    pub(crate) fn fill_shallow(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
         if let Some(shallow) = naming.shallow
             && let Some(found) = shallow(facts, cells, name_key)
         {
@@ -278,7 +278,7 @@ impl Columns {
         }
     }
 
-    pub fn holds_no_country(&self, naming: &Naming, key: &str, cells: &[Cell], asked: i32, identities: &Identities) -> bool {
+    pub(crate) fn holds_no_country(&self, naming: &Naming, key: &str, cells: &[Cell], asked: i32, identities: &Identities) -> bool {
         let Some(country) = naming.country.filter(|country| matches!((country.row)(key), Row::Country | Row::Both)) else { return false };
         let part = match country.part {
             Part::Key => Some(key),

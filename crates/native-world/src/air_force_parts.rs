@@ -30,9 +30,9 @@ pub const MEASURE_PARAM: ParamSpec = ParamSpec {
     meaning: "Whether the count is of aircraft in air wings, of air wings, of the air force's manpower, or the IC value of its aircraft",
 };
 
-pub const VALUE_DECIMALS: u8 = 5;
+pub(crate) const VALUE_DECIMALS: u8 = 5;
 
-pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
+pub(crate) static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
     version: 2,
     title: "Air force mix by country",
@@ -110,7 +110,7 @@ pub static MIX: View = View {
 };
 
 pub const NO_PARTS: &str = "Manpower has no breakdown: it is recorded as one figure for the whole air force, not per aircraft type.";
-pub const SHOW_AIRCRAFT: &str = "Show Aircraft";
+pub(crate) const SHOW_AIRCRAFT: &str = "Show Aircraft";
 
 fn mix(o: &views::Options) -> Bind {
     let nothing = (!crate::air_force::WITH_PARTS.contains(&o.choice(crate::air_force::MEASURE.name))).then(|| widget_data::body::Empty::new(views::army_size::NO_BREAKDOWN).offering(Some(widget_data::body::Pick::new(crate::air_force::MEASURE.name, crate::air_force::WITH_PARTS[0], SHOW_AIRCRAFT))));
@@ -118,7 +118,7 @@ fn mix(o: &views::Options) -> Bind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Part {
+pub struct Part {
     pub(crate) key: String,
     pub(crate) label: String,
     pub(crate) order: Option<u32>,
@@ -150,11 +150,11 @@ fn part_words(key: &str) -> Option<String> {
     };
     Some(words.to_owned())
 }
-pub const MANPOWER_FIGHTS_FOR: &str = "Air force manpower is counted for the country that owns the wings, not for the country they fight for";
-pub const MANPOWER_PARTS: &str = "Air force manpower is recorded per country, not per aircraft type, so it has no parts";
+pub(crate) const MANPOWER_FIGHTS_FOR: &str = "Air force manpower is counted for the country that owns the wings, not for the country they fight for";
+pub(crate) const MANPOWER_PARTS: &str = "Air force manpower is recorded per country, not per aircraft type, so it has no parts";
 const NO_MANPOWER_ROW: &str = "Deployed manpower was not recorded for this country at this hour";
 const NO_MANPOWER: &str = "Air force manpower was not recorded at this hour";
-pub const UNIDENTIFIED_DESIGN: &str = "An aircraft in a wing has no identified design, so its IC cost is not known";
+pub(crate) const UNIDENTIFIED_DESIGN: &str = "An aircraft in a wing has no identified design, so its IC cost is not known";
 const TOO_LARGE: &str = "This IC value is too large to show";
 const FIGURES: usize = 4;
 

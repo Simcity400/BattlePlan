@@ -210,7 +210,7 @@ impl AirDefines {
             known,
         ))
     }
-    pub fn show_ports(&self, raw: Option<i64>, shared: bool, fog: bool) -> Option<bool> {
+    pub(crate) fn show_ports(&self, raw: Option<i64>, shared: bool, fog: bool) -> Option<bool> {
         if !self.enabled {
             return Some(false);
         }

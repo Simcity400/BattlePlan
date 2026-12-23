@@ -16,7 +16,7 @@ use widget_core::{Fact, Format, Look, Out, Shown, Value};
 use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
-pub const NOT_ACCOUNTED: &str = "Not accounted for";
+pub(crate) const NOT_ACCOUNTED: &str = "Not accounted for";
 pub const IDLE: &str = widget_core::missing::BLANK_VALUE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,7 +83,7 @@ pub fn category_paint(c: &crate::scale::Category, series: &Dealt<Arc<str>>) -> O
     c.paint.and_then(|p| series.paint(&c.key, p))
 }
 
-pub fn category_colour(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Option<Color> {
+pub(crate) fn category_colour(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Option<Color> {
     let colour = match (c.ramp_at(), c.paint) {
         (Some((Ramp::Status, t)), _) => status_colour(t, cx),
         (Some((ramp, t)), _) => cx.tokens.ramp(kind_of(ramp)).at(t).into(),
@@ -94,7 +94,7 @@ pub fn category_colour(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx:
     Some(Color::rgba(floored.r, floored.g, floored.b, colour.a()))
 }
 
-pub fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
+pub(crate) fn status_colour(t: f32, cx: &Ctx<'_>) -> Color {
     let middle = cx.styles.heat_lanes.status_warn_ratio.clamp(f32::EPSILON, 1.0 - f32::EPSILON);
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
     let (bad, warn, good): (Color, Color, Color) = (cx.tokens.colour(ColourRole::StateBad).into(), cx.tokens.colour(ColourRole::StateCaution).into(), cx.tokens.colour(ColourRole::StateGood).into());
@@ -120,7 +120,7 @@ pub fn compact_text(v: &Value, format: &Format) -> (String, Look) {
     (drawn, t.look)
 }
 
-pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> RampKey {
+pub(crate) fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> RampKey {
     match ends {
         Some((low, high)) => RampKey { ramp: span.ramp, reversed: span.reversed, low: (low.to_owned(), Look::Figure), high: (high.to_owned(), Look::Figure) },
         None => RampKey { ramp: span.ramp, reversed: span.reversed, low: compact_text(&span.low, format), high: compact_text(&span.high, format) },
@@ -140,7 +140,7 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
 }
 
 impl Legend {
-    pub fn category_swatch(&self, key: &str) -> Option<Swatch> {
+    pub(crate) fn category_swatch(&self, key: &str) -> Option<Swatch> {
         let entry = self.entries.iter().find(|e| e.id.as_deref() == Some(key))?;
         match entry.look {
             Sample::Fill(colour) => Some(Swatch::Legend(colour, Pattern::Solid)),
@@ -428,7 +428,7 @@ pub fn place(legend: &Legend, rect: Rect, max_lines: usize, step: f32, ramp_radi
     Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
-pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
+pub(crate) fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_radius: f32, cx: &Ctx<'_>) -> Placed {
     let l = &cx.styles.legend;
     let all = items(legend);
     let fit = ((rect.height() / row_h.max(1.0)).floor() as usize).max(1);
@@ -453,7 +453,7 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
     Placed { marks: pen.marks, ramp, hits: pen.hits, more: more_key(&all, shown, cx) }
 }
 
-pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
+pub(crate) fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
     let rect = rect.into();
     if let Some(hatch) = missing_cell_hatch(rect.to, radius, cx) {
         out.b.hatch(key, rect, &hatch);

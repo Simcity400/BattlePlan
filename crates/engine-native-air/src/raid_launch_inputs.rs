@@ -38,8 +38,8 @@ pub const MODIFIERS: usize = 6;
 const AIR_RANGE: usize = 0;
 pub const MAX_COMMAND_POWER: usize = 3;
 pub const MAX_COMMAND_POWER_MULT: usize = 4;
-pub const AIR_ACE_BONUSES: usize = 2;
-pub const ACE_EFFECTIVENESS: usize = 5;
+pub(crate) const AIR_ACE_BONUSES: usize = 2;
+pub(crate) const ACE_EFFECTIVENESS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Keys {
@@ -72,7 +72,7 @@ impl Keys {
     }
 }
 
-pub const ACE_TYPE_DEFINITION: usize = 0x170;
+pub(crate) const ACE_TYPE_DEFINITION: usize = 0x170;
 pub const ACE_TYPE_MODIFIERS: usize = 0x38 + 0x10;
 const RESERVATION: usize = 8;
 

@@ -34,7 +34,7 @@ impl Kept {
         }
     }
 
-    pub fn of_number(number: i64) -> Option<Self> {
+    pub(crate) fn of_number(number: i64) -> Option<Self> {
         Some(match number {
             -1 => Self::Fresh,
             -2 => Self::Unobserved,
@@ -79,7 +79,7 @@ pub fn engaged_seen(flag: Engaged) -> Option<bool> {
     }
 }
 
-pub fn land_hour<F: Tables + ?Sized>(frame: &F, flag: &dyn Fn(u64) -> Engaged) -> io::Result<IconHour> {
+pub(crate) fn land_hour<F: Tables + ?Sized>(frame: &F, flag: &dyn Fn(u64) -> Engaged) -> io::Result<IconHour> {
     let sides = engagement_progress_sides(frame)?;
     let combats = crate::read::available::<tables::LandCombats, F>(frame)?;
     Ok(IconHour {

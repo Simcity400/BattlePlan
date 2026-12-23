@@ -25,28 +25,28 @@ pub const SECTIONS: &[(&str, &[Key])] = &[
     ("Countries", &[Key::Names]),
 ];
 
-pub const RESET_OVERRIDES: &str = "Reset Overrides";
+pub(crate) const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
-pub const COUNTRY_COLOURS: &str = "Country Colours";
-pub const RECORDED_COLOURS: &str = "Recorded Colours";
-pub const RECORDED_COLOURS_NOTE: &str = "Adjusted improves contrast. Raw keeps the game’s brightness.";
+pub(crate) const COUNTRY_COLOURS: &str = "Country Colours";
+pub(crate) const RECORDED_COLOURS: &str = "Recorded Colours";
+pub(crate) const RECORDED_COLOURS_NOTE: &str = "Adjusted improves contrast. Raw keeps the game’s brightness.";
 pub const ADJUSTED: &str = "Adjusted";
 pub const RAW: &str = "Raw";
 pub const COLOUR_SATURATION: &str = "Colour Saturation";
-pub const COLOUR_SATURATION_NOTE: &str = "100% matches the theme. The default is 120%.";
-pub const EXPANDED_WIDGETS: &str = "Expanded Widgets";
-pub const TOP_CENTRE: &str = "Top Centre";
-pub const TOP_LEFT: &str = "Top Left";
+pub(crate) const COLOUR_SATURATION_NOTE: &str = "100% matches the theme. The default is 120%.";
+pub(crate) const EXPANDED_WIDGETS: &str = "Expanded Widgets";
+pub(crate) const TOP_CENTRE: &str = "Top Centre";
+pub(crate) const TOP_LEFT: &str = "Top Left";
 
-pub fn widgets_count(count: usize) -> String {
+pub(crate) fn widgets_count(count: usize) -> String {
     widget_core::format::counted(count, "Widget", "Widgets")
 }
 
-pub fn overridden_head(count: usize) -> String {
+pub(crate) fn overridden_head(count: usize) -> String {
     format!("Overridden In {}", widgets_count(count))
 }
 
-pub fn reset_question(count: usize) -> String {
+pub(crate) fn reset_question(count: usize) -> String {
     if count == 1 { "Reset 1 widget to the default?".to_owned() } else { format!("Reset {count} widgets to the default?") }
 }
 

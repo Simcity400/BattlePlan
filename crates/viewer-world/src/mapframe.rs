@@ -289,7 +289,7 @@ impl Presentation {
         self.advance(time, &visible, camera.free().is_none())
     }
 
-    pub fn update_if_changed(
+    pub(crate) fn update_if_changed(
         &mut self,
         camera: Camera,
         size: [u32; 2],

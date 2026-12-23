@@ -12,9 +12,9 @@ use recording_format::RecordingFile;
 use crate::cache::{expected_groups, version_of};
 
 pub const FORM_CACHE_ENV: &str = "BATTLEPLAN_FORM_CACHE";
-pub const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
-pub const DEFAULT_FORM_CACHE_MAX_BYTES: u64 = 2 << 30;
-pub const PRIMARY_SECTION: &str = "bp.primary";
+pub(crate) const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
+pub(crate) const DEFAULT_FORM_CACHE_MAX_BYTES: u64 = 2 << 30;
+pub(crate) const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
@@ -127,7 +127,7 @@ pub fn cache_root() -> PathBuf {
     }
 }
 
-pub fn max_cache_bytes() -> u64 {
+pub(crate) fn max_cache_bytes() -> u64 {
     std::env::var(FORM_CACHE_MAX_BYTES_ENV)
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
@@ -232,7 +232,7 @@ fn try_lock_dir_shared(dir: &Path) -> Option<ActiveCacheGuard> {
     Some(ActiveCacheGuard { lock })
 }
 
-pub fn bucket_file_name(groups: &[String]) -> String {
+pub(crate) fn bucket_file_name(groups: &[String]) -> String {
     let mut sorted: Vec<(&str, u32)> = groups
         .iter()
         .map(|name| (name.as_str(), version_of(name).unwrap_or(0)))
@@ -319,7 +319,7 @@ pub fn publish_shard(
     }
 }
 
-pub fn touch_used(dir: &Path) {
+pub(crate) fn touch_used(dir: &Path) {
     let marker = dir.join(USED_MARKER);
     if let Ok(meta) = fs::metadata(&marker)
         && let Ok(modified) = meta.modified()
@@ -450,14 +450,7 @@ fn present_covers_groups(present: &BTreeMap<String, (u32, bool)>, groups: &[Stri
     !groups.is_empty()
 }
 
-pub fn overlay_covers_groups(overlay: &RecordingFile, groups: &[String]) -> bool {
-    let Some(present) = file_verified_forms(overlay) else {
-        return false;
-    };
-    present_covers_groups(&present, groups)
-}
-
-pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
+pub(crate) fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -472,7 +465,7 @@ pub fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<Re
     }
 }
 
-pub fn open_valid_overlay_for_groups(
+pub(crate) fn open_valid_overlay_for_groups(
     primary: &RecordingFile,
     path: &Path,
     groups: &[String],

@@ -100,7 +100,7 @@ thread_local! {
     static STORED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub trait ReadExtent {
+pub(crate) trait ReadExtent {
     fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused>;
     fn read_from_checked<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, skip_check: bool) -> Result<Vec<u8>, Refused>;
     fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused>;
@@ -195,7 +195,7 @@ pub(crate) fn open_section(kind: SectionKind, raw: &[u8]) -> Result<Bytes<'_>, R
     Ok(bytes)
 }
 
-pub fn root_digest(bytes: &[u8]) -> [u8; 16] {
+pub(crate) fn root_digest(bytes: &[u8]) -> [u8; 16] {
     let hash = blake3::hash(bytes);
     let mut digest = [0; 16];
     digest.copy_from_slice(&hash.as_bytes()[..16]);
@@ -212,7 +212,7 @@ pub fn footer(root: u64, stored: u64, digest: &[u8; 16]) -> [u8; FOOTER_BYTES] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Footer {
+pub(crate) struct Footer {
     pub root: u64,
     pub stored: u64,
     pub digest: [u8; 16],
@@ -234,14 +234,9 @@ impl Footer {
     }
 }
 
-pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
+pub(crate) fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
     let footer = Footer::fields(bytes, end);
     (bytes[32..] == *FOOTER_MAGIC && footer.fits()).then_some(footer)
-}
-
-pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
-    let (footer, root, _) = recover_root(file)?;
-    Ok((footer, root))
 }
 
 pub(crate) fn recover_root<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize), Refused> {

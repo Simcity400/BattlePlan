@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Token};
 
-pub const FIRST_CHECK_SECONDS: f64 = 15.0;
-pub const CHECK_EVERY_SECONDS: f64 = 240.0;
+pub(crate) const FIRST_CHECK_SECONDS: f64 = 15.0;
+pub(crate) const CHECK_EVERY_SECONDS: f64 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Offer {
@@ -110,8 +110,8 @@ impl Event for UpdateEvent {
     }
 }
 
-pub const NOTHING_TO_INSTALL: &str = "No update has been downloaded.";
-pub const WAIT_TO_CHANGE: &str = "Wait for the update to finish before changing the channel.";
+pub(crate) const NOTHING_TO_INSTALL: &str = "No update has been downloaded.";
+pub(crate) const WAIT_TO_CHANGE: &str = "Wait for the update to finish before changing the channel.";
 
 pub const CHECK_FAILED_NOTICE: &str = "update check";
 pub const DOWNLOAD_FAILED_NOTICE: &str = "update download";
@@ -152,7 +152,7 @@ impl Update {
         &self.release_notes
     }
 
-    pub fn installable(&self) -> bool {
+    pub(crate) fn installable(&self) -> bool {
         matches!(self.state, Updating::Downloaded { .. } | Updating::InstallFailed { .. })
     }
 
@@ -164,7 +164,7 @@ impl Update {
         }
     }
 
-    pub fn channel_locked(&self) -> Option<&'static str> {
+    pub(crate) fn channel_locked(&self) -> Option<&'static str> {
         matches!(self.state, Updating::Downloading { .. } | Updating::Installing { .. }).then_some(WAIT_TO_CHANGE)
     }
 

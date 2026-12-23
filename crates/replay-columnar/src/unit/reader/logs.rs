@@ -9,7 +9,7 @@ use crate::{
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
-    ops::{Range, RangeInclusive},
+    ops::{Range},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +38,7 @@ pub fn log_state<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind]
     log_state_named(source, pages, kinds, table, at).map(|(state, _)| state)
 }
 
-pub fn log_state_named<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, at: usize) -> io::Result<(TableState, HashMap<u32, Vec<u8>>)> {
+pub(crate) fn log_state_named<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, at: usize) -> io::Result<(TableState, HashMap<u32, Vec<u8>>)> {
     if !class_of(pages.get(..=at).ok_or_else(|| invalid("No such block page"))?, table)? {
         return Err(not_a_log(table));
     }
@@ -237,21 +237,6 @@ fn finished(part: &Part) -> io::Result<()> {
     Ok(())
 }
 
-
-fn hour_of(event: &LogEvent<'_>) -> Option<u16> {
-    match *event {
-        LogEvent::Appended { hour, .. } | LogEvent::Forgotten { hour, .. } => Some(hour),
-        LogEvent::Named { .. } => None,
-    }
-}
-
-fn row_of<'a>(event: &LogEvent<'a>) -> Option<(u64, &'a TableState, u32)> {
-    match *event {
-        LogEvent::Appended { ordinal, rows, at, .. } => Some((ordinal, rows, at)),
-        LogEvent::Forgotten { .. } | LogEvent::Named { .. } => None,
-    }
-}
-
 struct Names<'a> {
     source: &'a dyn Extents,
     kinds: &'a [Kind],
@@ -318,95 +303,25 @@ impl<'a> Names<'a> {
     }
 }
 
-fn read_block<'a, P: PageEntry>(
-    source: &dyn Extents,
-    pages: &'a [P],
-    at: usize,
-    kinds: &[Kind],
-    table: usize,
-    columns: &[usize],
-    wanted: &dyn Fn(u16) -> bool,
-    keep: &dyn Fn(u16) -> bool,
-    names: &mut Names<'a>,
-    each: &mut dyn FnMut(u16, LogEvent<'_>),
-) -> io::Result<()> {
-    let page = &pages[at];
-    let hours = page.hours();
-    let entry = page.table_entry(table).expect("table entry");
-    let Some(last) = entry.parts.iter().rposition(|part| wanted(part.first)) else { return Ok(()) };
-    names.block(pages, at);
-    let mut cursor = LogCursor::new(kinds, columns, entry.parts[0].first);
-    let mut next = 0;
-    let end = entry.parts.get(last + 1).map_or(hours - 1, |following| following.first - 1);
-    loop {
-        let mut failed = None;
-        let advanced = cursor.advance(end, &mut |event| {
-            let Some(hour) = hour_of(&event) else { return };
-            if failed.is_some() || !keep(hour) {
-                return;
-            }
-            if let Some((ordinal, rows, at)) = row_of(&event) {
-                super::record_log_span_row(columns.len());
-                if let Err(error) = names.hand(ordinal, rows, at, &mut |named| each(hour, named)) {
-                    failed = Some(error);
-                    return;
-                }
-            }
-            each(hour, event);
-        })?;
-        if let Some(error) = failed {
-            return Err(error);
-        }
-        match advanced {
-            Advanced::Reached => return Ok(()),
-            Advanced::Missing { .. } => {
-                let Some(part) = entry.parts.get(next) else { return Ok(()) };
-                let part_last = entry.parts.get(next + 1).map_or(hours - 1, |following| following.first - 1);
-                let mut part = fetch(source, part, part_last, columns, cursor.prefix().as_ref())?;
-                names.part(&mut part);
-                cursor.push(part);
-                next += 1;
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
-enum Asked<'a> {
-    At(&'a [u64]),
-    Run(u64, u64),
-}
+struct Asked(u64, u64);
 
-impl Asked<'_> {
+impl Asked {
     fn get(&self, index: usize) -> Option<u64> {
-        match *self {
-            Asked::At(ordinals) => ordinals.get(index).copied(),
-            Asked::Run(from, to) => from.checked_add(index as u64).filter(|&ordinal| ordinal < to),
-        }
+        self.0.checked_add(index as u64).filter(|&ordinal| ordinal < self.1)
     }
 
     fn last(&self) -> Option<u64> {
-        match *self {
-            Asked::At(ordinals) => ordinals.last().copied(),
-            Asked::Run(from, to) => (to > from).then(|| to - 1),
-        }
+        (self.1 > self.0).then(|| self.1 - 1)
     }
 
     fn len(&self) -> u64 {
-        match *self {
-            Asked::At(ordinals) => ordinals.len() as u64,
-            Asked::Run(from, to) => to.saturating_sub(from),
-        }
+        self.1.saturating_sub(self.0)
     }
 
     fn within(&self, from: u64, to: u64) -> Self {
-        match *self {
-            Asked::At(ordinals) => Asked::At(&ordinals[ordinals.partition_point(|&ordinal| ordinal < from)..ordinals.partition_point(|&ordinal| ordinal < to)]),
-            Asked::Run(start, end) => {
-                let start = start.max(from);
-                Asked::Run(start, end.min(to).max(start))
-            }
-        }
+        let start = self.0.max(from);
+        Self(start, self.1.min(to).max(start))
     }
 }
 
@@ -469,7 +384,7 @@ struct Found {
     ordinal: u64,
 }
 
-fn part_rows(part: &mut Part, kinds: &[Kind], columns: &[usize], ordinal: u64, asked: Asked<'_>, found: &mut Vec<Found>) -> io::Result<TableState> {
+fn part_rows(part: &mut Part, kinds: &[Kind], columns: &[usize], ordinal: u64, asked: Asked, found: &mut Vec<Found>) -> io::Result<TableState> {
     found.clear();
     let frames = part.frames.clone();
     if let (Some(span), Some(mut target)) = (part.lifetimes, asked.get(0)) {
@@ -556,7 +471,7 @@ fn read_rows<'a, P: PageEntry>(
     kinds: &[Kind],
     table: usize,
     columns: &[usize],
-    asked: Asked<'_>,
+    asked: Asked,
     names: &mut Names<'a>,
     each: &mut dyn FnMut(LogEvent<'_>),
 ) -> io::Result<u64> {
@@ -592,17 +507,10 @@ fn read_rows<'a, P: PageEntry>(
     Ok(handed)
 }
 
-fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], asked: Asked<'_>, each: &mut dyn FnMut(LogEvent<'_>)) -> io::Result<()> {
-    let exact = matches!(asked, Asked::At(_));
+fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], asked: Asked, each: &mut dyn FnMut(LogEvent<'_>)) -> io::Result<()> {
     let absent = |ordinal: u64| invalid(format!("Log table {table} appended no row {ordinal} in this run"));
     let mut names = Names::new(source, kinds, table, columns);
-    let asked = match asked {
-        Asked::At(ordinals) => Asked::At(ordinals),
-        Asked::Run(from, to) => Asked::Run(from, to.max(from)),
-    };
-    if exact && let Some(first) = asked.get(0) && pages.first().is_none_or(|page| first < page.table_entry(table).expect("table entry").count) {
-        return Err(absent(first));
-    }
+    let asked = Asked(asked.0, asked.1.max(asked.0));
     for index in 0..pages.len() {
         let start = pages[index].table_entry(table).expect("table entry").count;
         let end = pages.get(index + 1).map_or(u64::MAX, |next| next.table_entry(table).expect("table entry").count);
@@ -612,7 +520,7 @@ fn rows_of<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], tabl
         }
         let handed = read_rows(source, pages, index, kinds, table, columns, block, &mut names, each)?;
         if let Some(missing) = block.get(handed as usize)
-            && (exact || index + 1 < pages.len())
+            && index + 1 < pages.len()
         {
             return Err(absent(missing));
         }
@@ -624,32 +532,5 @@ pub fn log_rows<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind],
     if !class_of(pages, table)? {
         return Err(not_a_log(table));
     }
-    rows_of(source, pages, kinds, table, columns, Asked::Run(ordinals.start, ordinals.end), each)
-}
-
-pub fn log_rows_at<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], ordinals: &[u64], each: &mut dyn FnMut(LogEvent<'_>)) -> io::Result<()> {
-    if !class_of(pages, table)? {
-        return Err(not_a_log(table));
-    }
-    if let Some(pair) = ordinals.windows(2).find(|pair| pair[1] <= pair[0]) {
-        return Err(invalid(format!("Rows of log table {table} are asked twice or out of order: {} after {}", pair[1], pair[0])));
-    }
-    rows_of(source, pages, kinds, table, columns, Asked::At(ordinals), each)
-}
-
-pub fn log_span<P: PageEntry>(source: &dyn Extents, pages: &[P], kinds: &[Kind], table: usize, columns: &[usize], run_first: i32, hours: RangeInclusive<i32>, each: &mut dyn FnMut(i32, LogEvent<'_>)) -> io::Result<()> {
-    if !class_of(pages, table)? {
-        return Err(not_a_log(table));
-    }
-    let mut names = Names::new(source, kinds, table, columns);
-    for (index, page) in pages.iter().enumerate() {
-        let first = run_first + (page.block() * BLOCK) as i32;
-        if first > *hours.end() || first + i32::from(page.hours()) <= *hours.start() {
-            continue;
-        }
-        let wanted = |hour: u16| first + i32::from(hour) <= *hours.end();
-        let keep = |hour: u16| hours.contains(&(first + i32::from(hour)));
-        read_block(source, pages, index, kinds, table, columns, &wanted, &keep, &mut names, &mut |hour, event| each(first + i32::from(hour), event))?;
-    }
-    Ok(())
+    rows_of(source, pages, kinds, table, columns, Asked(ordinals.start, ordinals.end), each)
 }

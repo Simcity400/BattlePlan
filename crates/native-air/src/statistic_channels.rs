@@ -10,7 +10,7 @@ use widget_data::{Text, TextValue};
 
 use crate::statistics::{PAIRS, channel_label, localisation_key};
 
-pub const DEFAULT_CHANNEL: &str = "3";
+pub(crate) const DEFAULT_CHANNEL: &str = "3";
 
 const CHANNEL_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The statistic's own and enemy names from the recording's localisation, joined with ' / '; a name the localisation does not hold is its localisation key").label("Statistic");
 
@@ -40,11 +40,11 @@ fn fighters_lost(_: &str, _: &State) -> Result<Followed<String>, String> {
     Ok(Followed::Row(DEFAULT_CHANNEL.to_owned()))
 }
 
-pub static CHANNEL_CHOICES: Choices = Choices { dataset: &CHANNELS, key: "", label: "name", art: None, group: None, choose: "Choose A Statistic", find: "Find A Statistic", every: None, unset: Unset::Follow(fighters_lost) };
+pub(crate) static CHANNEL_CHOICES: Choices = Choices { dataset: &CHANNELS, key: "", label: "name", art: None, group: None, choose: "Choose A Statistic", find: "Find A Statistic", every: None, unset: Unset::Follow(fighters_lost) };
 
-pub const CHANNEL: OptionSpec = OptionSpec { name: "channel", label: "Statistic", kind: OptionKind::Row(&CHANNEL_CHOICES) };
+pub(crate) const CHANNEL: OptionSpec = OptionSpec { name: "channel", label: "Statistic", kind: OptionKind::Row(&CHANNEL_CHOICES) };
 
-pub fn statistic_name(names: &Names, pair: usize) -> String {
+pub(crate) fn statistic_name(names: &Names, pair: usize) -> String {
     let side = |enemy: bool| {
         let key = localisation_key(pair, enemy).unwrap_or_default();
         channel_label(names, pair + if enemy { PAIRS } else { 0 }, &key)
@@ -52,7 +52,7 @@ pub fn statistic_name(names: &Names, pair: usize) -> String {
     format!("{} / {}", side(false), side(true))
 }
 
-pub struct StatisticChannels {
+pub(crate) struct StatisticChannels {
     names: Arc<Names>,
     shown: Shown<u32>,
     stale: bool,

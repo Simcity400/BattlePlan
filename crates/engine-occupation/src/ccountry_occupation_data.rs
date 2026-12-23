@@ -7,7 +7,6 @@ pub const OCCUPIED_COUNTRY_POINTER: usize = 0x18;
 pub const GROUP_LAW: usize = 0xa0;
 pub const LAW_TABLE: usize = 0xb0;
 pub const GARRISON_TABLE: usize = 0xd8;
-pub const GARRISON_CAPACITY_OR_MASK: usize = 0xe4;
 
 use crate::ccountry_occupation_status::Rows;
 use engine_native_memory::{Memory, cpdx_array::Array, read};

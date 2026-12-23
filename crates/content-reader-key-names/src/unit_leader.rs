@@ -82,7 +82,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         })
     }
 
-    pub fn load_detached(
+    pub(crate) fn load_detached(
         layers: &ResolvedLayers,
         defines: DefinesRead,
         terrain: &dyn Fn(&str) -> Option<String>,
@@ -114,7 +114,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Self::read_files(self.files.clone(), terrain, registry, self.names.clone())
     }
 
-    pub fn detach_sources(&mut self) {
+    pub(crate) fn detach_sources(&mut self) {
         self.files = Vec::new();
         self.names = Arc::default();
         self.misreads = Vec::new();

@@ -2,7 +2,6 @@
 use super::{Document, InterfaceSound, Viewer, read_click};
 use eframe::egui;
 use replay_data::{BranchId, Hour};
-use replay_frame::frame::DecodedFrame;
 use std::sync::Arc;
 use viewer_counters::selection_sounds;
 use viewer_engagements::combat_selection::Selection as Window;
@@ -88,8 +87,8 @@ impl Viewer {
         ours
     }
 
-    pub(super) fn click(&mut self, document: &Document, click: Click, frame: Option<&DecodedFrame>, ctx: &egui::Context) {
-        if self.held_clicks.is_empty() && matches!(self.answer(document, &click, frame, ctx), Answer::Done) {
+    pub(super) fn click(&mut self, document: &Document, click: Click, ctx: &egui::Context) {
+        if self.held_clicks.is_empty() && matches!(self.answer(document, &click, ctx), Answer::Done) {
             return;
         }
         self.hold(click);
@@ -103,7 +102,7 @@ impl Viewer {
         self.held_clicks.push_back(Held { click, at: self.head_rows.clicked_at() });
     }
 
-    pub(super) fn answer_held(&mut self, document: &Document, frame: Option<&DecodedFrame>, ctx: &egui::Context) {
+    pub(super) fn answer_held(&mut self, document: &Document, ctx: &egui::Context) {
         if self.held_clicks.is_empty() {
             return;
         }
@@ -111,7 +110,7 @@ impl Viewer {
         let open = super::live_of(&self.playhead_map).is_some();
         while let Some(held) = self.held_clicks.pop_front() {
             self.head_rows.click_at(held.at);
-            let answer = if open { self.answer(document, &held.click, frame, ctx) } else { Answer::Loading };
+            let answer = if open { self.answer(document, &held.click, ctx) } else { Answer::Loading };
             match answer {
                 Answer::Done => {}
                 Answer::Loading if open && held.at == now => {
@@ -130,11 +129,11 @@ impl Viewer {
         }
     }
 
-    fn answer(&mut self, document: &Document, click: &Click, frame: Option<&DecodedFrame>, ctx: &egui::Context) -> Answer {
+    fn answer(&mut self, document: &Document, click: &Click, ctx: &egui::Context) -> Answer {
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
         match click {
             &Click::NavalMission { viewer, region, mission, rect, layer, order } => {
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| viewer_counters::naval_selection::mission_members(frame, viewer, region, mission)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| viewer_counters::naval_selection::mission_members(frame, viewer, region, mission)) else {
                     return Answer::Loading;
                 };
                 let Some(members) = read_click(&mut self.overlay_loading, click.name(), Some(read)) else { return Answer::Done };
@@ -145,11 +144,11 @@ impl Viewer {
                 self.air_selection.clear();
                 self.fleet_selection.clear();
                 self.counter_view.selected = Arc::clone(self.unit_selection.units());
-                self.selection_added(document, &before, Some(viewer), frame, order);
+                self.selection_added(document, &before, Some(viewer), order);
             }
             Click::AirGrid { members, shift } => {
                 let shift = *shift;
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| self.air_selection.grid_click(frame, members, shift)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| self.air_selection.grid_click(frame, members, shift)) else {
                     return Answer::Loading;
                 };
                 if read_click(&mut self.overlay_loading, click.name(), Some(read)).unwrap_or(false) {
@@ -161,13 +160,13 @@ impl Viewer {
                 }
             }
             &Click::AirBase { viewer, province, kind, shift } => {
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| viewer_counters::air_selection::base_target(frame, viewer, province, kind)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| viewer_counters::air_selection::base_target(frame, viewer, province, kind)) else {
                     return Answer::Loading;
                 };
                 let Some(target) = read_click(&mut self.overlay_loading, "the air base's target", Some(read)).flatten() else { return Answer::Done };
                 self.choose_map_mode(MapMode::Stock(Stock::StrategicAir));
                 let head = super::head_rows::head(super::live_of(&self.playhead_map));
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| self.air_selection.base_click(frame, target.clone(), shift)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| self.air_selection.base_click(frame, target.clone(), shift)) else {
                     return Answer::Loading;
                 };
                 read_click(&mut self.overlay_loading, click.name(), Some(read));
@@ -178,7 +177,7 @@ impl Viewer {
                 self.counter_view.selected = Arc::clone(self.unit_selection.units());
             }
             &Click::NavalBase { viewer, province, rect, layer } => {
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| viewer_counters::naval_selection::base_members(frame, viewer, province)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| viewer_counters::naval_selection::base_members(frame, viewer, province)) else {
                     return Answer::Loading;
                 };
                 let Some(members) = read_click(&mut self.overlay_loading, click.name(), Some(read)) else { return Answer::Done };
@@ -194,11 +193,11 @@ impl Viewer {
                 }
             }
             &Click::AirMission { viewer, region, mission, shift } => {
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| viewer_counters::air_selection::mission_members(frame, viewer, region, mission)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| viewer_counters::air_selection::mission_members(frame, viewer, region, mission)) else {
                     return Answer::Loading;
                 };
                 let Some(members) = read_click(&mut self.overlay_loading, "the air mission's members", Some(read)) else { return Answer::Done };
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| self.air_selection.mission_click(frame, &members, shift)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| self.air_selection.mission_click(frame, &members, shift)) else {
                     return Answer::Loading;
                 };
                 if read_click(&mut self.overlay_loading, click.name(), Some(read)).unwrap_or(false) {
@@ -211,7 +210,7 @@ impl Viewer {
             }
             Click::Raid { viewer, province, targets } => {
                 let content = Arc::clone(&document.raid_hover);
-                let Some(details) = self.head_rows.clicks(head, frame, |frame| viewer_raids::map::raids::tooltips::details(&content, frame, *viewer, targets)) else {
+                let Some(details) = self.head_rows.clicks(head, |frame| viewer_raids::map::raids::tooltips::details(&content, frame, *viewer, targets)) else {
                     return Answer::Loading;
                 };
                 self.counter_view.raid_details = Some((*province, Arc::new(details)));
@@ -221,10 +220,10 @@ impl Viewer {
                 self.fleet_selection.clear();
                 self.counter_view.selected = Arc::clone(self.unit_selection.units());
             }
-            Click::Province { province, mode } => return self.answer_province(document, frame, *province, mode),
+            Click::Province { province, mode } => return self.answer_province(document, *province, mode),
             Click::Observe { viewer, province, mode, ground, shift } => {
                 let kind = document.content.counters.kinds.get(province).copied();
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| super::observe::ctrl_click_target(frame, mode, *province, kind, *viewer)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| super::observe::ctrl_click_target(frame, mode, *province, kind, *viewer)) else {
                     return Answer::Loading;
                 };
                 match read {
@@ -239,14 +238,14 @@ impl Viewer {
                         }
                         if *ground {
                             self.click_units(None, *shift, ctx);
-                            self.click(document, Click::Province { province: *province, mode: mode.clone() }, frame, ctx);
+                            self.click(document, Click::Province { province: *province, mode: mode.clone() }, ctx);
                         }
                     }
                 }
             }
             Click::BoxAir { members, shift } => {
                 let shift = *shift;
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| self.air_selection.box_click(frame, members, shift)) else {
+                let Some(read) = self.head_rows.clicks(head, |frame| self.air_selection.box_click(frame, members, shift)) else {
                     return Answer::Loading;
                 };
                 if read_click(&mut self.overlay_loading, click.name(), Some(read)).unwrap_or(false) {
@@ -259,16 +258,16 @@ impl Viewer {
                     self.counter_view.fleets_selected = Arc::clone(self.fleet_selection.fleets());
                 }
             }
-            Click::Sounds { viewer, added, fleet, order } => return self.answer_sounds(document, added, *fleet, *viewer, frame, *order),
+            Click::Sounds { viewer, added, fleet, order } => return self.answer_sounds(document, added, *fleet, *viewer, *order),
             Click::AirOrder { region, wings, shift, order } => return self.answer_air_order(document, *region, wings, *shift, *order),
             Click::Box(held) => {
-                return match self.answer_box(document, held, frame, ctx) {
+                return match self.answer_box(document, held, ctx) {
                     Some(()) => Answer::Done,
                     None => Answer::Loading,
                 };
             }
             Click::Model(held) => {
-                return match self.answer_model(document, held, frame, ctx) {
+                return match self.answer_model(document, held, ctx) {
                     Some(()) => Answer::Done,
                     None => Answer::Loading,
                 };
@@ -278,10 +277,10 @@ impl Viewer {
         Answer::Done
     }
 
-    fn answer_province(&mut self, document: &Document, frame: Option<&DecodedFrame>, province: u32, mode: &MapMode) -> Answer {
+    fn answer_province(&mut self, document: &Document, province: u32, mode: &MapMode) -> Answer {
         use super::ground_click::{Ground, Outline, Picked, Selected, has_state, naval_region, route, selects, state_provinces};
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
-        let Some(read) = self.head_rows.clicks(head, frame, |frame| has_state(frame, province)) else { return Answer::Loading };
+        let Some(read) = self.head_rows.clicks(head, |frame| has_state(frame, province)) else { return Answer::Loading };
         let Some(state) = read_click(&mut self.overlay_loading, "the clicked province's state", Some(read)) else { return Answer::Done };
         let counters = &document.content.counters;
         let region = counters.region(province);
@@ -295,7 +294,7 @@ impl Viewer {
         let selection = match selects(mode, &picked) {
             Some(Selected::Region(region)) => Some(Outline { provinces: counters.region_provinces(region).into(), state: false }),
             Some(Selected::State(province)) => {
-                let Some(read) = self.head_rows.clicks(head, frame, |frame| state_provinces(frame, province)) else { return Answer::Loading };
+                let Some(read) = self.head_rows.clicks(head, |frame| state_provinces(frame, province)) else { return Answer::Loading };
                 read_click(&mut self.overlay_loading, "the clicked state's provinces", Some(read)).map(|provinces| Outline { provinces: provinces.into(), state: true })
             }
             None => None,
@@ -322,14 +321,14 @@ impl Viewer {
         Answer::Done
     }
 
-    fn answer_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, viewer: u32, frame: Option<&DecodedFrame>, order: usize) -> Answer {
+    fn answer_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, viewer: u32, order: usize) -> Answer {
         let Some(audio) = document.audio() else { return Answer::Done };
         let mut queued = selection_sounds::Queued::default();
         if !added.is_empty() {
             let sub_units = &document.content.unit_models.sub_units;
             let mask = |name: &str| sub_units.subunit(name).map(|sub_unit| sub_unit.category);
             let head = super::head_rows::head(super::live_of(&self.playhead_map));
-            let Some(read) = self.head_rows.clicks(head, frame, |frame| selection_sounds::queued(frame, added, viewer, &mask)) else {
+            let Some(read) = self.head_rows.clicks(head, |frame| selection_sounds::queued(frame, added, viewer, &mask)) else {
                 return Answer::Loading;
             };
             let Some(read) = read_click(&mut self.overlay_loading, "the selection's sounds", Some(read)) else { return Answer::Done };
@@ -354,7 +353,7 @@ impl Viewer {
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
         let reads = document.icons.raids.movement_reads();
         let content = &document.counter_content;
-        let read = self.head_rows.clicks(head, None, |frame| match region {
+        let read = self.head_rows.clicks(head, |frame| match region {
             None => air_orders::base_right_click(frame, wings),
             Some(region) => air_orders::region_right_click(frame, wings, region, shift, || {
                 viewer_counter_products::map::province_tooltips::assignment_checks(content, reads, frame, region, wings)
@@ -366,13 +365,13 @@ impl Viewer {
         Answer::Done
     }
 
-    pub(super) fn selection_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, ours: Option<u32>, frame: Option<&DecodedFrame>, order: usize) {
+    pub(super) fn selection_sounds(&mut self, document: &Document, added: &[Unit], fleet: bool, ours: Option<u32>, order: usize) {
         if document.audio().is_none() || (added.is_empty() && !fleet) {
             return;
         }
         let Some(viewer) = ours.or(added.is_empty().then_some(0)) else { return };
         let click = Click::Sounds { viewer, added: added.to_vec(), fleet, order };
-        if self.held_clicks.is_empty() && matches!(self.answer_sounds(document, added, fleet, viewer, frame, order), Answer::Done) {
+        if self.held_clicks.is_empty() && matches!(self.answer_sounds(document, added, fleet, viewer, order), Answer::Done) {
             return;
         }
         self.hold(click);

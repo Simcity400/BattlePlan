@@ -134,8 +134,6 @@ pub(super) struct Cache {
     next: Vec<Entry>,
     lookup: Vec<(u64, u32)>,
     last_quiet: Option<(u64, u64)>,
-    #[cfg(feature = "order_membership_oracle")]
-    oracle: MembershipPacket,
 }
 impl Default for Cache {
     fn default() -> Self {
@@ -144,8 +142,6 @@ impl Default for Cache {
             next: Vec::new(),
             lookup: Vec::new(),
             last_quiet: None,
-            #[cfg(feature = "order_membership_oracle")]
-            oracle: MembershipPacket::vacant(),
         }
     }
 }
@@ -153,8 +149,6 @@ impl Cache {
     pub fn allocated_bytes(&self) -> usize {
         let bytes = (self.leaves.capacity() + self.next.capacity()) * std::mem::size_of::<Entry>()
             + self.lookup.capacity() * std::mem::size_of::<(u64, u32)>();
-        #[cfg(feature = "order_membership_oracle")]
-        let bytes = bytes + self.oracle.allocated_bytes();
         bytes
     }
     pub fn acquire(
@@ -165,8 +159,6 @@ impl Cache {
         packet: &mut StatusPacket,
         signals: &impl MembershipSignals,
     ) -> Result<(), &'static str> {
-        #[cfg(feature = "order_membership_oracle")]
-        let before = measure();
         let count = packet
             .units
             .iter()
@@ -189,7 +181,6 @@ impl Cache {
                 authenticated: super::status_parts::census_authenticated(&seeds[index]),
             })
         };
-        #[cfg(not(feature = "order_membership_oracle"))]
         if fast_quiet && available && self.leaves.len() == count {
             let mut all_matched = true;
             for index in 0..count {
@@ -269,8 +260,6 @@ impl Cache {
                 });
                 if let Some(has_order) = carried {
                     packet.units[index].has_order = Some(Ok(has_order));
-                    #[cfg(feature = "order_membership_oracle")]
-                    CARRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
             }
@@ -322,76 +311,6 @@ impl Cache {
         } else {
             self.last_quiet = None;
         }
-        #[cfg(feature = "order_membership_oracle")]
-        {
-            let candidate = measure();
-            self.oracle.clear();
-            for index in 0..count {
-                let key = key_at(index, &packet.units[index])?;
-                if key.authenticated {
-                    let _ = self.oracle.admit_group(key.query.own_group);
-                }
-                self.oracle.push_query(key.query)?;
-            }
-            self.oracle.acquire(memory, base);
-            let reference = measure();
-            record(before, candidate, reference);
-            for index in 0..count {
-                let actual = packet.units[index]
-                    .has_order
-                    .ok_or("membership oracle result absent")?;
-                if actual != self.oracle.outcome(index) {
-                    FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Err("membership writer oracle mismatch");
-                }
-                VERIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
         Ok(())
     }
-}
-
-#[cfg(feature = "order_membership_oracle")]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(feature = "order_membership_oracle")]
-static VERIFIED: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "order_membership_oracle")]
-static FAILED: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "order_membership_oracle")]
-static CARRIED: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "order_membership_oracle")]
-static WORK: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-#[cfg(feature = "order_membership_oracle")]
-fn measure() -> [u64; 3] {
-    let counts = engine_native_memory::memory::ReadCounts::take_current();
-    counts.add_current();
-    [counts.bytes, counts.spans, engine_allocation::growths()]
-}
-#[cfg(feature = "order_membership_oracle")]
-fn record(before: [u64; 3], candidate: [u64; 3], reference: [u64; 3]) {
-    for index in 0..3 {
-        WORK[index].fetch_add(
-            candidate[index].saturating_sub(before[index]),
-            Ordering::Relaxed,
-        );
-        WORK[index + 3].fetch_add(
-            reference[index].saturating_sub(candidate[index]),
-            Ordering::Relaxed,
-        );
-    }
-}
-#[cfg(feature = "order_membership_oracle")]
-pub fn oracle() -> [u64; 9] {
-    let work = WORK.each_ref().map(|value| value.load(Ordering::Relaxed));
-    [
-        VERIFIED.load(Ordering::Relaxed),
-        FAILED.load(Ordering::Relaxed),
-        CARRIED.load(Ordering::Relaxed),
-        work[0],
-        work[1],
-        work[2],
-        work[3],
-        work[4],
-        work[5],
-    ]
 }

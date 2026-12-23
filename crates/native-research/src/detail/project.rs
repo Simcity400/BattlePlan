@@ -3,18 +3,18 @@ use replay_data::rows::facility_operand as kinds;
 use replay_data::rows::{ProjectFacilityOperand, ProjectHistoryRow, ProjectProgramRow, Recorded, ScientistDailyRow, TableId};
 
 
-pub const VISIBILITY_STATE: &str = "Scientist retained visibility-template state is unavailable";
-pub const VISIBILITY_ORIGIN: &str = "Scientist visibility: nonempty retained role has no recorded authored origin";
-pub const VISIBILITY_PATH: &str = "Where this scientist came from could not be read from the recording";
+pub(crate) const VISIBILITY_STATE: &str = "Scientist retained visibility-template state is unavailable";
+pub(crate) const VISIBILITY_ORIGIN: &str = "Scientist visibility: nonempty retained role has no recorded authored origin";
+pub(crate) const VISIBILITY_PATH: &str = "Where this scientist came from could not be read from the recording";
 pub const VISIBILITY_ABSENT: &str = "Where this scientist came from is not in the recording's game content";
 pub const VISIBILITY_MANY: &str = "Scientist visibility: retained role origin identifies multiple bodies";
-pub const FACILITY_SCALAR: &str = "Facility speed lacks a required scalar";
-pub const FACILITY_ASSIGNMENTS: &str = "Facility speed lacks its assignment occurrences";
-pub const FACILITY_SKILL: &str = "Facility speed lacks an assigned scientist skill factor";
-pub const FACILITY_STATE: &str = "Facility speed lacks a state modifier";
-pub const UNREAD_AT_CHOICE: &str = "The project was not read at the choice hour, so its values then are not recorded";
-pub const UNPROVEN_PROJECT: &str = "The project read at the choice hour is not proven to be this one";
-pub const OTHER_OWNER: &str = "The project's owner is not this country at this iteration's hour";
+pub(crate) const FACILITY_SCALAR: &str = "Facility speed lacks a required scalar";
+pub(crate) const FACILITY_ASSIGNMENTS: &str = "Facility speed lacks its assignment occurrences";
+pub(crate) const FACILITY_SKILL: &str = "Facility speed lacks an assigned scientist skill factor";
+pub(crate) const FACILITY_STATE: &str = "Facility speed lacks a state modifier";
+pub(crate) const UNREAD_AT_CHOICE: &str = "The project was not read at the choice hour, so its values then are not recorded";
+pub(crate) const UNPROVEN_PROJECT: &str = "The project read at the choice hour is not proven to be this one";
+pub(crate) const OTHER_OWNER: &str = "The project's owner is not this country at this iteration's hour";
 
 pub fn is_completion(row: &ProjectHistoryRow, marker: u32) -> bool {
     row.prototype_reward_handle == marker && row.option_handle == marker

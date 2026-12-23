@@ -413,7 +413,7 @@ struct Sample {
     len: usize,
 }
 
-pub struct FlagReuse<'a> {
+pub(crate) struct FlagReuse<'a> {
     pub store: &'a mut FlagStore,
     pub changes: &'a dyn Changes,
     key: Option<QuietKey>,

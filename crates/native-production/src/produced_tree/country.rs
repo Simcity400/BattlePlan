@@ -202,7 +202,7 @@ pub static EQUIPMENT: View = View {
     program: Program::Stamped(Stamped::Table(equipment)),
 };
 
-pub static EQUIPMENT_RING: View = View {
+pub(crate) static EQUIPMENT_RING: View = View {
     view: "ring",
     label: "Ring",
     family: Family::Breakdown,

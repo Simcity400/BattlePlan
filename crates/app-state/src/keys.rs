@@ -53,7 +53,7 @@ const NAMED: [(Key, &str, &str); 18] = [
 ];
 
 impl Key {
-    pub fn modifier_free(self) -> bool {
+    pub(crate) fn modifier_free(self) -> bool {
         matches!(self, Key::Char(ch) if !ch.is_ascii_alphanumeric() && ch != ' ')
     }
 
@@ -126,7 +126,7 @@ impl Chord {
         parts
     }
 
-    pub fn search_names(self) -> Vec<String> {
+    pub(crate) fn search_names(self) -> Vec<String> {
         let mut names: Vec<String> = [(self.ctrl, "ctrl"), (self.shift, "shift"), (self.alt, "alt")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).collect();
         names.push(self.key.name().to_lowercase());
         names.push(self.key.cap().to_lowercase());
@@ -185,18 +185,18 @@ pub fn chord_text(chords: &[Chord]) -> String {
 }
 
 pub const RENAME_KEY: Chord = Chord::key(Key::F(2));
-pub const BACK_KEY: Chord = Chord::key(Key::Escape);
+pub(crate) const BACK_KEY: Chord = Chord::key(Key::Escape);
 
 pub fn expand_key(keymap: &Keymap, restore: bool) -> Option<Chord> {
     if restore { Some(BACK_KEY) } else { keymap.first(Action::Expand) }
 }
 
-pub const ESC_KEPT: &str = "Esc Is Kept For Going Back";
-pub const TAB_KEPT: &str = "Tab Is Kept For Moving Focus";
-pub const ENTER_KEPT: &str = "Enter Is Kept For Controls";
-pub const WINDOWS_KEY: &str = "The Windows Key Belongs To Windows";
-pub const WINDOWS_KEEPS: &str = "Windows Keeps This Key";
-pub const MENUS_KEEP: &str = "Kept For Menus";
+pub(crate) const ESC_KEPT: &str = "Esc Is Kept For Going Back";
+pub(crate) const TAB_KEPT: &str = "Tab Is Kept For Moving Focus";
+pub(crate) const ENTER_KEPT: &str = "Enter Is Kept For Controls";
+pub(crate) const WINDOWS_KEY: &str = "The Windows Key Belongs To Windows";
+pub(crate) const WINDOWS_KEEPS: &str = "Windows Keeps This Key";
+pub(crate) const MENUS_KEEP: &str = "Kept For Menus";
 
 pub fn refused(key: Key, mods: Mods) -> Option<&'static str> {
     if mods.logo {
@@ -666,7 +666,7 @@ pub struct GameKeys {
     pub modes: BTreeMap<u8, String>,
 }
 
-pub const NO_GAME_KEYS: &str = "The Game’s Keys Aren’t Read Yet";
+pub(crate) const NO_GAME_KEYS: &str = "The Game’s Keys Aren’t Read Yet";
 
 pub fn not_read(file: &str, text: &str) -> String {
     format!("Couldn’t Read “{text}” From {file}")
@@ -758,7 +758,7 @@ pub fn game_text(chord: Chord) -> String {
 
 pub type Overrides = BTreeMap<String, Vec<Chord>>;
 
-pub fn overrides_check(overrides: &Overrides) -> Result<(), Refusal> {
+pub(crate) fn overrides_check(overrides: &Overrides) -> Result<(), Refusal> {
     for (id, chords) in overrides {
         let action = Action::from_id(id).ok_or_else(|| Refusal(format!("Key Bindings: “{id}” isn’t an action this BattlePlan knows.")))?;
         if chords.len() > MOST_CHORDS {
@@ -787,7 +787,7 @@ impl Default for Keymap {
     }
 }
 
-pub fn default_of(action: Action, game: &GameDefaults) -> Bound {
+pub(crate) fn default_of(action: Action, game: &GameDefaults) -> Bound {
     match action.source() {
         Source::Ours(chords) => Bound::Keys(chords.to_vec()),
         Source::Game(GameKey::Zoom { into }) => Bound::Keys(vec![Chord::key(if into { Key::PageUp } else { Key::PageDown })]),
@@ -897,7 +897,7 @@ pub fn matches(action: Action, query: &str, keymap: &Keymap) -> bool {
     action.label().to_lowercase().contains(&query) || keymap.chords(action).iter().any(|chord| chord_matches(*chord, &query))
 }
 
-pub fn chord_matches(chord: Chord, query: &str) -> bool {
+pub(crate) fn chord_matches(chord: Chord, query: &str) -> bool {
     let wanted: Vec<&str> = query.split(['+', ' ']).map(str::trim).filter(|part| !part.is_empty()).collect();
     if wanted.is_empty() {
         return false;

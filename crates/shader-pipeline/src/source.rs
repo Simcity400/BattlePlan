@@ -3,7 +3,7 @@ const PROLOGUE: &str = "#undef __has_include\n#undef __has_include_next\n#line 1
 
 const REFUSED: &str = "Raw_HLSL_includes_are_not_supported";
 
-pub fn without_host_files(source: &str) -> Result<String, String> {
+pub(crate) fn without_host_files(source: &str) -> Result<String, String> {
     if source.contains('\0') {
         return Err(
             "raw HLSL holding NUL is refused: DXC reads where its comments end differently"

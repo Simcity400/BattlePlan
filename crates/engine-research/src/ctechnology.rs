@@ -38,7 +38,7 @@ pub struct Instance {
 }
 
 pub const BATCH: usize = 64;
-pub const INSTANCE_BYTES: usize = 56;
+pub(crate) const INSTANCE_BYTES: usize = 56;
 pub(crate) const BATCH_BYTES: usize = BATCH * INSTANCE_BYTES;
 pub const FIELDS: [engine_native_memory::memory::RecordField; 6] = [
     engine_native_memory::memory::RecordField {
@@ -94,7 +94,7 @@ pub fn hint(pointer: usize) {
     }
 }
 
-pub fn copy_batch(
+pub(crate) fn copy_batch(
     memory: &impl engine_native_memory::Memory,
     pointers: &[usize],
     scratch: &mut [u8; BATCH_BYTES],
@@ -151,7 +151,7 @@ pub fn decode_batch(
     Ok(())
 }
 
-pub fn copy_one(
+pub(crate) fn copy_one(
     memory: &impl engine_native_memory::Memory,
     pointer: usize,
     out: &mut [u8; INSTANCE_BYTES],
@@ -163,7 +163,7 @@ pub fn copy_one(
     )
 }
 
-pub fn decode_one(
+pub(crate) fn decode_one(
     base: usize,
     status: usize,
     country: u32,

@@ -195,7 +195,7 @@ fn eval_limit_items(
     Ok(true)
 }
 
-pub fn empty_scope_condition(
+pub(crate) fn empty_scope_condition(
     items: &[Item],
     has_dlc: impl Fn(&str) -> Option<bool>,
 ) -> io::Result<bool> {

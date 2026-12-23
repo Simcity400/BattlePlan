@@ -3,10 +3,12 @@ mod convoys;
 mod geometry;
 
 pub use convoys::{
-    CONVOY_ENTITY_SUFFIX, ConvoyDefines, ConvoyFleet, ConvoyLine, ConvoyPose, ConvoyStart,
-    FALLBACK_CONVOY_ENTITY, convoy_count, convoy_entity, convoy_instances, convoys_shown,
+    ConvoyDefines, ConvoyLine, ConvoyStart,
+    convoys_shown,
 };
-pub use geometry::{RouteContent, Shaped, Stops, border_province, directed_stops, emit, overlap_offset, stops};
+pub(crate) use convoys::ConvoyFleet;
+pub(crate) use convoys::{convoy_count, convoy_entity, convoy_instances};
+pub use geometry::{RouteContent, Shaped, Stops, directed_stops, emit, stops};
 
 use std::{collections::BTreeMap, io};
 
@@ -26,19 +28,19 @@ use viewer_gpu::{
 use dashboard_text::table_access::{self, Available};
 
 pub const NO_ROUTE: u8 = 0;
-pub const LAND_ROUTE: u8 = 1;
+pub(crate) const LAND_ROUTE: u8 = 1;
 pub const NAVAL_ROUTE: u8 = 2;
 
 pub const ORIGIN_ROUTE_CLASS: u8 = 0;
 
-pub const OWN_ORIGINS: u8 = 0;
+pub(crate) const OWN_ORIGINS: u8 = 0;
 
 pub const SUPPLY_TRANSFER: u8 = 1;
 pub const IMPORT: u8 = 2;
 pub const LEND_LEASE: u8 = 4;
 pub const MARKET: u8 = 6;
 
-pub const FULL_EFFICIENCY: i64 = 100_000;
+pub(crate) const FULL_EFFICIENCY: i64 = 100_000;
 
 pub type RouteKey = (u32, u8, u32);
 
@@ -157,7 +159,7 @@ impl Layer {
         self as usize
     }
 
-    pub fn color_define(self) -> &'static str {
+    pub(crate) fn color_define(self) -> &'static str {
         match self {
             Self::Production => "TRADE_ROUTE_PRODUCTION_TRANSFER_COLOR",
             Self::SupplyTransfer => "TRADE_ROUTE_SUPPLIES_TRANSFER_COLOR",
@@ -181,7 +183,7 @@ impl Layer {
         }
     }
 
-    pub fn carries_convoys(self) -> bool {
+    pub(crate) fn carries_convoys(self) -> bool {
         !matches!(self, Self::MarketBought | Self::MarketSold)
     }
 
@@ -282,7 +284,7 @@ impl TradeRouteDefines {
         })
     }
 
-    pub fn line_color(&self, layer: Layer, bad: bool) -> [f32; 4] {
+    pub(crate) fn line_color(&self, layer: Layer, bad: bool) -> [f32; 4] {
         if bad {
             self.bad_color
         } else {
@@ -667,7 +669,7 @@ pub fn lines<'a, O: OriginFields, C: ClientFields, R: RouteFields, G>(
     out
 }
 
-pub fn regional_efficiency(
+pub(crate) fn regional_efficiency(
     regional: &[impl RegionalFields],
     countries: &Countries<'_>,
     report: &mut TradeRouteReport,
@@ -687,7 +689,7 @@ pub fn regional_efficiency(
     out
 }
 
-pub fn control_variants<R: RouteFields>(
+pub(crate) fn control_variants<R: RouteFields>(
     line: &Line<'_, R>,
     stops: &Stops,
     efficiency: &BTreeMap<u32, i64>,

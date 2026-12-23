@@ -6,7 +6,7 @@ use super::{
 use content_reader_raids::raids::RaidType;
 use replay_data::rows::tables;
 
-pub fn launch_triggers(
+pub(crate) fn launch_triggers(
     assets: &RaidAssets,
     world: &World<'_>,
     owner: u32,

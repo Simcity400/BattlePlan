@@ -51,7 +51,7 @@ impl<T: Clone> Folding<T> {
         self.expanded_folds.as_deref().unwrap_or(&self.folded)
     }
 
-    pub fn is_folded(&self, key: &RowKey) -> bool {
+    pub(crate) fn is_folded(&self, key: &RowKey) -> bool {
         self.folds().contains(key)
     }
 
@@ -97,15 +97,15 @@ impl Ids {
     }
 }
 
-pub fn head_slot() -> Key {
+pub(crate) fn head_slot() -> Key {
     Key::of(("card", "head"))
 }
 
-pub fn flag_group() -> Key {
+pub(crate) fn flag_group() -> Key {
     Key::of(("card", "flag"))
 }
 
-pub fn profile_group() -> Key {
+pub(crate) fn profile_group() -> Key {
     Key::of(("card", "profile"))
 }
 
@@ -224,7 +224,7 @@ impl Geo {
     }
 
 
-    pub fn tile_columns(&self, cx: &Ctx<'_>) -> usize {
+    pub(crate) fn tile_columns(&self, cx: &Ctx<'_>) -> usize {
         let st = &cx.styles.card;
         if self.size == Size::Tiny {
             return (((self.x1 - self.x0) / st.mark_width).floor() as usize).max(1);
@@ -656,7 +656,7 @@ struct HeadParts {
     portrait: (f32, f32),
 }
 
-pub fn narrow_profile(body: Rect, cx: &Ctx<'_>) -> bool {
+pub(crate) fn narrow_profile(body: Rect, cx: &Ctx<'_>) -> bool {
     body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < cx.styles.card.profile_narrow_below
 }
 
@@ -749,7 +749,7 @@ fn profile_parts(model: &CardModel, body: Rect, width: f32, cx: &Ctx<'_>) -> Hea
     HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects, narrow, portrait: (pw, ph) }
 }
 
-pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
+pub(crate) fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
     let st = &cx.styles.card;
     let skills: Vec<&Rect> = model.spec.0.heroes.iter().zip(parts_heroes).filter(|(h, _)| h.look == HeroLook::Skill).map(|(_, r)| r).collect();
     let left = skills.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
@@ -970,7 +970,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
     (tops, y)
 }
 
-pub fn sole_section(model: &CardModel, cols: &Cols) -> Option<usize> {
+pub(crate) fn sole_section(model: &CardModel, cols: &Cols) -> Option<usize> {
     let t = &model.rows;
     let headless = model.spec.0.heroes.is_empty() && crate::facts::flag_of(&model.head).is_none() && profile_of(&model.head).is_none();
     let mut sections = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section);

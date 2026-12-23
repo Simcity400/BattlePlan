@@ -3,10 +3,10 @@ use crate::generated::{ColourRole, ColourRoles, GlassSurface};
 use crate::palette::{Vision, distance};
 use crate::theme::{Mode, ThemeError};
 
-pub(crate) type Span = [Rgb; 2];
+pub type Span = [Rgb; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PaletteRules {
+pub struct PaletteRules {
     pub cvd_target: f64,
     pub normal_floor: f64,
     pub chroma_floor: f64,
@@ -14,7 +14,7 @@ pub(crate) struct PaletteRules {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ground {
+pub enum Ground {
     Glass(GlassSurface),
     Backdrop,
 }
@@ -35,7 +35,7 @@ impl Ground {
     }
 }
 
-pub(crate) struct GateDesign {
+pub struct GateDesign {
     pub canvas: ColourRole,
     pub lights: &'static [ColourRole],
     pub glass: [(ColourRole, ColourRole); GlassSurface::COUNT],
@@ -63,7 +63,7 @@ impl GateDesign {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Panel {
+pub struct Panel {
     pub canvas: Colour,
     pub lights: Vec<Colour>,
     pub tint: Colour,
@@ -116,7 +116,7 @@ pub(crate) fn calm(design: &GateDesign, get: impl Fn(ColourRole) -> Colour) -> R
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Against<'s> {
+pub struct Against<'s> {
     spans: &'s [Span],
 }
 
@@ -144,7 +144,7 @@ impl<'s> Against<'s> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PanelSurfaces {
+pub struct PanelSurfaces {
     pub calm: Rgb,
     pub lit: Rgb,
     pub lit_saturated: Rgb,
@@ -366,13 +366,13 @@ pub struct GateReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PairingInk {
+pub enum PairingInk {
     Role(ColourRole),
     Series,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Pairing {
+pub struct Pairing {
     pub name: &'static str,
     pub ink: PairingInk,
     pub text: bool,
@@ -388,7 +388,7 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
-    pub fn on_panel(name: &'static str, colour: Colour) -> Self {
+    pub(crate) fn on_panel(name: &'static str, colour: Colour) -> Self {
         Self { name, colour, on: vec![(Ground::PANEL, Vec::new())] }
     }
 }

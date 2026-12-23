@@ -44,7 +44,7 @@ pub fn window_button_tooltip(
     Ok(key.to_owned())
 }
 
-pub fn window_button_sprite(
+pub(crate) fn window_button_sprite(
     guis: &native::Guis,
     window: &str,
     button: &str,
@@ -126,7 +126,7 @@ pub fn window_icon_frame(
     Ok((name.to_owned(), fields.frame))
 }
 
-pub fn kept_container_window<'a>(
+pub(crate) fn kept_container_window<'a>(
     guis: &'a native::Guis,
     window: &str,
     warnings: &mut Vec<String>,

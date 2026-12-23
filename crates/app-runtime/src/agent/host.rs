@@ -16,7 +16,7 @@ use crate::headless::{Driver, Woken};
 use crate::shell::{Gpu, Shell};
 
 pub const COMMAND: &str = "session-host";
-pub const NO_GPU: u8 = 3;
+pub(crate) const NO_GPU: u8 = 3;
 pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
 struct Options {

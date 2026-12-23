@@ -675,13 +675,6 @@ impl Epoch {
         Ok(build.finish())
     }
 
-    pub fn extend_to(&mut self, last: Hour) {
-        if last > self.last {
-            self.last = last;
-            self.index_days();
-        }
-    }
-
     fn index_days(&mut self) {
         let days = ((self.last - self.first).max(0) as usize).div_ceil(HOURS_A_DAY as usize);
         self.days.clear();
@@ -797,7 +790,7 @@ pub fn number_cell(state: u8, number: i64) -> Cell<'static> {
     cell_of(ColumnKind::Number, state, number, &[], &[])
 }
 
-fn cell_of<'a>(kind: ColumnKind, state: u8, number: i64, heap: &'a [u8], spans: &[(u32, u32)]) -> Cell<'a> {
+pub(crate) fn cell_of<'a>(kind: ColumnKind, state: u8, number: i64, heap: &'a [u8], spans: &[(u32, u32)]) -> Cell<'a> {
     match State::from_bits(state) {
         State::Value => match kind {
             ColumnKind::Number => Cell::Value(Value::Number(number)),
@@ -1928,7 +1921,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         Ok(cursor)
     }
 
-    pub fn parts_mut(&mut self) -> &mut Vec<P> {
+    pub(crate) fn parts_mut(&mut self) -> &mut Vec<P> {
         &mut self.parts
     }
 
@@ -2077,7 +2070,7 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         Ok(())
     }
 
-    pub fn current_part_bounds(&self) -> (Hour, Hour, usize) {
+    pub(crate) fn current_part_bounds(&self) -> (Hour, Hour, usize) {
         let head = self.heads[self.part];
         (head.after, head.through, head.count)
     }
@@ -4262,7 +4255,7 @@ pub(crate) fn seek_epoch_part_n<S: EpochSink + Sync + ?Sized>(
     Ok((through, count))
 }
 
-pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
+pub(crate) fn decode_parts_streaming<S: EpochSink + ?Sized>(
     part_count: usize,
     upto: Hour,
     chunks: Option<ChunkRange>,
@@ -4277,7 +4270,7 @@ pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
     Ok(last)
 }
 
-pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
+pub(crate) fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
     debug_assert!(chunks.start <= chunks.end, "a chunk range runs forward");
     let filter = (chunks != (0..u32::MAX)).then_some(chunks);
     let mut cursor = EpochCursor { parts: parts.to_vec(), chunks: filter, ..EpochCursor::default() };
@@ -4755,7 +4748,7 @@ impl ChangeRun {
         self.keys.is_empty()
     }
 
-    pub fn buffered_bytes(&self) -> usize {
+    pub(crate) fn buffered_bytes(&self) -> usize {
         self.memory_bytes()
     }
 
@@ -5713,57 +5706,7 @@ pub fn encode_snapshot_numbers(states: &[u8], number_at: impl Fn(usize) -> i64) 
     out.bytes
 }
 
-pub fn encode_snapshot_bytes(
-    states: &[u8],
-    spans: &[(u32, u32)],
-    heap: &[u8],
-    missing: &std::collections::HashMap<Ordinal, crate::ids::StringId>,
-) -> Vec<u8> {
-    let keys = states.len();
-    let mut out = Out::new();
-    let chunks = keys.div_ceil(CHUNK);
-    out.varint(chunks as u64);
-    let mut parts = Vec::with_capacity(chunks);
-    let mut lengths = Vec::with_capacity(CHUNK);
-    for chunk in 0..chunks {
-        let range = chunk * CHUNK..(chunk * CHUNK + CHUNK).min(keys);
-        let mut part = Out::new();
-        let plain = states[range.clone()].iter().all(|&state| state == VALUE);
-        if states[range.clone()].iter().all(|&state| state == ABSENT) {
-            part.u8(ALL_ABSENT);
-            out.varint(part.len() as u64);
-            parts.push(part);
-            continue;
-        }
-        part.u8(if plain { 0 } else { PLANE });
-        if !plain {
-            part.plane(&states[range.clone()]);
-        }
-        lengths.clear();
-        let mut vals = Vec::with_capacity(CHUNK);
-        for at in range {
-            if plain || carries(states[at]) {
-                if states[at] == VALUE {
-                    let (offset, len) = spans[at];
-                    let start = offset as usize;
-                    vals.push((&heap[start..start + len as usize], lengths.len()));
-                    lengths.push(i64::from(len));
-                } else {
-                    lengths.push(missing.get(&(at as Ordinal)).map_or(0, |id| reason_slot(*id)));
-                }
-            }
-        }
-        write_snapshot_bytes_chunk(&mut part, 0, &lengths, &vals);
-        out.varint(part.len() as u64);
-        parts.push(part);
-    }
-    for part in parts {
-        out.raw(&part.bytes);
-    }
-    out.bytes
-}
-
-pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values: &[Vec<u8>]) -> Vec<u8> {
     let keys = numbers.len();
     let mut out = Out::new();
     let chunks = keys.div_ceil(CHUNK);
@@ -5813,122 +5756,7 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
     out.bytes
 }
 
-pub fn encode_snapshot_sparse_numbers(keys: usize, sorted: &[(Ordinal, u8, i64)]) -> Vec<u8> {
-    let mut out = Out::new();
-    let chunks = keys.div_ceil(CHUNK);
-    out.varint(chunks as u64);
-    let mut parts = Vec::with_capacity(chunks);
-    let mut dense = Vec::with_capacity(CHUNK);
-    let mut pos = 0usize;
-    let mut chunk_states = [ABSENT; CHUNK];
-    let mut chunk_vals = [0i64; CHUNK];
-    for chunk in 0..chunks {
-        let base = chunk * CHUNK;
-        let end = (base + CHUNK).min(keys);
-        let len = end - base;
-        let start_pos = pos;
-        while pos < sorted.len() && (sorted[pos].0 as usize) < end {
-            pos += 1;
-        }
-        let mut part = Out::new();
-        if start_pos == pos {
-            part.u8(ALL_ABSENT);
-            out.varint(part.len() as u64);
-            parts.push(part);
-            continue;
-        }
-        chunk_states[..len].fill(ABSENT);
-        let mut value_count = 0usize;
-        for &(ord, st, val) in &sorted[start_pos..pos] {
-            let off = ord as usize - base;
-            chunk_states[off] = st;
-            chunk_vals[off] = val;
-            if st == VALUE {
-                value_count += 1;
-            }
-        }
-        let plain = value_count == len;
-        part.u8(if plain { 0 } else { PLANE });
-        if !plain {
-            part.plane(&chunk_states[..len]);
-        }
-        dense.clear();
-        for off in 0..len {
-            if plain || carries(chunk_states[off]) {
-                dense.push(chunk_vals[off]);
-            }
-        }
-        let num_flag = write_snapshot_nums(&mut part, &dense);
-        part.bytes[0] |= num_flag;
-        out.varint(part.len() as u64);
-        parts.push(part);
-    }
-    for part in parts {
-        out.raw(&part.bytes);
-    }
-    out.bytes
-}
-
-pub fn encode_snapshot_sparse_bytes(keys: usize, sorted: &[(Ordinal, u8, i64, &[u8])]) -> Vec<u8> {
-    let mut out = Out::new();
-    let chunks = keys.div_ceil(CHUNK);
-    out.varint(chunks as u64);
-    let mut parts = Vec::with_capacity(chunks);
-    let mut lengths = Vec::with_capacity(CHUNK);
-    let mut pos = 0usize;
-    let mut chunk_states = [ABSENT; CHUNK];
-    for chunk in 0..chunks {
-        let base = chunk * CHUNK;
-        let end = (base + CHUNK).min(keys);
-        let len = end - base;
-        let start_pos = pos;
-        while pos < sorted.len() && (sorted[pos].0 as usize) < end {
-            pos += 1;
-        }
-        let mut part = Out::new();
-        if start_pos == pos {
-            part.u8(ALL_ABSENT);
-            out.varint(part.len() as u64);
-            parts.push(part);
-            continue;
-        }
-        chunk_states[..len].fill(ABSENT);
-        let mut value_count = 0usize;
-        for &(ord, st, _, _) in &sorted[start_pos..pos] {
-            let off = ord as usize - base;
-            chunk_states[off] = st;
-            if st == VALUE {
-                value_count += 1;
-            }
-        }
-        let plain = value_count == len;
-        part.u8(if plain { 0 } else { PLANE });
-        if !plain {
-            part.plane(&chunk_states[..len]);
-        }
-        lengths.clear();
-        let mut vals = Vec::with_capacity(pos - start_pos);
-        for &(_, st, meta, bytes) in &sorted[start_pos..pos] {
-            if plain || carries(st) {
-                if st == VALUE {
-                    vals.push((bytes, lengths.len()));
-                    lengths.push(bytes.len() as i64);
-                } else {
-                    lengths.push(meta);
-                }
-            }
-        }
-        write_snapshot_bytes_chunk(&mut part, 0, &lengths, &vals);
-        out.varint(part.len() as u64);
-        parts.push(part);
-    }
-    for part in parts {
-        out.raw(&part.bytes);
-    }
-    out.bytes
-}
-
-pub struct SnapshotBuilder {
+pub(crate) struct SnapshotBuilder {
     lengths: Vec<usize>,
     body: Out,
     scratch: Vec<i64>,
@@ -5940,17 +5768,17 @@ impl SnapshotBuilder {
         Self { lengths: Vec::with_capacity(chunks), body: Out::new(), scratch: Vec::with_capacity(CHUNK) }
     }
 
-    pub fn push_absent(&mut self) {
+    pub(crate) fn push_absent(&mut self) {
         self.body.u8(ALL_ABSENT);
         self.lengths.push(1);
     }
 
-    pub fn push_absent_many(&mut self, count: usize) {
+    pub(crate) fn push_absent_many(&mut self, count: usize) {
         self.body.bytes.resize(self.body.bytes.len() + count, ALL_ABSENT);
         self.lengths.resize(self.lengths.len() + count, 1);
     }
 
-    pub fn push_dense_numbers(&mut self, states: &[u8], number_at: impl Fn(usize) -> i64) {
+    pub(crate) fn push_dense_numbers(&mut self, states: &[u8], number_at: impl Fn(usize) -> i64) {
         if states.iter().all(|&s| s == ABSENT) {
             self.push_absent();
             return;
@@ -5972,7 +5800,7 @@ impl SnapshotBuilder {
         self.lengths.push(self.body.len() - start);
     }
 
-    pub fn push_dense_bytes(
+    pub(crate) fn push_dense_bytes(
         &mut self,
         states: &[u8],
         spans: &[(u32, u32)],
@@ -6009,7 +5837,7 @@ impl SnapshotBuilder {
         self.lengths.push(self.body.len() - start);
     }
 
-    pub fn push_sparse_numbers(&mut self, len: usize, entries: &[(u16, u8, i64)]) {
+    pub(crate) fn push_sparse_numbers(&mut self, len: usize, entries: &[(u16, u8, i64)]) {
         if entries.is_empty() {
             self.push_absent();
             return;
@@ -6039,7 +5867,7 @@ impl SnapshotBuilder {
         self.lengths.push(self.body.len() - start);
     }
 
-    pub fn push_sparse_bytes(&mut self, len: usize, entries: &[(u16, u8, i64, &[u8])]) {
+    pub(crate) fn push_sparse_bytes(&mut self, len: usize, entries: &[(u16, u8, i64, &[u8])]) {
         if entries.is_empty() {
             self.push_absent();
             return;
@@ -6091,7 +5919,7 @@ impl SnapshotBuilder {
     }
 }
 
-pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {
+pub(crate) fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot: &[u8], run: &ChangeRun) -> Vec<u8> {
     let mut run_out = Out::new();
     run.encode_with_snapshot(kind, last, Some((snapshot, keys)), &mut run_out);
     let mut out = Out::new();
@@ -6108,7 +5936,7 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
     out.bytes
 }
 
-pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize, mut snapshot: Vec<u8>, run: &ChangeRun) -> Vec<u8> {
+pub(crate) fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize, mut snapshot: Vec<u8>, run: &ChangeRun) -> Vec<u8> {
     let (header, run_bytes) = encode_epoch_parts(kind, first, last, keys, &snapshot, run);
     let hdr_len = header.len();
     let snap_len = snapshot.len();
@@ -6147,7 +5975,7 @@ pub(crate) fn head_snapshot_range(raw: &[u8]) -> Result<Range<usize>, Refused> {
     Ok(start..bytes.at())
 }
 
-pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {
+pub(crate) fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {
     debug_assert!(run.first() == after, "a part's change run starts after the part before it");
     let mut out = Out::new();
     out.u8(SectionKind::EpochPart.tag());

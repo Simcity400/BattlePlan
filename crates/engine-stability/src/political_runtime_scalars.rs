@@ -9,7 +9,7 @@ pub const NAMES: [&str; 6] = [
     "move_strength_threshold",
     "move_organisation_threshold",
 ];
-pub const RVAS: [Rva; 6] = [
+pub(crate) const RVAS: [Rva; 6] = [
     Rva(0x033e_1140),
     Rva(0x033e_11d8),
     Rva(0x033e_3278),

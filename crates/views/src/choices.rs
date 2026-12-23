@@ -152,7 +152,7 @@ pub fn not_here(option: &OptionSpec) -> Blocked {
     })
 }
 
-pub fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
+pub(crate) fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
     let _ = many;
     let ask = Ask::titled(&format!("Chosen {} Not Found", option.label));
     Blocked::Gone(match option.kind.choices() {

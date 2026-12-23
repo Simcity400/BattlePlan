@@ -365,7 +365,7 @@ impl SliceSelection {
         }
     }
 
-    pub fn scan_drifting(
+    pub(crate) fn scan_drifting(
         &mut self,
         fingerprints: &mut SliceFingerprints,
         owner: u32,

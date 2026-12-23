@@ -3,7 +3,7 @@ use crate::{Hour, codec::invalid_static as invalid};
 use std::io;
 
 impl DecodedFrame {
-    pub fn restore_samples(&mut self, samples: [Option<Hour>; TABLE_COUNT]) -> io::Result<()> {
+    pub(crate) fn restore_samples(&mut self, samples: [Option<Hour>; TABLE_COUNT]) -> io::Result<()> {
         for (view, sample) in self.tables.iter().zip(samples) {
             if sample
                 .is_some_and(|hour| hour > self.hour || !matches!(&**view, TableView::Complete(_)))

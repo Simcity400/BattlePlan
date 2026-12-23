@@ -15,28 +15,28 @@ use widget_data::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 use crate::doctrine::partial_text;
 
-pub const COL_OWNER: &str = "owner";
-pub const COL_LOCAL: &str = "local";
-pub const COL_DEFINITION: &str = "definition";
+pub(crate) const COL_OWNER: &str = "owner";
+pub(crate) const COL_LOCAL: &str = "local";
+pub(crate) const COL_DEFINITION: &str = "definition";
 pub const COL_STATE: &str = "state";
 pub const COL_NAME: &str = "name";
 pub const COL_ART: &str = "art";
 pub const COL_PROGRESS: &str = "progress";
 pub const COL_SCIENTIST: &str = "scientist";
-pub const COL_SCIENTIST_ART: &str = "scientist-art";
+pub(crate) const COL_SCIENTIST_ART: &str = "scientist-art";
 pub const COL_COMPLETED_AT: &str = "completed-at";
 pub const COL_SPECIALIZATION: &str = "specialization";
 
-pub const STATE_RUNNING: &str = "Running";
-pub const STATE_PAUSED: &str = "Paused";
-pub const STATE_COMPLETED: &str = "Completed";
-pub const STATE_CANCELLED: &str = "Cancelled";
-pub const STATE_UNKNOWN: &str = "Unknown";
+pub(crate) const STATE_RUNNING: &str = "Running";
+pub(crate) const STATE_PAUSED: &str = "Paused";
+pub(crate) const STATE_COMPLETED: &str = "Completed";
+pub(crate) const STATE_CANCELLED: &str = "Cancelled";
+pub(crate) const STATE_UNKNOWN: &str = "Unknown";
 
-pub const NOT_RECORDED_AT_DATE: &str = "Special projects were not recorded at this date.";
-pub const COMPLETION_DATE_MISSING: &str = "The completion date was not recorded";
-pub const ALREADY_COMPLETE: &str = "Already complete when the project was first recorded";
-pub const NO_SCIENTIST: &str = "No scientist";
+pub(crate) const NOT_RECORDED_AT_DATE: &str = "Special projects were not recorded at this date.";
+pub(crate) const COMPLETION_DATE_MISSING: &str = "The completion date was not recorded";
+pub(crate) const ALREADY_COMPLETE: &str = "Already complete when the project was first recorded";
+pub(crate) const NO_SCIENTIST: &str = "No scientist";
 pub const UNKNOWN_PROGRAM_REF: &str = "The project program reference has an unknown native type";
 pub const UNKNOWN_SCIENTIST_REF: &str = "The scientist reference has an unknown native type";
 
@@ -90,7 +90,7 @@ pub static PROJECT_HISTORY: Descriptor = Descriptor {
     missing: "An hour the recording does not cover, or covers with Projects, CountryLinks, SliceReads or who holds each tag not complete, ends every run unseen and is a gap in the history",
 };
 
-pub static PROJECT_NAMES: Descriptor = Descriptor {
+pub(crate) static PROJECT_NAMES: Descriptor = Descriptor {
     name: "research.project-names",
     version: 3,
     title: "Special project names",
@@ -151,7 +151,7 @@ const HISTORY_STREAM_INPUTS: [Input; 5] = [
     Input { table: TableId::Projects, columns: &PROJECT_FIELDS, keyed: false },
 ];
 
-pub static HISTORY_DATASET: StreamDataset = StreamDataset {
+pub(crate) static HISTORY_DATASET: StreamDataset = StreamDataset {
     descriptor: &PROJECT_HISTORY,
     inputs: &HISTORY_STREAM_INPUTS,
     kind: Kind::History,
@@ -194,19 +194,19 @@ pub fn names_columns() -> Vec<Column> {
     PROJECT_NAMES.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
-pub const fn project_stream_key(owner: u32, local: u32) -> u64 {
+pub(crate) const fn project_stream_key(owner: u32, local: u32) -> u64 {
     ((owner as u64) << 32) | (local as u64)
 }
 
-pub const fn project_stream_lane(holder_slot: u32, local: u32) -> u64 {
+pub(crate) const fn project_stream_lane(holder_slot: u32, local: u32) -> u64 {
     ((holder_slot as u64) << 32) | (local as u64)
 }
 
-pub const fn project_lane_slot(lane: u64) -> u32 {
+pub(crate) const fn project_lane_slot(lane: u64) -> u32 {
     (lane >> 32) as u32
 }
 
-pub const fn project_lane_local(lane: u64) -> u32 {
+pub(crate) const fn project_lane_local(lane: u64) -> u32 {
     lane as u32
 }
 
@@ -218,7 +218,7 @@ pub const fn is_reading(key: u64) -> bool {
     key & READING != 0
 }
 
-pub fn reading_key(owner: u32, local: u32) -> Option<u64> {
+pub(crate) fn reading_key(owner: u32, local: u32) -> Option<u64> {
     let key = project_stream_key(owner, local);
     (!is_reading(key)).then_some(READING | key)
 }
@@ -242,7 +242,7 @@ impl Reading {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectPhase {
+pub(crate) enum ProjectPhase {
     Running,
     Paused,
     Completed,
@@ -266,7 +266,7 @@ pub const fn is_completed(phase: u32, not_completed: u8) -> bool {
     not_completed == 0 && phase == PHASE_COMPLETED
 }
 
-pub const fn classify_phase(phase: u32, started: u8, program_ref: u64, not_completed: u8) -> ProjectPhase {
+pub(crate) const fn classify_phase(phase: u32, started: u8, program_ref: u64, not_completed: u8) -> ProjectPhase {
     match phase {
         PHASE_ACTIVE if started != 0 && program_ref != 0 => ProjectPhase::Running,
         PHASE_ACTIVE => ProjectPhase::Cancelled,
@@ -281,7 +281,7 @@ pub const fn is_visible(phase: u32, started: u8, program_ref: u64, not_completed
     started != 0 || is_completed(phase, not_completed) || (matches!(classify_phase(phase, started, program_ref, not_completed), ProjectPhase::Cancelled) && phase != PHASE_ACTIVE)
 }
 
-pub const fn progress_value(phase: u32, not_completed: u8, prototype_progress: i32) -> i32 {
+pub(crate) const fn progress_value(phase: u32, not_completed: u8, prototype_progress: i32) -> i32 {
     if is_completed(phase, not_completed) {
         100
     } else if prototype_progress < 0 {
@@ -1272,7 +1272,7 @@ impl Fold for Projects {
     }
 }
 
-pub struct ProjectHistoryStream {
+pub(crate) struct ProjectHistoryStream {
     out: HistoryOut,
     link_col: usize,
     slice_col: usize,
@@ -1522,7 +1522,7 @@ impl Stream for ProjectHistoryStream {
     }
 }
 
-pub struct ProjectNames {
+pub(crate) struct ProjectNames {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

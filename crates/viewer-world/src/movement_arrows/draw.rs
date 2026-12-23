@@ -155,7 +155,7 @@ impl Arrow {
         })
     }
 
-    pub fn bind_style(&self, retained: &mut shader_scene::State, textures: &[Texture; 4]) {
+    pub(crate) fn bind_style(&self, retained: &mut shader_scene::State, textures: &[Texture; 4]) {
         let compiled = self.compiled();
         let stream = &mut retained.stream;
         stream.bind_depth_stencil(self.depth.clone());
@@ -214,7 +214,7 @@ impl Arrow {
     }
 }
 
-pub fn restore_depth(retained: &mut shader_scene::State) {
+pub(crate) fn restore_depth(retained: &mut shader_scene::State) {
     retained
         .stream
         .bind_depth_stencil(DepthStencilState::default());

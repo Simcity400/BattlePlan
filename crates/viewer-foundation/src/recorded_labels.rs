@@ -30,7 +30,7 @@ impl Refusal {
 }
 
 #[derive(Debug, Default)]
-pub struct LabelIndex {
+pub(crate) struct LabelIndex {
     by_text: HashMap<String, Vec<String>>,
 }
 

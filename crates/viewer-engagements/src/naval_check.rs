@@ -15,7 +15,7 @@ pub fn recording_player(
     viewer_foundation::allegiance::perspective(frame, links)
 }
 
-pub fn settle_recorded(
+pub(crate) fn settle_recorded(
     frame: &DecodedFrame,
     links: &BTreeMap<u32, u32>,
     viewer: u32,

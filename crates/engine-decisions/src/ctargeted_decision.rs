@@ -4,7 +4,7 @@ use engine_native_memory::Memory;
 
 pub const VTABLE_RVA: Rva = Rva(0x0286_86a8);
 pub const DEFINITION: usize = 0x10;
-pub const COUNTRY_TARGET: usize = 0x20;
+pub(crate) const COUNTRY_TARGET: usize = 0x20;
 pub const NUMERIC_TARGET: usize = 0x24;
 pub const SELECTOR_VIEW: usize = 0x18;
 pub const TARGET_VTABLE_RVA: Rva = Rva(0x027e_3640);
@@ -24,7 +24,7 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
-    pub fn from_country_reference(country: u32) -> Self {
+    pub(crate) fn from_country_reference(country: u32) -> Self {
         if (country as i32) > 0 {
             Self::Country
         } else {
@@ -34,7 +34,7 @@ impl TargetKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Record {
+pub struct Record {
     pub definition: usize,
     pub country_target: u32,
     pub numeric_target: u32,

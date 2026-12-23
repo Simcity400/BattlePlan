@@ -726,7 +726,7 @@ impl Recorder {
         )
     }
 
-    pub fn live_target(&self, session: &Path) -> Option<PathBuf> {
+    pub(crate) fn live_target(&self, session: &Path) -> Option<PathBuf> {
         let inner = self.lock();
         inner
             .session
@@ -739,7 +739,7 @@ impl Recorder {
         self.lock().last_flags.clone()
     }
 
-    pub fn act_on_recording(&self, target: &Path, campaign: &str, discard: bool) -> bool {
+    pub(crate) fn act_on_recording(&self, target: &Path, campaign: &str, discard: bool) -> bool {
         let running = {
             let inner = self.lock();
             inner.capturing
@@ -769,7 +769,7 @@ impl Recorder {
         self.wake.notify_all();
     }
 
-    pub fn record_and_wait(&self, within: Duration) -> Option<Snapshot> {
+    pub(crate) fn record_and_wait(&self, within: Duration) -> Option<Snapshot> {
         self.record();
         let (inner, wait) = self.wake.wait_timeout_while(self.lock(), within, |inner| {
             let attached = inner.live_session().is_some() && inner.snapshot.session.is_some();
@@ -783,7 +783,7 @@ impl Recorder {
         self.request_stop(app, discard, session, None).map(|_| ())
     }
 
-    pub fn stop_and_wait(
+    pub(crate) fn stop_and_wait(
         &self,
         app: &Host,
         discard: bool,
@@ -846,7 +846,7 @@ impl Recorder {
         }
     }
 
-    pub fn cancel_prompt(&self, app: &Host, through: u64) {
+    pub(crate) fn cancel_prompt(&self, app: &Host, through: u64) {
         let stopping = self.control.stopping();
         self.update(app, |inner| cancelled(inner, through, stopping));
     }
@@ -873,11 +873,11 @@ impl Recorder {
         }
     }
 
-    pub fn settings_changed(&self) {
+    pub(crate) fn settings_changed(&self) {
         self.wake.notify_all();
     }
 
-    pub fn update_blocked(&self) -> Option<&'static str> {
+    pub(crate) fn update_blocked(&self) -> Option<&'static str> {
         let inner = self.lock();
         update_busy(&inner).or(inner.exiting().then_some(QUITTING))
     }

@@ -76,7 +76,7 @@ pub fn variant_sequence_and_lifetime(receiver: usize) -> Option<((u64, u64), (u6
     (VARIANT_ACTIVE.load(Ordering::SeqCst) == 0 && variant_capability_is_current(stamp))
         .then_some((variant, lifetime))
 }
-pub fn state_forwarder(enabled: bool) {
+pub(crate) fn state_forwarder(enabled: bool) {
     STATES.set_enabled(enabled);
 }
 pub fn notify(receiver: usize) -> Notification<'static> {
@@ -96,9 +96,6 @@ pub fn state_sequence(state: u32) -> Option<(u64, u64)> {
 }
 pub fn sequence_at(receiver: usize, slot: usize) -> Option<((u64, u64), usize)> {
     OPERANDS.observed_sequence_at(receiver, slot)
-}
-pub fn state_sequence_at(state: u32, slot: usize) -> Option<((u64, u64), usize)> {
-    STATES.observed_sequence_at(state as usize, slot)
 }
 pub fn register_at(receiver: usize, slot: usize) -> Option<((u64, u64), usize)> {
     OPERANDS.sequence_at(receiver, slot)
@@ -121,16 +118,6 @@ pub fn observed_variant_stamp() -> Option<((u64, u64), u64)> {
     let quiet = VARIANTS.quiet()?;
     (VARIANT_ACTIVE.load(Ordering::SeqCst) == 0 && variant_capability_is_current(stamp))
         .then_some((quiet, stamp))
-}
-pub fn observed_variant_sequence(receiver: usize) -> Option<(u64, u64)> {
-    let stamp = variant_capability()?;
-    if VARIANT_ACTIVE.load(Ordering::SeqCst) != 0 {
-        return None;
-    }
-    LIFETIMES.observed_sequence(receiver)?;
-    let result = VARIANTS.observed_sequence(receiver);
-    (VARIANT_ACTIVE.load(Ordering::SeqCst) == 0 && variant_capability_is_current(stamp))
-        .then_some(result).flatten()
 }
 pub fn take(visit: impl FnMut(usize)) -> Option<u64> {
     let stamp = variant_capability()?;

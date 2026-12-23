@@ -1,4 +1,5 @@
 
+use crate::raid_air_scores::field;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
@@ -28,8 +29,8 @@ use crate::{
 };
 use engine_native_parts::supply_node_layout as supply_node;
 
-pub const GLOBAL_FACTOR_KEY: u32 = crate::modifier_keys::STATE_RESOURCES_FACTOR;
-pub const INFRASTRUCTURE_KEY: u32 =
+pub(crate) const GLOBAL_FACTOR_KEY: u32 = crate::modifier_keys::STATE_RESOURCES_FACTOR;
+pub(crate) const INFRASTRUCTURE_KEY: u32 =
     crate::modifier_keys::LOCAL_RESOURCE_GAIN_EFFICIENCY_PER_INFRASTRUCTURE;
 
 const RECRUITMENT_KEYS: [u32; 4] = [
@@ -665,15 +666,6 @@ fn walk_with(
     walk
 }
 
-#[inline]
-fn profile_time() -> u64 {
-    if cfg!(feature = "phase_cpu") {
-        engine_native_memory::clock::qpc() as u64
-    } else {
-        0
-    }
-}
-
 fn need(required: &mut usize, count: usize) {
     *required = (*required).max(count);
 }
@@ -706,14 +698,6 @@ fn address(pointer: usize, offset: usize) -> Result<usize, &'static str> {
 }
 fn site(base: usize, key: engine_sites::Rva) -> Result<usize, &'static str> {
     engine_sites::at(base, key).ok_or("raid state input address overflow")
-}
-
-const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
-    RecordField {
-        source_offset,
-        destination_offset,
-        len,
-    }
 }
 
 const STATE_VTABLE: usize = 0;
@@ -1415,7 +1399,6 @@ fn walk_inner(
                 NO_ARRAY
             };
         }
-        let override_started = profile_time();
         let mut override_slots = [0_u32; BATCH];
         let mut override_count = 0;
         for &slot in chunk {
@@ -1463,7 +1446,6 @@ fn walk_inner(
                 }
             }
         }
-        totals.detail_ticks[2] += profile_time().saturating_sub(override_started);
         let mut start = 0;
         while start < chunk.len() {
             let mut end = start;
@@ -1790,7 +1772,6 @@ fn walk_inner(
             continue;
         }
         let members = &members[..len];
-        let pool_started = profile_time();
         let mut pools = [0_usize; BATCH];
         if details {
             for (pool, &member) in pools.iter_mut().zip(members) {
@@ -1813,7 +1794,6 @@ fn walk_inner(
         {
             return Err("state resource pool unreadable");
         }
-        totals.detail_ticks[0] += profile_time().saturating_sub(pool_started);
         gather(
             memory,
             &accumulator_spans[..len],
@@ -1821,14 +1801,12 @@ fn walk_inner(
             "modifier accumulator entry unreadable",
         )?;
         if details {
-            let modifier_started = profile_time();
             gather(
                 memory,
                 &container_spans[..len],
                 container_region,
                 "dynamic modifier entry unreadable",
             )?;
-            totals.detail_ticks[1] += profile_time().saturating_sub(modifier_started);
         }
         let mut buckets = [0_usize; BATCH];
         let mut probed = [usize::MAX; BATCH];
@@ -1876,7 +1854,6 @@ fn walk_inner(
                     Ok(0)
                 }
             };
-            let resource_started = profile_time();
             let first_row = totals.lens[1];
             let descriptors = if details { descriptors } else { &[] };
             grow(resource_rows, first_row + descriptors.len())?;
@@ -1905,7 +1882,6 @@ fn walk_inner(
             }
             totals.demand[0] += rows;
             need(&mut required.resource_rows, totals.demand[0]);
-            totals.detail_ticks[0] += profile_time().saturating_sub(resource_started);
             let entries = container.len() / dynamic_modifier_entry::STRIDE;
             totals.demand[1] += entries;
             need(&mut required.modifier_rows, totals.demand[1]);
@@ -1982,7 +1958,6 @@ fn walk_inner(
             let fits = totals.lens[0] < inputs.len()
                 && first_row + rows <= resource_rows.len()
                 && totals.lens[2] + entries <= modifiers.len();
-            let modifier_started = profile_time();
             let mut token_end = totals.token_bytes;
             for ordinal in 0..entries {
                 let entry = &container[ordinal * dynamic_modifier_entry::STRIDE..];
@@ -2015,7 +1990,6 @@ fn walk_inner(
                     token_len: len,
                 };
             }
-            totals.detail_ticks[1] += profile_time().saturating_sub(modifier_started);
             need(&mut required.token_bytes, totals.demand[2]);
             if !fits || token_end > tokens.len() {
                 totals.unread_states += 1;

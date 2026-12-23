@@ -18,7 +18,7 @@ const EMPTY: Outcome = Outcome::Unavailable {
     reason: "division details not captured",
 };
 
-pub(crate) struct DivisionEquipmentPart {
+pub struct DivisionEquipmentPart {
     pub(crate) base: usize,
     pub(crate) sources: std::sync::Arc<[DivisionSource]>,
     pub(crate) equipment: Vec<cequipment_variant_pool::DivisionRow>,
@@ -41,7 +41,7 @@ impl DivisionEquipmentPart {
 }
 
 #[derive(Debug)]
-pub(crate) struct OwnedDetails {
+pub struct OwnedDetails {
     equipment: Vec<cequipment_variant_pool::DivisionRow>,
     groups: Vec<carmy_upgrades_requests::Row>,
     requests: Vec<army_upgrade_request_row::Row>,

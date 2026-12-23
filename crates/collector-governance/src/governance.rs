@@ -36,9 +36,11 @@ mod leader_store;
 mod modifier_store;
 mod party_store;
 mod politics_hour;
-pub use leader_store::{LeaderReuse, LeaderStore};
-pub use party_store::{PartyStore, PoliticsReuse};
-pub use politics_hour::PoliticsWalk;
+pub use leader_store::LeaderStore;
+pub(crate) use leader_store::LeaderReuse;
+pub use party_store::PartyStore;
+pub(crate) use party_store::PoliticsReuse;
+pub(crate) use politics_hour::PoliticsWalk;
 
 pub const N: usize = 25;
 
@@ -133,14 +135,6 @@ collector_primitives::capacity_max!(Capacities {
 });
 
 impl Capacities {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test_research(rows: usize) -> Self {
-        let mut capacity = Self::default();
-        for index in RESEARCH {
-            capacity.rows[index] = rows;
-        }
-        capacity
-    }
 
     pub fn presize(
         &mut self,
@@ -1808,7 +1802,7 @@ impl Captured {
     }
 }
 
-pub const BREAKDOWN_WITNESS: bool = cfg!(feature = "breakdown_witness");
+pub(crate) const BREAKDOWN_WITNESS: bool = false;
 
 fn elapsed(start: i64) -> u64 {
     u64::try_from(qpc().saturating_sub(start)).unwrap_or(0)

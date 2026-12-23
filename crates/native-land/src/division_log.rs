@@ -24,7 +24,7 @@ pub const EVENT: usize = 6;
 pub const KILLER: usize = 7;
 pub const AFTER: usize = 8;
 pub const KIND: usize = 10;
-pub const COUNTRY_KIND: usize = 11;
+pub(crate) const COUNTRY_KIND: usize = 11;
 
 pub const CREATED: u64 = 0;
 pub const REMOVED: u64 = 1;
@@ -33,7 +33,7 @@ pub const fn country_kind(slot: u64, kind: u64) -> u64 {
     slot * 2 + kind
 }
 
-pub static DIVISION_LOG: Descriptor = Descriptor {
+pub(crate) static DIVISION_LOG: Descriptor = Descriptor {
     name: "land.division-log",
     version: 5,
     title: "Division log",
@@ -102,14 +102,14 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(DivisionLog::new(facts))
 }
 
-pub const CREATED_LABEL: &str = "First Seen";
+pub(crate) const CREATED_LABEL: &str = "First Seen";
 const NO_OWNER: &str = "Division owner was not recorded for this event";
 const NO_PLACE: &str = "Location not recorded";
 const NO_CAUSE: &str = "Removal cause not recorded";
 const NO_ATTACKER: &str = "No attacker attributed";
 const MULTIPLE_DEATHS: &str = "More than one division's removal matched this event, so which one is not known";
 
-pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> TextValue {
+pub(crate) fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> TextValue {
     if kind == DivisionEventRow::CREATED {
         return template::known(CREATED_LABEL);
     }
@@ -142,7 +142,7 @@ pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> T
     }
 }
 
-pub struct PlaceTables<'a> {
+pub(crate) struct PlaceTables<'a> {
     pub holding: &'a Holding,
     pub links: &'a In<'a>,
     pub link_col: usize,
@@ -164,7 +164,7 @@ pub fn place_key(query: Option<&PlaceQuery>) -> NameKey {
     query.map_or(NameKey::Code(NO_QUERY), PlaceQuery::key)
 }
 
-pub fn place_of_key(key: &NameKey) -> Option<Option<PlaceQuery>> {
+pub(crate) fn place_of_key(key: &NameKey) -> Option<Option<PlaceQuery>> {
     match key {
         NameKey::Code(NO_QUERY) => Some(None),
         other => PlaceQuery::of_key(other).map(Some),
@@ -178,11 +178,11 @@ pub fn place_name(query: Option<&PlaceQuery>, names: &Names, definitions: &Defin
     }
 }
 
-pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
+pub(crate) fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
     place_name(place_query(province, tables).as_ref(), names, definitions)
 }
 
-pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<PlaceQuery> {
+pub(crate) fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<PlaceQuery> {
     let province = province.filter(|&p| p != 0)?;
     let rename = tables
         .province_names

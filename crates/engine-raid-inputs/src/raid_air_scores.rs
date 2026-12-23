@@ -323,7 +323,7 @@ const REGION_LAYOUT: PosternLayout = PosternLayout::new(
     28,
 );
 
-const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
+pub(crate) const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
     RecordField {
         source_offset,
         destination_offset,

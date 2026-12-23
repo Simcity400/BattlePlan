@@ -16,7 +16,7 @@ pub const DEFINITION_FIELDS: [&str; 7] = ["token", "name_key", "postfix_key", "a
 pub const DEFINITIONS: Input = Input { table: TableId::ModifierDefinitions, columns: &DEFINITION_FIELDS, keyed: true };
 pub const FEATURES: Input = Input { table: TableId::SimulationFeatures, columns: &["dlc_mask"], keyed: false };
 
-pub const LIST_PRECISION: i32 = 2;
+pub(crate) const LIST_PRECISION: i32 = 2;
 
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "What the line gives: the modifier's name from its recorded definition and the recording's localisation, or the game's whole line where the game writes the value into it").label("Modifier");
 pub const VALUE: ColumnSpec = ColumnSpec::new("value", CellKind::Value, "The value as authored: a fixed5 amount for a modifier, a stat adjuster or an experience factor, a whole number for a skill bonus").label("Value");

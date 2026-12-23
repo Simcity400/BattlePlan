@@ -64,8 +64,8 @@ pub static DATASET: Dataset = Dataset {
 
 pub const UNPLACED: &str = "Some refit lines are not listed because their country is not known at this hour";
 pub const NOT_SPLIT: &str = "The game spends a refit line's IC on the line as a whole, so it is shown on the line";
-pub const SEVERAL: &str = "Shown on each design refitted from";
-pub const NO_SHIP: &str = "No ship on this line was read";
+pub(crate) const SEVERAL: &str = "Shown on each design refitted from";
+pub(crate) const NO_SHIP: &str = "No ship on this line was read";
 pub const ENDED: &str = "The line has ended";
 pub const NO_SPENDING: &str = "Spending was not recorded";
 pub const INEXACT: &str = "Inexact output history";
@@ -160,7 +160,7 @@ struct Cols {
     model: usize,
 }
 
-pub struct RefitHistory {
+pub(crate) struct RefitHistory {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     designs: Designs,

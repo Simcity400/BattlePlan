@@ -5,27 +5,27 @@ use engine_native::cgame_state;
 pub const IMAGE: usize = 0x1400_0000;
 pub const STATE: usize = 0x1000;
 pub const REGISTRY: usize = 0x4000;
-pub const BODIES: usize = 0x10_0000;
+pub(crate) const BODIES: usize = 0x10_0000;
 pub const STRIDE: usize = 0x2_0000;
-pub const COUNTRY_SLOTS: usize = 0x5000;
+pub(crate) const COUNTRY_SLOTS: usize = 0x5000;
 pub const COUNTRY_LINKS: usize = 0x6000;
 pub const COUNTRY_BASE: usize = 0x2_0000;
 pub const COUNTRY_STRIDE: usize = 0x2000;
 pub const COUNTRY_COUNT: usize = 10;
-pub const TASK_BASE: usize = 0x7_0000;
+pub(crate) const TASK_BASE: usize = 0x7_0000;
 pub const TASK_STRIDE: usize = 0x1000;
 pub const WEATHER: usize = 0xc000;
-pub const WEATHER_REGIONS: usize = 0xd000;
+pub(crate) const WEATHER_REGIONS: usize = 0xd000;
 pub const TERRAIN: usize = 0xe000;
-pub const REFERENCE_TABLE: usize = 0xf000;
-pub const REFERENCE_BUCKETS: usize = 0xf100;
+pub(crate) const REFERENCE_TABLE: usize = 0xf000;
+pub(crate) const REFERENCE_BUCKETS: usize = 0xf100;
 pub const CONVOY: usize = 0xf500;
 pub const VARIANT: usize = 0xf800;
 pub const CONVOY_HANDLE: u64 = (1_u64 << 32) | 1;
 pub const TREE_CHILDREN: usize = 200;
 pub const CHILD_ENTRIES: usize = 8;
-pub const ROOT_ENTRIES: usize = 300;
-pub const SHIPS_PER_COMBAT: usize = 30;
+pub(crate) const ROOT_ENTRIES: usize = 300;
+pub(crate) const SHIPS_PER_COMBAT: usize = 30;
 const LEXER: usize = 0xe_8000;
 const LEXER_MARK: u32 = 0x1e8e;
 const DOCTRINE_ENTRIES: usize = 4;
@@ -579,19 +579,6 @@ impl Fixture {
             );
             let task = TASK_BASE + slot * TASK_STRIDE;
             self.u64(task + engine_native::cunit::LOCATION, province as u64);
-        }
-        self
-    }
-
-    pub fn without_live_ships(mut self, combats: usize) -> Self {
-        for index in 0..combats {
-            for ordinal in 0..SHIPS_PER_COMBAT {
-                let member = BODIES + index * STRIDE + 0x3000 + ordinal * 0x300;
-                let handle = self.pointer(member + engine_native::cfex_member::SHIP_HANDLE) as u64;
-                let at =
-                    SHIP_BUCKETS + Self::bucket(handle) * engine_native_parts::reference_bucket::STRIDE;
-                self.put(at, &[0; engine_native_parts::reference_bucket::STRIDE]);
-            }
         }
         self
     }

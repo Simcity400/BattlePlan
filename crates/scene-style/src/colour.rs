@@ -147,7 +147,7 @@ impl Colour {
     }
 }
 
-pub(crate) type Rgb = [f64; 3];
+pub type Rgb = [f64; 3];
 
 pub(crate) fn decode(v: f64) -> f64 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -247,7 +247,7 @@ pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Oklab {
+pub struct Oklab {
     pub l: f64,
     pub a: f64,
     pub b: f64,
@@ -261,7 +261,7 @@ pub(crate) struct Oklch {
 }
 
 impl Oklab {
-    pub fn from_linear([r, g, b]: Rgb) -> Self {
+    pub(crate) fn from_linear([r, g, b]: Rgb) -> Self {
         let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
         let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
         let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
@@ -283,7 +283,7 @@ impl Oklab {
         ]
     }
 
-    pub fn lch(self) -> Oklch {
+    pub(crate) fn lch(self) -> Oklch {
         Oklch { l: self.l, c: self.a.hypot(self.b), h: self.b.atan2(self.a).to_degrees().rem_euclid(360.0) }
     }
 

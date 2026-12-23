@@ -43,7 +43,7 @@ pub fn template_spelling(
 const LITERAL: u64 = mask::<LexicalTokenRow>(&["literal"]);
 const LITERAL_COLUMN: usize = column::<LexicalTokenRow>("literal");
 
-pub fn template_spelling_in<F: Tables + ?Sized>(
+pub(crate) fn template_spelling_in<F: Tables + ?Sized>(
     frame: &F,
     token: Option<u32>,
 ) -> Result<Option<String>, String> {

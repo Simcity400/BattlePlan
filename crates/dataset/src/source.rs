@@ -45,7 +45,7 @@ pub trait DirectTable: Sync {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Source<'a> {
+pub enum Source<'a> {
     Store {
         input: &'a StoreInput,
         store: &'a Store,

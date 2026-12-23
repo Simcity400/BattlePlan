@@ -4,8 +4,6 @@ use engine_native_memory::{Memory, cpdx_array::Array, walk::Outcome};
 use engine_native::ccharacter::NameWalk;
 use engine_native_politics::ccountry_characters::{self as native, Row};
 
-pub const CARRY: bool = cfg!(feature = "appointment_changes");
-
 pub trait Domains: Sync {
     fn pools(&self) -> Option<(u64, u64)>;
     fn characters(&self) -> Option<(u64, u64)>;

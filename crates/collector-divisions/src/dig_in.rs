@@ -161,7 +161,7 @@ impl Captured {
         self.selection(division, index).map(|(factor, _)| factor)
     }
 
-    pub fn commander_block(&self, division: u64, index: usize) -> Option<u8> {
+    pub(crate) fn commander_block(&self, division: u64, index: usize) -> Option<u8> {
         self.selection(division, index).map(|(_, block)| block)
     }
 

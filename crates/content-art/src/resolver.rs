@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
+pub(crate) const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
 
 pub fn safe_flag_key(key: &str) -> bool {
     key.split('/').all(|part| {
@@ -99,7 +99,7 @@ pub struct ArtProvenance {
 }
 
 impl ArtProvenance {
-    pub fn current_install(origin: &ArtOrigin, scope_key: &ArtScopeKey) -> Self {
+    pub(crate) fn current_install(origin: &ArtOrigin, scope_key: &ArtScopeKey) -> Self {
         Self {
             from_current_install: true,
             label: format!("{CURRENT_INSTALL_ART_LABEL} ({})", origin.display_name()),
@@ -187,7 +187,7 @@ mod evidence {
         })
     }
 
-    pub fn sprite_definition<'a>(sprites: &'a SpriteSet, name: &str) -> Result<Result<&'a SpriteType, Searched>, String> {
+    pub(crate) fn sprite_definition<'a>(sprites: &'a SpriteSet, name: &str) -> Result<Result<&'a SpriteType, Searched>, String> {
         Ok(sprites.find(name)?.ok_or(Searched(())))
     }
 
@@ -196,7 +196,8 @@ mod evidence {
     }
 }
 
-pub use evidence::{ArtFile, Searched, art_file, sprite_definition};
+pub use evidence::{ArtFile, Searched, art_file};
+pub(crate) use evidence::sprite_definition;
 
 fn unaddressable(file: String, origin: Option<ArtOrigin>) -> ArtResolution {
     ArtResolution::Refused {
@@ -208,7 +209,7 @@ fn unaddressable(file: String, origin: Option<ArtOrigin>) -> ArtResolution {
 }
 
 impl ArtResolution {
-    pub fn confirmed_missing(searched: Searched, reason: String, origin: Option<ArtOrigin>, file: Option<String>) -> Self {
+    pub(crate) fn confirmed_missing(searched: Searched, reason: String, origin: Option<ArtOrigin>, file: Option<String>) -> Self {
         Self::ConfirmedMissing { reason, origin, file, searched }
     }
 
@@ -238,7 +239,7 @@ impl ArtResolution {
     }
 
 
-    pub fn into_io_result(self) -> io::Result<Option<String>> {
+    pub(crate) fn into_io_result(self) -> io::Result<Option<String>> {
         match self {
             Self::NoArtExpected => Ok(None),
             Self::Ready { url, .. } => Ok(Some(url)),
@@ -252,7 +253,7 @@ impl ArtResolution {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ArtScopeKey(pub String);
+pub(crate) struct ArtScopeKey(pub String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArtRenderVariant {
@@ -309,7 +310,7 @@ impl From<FlagSetKey> for FlagSet {
     }
 }
 
-pub fn art_scope_key(layers: &ResolvedLayers, language: &str) -> ArtScopeKey {
+pub(crate) fn art_scope_key(layers: &ResolvedLayers, language: &str) -> ArtScopeKey {
     let mut hash = blake3::Hasher::new();
     hash.update(b"battleplan-art-scope/v1");
     hash.update(&layers.art_stack_key());
@@ -795,7 +796,7 @@ fn resize_flag(image: &Rgba8Image, max_edge: u32) -> Rgba8Image {
     content_reader_image::resample::resample(image, width, height)
 }
 
-pub fn resolve_flag_pixels(
+pub(crate) fn resolve_flag_pixels(
     layers: &ResolvedLayers,
     language: &str,
     sets: &[FlagSet],
@@ -955,7 +956,7 @@ pub fn resolve_flag_pixels(
 }
 
 
-pub fn resolve_sprite_type_on_layers(
+pub(crate) fn resolve_sprite_type_on_layers(
     layers: &ResolvedLayers,
     language: &str,
     sprite: &SpriteType,
@@ -1062,7 +1063,7 @@ pub fn resolve_text_icon(catalogue: &Catalogue, name: &str, max_edge: u32) -> Ar
     )
 }
 
-pub fn resolve_texture(
+pub(crate) fn resolve_texture(
     catalogue: &Catalogue,
     path: &str,
     frames: u32,
@@ -1377,7 +1378,7 @@ pub fn resolve(
     resolve_with_sprites(layers, &catalogue.sprites, language, target, variant)
 }
 
-pub fn resolve_with_sprites(
+pub(crate) fn resolve_with_sprites(
     layers: &ResolvedLayers,
     sprites: &SpriteSet,
     language: &str,

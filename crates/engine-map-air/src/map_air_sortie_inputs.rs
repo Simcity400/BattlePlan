@@ -36,7 +36,6 @@ const INTERCEPTION_TRACE_COUNT: usize = 0x64;
 const REACHED_ENTRY: usize = 0x10;
 const EFFICIENCY_OVERRIDES_RVA: Rva = Rva(0x033d_da48);
 pub const DETECTION_OVERRIDE_WRITER_RVA: Rva = Rva(0x0027_ffc0);
-pub const DETECTION_OVERRIDE_WRITER_PREFIX_HASH: u64 = 0x18aa_1a4c_14d9_dba7;
 const DETECTION_OVERRIDES_RVA: Rva = Rva(0x033d_da60);
 const OVERRIDE_ENTRY: usize = 0x10;
 
@@ -700,7 +699,7 @@ pub fn read_modifier_metadata(
 }
 
 #[cfg(test)]
-pub fn efficiency_overrides(
+pub(crate) fn efficiency_overrides(
     memory: &impl Memory,
     base: usize,
     mut visit: impl FnMut(u32, i64),

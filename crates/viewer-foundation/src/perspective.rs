@@ -44,8 +44,8 @@ pub fn cached_vision(
 
 pub const LAND_FULL_LEVEL: i8 = 2;
 pub const LAND_SEEN_LEVEL: i8 = 1;
-pub const NAVAL_FULL_LEVEL: i8 = 3;
-pub const NAVAL_SEEN_LEVEL: i8 = 2;
+pub(crate) const NAVAL_FULL_LEVEL: i8 = 3;
+pub(crate) const NAVAL_SEEN_LEVEL: i8 = 2;
 pub const FULL_VISIBILITY: u16 = 250;
 pub const SHOWN_VISIBILITY: u16 = 150;
 pub const MAP_OBJECT_VISIBILITY: u8 = 50;

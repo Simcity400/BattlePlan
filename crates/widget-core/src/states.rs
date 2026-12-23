@@ -54,7 +54,7 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     });
 }
 
-pub const STAMP_ROLE: TypeRole = TypeRole::FigureStrong;
+pub(crate) const STAMP_ROLE: TypeRole = TypeRole::FigureStrong;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlottedDate {
@@ -65,7 +65,7 @@ pub struct SlottedDate {
     slots: Option<(TypeRole, crate::date::SlotWidths)>,
 }
 
-pub fn plain_date(label: String, role: TypeRole, cx: &Ctx<'_>) -> SlottedDate {
+pub(crate) fn plain_date(label: String, role: TypeRole, cx: &Ctx<'_>) -> SlottedDate {
     let text = cx.shape(&label, role, None);
     let width = text.width;
     SlottedDate { texts: vec![label.clone()], label, parts: vec![(text, 0.0)], width, slots: None }
@@ -100,7 +100,7 @@ pub fn slotted_date(hour: i32, year: bool, role: TypeRole, cx: &Ctx<'_>, prior: 
     }
 }
 
-pub fn stamp_slots(hour: i32, cx: &Ctx<'_>) -> Option<crate::date::DateSlots> {
+pub(crate) fn stamp_slots(hour: i32, cx: &Ctx<'_>) -> Option<crate::date::DateSlots> {
     let width = |text: &str| cx.shape(text, STAMP_ROLE, None).width;
     let gap = width("0 0") - width("00");
     crate::date::date_slots(hour, true, true, gap, |_, text| width(text))
@@ -150,18 +150,18 @@ pub fn opacity(body: &Body, held: HeldLook, cx: &Ctx<'_>) -> f32 {
     }
 }
 
-pub fn said_after(body: &Body, said: bool) -> Option<Body> {
+pub(crate) fn said_after(body: &Body, said: bool) -> Option<Body> {
     match body {
         Body::Loading { label, label_shown: false } if said => Some(Body::Loading { label: *label, label_shown: true }),
         _ => None,
     }
 }
 
-pub fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
+pub(crate) fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
     busy_dots_of(area, &cx.styles.frame)
 }
 
-pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
+pub(crate) fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
     let n = f.busy_dot_count.max(1);
     let run = f.busy_dot_size * n as f32 + f.busy_dot_gap * (n - 1) as f32;
     let c = area.centre();
@@ -170,11 +170,11 @@ pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
     (0..n).map(|i| Rect::from_size(x0 + (f.busy_dot_size + f.busy_dot_gap) * i as f32, y0, f.busy_dot_size, f.busy_dot_size)).collect()
 }
 
-pub fn busy_dot_radius(dot: Rect) -> f32 {
+pub(crate) fn busy_dot_radius(dot: Rect) -> f32 {
     dot.width()
 }
 
-pub fn busy_phase(i: usize, count: usize) -> f32 {
+pub(crate) fn busy_phase(i: usize, count: usize) -> f32 {
     i as f32 / count.max(1) as f32
 }
 

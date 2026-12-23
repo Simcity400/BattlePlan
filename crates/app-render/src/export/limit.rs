@@ -13,7 +13,7 @@ use crate::export_nv12::{nv12_frame, Nv12Converter};
 use crate::publish::MediaStage;
 use app_capture::capture::{PollMode, ReadbackSlot};
 
-pub const PROBE_EMPTY: &str = "The size probe drew no frames to measure";
+pub(crate) const PROBE_EMPTY: &str = "The size probe drew no frames to measure";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cap {
@@ -36,12 +36,12 @@ pub fn windows(total: u64, fps: u32) -> Vec<Range<u64>> {
         .collect()
 }
 
-pub fn stream_bytes(path: &Path) -> std::io::Result<u64> {
+pub(crate) fn stream_bytes(path: &Path) -> std::io::Result<u64> {
     let summary = mp4_boxes::inspect_mp4(path)?;
     Ok(summary.boxes.iter().filter(|top| &top.kind == b"mdat").map(|top| top.size).sum())
 }
 
-pub fn video_over(limit: f64, size: [u32; 2]) -> String {
+pub(crate) fn video_over(limit: f64, size: [u32; 2]) -> String {
     format!("This video is over {} at {} × {} even after its retry", app_state::export::megabytes_label(limit), size[0], size[1])
 }
 

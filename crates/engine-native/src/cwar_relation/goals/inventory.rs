@@ -4,25 +4,25 @@ use crate::ccountry;
 use crate::cwar_goal_type;
 use engine_sites::Rva;
 
-pub const SERIALIZABLE_GOALS: usize = 0x80;
+pub(crate) const SERIALIZABLE_GOALS: usize = 0x80;
 pub const HANDLE: usize = 8;
 pub const EXPIRES: usize = 0x20;
-pub const NAME_TOKEN: usize = 0x30;
+pub(crate) const NAME_TOKEN: usize = 0x30;
 pub const ACTOR: usize = 0x38;
 pub const LIBERATE: usize = 0x60;
-pub const PUPPETS: usize = 0x78;
+pub(crate) const PUPPETS: usize = 0x78;
 pub const ACTIVITIES: usize = 8;
 pub const JUSTIFICATION_VTABLE_RVA: Rva = Rva(0x029c_1d40);
 pub const ACTIVITY_SOURCE: usize = 0x10;
-pub const ACTIVITY_TARGET: usize = 0x14;
-pub const TOTAL_COST: usize = 0x18;
-pub const DAILY_COST: usize = 0x20;
+pub(crate) const ACTIVITY_TARGET: usize = 0x14;
+pub(crate) const TOTAL_COST: usize = 0x18;
+pub(crate) const DAILY_COST: usize = 0x20;
 pub const PROGRESS: usize = 0x28;
 pub const START: usize = 0x38;
 pub const END: usize = 0x50;
-pub const PAY_UPFRONT: usize = 0x60;
-pub const SELECTED_STATES: usize = 0x68;
-pub const ACTIVITY_TYPE: usize = 0x80;
+pub(crate) const PAY_UPFRONT: usize = 0x60;
+pub(crate) const SELECTED_STATES: usize = 0x68;
+pub(crate) const ACTIVITY_TYPE: usize = 0x80;
 pub const THREAT: usize = 0x88;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
