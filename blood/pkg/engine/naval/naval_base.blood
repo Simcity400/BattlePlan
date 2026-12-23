@@ -1,7 +1,14 @@
+/// The naval bases of the map, `CNavalBase`: how large they are, whose they are and who may use them.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalBase {}
+
+pub const NavalBase.CONSTRUCT_RVA: exe.Rva = exe.Rva { at: 0xf12e40 }
+priv const NavalBase.TABLE: engine.memory.Field<engine.parts.NavalBase, u64> = engine.memory.Field { offset: 0 }
+priv const NavalBase.HEALTHY_LEVEL: engine.memory.Field<engine.parts.NavalBase, i32> = engine.memory.Field { offset: 0x14 }
+priv const NavalBase.LEVEL: engine.memory.Field<engine.parts.NavalBase, i32> = engine.memory.Field { offset: 0x18 }
+priv const NavalBase.COUNTRY_LIST: engine.memory.Field<engine.parts.NavalBase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 
 @derive(Copy, Eq)
 pub struct NavalBaseRow {
@@ -9,15 +16,123 @@ pub struct NavalBaseRow {
     pub country: u32
     pub level: i32
     pub healthy_level: i32
-    pub countries_start: u64
-    pub countries_len: u32
-    pub countries_unreadable: bool
+    /// The countries that may use the base.
+    pub countries_start: u64 = 0
+    pub countries_len: u32 = 0
+    /// The game says that there are some, but has no list of them.
+    pub countries_unreadable: bool = false
+}
+pub fn NavalBaseRow.key(row: NavalBaseRow) -> uint.U128 { uint.U128.from_halves(0, row.province.to_u64()) }
+
+/// A country's own tag as the save keeps it. Number 0 has the first tag of the database.
+pub fn NavalBase.country_text(game_state: u64, country: u32) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tags: Option<engine.memory.List> = .None
+    if country == 0 {
+        if exe.sites.at(engine.parts.CountryDatabase.SINGLETON_RVA) is .Some(at) {
+            let database = engine.memory.read<u64>(at) ?? 0
+            if database != 0 { tags = object<engine.parts.CountryDatabase>(database).list(engine.parts.CountryDatabase.TAGS, engine.memory.Text.STRIDE) }
+        }
+    } else { tags = object<engine.world.GameState>(game_state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) }
+    let list = some(tags, "naval base raw country tag array unreadable")?
+    engine.memory.read_text(some(list.element(country, engine.memory.Text.STRIDE), "naval base raw country tag is outside its string array")?)?
 }
 
-@derive(Eq)
-pub struct NavalBaseWalk { pub outcome: engine.memory.Outcome, pub countries: u64, pub required_countries: u64 }
+/// A place of the game's table from provinces to bases.
+priv const BASE_ENTRY: u64 = 0x18
+priv const BASE_ENTRY_DISTANCE: u64 = 0x04
+priv const BASE_ENTRY_PROVINCE: u64 = 0x08
+priv const BASE_ENTRY_POINTER: u64 = 0x10
+priv const LAST_ENTRY: u8 = 0xff
+priv const ENTRIES_AT_ONCE: u64 = 512
+priv const BASES_AT_ONCE: u64 = 64
 
-pub fn NavalBase.count(game_state: u64) -> NavalBaseWalk needs { engine.memory.Game } { sys.missing() }
-pub fn NavalBase.country_text(game_state: u64, country: u32) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalBase.walk(game_state: u64, mut rows: Vec<NavalBaseRow>, mut countries: Vec<u32>, observe: (u64, NavalBaseRow) -> ()) -> NavalBaseWalk needs { engine.memory.Game } { sys.missing() }
-pub fn NavalBaseRow.key(row: NavalBaseRow) -> uint.U128 { sys.missing() }
+priv const BASE: engine.memory.Shape<engine.parts.NavalBase> = engine.memory.Shape.new([
+    NavalBase.TABLE.part()
+    engine.parts.NavalBase.HOLDER.part()
+    engine.parts.NavalBase.PROVINCE_ID.part()
+    NavalBase.HEALTHY_LEVEL.part()
+    NavalBase.LEVEL.part()
+    NavalBase.COUNTRY_LIST.span(engine.memory.List.HEADER)
+])
+
+/// Every base, sorted by its province. `observe` gets each one with its address as soon as it is read, before the
+/// countries that may use it.
+pub fn NavalBase.walk(game_state: u64, mut rows: Vec<NavalBaseRow>, mut countries: Vec<u32>, observe: (u64, NavalBaseRow) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = rows.len()
+    let table = object<engine.parts.RailAnchorSelector>(object<engine.world.GameState>(game_state).read(engine.world.GameState.STRATEGIC_NAVY_MANAGER) ?? 0)
+    if table.address == 0 { return refused("naval base map unreadable or null")? }
+    let buckets = table.read(engine.parts.RailAnchorSelector.BUCKETS) ?? 0
+    if buckets == 0 { return refused("naval base bucket array unreadable or null")? }
+    let mask = table.expect(engine.parts.RailAnchorSelector.MASK, "naval base map mask unreadable")?
+    let probe = table.expect(engine.parts.RailAnchorSelector.MAX_PROBE, "naval base map probe unreadable")?
+    if mask == std.u32.MAX { return refused("naval base map mask overflow")? }
+    if (mask + 1).popcount() != 1 || probe == LAST_ENTRY { return refused("naval base map header invalid")? }
+    let cells = mask.to_u64() + 1 + probe.to_u64() + 1
+    let expected = site(engine.parts.NavalBase.VTABLE_RVA, "module address overflow")?
+    let first: u64 = 0
+    while first < cells {
+        let count = std.num.min(ENTRIES_AT_ONCE, cells - first)
+        let entries = bytes_at(plus(buckets, first * BASE_ENTRY, "naval base bucket address overflow")?, count * BASE_ENTRY, "naval base bucket chunk unreadable")?
+        let provinces: Vec<u32> = []
+        let pointers: Vec<u64> = []
+        for i in 0..count {
+            let entry = entries[i * BASE_ENTRY..(i + 1) * BASE_ENTRY]
+            let distance = entry[BASE_ENTRY_DISTANCE]
+            if distance == 0 || distance == LAST_ENTRY { continue }
+            let province = u32_in(entry, BASE_ENTRY_PROVINCE)
+            let pointer = u64_in(entry, BASE_ENTRY_POINTER)
+            if province == 0 || pointer == 0 { continue }
+            provinces.push(province)
+            pointers.push(pointer)
+        }
+        push_bases(provinces, move pointers, expected, mut rows, mut countries, observe)?
+        first += count
+    }
+    let found = rows[before..].to_vec()
+    found.sort_by_key { row => row.province }
+    for i in 1..found.len() { if found[i - 1].province == found[i].province { return refused("duplicate naval base province")? } }
+    rows.truncate(before)
+    for row in found { rows.push(row) }
+}
+
+priv fn push_bases(provinces: [u32], move pointers: Vec<u64>, expected: u64, mut rows: Vec<NavalBaseRow>, mut countries: Vec<u32>, observe: (u64, NavalBaseRow) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u64 = 0
+    while first < provinces.len() {
+        let end = std.num.min(first + BASES_AT_ONCE, provinces.len())
+        let bases = engine.memory.gather(pointers[first..end].to_vec(), BASE)
+        for i in 0..bases.len() {
+            let holder = bases.read(i, engine.parts.NavalBase.HOLDER) ?? 0
+            if holder != 0 { engine.memory.Memory.hint(holder.wrapping_add(engine.parts.NavalBase.HOLDER_COUNTRY.offset), 4) }
+        }
+        for i in 0..bases.len() {
+            let (row, list) = read_base(bases, i, provinces[first + i], expected)?
+            observe(bases.object(i).address, row)
+            let kept = row
+            kept.countries_start = countries.len()
+            kept.countries_len = list.count
+            list.push_numbers(mut countries, "naval base country list data unreadable")?
+            rows.push(kept)
+        }
+        first = end
+    }
+}
+
+priv fn read_base(bases: engine.memory.Gathered<engine.parts.NavalBase>, at: u64, province: u32, expected: u64) -> (NavalBaseRow, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "naval base field unreadable"
+    if bases.read(at, NavalBase.TABLE) != .Some(expected) { return refused("naval base vtable mismatch")? }
+    if some(bases.read(at, engine.parts.NavalBase.PROVINCE_ID), unreadable)? != province { return refused("naval base province differs from its map key")? }
+    let holder = bases.read(at, engine.parts.NavalBase.HOLDER) ?? 0
+    if holder == 0 { return refused("naval base holder unreadable or null")? }
+    let country = object<engine.parts.NavalBase>(holder).expect(engine.parts.NavalBase.HOLDER_COUNTRY, "naval base holder country unreadable")?
+    let level = some(bases.read(at, NavalBase.LEVEL), unreadable)?
+    let row = NavalBaseRow { province, country, level, healthy_level: some(bases.read(at, NavalBase.HEALTHY_LEVEL), unreadable)? }
+    let header: [u8; 16] = [0; 16]
+    if bases.bytes(at, NavalBase.COUNTRY_LIST.offset, engine.memory.List.HEADER) is .Some(copied) { sys.bytes.copy(mut header, copied) }
+    else if !engine.memory.read_bytes(bases.object(at).address_of(NavalBase.COUNTRY_LIST), mut header) { return refused("naval base country list unreadable")? }
+    if i32_in(header, engine.memory.List.COUNT.offset) <= 0 { return (row, engine.memory.List {}) }
+    if u64_in(header, engine.memory.List.DATA.offset) == 0 {
+        row.countries_unreadable = true
+        return (row, engine.memory.List {})
+    }
+    (row, some(engine.memory.List.from_header(header, 4), "naval base country list header is inconsistent")?)
+}

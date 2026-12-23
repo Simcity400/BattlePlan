@@ -1,7 +1,22 @@
+/// The planes of one design in the result of a sea battle, `CNavalCombatAirEntry`.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalCombatAirEntry {}
+
+pub const NavalCombatAirEntry.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da5d0 }
+priv const NavalCombatAirEntry.TABLE: engine.memory.Field<NavalCombatAirEntry, u64> = engine.memory.Field { offset: 0 }
+priv const NavalCombatAirEntry.VARIANT: engine.memory.Field<NavalCombatAirEntry, u64> = engine.memory.Field { offset: 0x08 }
+priv const NavalCombatAirEntry.INITIAL_PLANES: engine.memory.Field<NavalCombatAirEntry, i32> = engine.memory.Field { offset: 0x10 }
+priv const NavalCombatAirEntry.CURRENT_PLANES: engine.memory.Field<NavalCombatAirEntry, i32> = engine.memory.Field { offset: 0x14 }
+priv const NavalCombatAirEntry.LOST_PLANES: engine.memory.Field<NavalCombatAirEntry, i32> = engine.memory.Field { offset: 0x18 }
+priv const NavalCombatAirEntry.COUNTRY: engine.memory.Field<NavalCombatAirEntry, u32> = engine.memory.Field { offset: 0x1c }
+priv const NavalCombatAirEntry.NAME: engine.memory.Field<NavalCombatAirEntry, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+priv const NavalCombatAirEntry.HIT_LISTS: [u64; 3] = [0x40, 0x58, 0x70]
+
+priv const VARIANT_TABLE: engine.memory.Field<engine.equipment.EquipmentVariant, u64> = engine.memory.Field { offset: 0 }
+/// The two stats of a plane that the summary of a battle shows.
+priv const SUMMARY_STATS: [engine.memory.Field<engine.equipment.EquipmentVariant, i64>; 2] = [engine.memory.Field { offset: 0x2a0 }, engine.memory.Field { offset: 0x2a8 }]
 
 @derive(Eq)
 pub struct NavalCombatAirEntryDetailsRow {
@@ -16,5 +31,24 @@ pub struct NavalCombatAirEntryDetailsRow {
     pub air_hits: [[u64; 2]; 2]
 }
 
-pub fn NavalCombatAirEntry.capture_details(pointer: u64, mut buffers: HitBuffers) -> NavalCombatAirEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatAirEntryDetailsRow.allocated_bytes(row: NavalCombatAirEntryDetailsRow) -> u64 { sys.missing() }
+pub fn NavalCombatAirEntry.capture_details(pointer: u64, mut buffers: HitBuffers) -> NavalCombatAirEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry = object<NavalCombatAirEntry>(pointer)
+    let table: u64 = fought(entry, NavalCombatAirEntry.TABLE)?
+    if table != site(NavalCombatAirEntry.VTABLE_RVA, "naval result air module overflow")? { return refused("naval result air vtable mismatch")? }
+    let no_design = "naval result air variant identity mismatch"
+    let design = object<engine.equipment.EquipmentVariant>(fought(entry, NavalCombatAirEntry.VARIANT)?)
+    if design.address == 0 { return refused(no_design)? }
+    let design_table: u64 = fought(design, VARIANT_TABLE)?
+    if design_table != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "naval result air variant module overflow")? { return refused(no_design)? }
+    let variant: u64 = fought(design, engine.equipment.EquipmentVariant.TYPE)?
+    if variant == 0 { return refused("naval result air variant handle is null")? }
+    let (naval_hits, air_hits) = push_hits(pointer, NavalCombatAirEntry.HIT_LISTS, mut buffers)?
+    let first_stat: i64 = fought(design, SUMMARY_STATS[0])?
+    let second_stat: i64 = fought(design, SUMMARY_STATS[1])?
+    let initial_planes: i32 = fought(entry, NavalCombatAirEntry.INITIAL_PLANES)?
+    let current_planes: i32 = fought(entry, NavalCombatAirEntry.CURRENT_PLANES)?
+    let lost_planes: i32 = fought(entry, NavalCombatAirEntry.LOST_PLANES)?
+    let country: u32 = fought(entry, NavalCombatAirEntry.COUNTRY)?
+    let name = text_or(entry.address_of(NavalCombatAirEntry.NAME), "naval result air name invalid or unreadable")?
+    NavalCombatAirEntryDetailsRow { variant, variant_summary_inputs: [first_stat, second_stat], initial_planes, current_planes, lost_planes, country, name, naval_hits, air_hits }
+}

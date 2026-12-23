@@ -1,18 +1,19 @@
+/// The trees of modifiers that a sea battle shows when one asks where a number comes from.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalModifierTrees {}
 
-pub const NavalModifierTrees.COUNTRY_TREE: engine.memory.Field<NavalModifierTrees, engine.memory.Place> = engine.memory.Field { offset: 0x5b8 }
+/// Where a country and an admiral keep their tree.
+pub const NavalModifierTrees.COUNTRY_TREE: engine.memory.Field<engine.country.Country, engine.memory.Place> = engine.memory.Field { offset: 0x5b8 }
+priv const COMMANDER_TREE: engine.memory.Field<engine.parts.NavyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x418 }
 
-@derive(Copy)
-pub struct NavalModifierTreesDefinitions {}
-
-pub struct NavalModifierTreesFrame {}
-
+/// A tree that has to be read: whose it is, and for which side or ship of which battle. A tree of a whole side has no
+/// ship's slot and no scope.
 @derive(Copy, Eq)
 pub struct NavalModifierTreesRequest {
     pub accumulator: u64
+    /// The country or the admiral that the tree lies in, 0 for the others.
     pub receiver: u64
     pub kind: u8
     pub owner: u64
@@ -24,11 +25,250 @@ pub struct NavalModifierTreesRequest {
     pub scope: u8
 }
 
-@derive(Copy, Eq)
-pub struct RawNode {}
+priv const NO_TREE: str = "naval tree pointer overflow"
+/// The address of a part of an object that must be there.
+priv fn tree_at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(NO_TREE)? }
+    plus(pointer, offset, NO_TREE)?
+}
+priv fn tree_field<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    some(engine.memory.read<T>(tree_at(at.address, place.offset)?), "naval tree field unreadable")?
+}
+/// An object of any class: its method table, or a number at its start.
+@derive(Copy)
+priv struct AnyObject {}
+priv const ANY_TABLE: engine.memory.Field<AnyObject, u64> = engine.memory.Field { offset: 0 }
+priv const ANY_NUMBER: engine.memory.Field<AnyObject, u32> = engine.memory.Field { offset: 0 }
+priv fn expect_tree_table(pointer: u64, table: exe.Rva, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: u64 = tree_field(object<AnyObject>(pointer), ANY_TABLE)?
+    if found != site(table, NO_TREE)? { return refused(why)? }
+}
 
-pub fn NavalModifierTrees.capture_nonzero_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut nodes: Vec<RawNode>, mut text: Vec<u8>, mut stack: Vec<NavalModifierTreesFrame>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalModifierTrees.capture_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut nodes: Vec<RawNode>, mut text: Vec<u8>, mut stack: Vec<NavalModifierTreesFrame>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalModifierTrees.enumerate(game_state: u64, combats: [engine.ship.NavalCombatDetailsRow], members: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow], sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalModifierTreesDefinitions.read() -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalModifierTreesDefinitions.requested(move keys: Vec<u32>) -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Calls `emit` for every tree that the battles of an hour show. The rows are those of `engine.ship`'s walk over the
+/// battles: `members` in the order of `combats`, and the planes and sources that they name.
+pub fn NavalModifierTrees.enumerate(game_state: u64, combats: [engine.ship.NavalCombatDetailsRow], members: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow], sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let cursor: u64 = 0
+    for combat in combats {
+        let start = cursor
+        while cursor < members.len() && members[cursor].member.combat == combat.combat { cursor += 1 }
+        emit_sides(game_state, combat, emit)?
+        for side in 0u64..2 {
+            for plane in planes_of(planes, combat, side)? {
+                if is_linked(plane) && !has_ship(members[start..cursor], side.to_u8(), plane.carrier_slot.to_u32()) { return refused("naval carrier air member has no live ship row")? }
+            }
+        }
+        for member in members[start..cursor] {
+            if member.live_ship == 0 { continue }
+            // Trees are shown for a ship that escapes, and for a carrier with planes in the air.
+            if member.member.state != ESCAPING && !carries_planes(planes, combat, member)? { continue }
+            emit_ship(combat.combat, member, sources, emit)?
+        }
+    }
+    if cursor != members.len() { return refused("naval modifier member is outside the indexed combat census")? }
+}
+priv const ESCAPING: i32 = 8
+
+priv fn planes_of(planes: [engine.ship.NavalAirDetailsRow], combat: engine.ship.NavalCombatDetailsRow, side: u64) -> [engine.ship.NavalAirDetailsRow] from { planes } fails { engine.memory.Refused } {
+    let first = combat.sides[side].planes[0]
+    let end = plus(first, combat.sides[side].planes[1], "naval carrier plane span overflow")?
+    if end > planes.len() { return refused("naval carrier plane span invalid")? }
+    planes[first..end]
+}
+/// Whether planes belong to a carrier that is in the battle.
+priv fn is_linked(plane: engine.ship.NavalAirDetailsRow) -> bool {
+    plane.source == 0 && plane.group_index != std.u32.MAX && plane.variant != 0 && plane.carrier_state & 4 == 0 && plane.carrier_member_present != 0 && plane.carrier_slot >= 0
+}
+priv fn has_ship(members: [engine.ship.NavalMemberDetailsRow], side: u8, slot: u32) -> bool {
+    for member in members { if member.member.side == side && member.member.battle_slot == slot { return true } }
+    false
+}
+priv fn carries_planes(planes: [engine.ship.NavalAirDetailsRow], combat: engine.ship.NavalCombatDetailsRow, member: engine.ship.NavalMemberDetailsRow) -> bool fails { engine.memory.Refused } {
+    if member.member.side > 1 { return refused("naval member side invalid")? }
+    for plane in planes_of(planes, combat, member.member.side.to_u64())? { if is_linked(plane) && plane.carrier_slot.to_u32() == member.member.battle_slot { return true } }
+    false
+}
+
+/// The trees behind one ship: those among its sources that have an owner.
+priv fn emit_ship(combat: u64, member: engine.ship.NavalMemberDetailsRow, sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) fails { engine.memory.Refused, E } {
+    let context = member.weapon_context
+    let first = context.sources[0]
+    let end = plus(first, context.sources[1], "naval modifier source span overflow")?
+    if end > sources.len() { return refused("naval modifier source span invalid")? }
+    for at in first..end {
+        let source = sources[at]
+        if source.accumulator == 0 { continue }
+        let links = game.values.naval_modifier_trees.ShipLinks {
+            reference: source.reference, ship: member.member.ship, task_force: context.task_force, country: context.country
+            commander: context.commander, ship_class: context.ship_class, subunit: context.subunit
+        }
+        let .Some(owner) = game.values.naval_modifier_trees.ship_owner(source.scope, source.index, source.selector, links) else { continue }
+        let ordinal = at - first
+        if ordinal > std.u16.MAX.to_u64() { return refused("naval source ordinal overflow")? }
+        let receiver: u64 = match owner.kind {
+            .Country => source.accumulator.wrapping_sub(NavalModifierTrees.COUNTRY_TREE.offset)
+            .Commander => source.accumulator.wrapping_sub(COMMANDER_TREE.offset)
+            _ => 0
+        }
+        emit(NavalModifierTreesRequest {
+            accumulator: source.accumulator, receiver, kind: owner.kind.number(), owner: owner.id, sub: owner.part, combat
+            side: member.member.side, battle_slot: member.member.battle_slot, ordinal: ordinal.to_u16(), scope: source.scope
+        })?
+    }
+}
+
+priv const SIDE_COUNTRY_LINKS: engine.memory.Field<engine.ship.NavalCombatant, u64> = engine.memory.Field { offset: 0x38 }
+priv const SIDE_SHIPS: engine.memory.Field<engine.ship.NavalCombatant, i32> = engine.memory.Field { offset: 0x48 }
+priv const LEADER_HANDLE: engine.memory.Field<engine.parts.NavyLeader, u64> = engine.memory.Field { offset: 0x08 }
+/// Where a kind of terrain keeps its tree, and the weather of a region its own.
+priv const TERRAIN_TREE: u64 = 0xb8
+priv const WEATHER_TREE: u64 = 0x58
+
+/// What all trees of a battle's sides start from.
+priv struct SidePlaces { sides: [u64; 2], weather: Option<u64>, terrain: u64 }
+
+priv fn side_places(game_state: u64, combat: engine.ship.NavalCombatDetailsRow) -> SidePlaces needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let body = object<engine.ship.NavalCombat>(combat.native_combat)
+    let no_combat = "naval side tree combat identity mismatch"
+    expect_tree_table(body.address, engine.ship.NavalCombat.VTABLE_RVA, no_combat)?
+    let handle: u64 = tree_field(body, engine.ship.NavalCombat.HANDLE)?
+    if handle != combat.combat { return refused(no_combat)? }
+    let sides: [u64; 2] = [0, 0]
+    for i in 0u64..2 {
+        let no_side = "naval side tree side identity mismatch"
+        let side: u64 = tree_field(body, if i == 0 { engine.ship.NavalCombat.ATTACKER } else { engine.ship.NavalCombat.DEFENDER })?
+        expect_tree_table(side, engine.ship.NavalCombatant.VTABLE_RVA, no_side)?
+        let owner: u64 = tree_field(object<engine.ship.NavalCombatant>(side), engine.ship.NavalCombatant.COMBAT)?
+        if owner != body.address { return refused(no_side)? }
+        sides[i] = side
+    }
+    let province: u64 = tree_field(body, engine.ship.NavalCombat.PROVINCE)?
+    let area: u64 = tree_field(object<engine.world.Province>(province), engine.world.Province.STRATEGIC_REGION)?
+    let number: u32 = tree_field(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
+    let manager: u64 = tree_field(object<engine.world.GameState>(game_state), engine.world.GameState.WEATHER_MANAGER)?
+    let stride = engine.world.WeatherManagerRegionWeather.STRIDE
+    let records = some(engine.memory.List.read(tree_at(manager, engine.world.WeatherManager.REGIONS.offset)?, stride), "naval side tree weather region array invalid")?
+    SidePlaces { sides, weather: records.element(number, stride), terrain: engine.ship.ShipModifierSources.terrain(area)? }
+}
+
+priv fn admiral_of(side: u64) -> engine.memory.Object<engine.parts.NavyLeader> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let leader: u64 = tree_field(object<engine.ship.NavalCombatant>(side), engine.ship.NavalCombatant.COMMANDER)?
+    if leader != 0 { expect_tree_table(leader, engine.parts.NavyLeader.VTABLE_RVA, "naval side tree commander identity mismatch")? }
+    object(leader)
+}
+priv fn admiral_handle(leader: engine.memory.Object<engine.parts.NavyLeader>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if leader.address == 0 { 0 } else { tree_field(leader, LEADER_HANDLE)? }
+}
+
+/// The trees of a battle's two sides: the country, the weather, the terrain and both admirals.
+priv fn emit_sides(game_state: u64, combat: engine.ship.NavalCombatDetailsRow, emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let places = side_places(game_state, combat)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    for index in 0u64..2 {
+        let side = object<engine.ship.NavalCombatant>(places.sides[index])
+        let ships: i32 = tree_field(side, SIDE_SHIPS)?
+        if ships == 0 { continue }
+        let links: u64 = tree_field(side, SIDE_COUNTRY_LINKS)?
+        let link: u32 = tree_field(object<AnyObject>(links), ANY_NUMBER)?
+        let country = countries.resolve(link)?
+        let own = admiral_of(side.address)?
+        let opposing = admiral_of(places.sides[1 - index])?
+        let own_handle = admiral_handle(own)?
+        let opposing_handle = admiral_handle(opposing)?
+        for ordinal in 0u16..5 {
+            let .Some(source) = game.values.naval_modifier_trees.SideSource.from_ordinal(ordinal) else { continue }
+            let .Some(owner) = game.values.naval_modifier_trees.side_owner(source, combat.combat, .Some(link), own_handle, opposing_handle) else { continue }
+            let (accumulator, receiver): (u64, u64) = match source {
+                .Country => (tree_at(country.pointer, NavalModifierTrees.COUNTRY_TREE.offset)?, country.pointer)
+                .Weather => {
+                    let .Some(record) = places.weather else { continue }
+                    (tree_at(record, WEATHER_TREE)?, 0)
+                }
+                .Terrain => (tree_at(places.terrain, TERRAIN_TREE)?, 0)
+                .Commander => (tree_at(own.address, COMMANDER_TREE.offset)?, own.address)
+                .OpposingCommander => (tree_at(opposing.address, COMMANDER_TREE.offset)?, opposing.address)
+            }
+            emit(NavalModifierTreesRequest {
+                accumulator, receiver, kind: owner.kind.number(), owner: owner.id, sub: owner.part, combat: combat.combat
+                side: index.to_u8(), battle_slot: std.u32.MAX, ordinal, scope: std.u8.MAX
+            })?
+        }
+    }
+}
+
+/// The modifiers that are asked for, in rising order, and how the game counts each.
+pub struct NavalModifierTreesDefinitions { priv keys: Vec<u32>, priv operands: Vec<game.values.modifiers.Operands> }
+pub fn NavalModifierTreesDefinitions.read() -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } { NavalModifierTreesDefinitions.requested(game.values.native.naval_modifiers.KEYS.to_vec())? }
+pub fn NavalModifierTreesDefinitions.requested(move keys: Vec<u32>) -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 1..keys.len() { if keys[i - 1] >= keys[i] { return refused("naval tree requested keys repeat or are out of order")? } }
+    let operands: Vec<game.values.modifiers.Operands> = []
+    for key in keys { operands.push(engine.world.ModifierDefinition.operands(key)?) }
+    NavalModifierTreesDefinitions { keys: move keys, operands: move operands }
+}
+pub fn NavalModifierTreesDefinitions.len(definitions: NavalModifierTreesDefinitions) -> u64 { definitions.keys.len() }
+
+/// A node of a tree. The nodes under it follow it. Only a leaf with a value has a name.
+@derive(Copy, Eq)
+pub struct RawNode { pub children: u32, pub name: engine.memory.Span }
+
+/// The nodes of any number of trees.
+pub struct RawTrees {
+    pub nodes: Vec<RawNode> = []
+    /// For each node in turn a value for each modifier that was asked for.
+    pub values: Vec<i64> = []
+    pub text: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct OpenNode { address: u64, children: engine.memory.List, next: u32 }
+
+/// Pushes a tree, each node before those under it.
+pub fn NavalModifierTrees.capture_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut to: RawTrees) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let open: Vec<OpenNode> = []
+    let address = root
+    loop {
+        if address == 0 || is_open(open, address) { return refused("naval modifier null node or ancestor cycle")? }
+        open.push(OpenNode { address, children: push_node(address, definitions, mut to)?, next: 0 })
+        while open.len() > 0 && open[open.len() - 1].next == open[open.len() - 1].children.count { let _ = open.pop() }
+        if open.len() == 0 { return }
+        let last = open.len() - 1
+        let no_child = "naval modifier child pointer unreadable or null"
+        let child = engine.memory.read<u64>(some(open[last].children.element(open[last].next, 8), no_child)?) ?? 0
+        if child == 0 { return refused(no_child)? }
+        open[last].next += 1
+        address = plus(child, CHILD_NODE, "naval modifier child address overflow")?
+    }
+}
+/// Where the node lies in the object that a parent points at.
+priv const CHILD_NODE: u64 = 0x10
+priv fn is_open(nodes: [OpenNode], address: u64) -> bool {
+    for node in nodes { if node.address == address { return true } }
+    false
+}
+
+/// The same, but nothing when the root has no value that counts.
+pub fn NavalModifierTrees.capture_nonzero_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut to: RawTrees) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values: Vec<i64> = []
+    push_values(root, definitions, mut values)?
+    for value in values { if value != 0 { return NavalModifierTrees.capture_tree(root, definitions, mut to)? } }
+}
+
+priv const NODE_CHILDREN: u64 = 0x18
+priv const NODE_NAME: u64 = 0x48
+
+/// What the node adds for each modifier, 0 for one that it does not have.
+priv fn push_values(address: u64, definitions: NavalModifierTreesDefinitions, mut values: Vec<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = Vec.filled(definitions.keys.len(), engine.memory.ModifierValue { raw: 0, present: false })
+    engine.world.ModifierAccumulator.lookup_many_at(address, definitions.keys, mut found)?
+    for i in 0..found.len() { values.push(if found[i].present { definitions.operands[i].effective(found[i].raw) } else { 0 }) }
+}
+priv fn push_node(address: u64, definitions: NavalModifierTreesDefinitions, mut to: RawTrees) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let children = some(engine.memory.List.read(tree_at(address, NODE_CHILDREN)?, 8), "naval modifier children unreadable or invalid")?
+    let first = to.values.len()
+    push_values(address, definitions, mut to.values)?
+    let has_value = false
+    for i in first..to.values.len() { if to.values[i] != 0 { has_value = true } }
+    let name = engine.memory.Span { start: to.text.len(), length: 0 }
+    if children.count == 0 && has_value { name = engine.memory.append_text(tree_at(address, NODE_NAME)?, mut to.text)? }
+    to.nodes.push(RawNode { children: children.count, name })
+    children
+}

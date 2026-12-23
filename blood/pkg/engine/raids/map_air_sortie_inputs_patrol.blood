@@ -1,23 +1,140 @@
+/// What a wing that looks for the enemy needs besides: how much it is disrupted, and what it is worth in a fight.
 namespace engine.raids
 
 @derive(Copy)
 pub struct MapAirSortieInputsPatrol {}
 
-pub struct HeldNight {}
+priv const SPOTTING_FACTORS: exe.Rva = exe.Rva { at: 0x33e7208 }
+priv const MISSION_DISRUPTION: engine.memory.Field<engine.parts.AirMission, i64> = engine.memory.Field { offset: 0xa8 }
+/// The places of two stats in a wing's record, and the modifiers that go with them.
+priv const DEFENCE_STAT: u64 = 0x2f
+priv const ATTACK_STAT: u64 = 0x30
+priv const ATTACK_KEY: u32 = 0x6f
+priv const DEFENCE_KEY: u32 = 0x70
 
-@derive(Eq)
-pub struct MapAirSortieInputsPatrolInputs {
-    pub disruption: Option<i64>
-    pub attack: Option<i64>
-    pub defence: Option<i64>
-    pub speed: Option<i64>
-    pub attack_modifier: Option<i64>
-    pub defence_modifier: Option<i64>
-    pub night_applied: Option<i64>
+/// The missions that can be disrupted, and those among them to which it does nothing.
+priv const CAN_BE_DISRUPTED: u32 = 0x1f7fa
+priv const NOT_MINDED: u32 = 0x4400
+priv fn is_one_mission(mask: u32) -> bool { mask.to_i32() > 0 && mask.popcount() == 1 }
+
+/// Which missions spot anything, asked once for each kind. For one pass over the paused game.
+pub struct SpottingFactors { priv factors: Option<Result<engine.memory.List, engine.memory.Refused>> = .None, priv known: Map<u32, Result<bool, engine.memory.Refused>> = Map.new() }
+pub fn SpottingFactors.new() -> SpottingFactors { SpottingFactors {} }
+
+priv fn SpottingFactors.admits(mut spotting: SpottingFactors, mask: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_one_mission(mask) { return false }
+    if !spotting.known.contains(mask) {
+        let answer = try spotting.ask(mask.trailing_zeros())
+        let _ = spotting.known.insert(mask, move answer)
+    }
+    match spotting.known.lookup(mask) {
+        .Some(.Ok(admitted)) => admitted
+        .Some(.Err(refusal)) => refused(refusal.why)?
+        .None => false
+    }
+}
+priv fn SpottingFactors.ask(mut spotting: SpottingFactors, index: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if spotting.factors.is_none() {
+        let read = try spotting_factors()
+        spotting.factors = .Some(move read)
+    }
+    let factors = match spotting.factors {
+        .Some(.Ok(list)) => list
+        .Some(.Err(refusal)) => return refused(refusal.why)?
+        .None => return false
+    }
+    if index >= factors.count { return false }
+    let unreadable = "Air patrol mission spotting factor unreadable"
+    some(engine.memory.read<i64>(some(factors.element(index, 8), unreadable)?), unreadable)? != 0
+}
+priv fn spotting_factors() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "Air patrol spotting-factor array unreadable"
+    some(engine.memory.List.read(site(SPOTTING_FACTORS, unreadable)?, 8), unreadable)?
 }
 
-pub struct SpottingFactors {}
+@derive(Copy, Eq)
+pub struct MapAirSortieInputsPatrolInputs {
+    pub disruption: Option<i64> = .None
+    pub attack: Option<i64> = .None
+    pub defence: Option<i64> = .None
+    pub speed: Option<i64> = .None
+    pub attack_modifier: Option<i64> = .None
+    pub defence_modifier: Option<i64> = .None
+    pub night_applied: Option<i64> = .None
+}
 
-pub fn MapAirSortieInputsPatrol.demanded(input: MapAirSortieInputsMission) -> bool { sys.missing() }
-pub fn HeldNight.read(game_state: u64, manager: Result<u64, engine.memory.Refused>) -> Option<HeldNight> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn HeldNight.applied(night: HeldNight, area: u64, expected_region: Option<u32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Whether the night over its region matters to a mission.
+pub fn MapAirSortieInputsPatrol.demanded(input: MapAirSortieInputsMission) -> bool {
+    let mask = input.current_type ?? 0
+    let .Some(row) = input.normalization else { return false }
+    (input.effective_aircraft ?? 0) > 0 && is_one_mission(mask) && mask & CAN_BE_DISRUPTED != 0 && mask & NOT_MINDED == 0 && (row.patrol.disruption ?? 0) != 0
+}
+
+priv fn read_patrol(wing: u64, mission: u64, record: Option<u64>, mask: u32, count: i32) -> MapAirSortieInputsPatrolInputs needs { engine.memory.Game } {
+    let inputs = MapAirSortieInputsPatrolInputs {}
+    if !is_one_mission(mask) || mask & CAN_BE_DISRUPTED == 0 { return inputs }
+    inputs.disruption = object<engine.parts.AirMission>(mission).read(MISSION_DISRUPTION)
+    if (inputs.disruption ?? 0) == 0 || mask & NOT_MINDED != 0 || count <= 0 { return inputs }
+    let planes = object<engine.parts.AirWing>(wing)
+    inputs.attack = stat_of(record, ATTACK_STAT)
+    inputs.defence = stat_of(record, DEFENCE_STAT)
+    inputs.speed = planes.read(engine.parts.AirWing.MAXIMUM_SPEED.now())
+    if modifier_entries(planes.address_of(engine.parts.AirWing.MODIFIERS)) is .Some((data, length)) {
+        inputs.attack_modifier = modifier_of(data, length, ATTACK_KEY)
+        inputs.defence_modifier = modifier_of(data, length, DEFENCE_KEY)
+    }
+    inputs
+}
+
+/// Where the entries of a list of modifiers lie and how many they are, without asking how much room it has.
+priv fn modifier_entries(accumulator: u64) -> Option<(u64, u64)> needs { engine.memory.Game } {
+    let data = engine.memory.read<u64>(accumulator)?
+    let count = engine.memory.read<i32>(accumulator.wrapping_add(engine.memory.List.COUNT.offset))?
+    if count < 0 || count.to_u64() * engine.parts.ModifierEntry.STRIDE > std.u64.MAX - data { return .None }
+    .Some((data, count.to_u64()))
+}
+/// The value of a modifier, 0 when it is not there. The entries are in rising order.
+priv fn modifier_of(data: u64, count: u64, key: u32) -> Option<i64> needs { engine.memory.Game } {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = low + (high - low) / 2
+        if engine.memory.read<u32>(data + middle * engine.parts.ModifierEntry.STRIDE)? < key { low = middle + 1 } else { high = middle }
+    }
+    if low == count { return .Some(0) }
+    let entry = object<engine.parts.ModifierEntry>(data + low * engine.parts.ModifierEntry.STRIDE)
+    if entry.read(engine.parts.ModifierEntry.KEY)? != key { return .Some(0) }
+    entry.read(engine.parts.ModifierEntry.VALUE)
+}
+
+/// The clocks of the provinces, while the game holds the weather still.
+pub struct HeldNight { priv clocks: engine.memory.List, priv hour: i32 }
+/// In a province's clock: how much of the night counts.
+priv const NIGHT_APPLIED: u64 = 0x268
+/// The hour from which the game counts the provinces of a region, one an hour.
+priv const FIRST_HOUR: i32 = 43_800_000
+
+/// `.None` when the weather is not held. `manager` is what `weather_manager` answered.
+pub fn HeldNight.read(game_state: u64, manager: u64) -> Option<HeldNight> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let weather = object<engine.world.WeatherManager>(manager)
+    if weather.read(engine.world.WeatherManager.SUSPEND_FLAGS) == .Some(0) { return .None }
+    let clocks = some(weather.list(engine.world.WeatherManager.PROVINCE_CLOCKS, engine.world.WeatherManagerProvinceWeather.CLOCK_STRIDE), "Air patrol held clock array unreadable")?
+    .Some(HeldNight { clocks, hour: object<engine.world.GameState>(game_state).expect(engine.world.GameState.CURRENT_HOUR, NO_SORTIE)? })
+}
+/// How much of the night counts over a region: that of the province whose turn it is this hour.
+pub fn HeldNight.applied(night: HeldNight, area: u64, expected_region: Option<u32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = engine.world.StrategicRegion.id(area)?
+    if id != expected_region || expected_region.is_none() { return refused("Air patrol sampled region identity differs from its registration")? }
+    let provinces = list_at(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.PROVINCES, 8, "Air patrol sampled region province vector unreadable")?
+    let no_turn = "Air patrol sampled region has no native province index"
+    if provinces.count == 0 { return refused(no_turn)? }
+    let turn = night.hour.wrapping_sub(FIRST_HOUR) % provinces.count.to_i32()
+    if turn < 0 { return refused(no_turn)? }
+    let no_province = "Air patrol sampled province pointer unreadable"
+    let place = object<engine.world.Province>(engine.memory.read<u64>(some(provinces.element(turn.to_u32(), 8), no_province)?) ?? 0)
+    if place.address == 0 { return refused(no_province)? }
+    if place.expect(engine.world.Province.TABLE, NO_SORTIE)? != site(engine.world.Province.VTABLE_RVA, NO_SORTIE_SITE)? { return refused("Air patrol sampled province identity differs")? }
+    let number = place.expect(engine.world.Province.ID, NO_SORTIE)?
+    let unreadable = "Air patrol held night application marker unreadable"
+    some(engine.memory.read<i64>(some(night.clocks.element(number, engine.world.WeatherManagerProvinceWeather.CLOCK_STRIDE), unreadable)?.wrapping_add(NIGHT_APPLIED)), unreadable)?
+}

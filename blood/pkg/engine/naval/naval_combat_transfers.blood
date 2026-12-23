@@ -1,27 +1,77 @@
+/// The troops at sea that a sea battle caught, and which of their divisions still exist.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalCombatTransfers {}
 
+/// A battle and the transports in it, by where their handles begin and how many they are.
 @derive(Copy, Eq)
 pub struct CombatTransfers { pub combat: u64, pub transfers: [u64; 2] }
 
-pub struct NavalCombatTransfersBuffers {
-    pub combats: Vec<CombatTransfers>
-    pub transfer_handles: Vec<u64>
-    pub transfers: Vec<TransferUnits>
-    pub unit_handles: Vec<u64>
-}
-
-@derive(Eq)
-pub struct NavalCombatTransfersWalk {
-    pub combats: engine.memory.Outcome
-    pub transfers: engine.memory.Outcome
-    pub transfer_handles_required: u64
-    pub unit_handles_required: u64
-}
-
+/// A transport and its divisions, in the same way.
 @derive(Copy, Eq)
 pub struct TransferUnits { pub transfer: u64, pub units: [u64; 2] }
 
-pub fn NavalCombatTransfers.walk(state: u64, mut buffers: NavalCombatTransfersBuffers) -> NavalCombatTransfersWalk needs { engine.memory.Game } { sys.missing() }
+pub struct NavalCombatTransfersBuffers {
+    pub combats: Vec<CombatTransfers> = []
+    /// Of each battle in turn. A place may be empty, and a transport may be in it twice.
+    pub transfer_handles: Vec<u64> = []
+    /// Each transport once, by its handle, unless it is gone.
+    pub transfers: Vec<TransferUnits> = []
+    pub unit_handles: Vec<u64> = []
+}
+
+/// What a reference to no unit leads to: the offset of the part that refers.
+priv const NO_UNIT: u64 = 0x10
+priv const COMBAT_BYTES: u64 = 0x20
+priv const TRANSFER_BYTES: u64 = 0x10
+
+/// Fills `buffers` anew. After a failure nothing in them counts.
+pub fn NavalCombatTransfers.walk(state: u64, mut buffers: NavalCombatTransfersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    buffers = NavalCombatTransfersBuffers {}
+    let registry = transfer_handles(state, engine.world.GameState.COMBATS.offset + 8)?
+    let withheld = "module address overflow"
+    let naval = site(engine.ship.NavalCombat.VTABLE_RVA, withheld)?
+    let transfer_table = site(engine.ship.NavalUnitTransfer.VTABLE_RVA, withheld)?
+    registry.pointers(NO_SLOT) { _, combat => push_combat(combat, naval, mut buffers)? }?
+    let named = [handle for handle in buffers.transfer_handles if handle != 0]
+    named.sort()
+    let resolver = engine.equipment.HeaderResolver.new()
+    for i in 0..named.len() {
+        if i > 0 && named[i] == named[i - 1] { continue }
+        let .Some(pointer) = resolver.resolve(named[i])? else { continue }
+        let identity = bytes_at(pointer, TRANSFER_BYTES, "naval transfer identity unreadable")?
+        if u64_in(identity, 0) != transfer_table || u64_in(identity, engine.ship.NavalUnitTransfer.HANDLE.offset) != named[i] { return refused("naval transfer identity mismatch")? }
+        let units = transfer_handles(pointer, engine.ship.NavalUnitTransfer.UNITS.offset)?
+        let start = buffers.unit_handles.len()
+        units.pointers(NO_SLOT) { _, unit =>
+            let found = resolver.resolve(unit)? ?? 0
+            if unit != 0 && found != 0 && found != NO_UNIT { buffers.unit_handles.push(unit) }
+        }?
+        buffers.transfers.push(TransferUnits { transfer: named[i], units: [start, buffers.unit_handles.len() - start] })
+    }
+}
+
+priv const NO_SLOT: str = "naval transfer slot unreadable"
+priv fn transfer_handles(pointer: u64, offset: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "naval transfer handle vector invalid"
+    some(engine.memory.List.read(plus(pointer, offset, why)?, 8), why)?
+}
+
+/// A battle on land is no concern of ours, and one of an unknown kind ends the walk.
+priv fn push_combat(combat: u64, naval: u64, mut buffers: NavalCombatTransfersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if combat == 0 { return refused("naval transfer combat pointer null")? }
+    let header = bytes_at(combat, COMBAT_BYTES, "naval transfer combat unreadable")?
+    let table = u64_in(header, 0)
+    if table != naval {
+        if exe.sites.at(engine.army.LandCombat.VTABLE_RVA) == .Some(table) || exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA) == .Some(table) { return }
+        return refused("naval transfer combat class unknown")?
+    }
+    let handle = u64_in(header, engine.ship.NavalCombat.HANDLE.offset)
+    if handle == 0 { return refused("naval transfer combat handle absent")? }
+    let transfers = transfer_handles(combat, engine.ship.NavalCombat.PARTICIPANTS.offset)?
+    if transfers.count == 0 { return }
+    let start = buffers.transfer_handles.len()
+    transfers.pointers(NO_SLOT) { _, transfer => buffers.transfer_handles.push(transfer) }?
+    buffers.combats.push(CombatTransfers { combat: handle, transfers: [start, transfers.count.to_u64()] })
+}

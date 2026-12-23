@@ -1,9 +1,27 @@
+/// What the efficiency of a task force's mission is worked out from: the task force and its mission, its admiral and the
+/// officers attached to it, the weather, and how long a country's ships have been in a region.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalMissionInputs {}
 
-pub fn NavalMissionInputs.mission_kinds() -> [u32; 4] { sys.missing() }
+/// Patrol, raiding, escort and the strike force.
+pub fn NavalMissionInputs.mission_kinds() -> [u32; 4] { [2, game.values.native.naval_missions.RAIDING, game.values.native.naval_missions.ESCORT, 9] }
+
+/// The modifiers that count for a mission, in rising order. Every list of nine values follows it.
+priv const MISSION_KEYS: [u32; 9] = [
+    game.values.modifier_keys.NAVAL_COORDINATION
+    game.values.modifier_keys.NAVAL_SPEED_FACTOR
+    game.values.modifier_keys.NAVAL_DETECTION
+    game.values.modifier_keys.SPOTTING_CHANCE
+    game.values.modifier_keys.NAVAL_RANGE
+    game.values.modifier_keys.NAVAL_RANGE_FACTOR
+    game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR
+    game.values.modifier_keys.NIGHT_SPOTTING_CHANCE
+    game.values.modifier_keys.NAVY_VISIBILITY
+]
+priv const NO_VALUE: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
+priv const NO_VALUES: [engine.memory.ModifierValue; 9] = [NO_VALUE; 9]
 
 @derive(Eq)
 pub struct NavalMissionInputsOperands {
@@ -12,52 +30,377 @@ pub struct NavalMissionInputsOperands {
     pub id: u64
     pub kind: u32
     pub mission_owner: u32
-    pub area: u32
+    pub area: u32 = 0
     pub raiding_factor: i64
     pub range_base: i64
     pub fuel: [i64; 2]
     pub underway: u8
     pub replenishment: [i32; 2]
     pub expeditionary_owner: i32
-    pub local: [engine.memory.ModifierValue; 9]
+    pub local: [engine.memory.ModifierValue; 9] = NO_VALUES
     pub leader: u64
-    pub headquarters: u64
-    pub range_fleet: u64
+    /// How many officers are attached.
+    pub headquarters: u64 = 0
+    pub range_fleet: u64 = 0
     pub range: [i32; 2]
     pub convoys: i32
 }
 
-@derive(Copy, Eq)
-pub struct NavalMissionInputsPresence { pub positive: i32, pub total: i32 }
-
-pub struct OriginalSelectors { pub stats: Option<Result<u64, engine.memory.Refused>>, pub location: Option<Result<u64, engine.memory.Refused>> }
-
-pub struct PresenceMap {}
-
+/// What a raider sees. Only one that is in its regions has more than `active`.
 @derive(Eq)
 pub struct RaidingGrid {
-    pub active: u8
-    pub area: Option<u32>
-    pub spotting: Option<i64>
-    pub targets: Option<[Option<bool>; 2]>
-    pub target: TargetOperands
-    pub design: ConvoyDesign
-    pub source_speed: SourceSpeed
+    pub active: u8 = 0
+    pub area: Option<u32> = .None
+    pub spotting: Option<i64> = .None
+    /// Whether its two targets, trade and troops, still exist.
+    pub targets: Option<[Option<bool>; 2]> = .None
+    pub target: TargetOperands = TargetOperands {}
+    pub design: ConvoyDesign = ConvoyDesign {}
+    pub source_speed: SourceSpeed = SourceSpeed {}
 }
 
-pub fn NavalMissionInputs.count_navy_hubs(navy: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalMissionInputs.fleet_leader(leader: u64, resolve: (u64) -> Option<u64> fails E) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.headquarters_modifiers(character: u64, resolve: (u64) -> Option<u64> fails E, mut out: [[engine.memory.ModifierValue; 9]; 4]) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.headquarters_sources(character: u64, resolve: (u64) -> Option<u64> fails E) -> Option<(u64, [u64; 4])> needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.leader_modifiers(leader: u64, resolve: (u64) -> Option<u64> fails E, mut out: [engine.memory.ModifierValue; 9]) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.ledger(missions: engine.memory.List, mut out: [u64]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalMissionInputs.ledger_regions(navy: u64, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.ledger_regions_in(outer: engine.memory.List, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalMissionInputs.navy_hubs_array_buffer(array: engine.memory.List, mut out: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalMissionInputs.navy_hubs_buffer(navy: u64, mut out: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalMissionInputs.read_raiding_grid(visit: engine.ship.TaskForceVisit, mut resolver: engine.equipment.ScopedResolver) -> Option<RaidingGrid> needs { engine.memory.Game } { sys.missing() }
-pub fn NavalMissionInputs.read_task_force_transport_observed_buffer_with_stats(visit: engine.ship.TaskForceVisit, mut headquarters: Vec<u64>, mut original_header: Option<Result<[u8; 16], engine.memory.Refused>>, mut original_owner: Option<Result<u32, engine.memory.Refused>>, mut original_selectors: OriginalSelectors) -> NavalMissionInputsOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PresenceMap.from_bytes(raw: [u8; 17]) -> PresenceMap fails { engine.memory.Refused } { sys.missing() }
-pub fn PresenceMap.read(navy: u64) -> PresenceMap needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PresenceMap.presence(map: PresenceMap, slot: u32) -> Option<NavalMissionInputsPresence> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PresenceMap.presences_batch(map: PresenceMap, slots: [u32], mut out: [Option<NavalMissionInputsPresence>]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// How many hours of the last thirty days a country had ships in a region, and of how many that is known.
+@derive(Copy, Eq)
+pub struct NavalMissionInputsPresence { pub positive: i32 = 0, pub total: i32 = 0 }
+
+/// What other tables read of the same task force. `.None` is a part that was not reached, because one before it could not
+/// be read; whoever needs it reads it himself.
+pub struct OriginalSelectors {
+    pub header: Option<Result<[u8; 16], engine.memory.Refused>> = .None
+    pub stats: Option<Result<u64, engine.memory.Refused>> = .None
+    pub location: Option<Result<u64, engine.memory.Refused>> = .None
+    pub owner: Option<Result<u32, engine.memory.Refused>> = .None
+}
+
+priv const MISSION: u64 = engine.ship.TaskForce.NAVAL_MISSION.offset
+priv const MISSION_TABLE: engine.memory.Field<engine.parts.NavalMission, u64> = engine.memory.Field { offset: 0 }
+priv const MISSION_OWNER: engine.memory.Field<engine.parts.NavalMission, u32> = engine.memory.Field { offset: engine.parts.NavalMissionInputs.MISSION_OWNER.offset }
+
+/// The parts of a task force, in the order in which a missing one hides those behind it. `Local` may be missing alone.
+priv const TASK_PARTS: [engine.memory.Part; 13] = [
+    engine.memory.Part { from: MISSION, length: 16 }
+    engine.memory.Part { from: MISSION + engine.parts.NavalMissionInputs.MISSION_CONVOYS.offset, length: 4 }
+    engine.memory.Part { from: engine.army.Unit.STAT_BLOCK.offset, length: 8 }
+    engine.memory.Part { from: engine.army.Unit.LOCATION.offset, length: 8 }
+    engine.memory.Part { from: engine.ship.TaskForce.ATTACHED_HEADQUARTERS.offset, length: engine.memory.List.HEADER }
+    engine.memory.Part { from: MISSION + engine.parts.NavalMissionInputs.MISSION_RANGE_FLEET.offset, length: 8 }
+    engine.memory.Part { from: MISSION + engine.parts.NavalMissionInputs.MISSION_RANGE.offset, length: 8 }
+    engine.memory.Part { from: MISSION + engine.parts.NavalMissionInputs.MISSION_OWNER.offset, length: 4 }
+    engine.memory.Part { from: engine.ship.TaskForceMission.FUEL.offset, length: 16 }
+    engine.memory.Part { from: engine.ship.TaskForceMission.REPLENISHMENT.offset, length: 8 }
+    engine.memory.Part { from: engine.ship.TaskForceMission.UNDERWAY.offset, length: 1 }
+    engine.memory.Part { from: engine.army.Unit.EXPEDITIONARY_OWNER.offset, length: 4 }
+    engine.memory.Part { from: engine.ship.TaskForceMission.LOCAL_MODIFIERS.offset, length: engine.memory.List.HEADER }
+]
+/// Where the parts lie side by side.
+priv const AT_CONVOYS: u64 = 16
+priv const AT_STATS: u64 = 20
+priv const AT_LOCATION: u64 = 28
+priv const AT_HEADQUARTERS: u64 = 36
+priv const AT_RANGE_FLEET: u64 = 52
+priv const AT_RANGE: u64 = 60
+priv const AT_OWNER: u64 = 68
+priv const AT_FUEL: u64 = 72
+priv const AT_REPLENISHMENT: u64 = 88
+priv const AT_UNDERWAY: u64 = 96
+priv const AT_EXPEDITIONARY: u64 = 97
+priv const AT_LOCAL: u64 = 101
+priv const TASK_BYTES: u64 = 117
+
+priv const NO_ADDRESS: str = "naval mission input address overflow"
+priv fn mission_site(table: exe.Rva) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { site(table, "naval mission vtable withheld")? }
+
+/// A value once `count` parts were read and it is number `needed`, a refusal when it is the one that could not be read.
+priv fn reached<T>(count: u64, needed: u64, value: T, why: str) -> Option<Result<T, engine.memory.Refused>> {
+    if count >= needed { return .Some(.Ok(value)) }
+    if count + 1 == needed { .Some(.Err(engine.memory.Refused { why: why.clone() })) } else { .None }
+}
+
+/// What a task force brings to its mission. Pushes the characters of its attached officers, 0 for one without. `original`
+/// is filled also when the rest fails.
+pub fn NavalMissionInputs.read_task_force(visit: engine.ship.TaskForceVisit, mut headquarters: Vec<u64>, mut original: OriginalSelectors) -> NavalMissionInputsOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(TASK_BYTES)
+    let count = copy_parts(visit.task, TASK_PARTS, mut bytes)
+    let header: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut header, bytes[..16])
+    let stats = u64_in(bytes, AT_STATS)
+    let location = u64_in(bytes, AT_LOCATION)
+    let mission_owner = u32_in(bytes, AT_OWNER)
+    original.header = reached(count, 1, header, "transport original mission header unreadable")
+    original.stats = reached(count, 3, stats, "original task-force stat selector unreadable")
+    original.location = reached(count, 4, location, "original task-force location selector unreadable")
+    original.owner = reached(count, 8, mission_owner, "transport original mission owner unreadable")
+    if count < TASK_PARTS.len() - 1 { return refused("task force operands unreadable")? }
+    if u64_in(bytes, 0) != mission_site(engine.parts.NavalMission.VTABLE_RVA)? || u64_in(bytes, 8) != visit.task { return refused("naval mission identity mismatch")? }
+    if stats == 0 { return refused("task-force stat block null")? }
+    let no_stat = "task-force range or raiding stat unreadable"
+    let range_base = some(engine.memory.read<i64>(plus(stats, engine.ship.TaskForceMission.STAT_RANGE.offset, NO_ADDRESS)?), no_stat)?
+    let raiding_factor = some(engine.memory.read<i64>(plus(stats, engine.parts.NavalMissionInputs.STAT_RAIDING.offset, NO_ADDRESS)?), no_stat)?
+    let row = NavalMissionInputsOperands {
+        stat_block: stats, location, id: visit.id, kind: visit.kind, mission_owner, raiding_factor, range_base
+        fuel: [i64_in(bytes, AT_FUEL), i64_in(bytes, AT_FUEL + 8)]
+        underway: bytes[AT_UNDERWAY]
+        replenishment: [i32_in(bytes, AT_REPLENISHMENT), i32_in(bytes, AT_REPLENISHMENT + 4)]
+        expeditionary_owner: i32_in(bytes, AT_EXPEDITIONARY)
+        leader: visit.leader
+        range: [i32_in(bytes, AT_RANGE), i32_in(bytes, AT_RANGE + 4)]
+        convoys: i32_in(bytes, AT_CONVOYS)
+    }
+    if location != 0 {
+        row.area = area_of(location)?
+        let no_list = "modifier accumulator header unreadable or invalid"
+        if count < TASK_PARTS.len() { return refused(no_list)? }
+        let modifiers = some(engine.memory.List.from_header(bytes[AT_LOCAL..], engine.parts.ModifierEntry.STRIDE), no_list)?
+        if modifiers.count != 0 { engine.world.ModifierAccumulator.lookup_many_in(modifiers, MISSION_KEYS, mut row.local)? }
+    }
+    let attached = some(engine.memory.List.from_header(bytes[AT_HEADQUARTERS..AT_HEADQUARTERS + 16], 8), "task-force headquarters invalid")?
+    row.headquarters = attached.count.to_u64()
+    push_officers(attached, OfficerWords { entry: "task-force headquarters entry unreadable or null", null: "task-force headquarters entry unreadable or null", commander: "headquarters commander unreadable", character: "headquarters character unreadable" }, mut headquarters)?
+    row.range_fleet = range_fleet(visit, u64_in(bytes, AT_RANGE_FLEET))?
+    row
+}
+
+/// The number of the strategic region in which a province lies.
+priv fn area_of(location: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = object<engine.world.Province>(location)
+    let _ = plus(location, engine.world.Province.STRATEGIC_REGION.offset, NO_ADDRESS)?
+    let expected = mission_site(engine.world.Province.VTABLE_RVA)?
+    if place.read(engine.world.Province.TABLE) != .Some(expected) { return refused("task-force location is not a province")? }
+    let area = place.expect(engine.world.Province.STRATEGIC_REGION, "task-force location unreadable")?
+    some(engine.world.StrategicRegion.id(area)?, "task-force location has no strategic region")?
+}
+
+/// The handle of the fleet that the range of the mission is reckoned from.
+priv fn range_fleet(visit: engine.ship.TaskForceVisit, pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == visit.fleet { return visit.fleet_handle }
+    if pointer == 0 { return 0 }
+    let unreadable = "mission range fleet unreadable"
+    let fleet = object<engine.ship.Fleet>(pointer)
+    let _ = plus(pointer, engine.ship.Fleet.HANDLE.offset, NO_ADDRESS)?
+    let table = some(engine.memory.read<u64>(pointer), unreadable)?
+    let handle = fleet.expect(engine.ship.Fleet.HANDLE, unreadable)?
+    if table != mission_site(engine.ship.Fleet.VTABLE_RVA)? { return refused("mission range fleet vtable mismatch")? }
+    handle
+}
+
+/// The words of a table that asks for the officers attached to a task force.
+priv struct OfficerWords { entry: str, null: str, commander: str, character: str }
+/// Pushes the character of each attached officer, 0 where there is none.
+priv fn push_officers(attached: engine.memory.List, words: OfficerWords, mut to: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    attached.pointers(words.entry) { _, entry =>
+        if entry == 0 { return refused(words.null)? }
+        let commander = object<engine.ship.TaskForceMission>(entry).expect(engine.ship.TaskForceMission.HEADQUARTERS_COMMANDER, words.commander)?
+        to.push(if commander == 0 { 0 } else { object<engine.ship.TaskForceMission>(commander).expect(engine.ship.TaskForceMission.COMMANDER_CHARACTER, words.character)? })
+    }?
+}
+
+priv const RAID_SPOTTING: engine.memory.Field<engine.parts.NavalMission, i64> = engine.memory.Field { offset: 0x80 }
+priv const RAID_TARGETS: engine.memory.Field<engine.parts.NavalMission, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+priv const RAID_AREA: engine.memory.Field<engine.parts.NavalMission, u64> = engine.memory.Field { offset: 0xe8 }
+
+/// What a raider has found. `.None` for other missions, and when not even that can be told.
+pub fn NavalMissionInputs.read_raiding_grid(visit: engine.ship.TaskForceVisit, mut resolver: engine.equipment.ScopedResolver) -> Option<RaidingGrid> needs { engine.memory.Game } {
+    if visit.kind != game.values.native.naval_missions.RAIDING { return .None }
+    let mission = object<engine.ship.TaskForce>(visit.task).part(engine.ship.TaskForce.NAVAL_MISSION)
+    let active = engine.memory.read<u8>(mission.address_of(engine.parts.NavalMission.IS_IN_REGIONS))?
+    if active == 0 { return .Some(RaidingGrid {}) }
+    let grid = RaidingGrid { active, spotting: mission.read(RAID_SPOTTING) }
+    if mission.read(RAID_AREA) is .Some(pointer) {
+        let named = try engine.world.StrategicRegion.id(pointer)
+        grid.area = if pointer == 0 { .Some(0) } else if named is .Ok(found) { found } else { .None }
+    }
+    let references: [u8; 16] = [0; 16]
+    if engine.memory.read_bytes(mission.address_of(RAID_TARGETS), mut references) {
+        let trade = try resolver.resolve(u64_in(references, 0))
+        let transport = try resolver.resolve(u64_in(references, 8))
+        grid.targets = .Some([is_there(trade), is_there(transport)])
+        grid.target = raid_target(trade, transport)
+    }
+    .Some(grid)
+}
+priv fn is_there(found: Result<Option<u64>, engine.memory.Refused>) -> Option<bool> { if found is .Ok(pointer) { .Some(pointer.is_some()) } else { .None } }
+
+/// The missions that a navy has in each strategic region, for the regions where it has any.
+pub fn NavalMissionInputs.ledger_regions(navy: u64, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let at = plus(navy, engine.ship.StrategicNavy.REGION_MISSIONS.offset, NO_ADDRESS)?
+    let areas = some(engine.memory.List.read(at, engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE), "navy ledger region array invalid")?
+    NavalMissionInputs.ledger_regions_in(areas, visit)?
+}
+priv const LEDGERS_AT_ONCE: u32 = 128
+pub fn NavalMissionInputs.ledger_regions_in(outer: engine.memory.List, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let stride = engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE
+    let first: u32 = 0
+    while first < outer.count {
+        let count = std.num.min(outer.count - first, LEDGERS_AT_ONCE)
+        let at = some(outer.element(first, stride), "navy ledger header address overflow")?
+        let bytes = bytes_at(at, count.to_u64() * stride, "navy ledger region headers unreadable")?
+        for i in 0..count {
+            let ledger = some(engine.memory.List.from_header(bytes[i.to_u64() * stride..], 8), "navy region ledger invalid")?
+            if ledger.count != 0 { visit(first + i, ledger)? }
+        }
+        first += count
+    }
+}
+/// Pushes the missions of a region. Each address is that of the mission inside its task force.
+pub fn NavalMissionInputs.ledger(missions: engine.memory.List, mut to: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_mission = "navy ledger mission unreadable or null"
+    missions.pointers(no_mission) { _, mission =>
+        if mission == 0 { return refused(no_mission)? }
+        to.push(mission)
+    }?
+}
+
+/// Pushes the provinces of a navy's supply hubs.
+pub fn NavalMissionInputs.navy_hubs_buffer(navy: u64, mut out: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = plus(navy, engine.parts.NavalMissionInputs.HUBS.offset, NO_ADDRESS)?
+    NavalMissionInputs.navy_hubs_array_buffer(some(engine.memory.List.read(at, 4), "navy supply hubs invalid")?, mut out)?
+}
+pub fn NavalMissionInputs.navy_hubs_array_buffer(array: engine.memory.List, mut out: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { array.push_numbers(mut out, "navy supply hub unreadable")? }
+
+/// The admiral behind a handle.
+pub fn NavalMissionInputs.fleet_leader(leader: u64, resolve: (u64) -> Option<u64> fails E) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let .Some(pointer) = resolve(leader)? else { return .None }
+    let expected = mission_site(engine.parts.NavyLeader.VTABLE_RVA)?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused("fleet leader is not a navy leader")? }
+    .Some(pointer)
+}
+/// What an admiral adds. `out` stays as it is when there is none.
+pub fn NavalMissionInputs.leader_modifiers(leader: u64, resolve: (u64) -> Option<u64> fails E, mut out: [engine.memory.ModifierValue; 9]) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let .Some(pointer) = NavalMissionInputs.fleet_leader(leader, resolve)? else { return }
+    engine.world.ModifierAccumulator.lookup_many_at(plus(pointer, engine.ship.TaskForceMission.LEADER_MODIFIERS.offset, NO_ADDRESS)?, MISSION_KEYS, mut out)?
+}
+
+/// An attached officer who is an admiral: his address, and the four objects that hold what he adds.
+pub fn NavalMissionInputs.headquarters_sources(character: u64, resolve: (u64) -> Option<u64> fails E) -> Option<(u64, [u64; 4])> needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let .Some(pointer) = resolve(character)? else { return .None }
+    let person = object<engine.ship.TaskForceMission>(pointer)
+    let _ = plus(pointer, engine.ship.TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE.offset, NO_ADDRESS)?
+    let expected = mission_site(engine.equipment.Character.VTABLE_RVA)?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused("headquarters character identity mismatch")? }
+    let no_leader = "character unit leader unreadable"
+    let leader = person.expect(engine.ship.TaskForceMission.CHARACTER_UNIT_LEADER, no_leader)?
+    if leader == 0 {
+        let reference = person.expect(engine.ship.TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE, no_leader)?
+        if reference == 0 { return .None }
+        leader = resolve(reference)? ?? 0
+        if leader == 0 { return .None }
+    }
+    let .Some(sources) = admiral_sources(leader)? else { return .None }
+    .Some((leader, sources))
+}
+priv const ADMIRAL: i32 = 2
+priv fn admiral_sources(leader: u64) -> Option<[u64; 4]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = plus(leader, engine.ship.TaskForceMission.UNIT_LEADER_SOURCES[2], NO_ADDRESS)?
+    let kind = object<engine.ship.TaskForceMission>(leader).expect(engine.ship.TaskForceMission.UNIT_LEADER_KIND, "unit leader kind unreadable")?
+    if kind != ADMIRAL { return .None }
+    let sources: [u64; 4] = [0; 4]
+    for i in 0u64..4 { sources[i] = some(engine.memory.read<u64>(leader + engine.ship.TaskForceMission.UNIT_LEADER_SOURCES[i]), "unit leader source unreadable")? }
+    for source in sources { if source == 0 { return refused("unit leader modifier source null")? } }
+    .Some(sources)
+}
+/// What an attached officer adds, source by source. `out` stays as it is when he is no admiral.
+pub fn NavalMissionInputs.headquarters_modifiers(character: u64, resolve: (u64) -> Option<u64> fails E, mut out: [[engine.memory.ModifierValue; 9]; 4]) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let .Some((_, sources)) = NavalMissionInputs.headquarters_sources(character, resolve)? else { return }
+    for i in 0u64..4 { engine.world.ModifierAccumulator.lookup_many_at(plus(sources[i], engine.ship.TaskForceMission.SOURCE_MODIFIERS.offset, NO_ADDRESS)?, MISSION_KEYS, mut out[i])? }
+}
+
+/// What the weather of a strategic region adds. A region that the weather does not know adds nothing.
+pub fn NavalMissionInputs.region_weather(weather: engine.world.WeatherManagerReader, area: u32, mut out: [engine.memory.ModifierValue; 9]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if area > std.i32.MAX.to_u32() { return refused("weather region id out of range")? }
+    let record = weather.movement_record(area.to_i32(), true)?
+    if record == 0 {
+        for i in 0u64..9 { out[i] = NO_VALUE }
+        return
+    }
+    engine.world.ModifierAccumulator.lookup_many_at(plus(record, engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, NO_ADDRESS)?, MISSION_KEYS, mut out)?
+}
+
+/// A navy's table of the hours in which it had ships in a region: a hash table with a ring of numbers for each region.
+@derive(Copy, Eq)
+pub struct PresenceMap { priv entries: u64, priv mask: u32, priv end: u32 }
+/// Thirty days.
+priv const PRESENCE_WINDOW: u64 = 0x2d0
+priv const PRESENCE_STRIDE: u64 = 0x28
+priv const PRESENCE_DISTANCE: u64 = 0x04
+priv const PRESENCE_SLOT: u64 = 0x08
+priv const PRESENCE_RING: u64 = 0x10
+priv const PRESENCE_CAPACITY: u64 = 0x18
+priv const PRESENCE_HEAD: u64 = 0x1c
+priv const PRESENCE_TAIL: u64 = 0x20
+
+/// From the bytes that `NavyInputs.presence_bytes` lends.
+pub fn PresenceMap.from_bytes(raw: [u8; 17]) -> PresenceMap fails { engine.memory.Refused } {
+    let entries = u64_in(raw, 0)
+    if entries == 0 { return refused("presence map has no entries")? }
+    let mask = i32_in(raw, 12)
+    if mask < 0 { return refused("presence map mask invalid")? }
+    PresenceMap { entries, mask: mask.to_u32(), end: mask.to_u32() + raw[16].to_u32() + 1 }
+}
+pub fn PresenceMap.read(navy: u64) -> PresenceMap needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = plus(navy, engine.parts.NavalMissionInputs.PRESENCE_ENTRIES.offset, NO_ADDRESS)?
+    let _ = plus(at, 16, NO_ADDRESS)?
+    let raw: [u8; 17] = [0; 17]
+    let is_read = engine.memory.read_bytes(at, mut raw[..8]) && engine.memory.read_bytes(at + 12, mut raw[12..16]) && engine.memory.read_bytes(at + 16, mut raw[16..17])
+    if !is_read { return refused("presence map unreadable")? }
+    PresenceMap.from_bytes(raw)?
+}
+
+/// Where a region belongs. The game's product wraps on purpose.
+@overflow(wrap)
+priv fn PresenceMap.home(map: PresenceMap, slot: u32) -> u32 {
+    let first = ((slot >> 16) ^ slot) * 0x045d_9f3b
+    let second = ((first >> 16) ^ first) * 0x045d_9f3b
+    ((second >> 16) ^ second) & map.mask
+}
+priv fn PresenceMap.read_entry(map: PresenceMap, index: u32, mut entry: [u8; 40]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(plus(map.entries, index.to_u64() * PRESENCE_STRIDE, "presence entry address overflow")?, mut entry) { return refused("presence entry unreadable")? }
+}
+
+/// How long ships were in the region, `.None` when the table does not have it.
+pub fn PresenceMap.presence(map: PresenceMap, slot: u32) -> Option<NavalMissionInputsPresence> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let index = map.home(slot)
+    let entry: [u8; 40] = [0; 40]
+    map.read_entry(index, mut entry)?
+    if entry[PRESENCE_DISTANCE] == 0 { return .None }
+    let distance: u8 = 1
+    while u32_in(entry, PRESENCE_SLOT) != slot {
+        if distance == std.u8.MAX { return refused("presence probe did not end")? }
+        distance += 1
+        if index == std.u32.MAX { return refused("presence probe overflow")? }
+        index += 1
+        map.read_entry(index, mut entry)?
+        if distance > entry[PRESENCE_DISTANCE] { return .None }
+    }
+    if index == map.end { .None } else { .Some(count_ring(entry)?) }
+}
+pub fn PresenceMap.presences_batch(map: PresenceMap, slots: [u32], mut out: [Option<NavalMissionInputsPresence>]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for slot in slots { engine.memory.Memory.hint(map.entries.wrapping_add(map.home(slot).to_u64() * PRESENCE_STRIDE), PRESENCE_STRIDE) }
+    for i in 0..slots.len() { out[i] = map.presence(slots[i])? }
+}
+
+/// Counts the numbers of a ring from its head to its tail. A ring that ends somewhere else goes round until the window
+/// is full.
+priv fn count_ring(entry: [u8]) -> NavalMissionInputsPresence needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = u64_in(entry, PRESENCE_RING)
+    let capacity = i32_in(entry, PRESENCE_CAPACITY)
+    let head = i32_in(entry, PRESENCE_HEAD)
+    let tail = i32_in(entry, PRESENCE_TAIL)
+    if head == tail { return NavalMissionInputsPresence {} }
+    if capacity <= 0 || head < 0 || head >= capacity { return refused("presence ring index invalid")? }
+    let steps = PRESENCE_WINDOW
+    if tail >= 0 && tail < capacity { steps = std.num.min((if tail > head { tail - head } else { tail - head + capacity }).to_u64(), PRESENCE_WINDOW) }
+    let count = std.num.min(steps, capacity.to_u64())
+    let first = std.num.min(count, (capacity - head).to_u64())
+    let bytes = Vec.zeroed_u8(count * 4)
+    let from = plus(data, head.to_u64() * 4, "presence ring address overflow")?
+    if !engine.memory.read_bytes(from, mut bytes[..first * 4]) || !engine.memory.read_bytes(data, mut bytes[first * 4..]) { return refused("presence ring unreadable")? }
+    let presence = NavalMissionInputsPresence {}
+    for step in 0..steps {
+        let value = i32_in(bytes, step % count * 4)
+        if value >= 0 {
+            presence.total += 1
+            if value > 0 { presence.positive += 1 }
+        }
+    }
+    presence
+}

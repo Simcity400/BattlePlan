@@ -1,12 +1,88 @@
+/// One side in the result of a sea battle, `CNavalCombatResultSide`: its ships and planes, its admiral, and the officers
+/// of its headquarters.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalCombatResultSide {}
 
+pub const NavalCombatResultSide.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da670 }
+pub const NavalCombatResultSide.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xd41340 }
+priv const SIDE_PLANES: engine.memory.Field<NavalCombatResultSide, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+priv const SIDE_MEMBERS: engine.memory.Field<NavalCombatResultSide, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+priv const SIDE_COUNTRIES: engine.memory.Field<NavalCombatResultSide, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+/// The admiral, the leader of the headquarters, and where the list of the officers begins and ends.
+priv const SIDE_LEADERS: engine.memory.Field<NavalCombatResultSide, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+priv const SIDE_HEADQUARTERS: engine.memory.Field<NavalCombatResultSide, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+
+@derive(Copy)
+priv struct StaffOfficer {}
+priv const OFFICER_CHARACTER: engine.memory.Field<StaffOfficer, u64> = engine.memory.Field { offset: 0x40 }
+@derive(Copy)
+priv struct StaffCharacter {}
+priv const CHARACTER_HANDLE: engine.memory.Field<StaffCharacter, u64> = engine.memory.Field { offset: 0x08 }
+
 @derive(Eq)
 pub struct NavalCombatResultSideDetailsRow { pub leader: u64, pub hq_leader: u64, pub hq_influences: Vec<u64> }
 
-pub fn NavalCombatResultSide.capture_details(pointer: u64) -> NavalCombatResultSideDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatResultSide.capture_influences(pointer: u64, mut buffers: engine.ship.InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatResultSide.visit_entries(pointer: u64, air: bool, visit: (u32, u64) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn NavalCombatResultSideDetailsRow.allocated_bytes(row: NavalCombatResultSideDetailsRow) -> u64 { sys.missing() }
+priv fn check_side(side: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(NavalCombatResultSide.VTABLE_RVA, "module address overflow")?
+    if engine.memory.read<u64>(side) != .Some(expected) { return refused("naval result side vtable mismatch")? }
+}
+
+/// The officers of a headquarters. Once its leader is gone the game leaves an old list behind, which counts for nothing.
+priv struct Staff { leader: u64 = 0, begin: u64 = 0, count: u64 = 0 }
+priv fn staff_of(leader: u64, begin: u64, end: u64) -> Staff needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = try engine.equipment.ReferenceRegistry.resolve(leader)
+    if found is .Err(_) { return refused("naval result HQ commander lookup unreadable")? }
+    if found == .Ok(.None) { return Staff {} }
+    if end < begin { return refused("naval result HQ range reversed")? }
+    let bytes = end - begin
+    if bytes % 8 != 0 || (bytes != 0 && begin == 0) { return refused("naval result HQ range invalid")? }
+    Staff { leader, begin, count: bytes / 8 }
+}
+
+pub fn NavalCombatResultSide.capture_details(pointer: u64) -> NavalCombatResultSideDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_side(pointer)?
+    let words = bytes_at(plus(pointer, SIDE_LEADERS.offset, "naval result side fields overflow")?, 32, "naval result side fields unreadable")?
+    let staff = staff_of(u64_in(words, 8), u64_in(words, 16), u64_in(words, 24))?
+    let officers: Vec<u64> = []
+    for i in 0..staff.count {
+        let officer = object<StaffOfficer>(some(engine.memory.read<u64>(staff.begin + i * 8), "naval result HQ element unreadable")?)
+        if officer.address == 0 { return refused("naval result HQ wrapper is null")? }
+        let _ = plus(officer.address, OFFICER_CHARACTER.offset, "naval result HQ reference wrapper overflow")?
+        let character = object<StaffCharacter>(officer.expect(OFFICER_CHARACTER, "naval result HQ reference wrapper unreadable")?)
+        if character.address == 0 {
+            officers.push(0)
+            continue
+        }
+        let _ = plus(character.address, CHARACTER_HANDLE.offset, "naval result HQ reference overflow")?
+        officers.push(character.expect(CHARACTER_HANDLE, "naval result HQ reference unreadable")?)
+    }
+    NavalCombatResultSideDetailsRow { leader: u64_in(words, 0), hq_leader: staff.leader, hq_influences: move officers }
+}
+
+/// Pushes what the officers of the headquarters add. Answers where their rows begin and how many they are.
+pub fn NavalCombatResultSide.capture_influences(pointer: u64, mut buffers: engine.ship.InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_side(pointer)?
+    let words = bytes_at(plus(pointer, SIDE_HEADQUARTERS.offset, "naval result HQ range overflow")?, 24, "naval result HQ range unreadable")?
+    let staff = staff_of(u64_in(words, 0), u64_in(words, 8), u64_in(words, 16))?
+    let start = buffers.sources.len()
+    for i in 0..staff.count {
+        let officer = some(engine.memory.read<u64>(staff.begin + i * 8), "naval result HQ wrapper unreadable")?
+        if i > std.u32.MAX.to_u64() { return refused("naval result HQ source index overflow")? }
+        let _ = engine.ship.NavalShipModifierInputs.capture_influence(officer, i.to_u32(), mut buffers)?
+    }
+    [start, buffers.sources.len() - start]
+}
+
+/// Calls `visit` for each ship of the side, or for each design of its planes. Answers how many there are.
+pub fn NavalCombatResultSide.visit_entries(pointer: u64, air: bool, visit: (u32, u64) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    check_side(pointer)?
+    let place = if air { SIDE_PLANES } else { SIDE_MEMBERS }
+    let entries = some(engine.memory.List.read(plus(pointer, place.offset, "naval result entry list overflow")?, 8), "naval result entry list invalid")?
+    entries.pointers("naval result entry pointer unreadable") { index, entry =>
+        if entry == 0 { return refused("naval result entry pointer is null")? }
+        visit(index, entry)?
+    }?
+    entries.count.to_u64()
+}

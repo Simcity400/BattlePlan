@@ -1,0 +1,68 @@
+/// The war at sea as the countries see it: their navies, bases, missions and patrols, the results of battles, and what
+/// was sunk.
+namespace engine.naval
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What had to be there.
+@inline
+priv fn some<T>(move value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = move value else { fail engine.memory.Refused { why: why.clone() } }
+    found
+}
+
+@inline
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// Where a part of the program lies.
+@inline
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { some(exe.sites.at(place), why)? }
+
+/// `address + offset`, or a refusal when that is no address.
+@inline
+priv fn plus(address: u64, offset: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - address { return refused(why)? }
+    address + offset
+}
+
+/// A field whose type is left open where it is declared.
+@inline
+priv fn field<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    some(engine.memory.read<T>(at.address_of(place)), why)?
+}
+
+/// `length` bytes from the start of an object.
+priv fn bytes_at(address: u64, length: u64, why: str) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(length)
+    if !engine.memory.read_bytes(address, mut bytes) { return refused(why)? }
+    bytes
+}
+priv fn u32_in(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+priv fn i32_in(bytes: [u8], at: u64) -> i32 { std.bytes.load_i32_le(bytes, at) }
+priv fn u64_in(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }
+priv fn i64_in(bytes: [u8], at: u64) -> i64 { std.bytes.load_u64_le(bytes, at).to_i64() }
+
+/// Copies parts of an object side by side and answers how many could be read, counted from the first.
+priv fn copy_parts(address: u64, parts: [engine.memory.Part], mut to: [u8]) -> u64 needs { engine.memory.Memory } {
+    if engine.memory.Memory.rows([address], parts, to.len(), mut to) == 1 { return parts.len() }
+    let at: u64 = 0
+    for i in 0..parts.len() {
+        let length = parts[i].length
+        if parts[i].from > std.u64.MAX - address || !engine.memory.read_bytes(address + parts[i].from, mut to[at..at + length]) { return i }
+        at += length
+    }
+    parts.len()
+}
+
+/// Reads a field of a battle in the words that all of its readers share.
+@inline
+priv fn fought<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.ship.NavalCombatant.field<T>(at.address, place.offset)?
+}
+
+/// The text at an address, or a refusal with `why` whatever is wrong with it.
+priv fn text_or(address: u64, why: str) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let read = try engine.memory.read_text(address)
+    let .Ok(text) = move read else { return refused(why)? }
+    text
+}

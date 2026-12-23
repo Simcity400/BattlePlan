@@ -1,16 +1,32 @@
+/// A ship in the result of a sea battle, `CNavalCombatShipEntry`. The game copies what the ship was, so that the row
+/// stands when the ship is gone.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalCombatShipEntry {}
 
-pub const NavalCombatShipEntry.HANDLE: engine.memory.Field<NavalCombatShipEntry, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const NavalCombatShipEntry.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da620 }
+pub const NavalCombatShipEntry.HANDLE: engine.memory.Field<NavalCombatShipEntry, u64> = engine.memory.Field { offset: 0x8 }
+priv const NavalCombatShipEntry.OWNER: engine.memory.Field<NavalCombatShipEntry, u32> = engine.memory.Field { offset: 0x18 }
+priv const NavalCombatShipEntry.SUBUNIT_INDEX: engine.memory.Field<NavalCombatShipEntry, i32> = engine.memory.Field { offset: 0x1c }
+priv const NavalCombatShipEntry.FORMATION_TYPE: engine.memory.Field<NavalCombatShipEntry, i32> = engine.memory.Field { offset: 0x20 }
+priv const NavalCombatShipEntry.BUILD_COST_IC: engine.memory.Field<NavalCombatShipEntry, i64> = engine.memory.Field { offset: 0x28 }
+priv const NavalCombatShipEntry.STRENGTH_RATIO: engine.memory.Field<NavalCombatShipEntry, i64> = engine.memory.Field { offset: 0x30 }
+priv const NavalCombatShipEntry.PRIDE: engine.memory.Field<NavalCombatShipEntry, u8> = engine.memory.Field { offset: 0x38 }
+priv const NavalCombatShipEntry.IS_CONVOY: engine.memory.Field<NavalCombatShipEntry, u8> = engine.memory.Field { offset: 0x39 }
+priv const NavalCombatShipEntry.NAME: engine.memory.Field<NavalCombatShipEntry, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
+priv const NavalCombatShipEntry.TYPE_NAME: engine.memory.Field<NavalCombatShipEntry, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
+priv const NavalCombatShipEntry.SPRITE: engine.memory.Field<NavalCombatShipEntry, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
+priv const NavalCombatShipEntry.SUNK_BY: engine.memory.Field<NavalCombatShipEntry, engine.memory.Text> = engine.memory.Field { offset: 0xa0 }
+priv const NavalCombatShipEntry.PRESENCE: engine.memory.Field<NavalCombatShipEntry, u64> = engine.memory.Field { offset: 0xb0 }
+priv const NavalCombatShipEntry.VARIANT: engine.memory.Field<NavalCombatShipEntry, u64> = engine.memory.Field { offset: 0xc0 }
+priv const NavalCombatShipEntry.CONVOY_CLIENT: engine.memory.Field<NavalCombatShipEntry, u64> = engine.memory.Field { offset: 0xc8 }
+priv const NavalCombatShipEntry.CONVOY_INDEX: engine.memory.Field<NavalCombatShipEntry, i32> = engine.memory.Field { offset: 0xd0 }
+/// The hits by ships, and the two lists of hits by planes.
+priv const NavalCombatShipEntry.HIT_LISTS: [u64; 3] = [0xd8, 0xf0, 0x108]
 
-pub struct HitBuffers {
-    pub air_hits: Vec<engine.ship.NavalCombatAirHitRow>
-    pub naval_hits: Vec<engine.ship.NavalCombatHitRow>
-    pub lengths: [u64; 2]
-    pub required: [u64; 2]
-}
+/// The hits of many entries. A row names its own by where they begin and how many they are.
+pub struct HitBuffers { pub air_hits: Vec<engine.ship.NavalCombatAirHitRow> = [], pub naval_hits: Vec<engine.ship.NavalCombatHitRow> = [] }
 
 @derive(Eq)
 pub struct NavalCombatShipEntryDetailsRow {
@@ -33,5 +49,54 @@ pub struct NavalCombatShipEntryDetailsRow {
     pub air_hits: [[u64; 2]; 2]
 }
 
-pub fn NavalCombatShipEntry.capture_details(pointer: u64, expected_handle: u64, mut buffers: HitBuffers) -> NavalCombatShipEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatShipEntryDetailsRow.allocated_bytes(row: NavalCombatShipEntryDetailsRow) -> u64 { sys.missing() }
+pub fn NavalCombatShipEntry.capture_details(pointer: u64, expected_handle: u64, mut buffers: HitBuffers) -> NavalCombatShipEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (member, _) = ship_entry_values(pointer)?
+    if member != expected_handle { return refused("naval result copied ship handle mismatch")? }
+    let entry = object<NavalCombatShipEntry>(pointer)
+    let no_text = "naval result copied text invalid or unreadable"
+    let (naval_hits, air_hits) = push_hits(pointer, NavalCombatShipEntry.HIT_LISTS, mut buffers)?
+    let owner: u32 = fought(entry, NavalCombatShipEntry.OWNER)?
+    let subunit_index: i32 = fought(entry, NavalCombatShipEntry.SUBUNIT_INDEX)?
+    let formation_type: i32 = fought(entry, NavalCombatShipEntry.FORMATION_TYPE)?
+    let build_cost_ic: i64 = fought(entry, NavalCombatShipEntry.BUILD_COST_IC)?
+    let strength_ratio: i64 = fought(entry, NavalCombatShipEntry.STRENGTH_RATIO)?
+    let pride: u8 = fought(entry, NavalCombatShipEntry.PRIDE)?
+    let is_convoy: u8 = fought(entry, NavalCombatShipEntry.IS_CONVOY)?
+    let name = text_or(entry.address_of(NavalCombatShipEntry.NAME), no_text)?
+    let type_name = text_or(entry.address_of(NavalCombatShipEntry.TYPE_NAME), no_text)?
+    let sprite = text_or(entry.address_of(NavalCombatShipEntry.SPRITE), no_text)?
+    let sunk_by = text_or(entry.address_of(NavalCombatShipEntry.SUNK_BY), no_text)?
+    let variant: u64 = fought(entry, NavalCombatShipEntry.VARIANT)?
+    let convoy_client: u64 = fought(entry, NavalCombatShipEntry.CONVOY_CLIENT)?
+    let convoy_index: i32 = fought(entry, NavalCombatShipEntry.CONVOY_INDEX)?
+    NavalCombatShipEntryDetailsRow {
+        member, owner, subunit_index, formation_type, build_cost_ic, strength_ratio, pride, is_convoy
+        name, type_name, sprite, sunk_by, variant, convoy_client, convoy_index, naval_hits, air_hits
+    }
+}
+
+/// The hits of a ship or of planes. `offsets` says where the hits by ships and the two lists of hits by planes lie.
+priv fn push_hits(pointer: u64, offsets: [u64; 3], mut buffers: HitBuffers) -> ([u64; 2], [[u64; 2]; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists: Vec<engine.memory.List> = []
+    for offset in offsets { lists.push(some(engine.memory.List.read(plus(pointer, offset, "naval result hit header overflow")?, 8), "naval result hit array invalid")?) }
+    let (start, length) = engine.army.FexMember.append_entries(lists[0], 8, .Pointers { length: NAVAL_HIT_BYTES }, mut buffers.naval_hits) { at => engine.ship.NavalCombatHit.read(at)? }?
+    let first = push_air_hits(lists[1], mut buffers)?
+    let second = push_air_hits(lists[2], mut buffers)?
+    ([start, length], [first, second])
+}
+/// What of a hit is fetched ahead.
+priv const NAVAL_HIT_BYTES: u64 = 0x48
+priv const AIR_HIT_BYTES: u64 = 0x18
+priv fn push_air_hits(list: engine.memory.List, mut buffers: HitBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (start, length) = engine.army.FexMember.append_entries(list, 8, .Pointers { length: AIR_HIT_BYTES }, mut buffers.air_hits) { at => engine.ship.NavalCombatAirHit.read(at)? }?
+    [start, length]
+}
+
+/// The ship's handle and its word of presence.
+priv fn ship_entry_values(pointer: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = bytes_at(pointer, 16, "naval result member identity unreadable")?
+    if .Some(u64_in(header, 0)) != exe.sites.at(NavalCombatShipEntry.VTABLE_RVA) { return refused("naval result member vtable mismatch")? }
+    let handle = u64_in(header, NavalCombatShipEntry.HANDLE.offset)
+    if handle == 0 { return refused("naval result member handle is null")? }
+    (handle, object<NavalCombatShipEntry>(pointer).expect(NavalCombatShipEntry.PRESENCE, "naval result member value unreadable")?)
+}

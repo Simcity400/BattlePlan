@@ -1,18 +1,199 @@
+/// How much supply a country's units miss in each strategic region, which transport planes could bring.
 namespace engine.raids
 
-pub struct MapAirSupplyCapture { pub rows: Vec<MapAirSupplySummary> }
+@derive(Copy)
+pub struct MapAirSupply {}
 
+/// A region with units that need supply. After a country's regions comes a row without a region: the country was read.
+/// `severity` is 0 for very low supply, 1 for low and 2 for enough.
 @derive(Copy, Eq)
 pub struct MapAirSupplySummary {
-    pub country_pointer: u64
-    pub region_pointer: u64
+    pub country_pointer: u64 = 0
+    pub region_pointer: u64 = 0
+    /// The country's place in the game's list.
     pub country: u32
     pub area: u32
-    pub severity: i32
-    pub needed: i64
-    pub supplied: i64
-    pub deficit: i64
+    pub severity: i32 = 2
+    pub needed: i64 = 0
+    pub supplied: i64 = 0
+    pub deficit: i64 = 0
 }
 
-pub fn MapAirSupplyCapture.allocated_bytes(capture: MapAirSupplyCapture) -> u64 { sys.missing() }
-pub fn MapAirSupplyCapture.read(mut capture: MapAirSupplyCapture, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Below these the game calls supply very low and low.
+priv const VERY_LOW: exe.Rva = exe.Rva { at: 0x33e34c0 }
+priv const LOW: exe.Rva = exe.Rva { at: 0x33e35c0 }
+priv const FULL: i64 = 100_000
+
+/// The references to a country's consumers, 16 bytes each.
+priv const COMPANION_CONSUMERS: engine.memory.Field<engine.parts.SupplyCompanion, engine.memory.List> = engine.memory.Field { offset: 0x1b8 }
+priv const MEMBERSHIP: u64 = 16
+
+/// Something that uses supply: a division (0), a railway gun (1 or 3), an air base (2) or something else (4).
+@derive(Copy)
+priv struct SupplyConsumer {}
+priv const CONSUMER_PROVINCE: u64 = 0x18
+priv const CONSUMER_KIND: u64 = 0x1c
+priv const CONSUMER_ASKED: u64 = 0x28
+priv const CONSUMER_RATIO: u64 = 0x30
+priv const CONSUMER_AIR_DROPS: u64 = 0x48
+/// Where its supply comes from, and in each of these how much.
+priv const CONSUMER_ORIGINS: u64 = 0x50
+priv const ORIGIN_BYTES: u64 = 0x30
+priv const ORIGIN_SUPPLY: u64 = 0x18
+priv const CONSUMER_FROM_STATE: u64 = 0x68
+priv const CONSUMER_END: u64 = 0x70
+priv const CONSUMER_AIR_BASE: engine.memory.Field<SupplyConsumer, engine.memory.Place> = engine.memory.Field { offset: 0xa8 }
+priv const DIVISION_COUNTRY: engine.memory.Field<SupplyConsumer, u32> = engine.memory.Field { offset: 0x1d0 }
+priv const GUN_COUNTRY: engine.memory.Field<SupplyConsumer, u32> = engine.memory.Field { offset: 0x1c8 }
+priv const OTHER_COUNTRY: engine.memory.Field<SupplyConsumer, u32> = engine.memory.Field { offset: 0xa8 }
+priv const CONSUMER: engine.memory.Shape<SupplyConsumer> = engine.memory.Shape.new([engine.memory.Part { from: CONSUMER_PROVINCE, length: CONSUMER_END - CONSUMER_PROVINCE }])
+
+/// The countries that a country lets through, and what a relation offers.
+priv const ACCESS_COUNTRIES: engine.memory.Field<engine.country.Country, engine.memory.List> = engine.memory.Field { offset: 0x1410 }
+priv const OFFERED_ACCESS: engine.memory.Field<engine.country.RelationStatus, u64> = engine.memory.Field { offset: 0x2c8 }
+
+priv const NO_SUPPLY: str = "regional Air supply operand unreadable"
+priv const NO_SUPPLY_LIST: str = "regional Air supply array invalid"
+
+priv struct SupplyPass {
+    game: u64
+    countries: engine.country.CountryReader
+    provinces: engine.memory.List
+    thresholds: [i64; 2]
+    resolver: engine.equipment.ScopedResolver
+    /// The numbers of the regions by their addresses.
+    areas: Map<u64, Option<u32>>
+}
+priv fn supply_global(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<i64>(site(place, NO_SUPPLY)?), NO_SUPPLY)? }
+
+/// The rows of all countries by their places, each country's sorted by region. A country that cannot be read has none.
+pub fn MapAirSupply.read(game: u64) -> Vec<MapAirSupplySummary> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(game)?
+    let countries = engine.country.CountryReader.new(game)?
+    let provinces = some(object<engine.world.GameState>(game).list(engine.world.GameState.PROVINCES, 8), NO_SUPPLY_LIST)?
+    let very_low = supply_global(VERY_LOW)?
+    let pass = SupplyPass { game, countries, provinces, thresholds: [very_low, supply_global(LOW)?], resolver: engine.equipment.ScopedResolver.new(), areas: Map.new() }
+    let rows: Vec<MapAirSupplySummary> = []
+    for slot in 1..systems.count() {
+        let .Some(system) = systems.at(slot)? else { continue }
+        let before = rows.len()
+        let read = try pass.push_country(slot, system, mut rows)
+        if read is .Err(_) { rows.truncate(before) }
+    }
+    rows
+}
+
+priv fn SupplyPass.push_country(mut pass: SupplyPass, slot: u32, system: engine.world.CountrySystem, mut rows: Vec<MapAirSupplySummary>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let companion = object<engine.parts.SupplyCompanion>(system.companion)
+    let consumers = some(companion.list(COMPANION_CONSUMERS, MEMBERSHIP), NO_SUPPLY_LIST)?
+    let found: std.BTreeMap<u32, MapAirSupplySummary> = std.BTreeMap.new()
+    let first: u32 = 0
+    while first < consumers.count {
+        let count = std.num.min(consumers.count - first, 64)
+        let at = some(consumers.element(first, MEMBERSHIP), "regional Air supply membership extent invalid")?
+        let handles = bytes_at(at, count.to_u64() * MEMBERSHIP, "regional Air supply membership unreadable")?
+        let pointers: Vec<u64> = []
+        for i in 0..count.to_u64() { if pass.resolver.resolve(u64_in(handles, i * MEMBERSHIP))? is .Some(consumer) { pointers.push(consumer) } }
+        pass.add_consumers(slot, system, move pointers, mut found)?
+        first += count
+    }
+    if companion.list(COMPANION_CONSUMERS, MEMBERSHIP) != .Some(consumers) { return refused("regional Air supply membership changed")? }
+    found.for_each { _, row => rows.push(row) }
+    rows.push(MapAirSupplySummary { country: slot, area: std.u32.MAX })
+}
+
+priv fn SupplyPass.add_consumers(mut pass: SupplyPass, slot: u32, system: engine.world.CountrySystem, move pointers: Vec<u64>, mut found: std.BTreeMap<u32, MapAirSupplySummary>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let consumers = engine.memory.gather(move pointers, CONSUMER)
+    for i in 0..consumers.len() {
+        let bytes = some(consumers.bytes(i, CONSUMER_PROVINCE, CONSUMER_END - CONSUMER_PROVINCE), "regional Air supply consumers unreadable")?
+        let needed = needed_by(bytes)?
+        let province = u32_in(bytes, 0)
+        if needed == 0 || province == 0 { continue }
+        let no_province = "regional Air supply province unreadable"
+        let place = object<engine.world.Province>(some(engine.memory.read<u64>(some(pass.provinces.element(province, 8), no_province)?), no_province)?)
+        let region_pointer = place.expect(engine.world.Province.STRATEGIC_REGION, NO_SUPPLY)?
+        let .Some(area) = pass.area_number(region_pointer)? else { continue }
+        let owner = pass.owner_of(consumers.object(i), bytes[CONSUMER_KIND - CONSUMER_PROVINCE])?
+        if owner != system.country.id {
+            if owner == 0 { continue }
+            if pass.countries.resolve(owner)?.canonical_slot != system.country.canonical_slot { continue }
+        }
+        let ratio = i64_in(bytes, CONSUMER_RATIO - CONSUMER_PROVINCE)
+        let supplied = i64_in(bytes, CONSUMER_AIR_DROPS - CONSUMER_PROVINCE)
+        let row = found.remove(area) ?? MapAirSupplySummary { country: slot, area }
+        row.country_pointer = system.country.pointer
+        row.region_pointer = region_pointer
+        row.needed = row.needed.wrapping_add(needed)
+        row.supplied = row.supplied.wrapping_add(supplied)
+        if ratio < FULL { row.deficit = row.deficit.wrapping_add(needed.wrapping_sub(supplied)) }
+        row.severity = std.num.min(row.severity, if ratio < pass.thresholds[0] { 0 } else if ratio < pass.thresholds[1] { 1 } else { 2 })
+        let _ = found.insert(area, row)
+    }
+}
+
+/// What a consumer still needs once its state and all its other sources have given theirs.
+priv fn needed_by(bytes: [u8]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let needed = i64_in(bytes, CONSUMER_ASKED - CONSUMER_PROVINCE).wrapping_sub(i64_in(bytes, CONSUMER_FROM_STATE - CONSUMER_PROVINCE))
+    let origins = some(engine.memory.List.from_header(bytes[CONSUMER_ORIGINS - CONSUMER_PROVINCE..], ORIGIN_BYTES), NO_SUPPLY_LIST)?
+    for i in 0..origins.count {
+        let at = some(origins.element(i, ORIGIN_BYTES), "regional Air supply origin extent invalid")?.wrapping_add(ORIGIN_SUPPLY)
+        needed = needed.wrapping_sub(some(engine.memory.read<i64>(at), "regional Air supply origins unreadable")?)
+    }
+    needed
+}
+
+priv fn SupplyPass.area_number(mut pass: SupplyPass, area: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pass.areas.lookup(area) is .Some(known) { return known }
+    let number = engine.world.StrategicRegion.id(area)?
+    let _ = pass.areas.insert(area, number)
+    number
+}
+
+/// The country that has to supply a consumer, 0 for none.
+priv fn SupplyPass.owner_of(mut pass: SupplyPass, consumer: engine.memory.Object<SupplyConsumer>, kind: u8) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match kind {
+        0 => consumer.expect(DIVISION_COUNTRY, NO_SUPPLY)?
+        1 | 3 => consumer.expect(GUN_COUNTRY, NO_SUPPLY)?
+        2 => pass.owner_of_base(consumer)?
+        4 => consumer.expect(OTHER_COUNTRY, NO_SUPPLY)?
+        _ => 0
+    }
+}
+
+/// An air base on land is supplied by whoever controls the province, if he lets the owner's planes in.
+priv fn SupplyPass.owner_of_base(mut pass: SupplyPass, consumer: engine.memory.Object<SupplyConsumer>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words = bytes_at(consumer.address_of(CONSUMER_AIR_BASE), 12, NO_SUPPLY)?
+    let handle = u64_in(words, 0)
+    let country = u32_in(words, 8)
+    let .Some(pointer) = pass.resolver.resolve(handle)? else { return country }
+    let base = object<engine.parts.AirBase>(pointer)
+    let host = base.expect(engine.parts.AirBase.HOST_REFERENCE, NO_SUPPLY)?
+    if pass.resolver.resolve(host)?.is_some() { return country }
+    let province = base.expect(engine.parts.AirBase.PROVINCE, NO_SUPPLY)?
+    if province == 0 { province = pass.province_of_base(handle)? }
+    let controller = object<engine.world.Province>(province).expect(engine.world.Province.CONTROLLER, NO_SUPPLY)?
+    if controller.to_i32() <= 0 { return country }
+    if engine.country.Country.movement_friendly(pass.game, country, controller)? { return country }
+    let holder = object<engine.country.Country>(pass.countries.resolve(controller)?.pointer)
+    let target = pass.countries.resolve(country)?
+    let access = some(holder.list(ACCESS_COUNTRIES, 4), NO_SUPPLY_LIST)?
+    let no_access = "regional Air supply access country unreadable"
+    for i in 0..access.count {
+        let raw = some(engine.memory.read<u32>(some(access.element(i, 4), no_access)?), no_access)?
+        if raw == country { return controller }
+        if raw != 0 { if pass.countries.resolve(raw)?.canonical_slot == target.canonical_slot { return controller } }
+    }
+    let diplomacy = object<engine.parts.DiplomacyStatus>(holder.expect(engine.country.Country.DIPLOMACY_STATUS, NO_SUPPLY)?)
+    let relations = some(diplomacy.list(engine.parts.DiplomacyStatus.RELATIONS, 8), NO_SUPPLY_LIST)?
+    let no_relation = "regional Air supply relation unreadable"
+    let status = some(engine.memory.read<u64>(some(relations.element(target.canonical_slot, 8), no_relation)?), no_relation)?
+    if object<engine.country.RelationStatus>(status).expect(OFFERED_ACCESS, NO_SUPPLY)? != 0 { controller } else { country }
+}
+/// The address of the province in which the game puts a base that names none.
+priv fn SupplyPass.province_of_base(pass: SupplyPass, handle: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let references = MapAirBaseReferencePass.new()
+    let reference = some(references.read_base(pass.game, handle)?, "regional Air supply base reference changed")?
+    let number = some(reference.province, "regional Air supply land base location unavailable")?
+    let unreadable = "regional Air supply base province unreadable"
+    some(engine.memory.read<u64>(some(pass.provinces.element(number, 8), unreadable)?), unreadable)?
+}

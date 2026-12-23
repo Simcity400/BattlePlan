@@ -1,0 +1,335 @@
+/// The air bases of a country and what decides how much fuel each wing on them asks for.
+namespace engine.fuel
+
+/// Pushes the air bases of a country, each with its wings.
+priv fn push_sites(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.parts.StrategicAirManager>(asked(object<engine.world.GameState>(state), engine.world.GameState.STRATEGIC_AIR_MANAGER)?)
+    check_class(manager.address, engine.parts.StrategicAirManager.VTABLE_RVA, NO_TABLE)?
+    let owners = asked_list(manager, engine.parts.StrategicAirManager.COUNTRY_AIR, 8)?
+    let air = object<engine.world.StrategicAir>(asked_pointer(owners, country.canonical_slot)?)
+    check_class(air.address, engine.world.StrategicAir.VTABLE_RVA, NO_TABLE)?
+    let raw: u32 = asked(air, engine.world.StrategicAir.COUNTRY)?
+    if slot_of(countries, raw)? != country.canonical_slot { return refused("fuel demand strategic-air owner mismatch")? }
+    for list in 0u8..2 {
+        let offset = if list == 0 { engine.world.StrategicAir.FIRST_AIR_SITES } else { engine.world.StrategicAir.SECOND_AIR_SITES }
+        let count: i32 = asked(air, engine.memory.Field<engine.world.StrategicAir, i32> { offset: offset + engine.memory.List.COUNT.offset })?
+        if count <= 0 { continue }
+        let sites = asked_list(air, engine.memory.Field<engine.world.StrategicAir, engine.memory.List> { offset }, 8)?
+        for ordinal in 0..sites.count {
+            let site = FuelDemandSite { list, ordinal }
+            let first = out.wings.len()
+            let read = try read_site(state, countries, country, sites, mut site, mut registry, mut out)
+            site.reason = reason_of(read)
+            site.wings = engine.memory.Span { start: first, length: out.wings.len() - first }
+            out.sites.push(move site)
+        }
+    }
+}
+
+/// The place of a country in the game's list by its number. The game reads outside the list for a negative one.
+priv fn slot_of(countries: engine.country.CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return 0 }
+    if raw.to_i32() < 0 { return refused("fuel demand negative native country-link address is not captured")? }
+    let why = "fuel demand native country translation unreadable"
+    let slot = some(engine.memory.read<i32>(some(countries.arrays()[1].element(raw, 4), why)?), why)?
+    if slot < 0 { return refused("fuel demand negative native container address is not captured")? }
+    slot.to_u32()
+}
+
+/// Fills `site` as far as it goes and pushes its wings. A base that has no room, is of no use to the country or lies in a
+/// demilitarized state has none.
+priv fn read_site(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, sites: engine.memory.List, mut site: FuelDemandSite, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(asked_pointer(sites, site.ordinal)?)
+    site.base = known_reference(base, engine.parts.AirBase.VTABLE_RVA, engine.parts.AirBase.HANDLE, 0, mut registry)?
+    let containers = asked_list(base, engine.parts.AirBase.COUNTRY_CONTAINERS, 8)?
+    let entry = object<engine.parts.CountryAirContainer>(asked_pointer(containers, slot_of(countries, country.id)?)?)
+    if entry.address == 0 { return }
+    check_class(entry.address, engine.parts.CountryAirContainer.VTABLE_RVA, NO_TABLE)?
+    let owner: u32 = asked(entry, engine.parts.CountryAirContainer.COUNTRY)?
+    site.container_owner = .Some(owner)
+    let witness = object<engine.parts.CountryAirContainer>(asked_pointer(containers, slot_of(countries, owner)?)?)
+    if witness.address == 0 { return }
+    check_class(witness.address, engine.parts.CountryAirContainer.VTABLE_RVA, NO_TABLE)?
+    let capacity: i64 = asked(witness, engine.parts.CountryAirContainer.CAPACITY_RAW)?
+    site.capacity = .Some(capacity)
+    if capacity <= 0 { return }
+    let zone = object<engine.world.State>(asked(base, engine.parts.AirBase.STATE)?)
+    let demilitarized: u8 = 0
+    if zone.address != 0 {
+        check_class(zone.address, engine.world.State.VTABLE_RVA, NO_TABLE)?
+        demilitarized = asked(zone, engine.world.State.DEMILITARIZED)?
+    }
+    site.demilitarized = .Some(demilitarized)
+    if demilitarized != 0 { return }
+    let count: i32 = asked(entry, engine.parts.CountryAirContainer.POOLS_COUNT)?
+    if count <= 0 { return }
+    let pools = asked_list(entry, engine.parts.CountryAirContainer.POOLS, 8)?
+    for pool_ordinal in 0..pools.count {
+        let pool = object<engine.parts.AirWingPool>(asked_pointer(pools, pool_ordinal)?)
+        check_class(pool.address, engine.parts.AirWingPool.VTABLE_RVA, NO_TABLE)?
+        push_wings(state, countries, asked_list(pool, engine.parts.AirWingPool.WINGS, 8)?, pool_ordinal, mut registry, mut out)?
+    }
+}
+
+priv fn push_wings(state: u64, countries: engine.country.CountryReader, wings: engine.memory.List, pool_ordinal: u32, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    wings.pointers("fuel demand pool wing pointer unreadable") { wing_ordinal, pointer =>
+        let wing = object<engine.parts.AirWing>(pointer)
+        let reference = known_reference(wing, engine.parts.AirWing.VTABLE_RVA, engine.parts.AirWing.REFERENCE_TYPE, engine.parts.AirWing.SECONDARY.offset, mut registry)?
+        let context: Option<u64> = .None
+        let inputs = try read_inputs(state, countries, wing, mut registry, mut out, mut context)
+        let name = try push_name(pointer, engine.parts.AirWing.NAME.now().offset, mut out.names)
+        let owner = try wing_owner(wing)
+        out.wings.push(FuelDemandWing { reference, owner: move owner, pool_ordinal, wing_ordinal, name: move name, inputs: move inputs, context })
+    }?
+}
+
+/// The country that a wing belongs to: the one that overrides its pool's, or its pool's. With the override itself.
+priv fn wing_owner(wing: engine.memory.Object<engine.parts.AirWing>) -> (u32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overridden: i32 = asked(wing, engine.parts.AirWing.COUNTRY_OVERRIDE.now())?
+    if overridden > 0 { return (overridden.to_u32(), overridden) }
+    let pool = object<engine.parts.AirWingPool>(asked(wing, engine.parts.AirWing.POOL)?)
+    check_class(pool.address, engine.parts.AirWingPool.VTABLE_RVA, NO_TABLE)?
+    let owner = object<engine.world.StrategicAir>(asked(pool, engine.parts.AirWingPool.OWNER)?)
+    check_class(owner.address, engine.world.StrategicAir.VTABLE_RVA, NO_TABLE)?
+    (asked(owner, engine.world.StrategicAir.COUNTRY)?, overridden)
+}
+
+/// The missions that a wing may fly, and the one that it flies.
+priv const WING_MISSION_MASK: engine.memory.Field<engine.parts.AirWing, u32> = engine.memory.Field { offset: 0xa0 }
+priv const WING_SELECTED_MISSION: engine.memory.Field<engine.parts.AirWing, u32> = engine.memory.Field { offset: 0xa4 }
+/// By day (0), by night (1) or both (2).
+priv const WING_PERIOD: engine.memory.Field<engine.parts.AirWing, u8> = engine.memory.Field { offset: 0xa8 }
+priv const WING_ACTIVE_COUNT: engine.memory.Field<engine.parts.AirWing, i32> = engine.memory.Field { offset: 0x170 }
+priv const ANY_TIME: u8 = 2
+
+/// Everything that the wing's use of fuel is worked out from, as far as the game itself would go. `context` is that of the
+/// region over which it flies.
+priv fn read_inputs(state: u64, countries: engine.country.CountryReader, wing: engine.memory.Object<engine.parts.AirWing>, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries, mut context: Option<u64>) -> game.values.fuel_demand.AirInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = game.values.fuel_demand.AirInputs {}
+    row.mission_first = asked(wing, WING_SELECTED_MISSION)?
+    if row.mission_first == 0 && !trains(wing, mut row, mut registry)? { return row }
+    row.reached = true
+    row.mission_selected = asked(wing, WING_SELECTED_MISSION)?
+    let mission: u64 = engine.parts.AirFuelDefines.TRAINING_COST_INDEX
+    if row.mission_selected == 0 { row.planes = asked(wing, engine.parts.AirWing.PLANE_COUNT)? }
+    else {
+        if row.mission_selected.to_i32() < 0 { return refused("fuel demand native mission-bit loop does not terminate for a negative mask")? }
+        row.active_count = asked(wing, WING_ACTIVE_COUNT)?
+        mission = (31 - row.mission_selected.leading_zeros()).to_u64()
+    }
+    let costs: u64 = asked_global(engine.parts.AirFuelDefines.MISSION_COSTS_RVA)?
+    row.mission_cost = asked(object<FuelDemand>(costs), engine.memory.Field<FuelDemand, i64> { offset: mission * 8 })?
+    row.base_fuel = asked(wing, engine.parts.AirWing.BASE_FUEL.now())?
+    row.ace = asked(wing, engine.parts.AirWing.ACE_REFERENCE)?
+    if row.ace != 0 { if registry.resolve(row.ace)? is .Some(ace) { read_ace(object(ace), countries, mut row, mut registry)? } }
+    let (raw, _) = wing_owner(wing)?
+    let owner = if raw == 0 { some(engine.equipment.GameScoreCountry.read_slot_zero(countries.arrays()[0])?, "fuel demand reserved country object is null")? } else { countries.resolve(raw)? }
+    row.country_modifier = country_fuel_modifier(owner.pointer, FUEL_FACTOR)?
+    row.period = asked(wing, WING_PERIOD)?
+    row.air_weight = asked_global(engine.parts.AirFuelDefines.AIR_WEIGHT_RVA)?
+    let area: u64 = asked(wing, engine.memory.Field<engine.parts.AirWing, u64> { offset: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset })?
+    if area != 0 {
+        check_class(area, engine.world.StrategicRegion.VTABLE_RVA, NO_TABLE)?
+        row.area = .Some(asked(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?)
+        if row.period != ANY_TIME {
+            let place = context_of(state, area, mut out)?
+            context = .Some(place)
+            row.context_counts = out.contexts[place].counts
+            row.context_thresholds = out.contexts[place].thresholds
+        }
+    }
+    row
+}
+
+/// The modifiers that make planes use more or less fuel: for a country and an ace, and what an ace does for his country.
+priv const FUEL_FACTOR: u32 = 0x19e
+priv const ACE_FACTOR: u32 = 0x25a
+priv const COUNTRY_MODIFIERS: u64 = 0x5b8
+priv fn country_fuel_modifier(country: u64, key: u32) -> game.values.fuel_demand.RequestedOperand needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if COUNTRY_MODIFIERS > std.u64.MAX - country { return refused(NO_PLACE)? }
+    engine.world.ModifierAccumulator.requested_operand_at(country + COUNTRY_MODIFIERS, key)?
+}
+
+/// Whether a wing without a mission trains and so burns fuel. Fills what the game asked for up to its answer.
+priv fn trains(wing: engine.memory.Object<engine.parts.AirWing>, mut row: game.values.fuel_demand.AirInputs, mut registry: engine.equipment.HeaderResolver) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.mask = asked(wing, WING_MISSION_MASK)?
+    if row.mask & engine.parts.AirMission.TRAINING_MASK == 0 { return false }
+    row.veto = asked(wing, engine.parts.AirWing.ELIGIBILITY_VETO)?
+    if row.veto != 0 { return false }
+    row.counter = asked(wing, engine.parts.AirWing.ELIGIBILITY_COUNTER)?
+    row.limit = asked(wing, engine.parts.AirWing.ELIGIBILITY_LIMIT)?
+    if row.counter > row.limit { return false }
+    row.override_reference = asked(wing, engine.parts.AirWing.BASE_OVERRIDE)?
+    if row.override_reference != 0 {
+        row.override_resolved = registry.resolve(row.override_reference)?.is_some()
+        if row.override_resolved { return false }
+    }
+    row.planes = asked(wing, engine.parts.AirWing.PLANE_COUNT)?
+    if row.planes <= 0 { return false }
+    let class: i32 = asked(wing, engine.memory.Field<engine.parts.AirWing, i32> { offset: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.CAPACITY_CLASS.offset })?
+    let thresholds: u64 = asked_global(engine.parts.AirFuelDefines.CAPACITY_THRESHOLDS_RVA)?
+    row.capacity_threshold = some(engine.memory.read<i64>(indexed(thresholds, class.to_i64() * 8, "fuel demand capacity threshold address overflow")?), NO_OPERAND)?
+    row.capacity_divisor = wing_capacity(wing, mut registry)?
+    game.fuel.capacity_gate(row.planes, row.capacity_divisor, row.capacity_threshold)
+}
+/// `address + offset` for an offset that may be negative.
+priv fn indexed(address: u64, offset: i64, why: str) -> u64 fails { engine.memory.Refused } {
+    let distance = offset.unsigned_abs()
+    if offset < 0 {
+        if distance > address { return refused(why)? }
+        return address - distance
+    }
+    if distance > std.u64.MAX - address { return refused(why)? }
+    address + distance
+}
+
+/// Planes of this kind fill a base by its own size, others by their size for the kind of ship they are on.
+priv const FILLS_BY_BASE: u64 = 1u64 << 33
+priv const DEFINITION_AIR_FLAGS: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: 0x5a8 }
+priv const DEFINITION_CAPACITIES: engine.memory.Moved<engine.army.SubUnitDefinition, i32> = engine.memory.Moved { original: engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original }
+
+/// How many planes make a full base for this wing.
+priv fn wing_capacity(wing: engine.memory.Object<engine.parts.AirWing>, mut registry: engine.equipment.HeaderResolver) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = object<engine.parts.AirWingPool>(asked(wing, engine.parts.AirWing.POOL)?)
+    check_class(pool.address, engine.parts.AirWingPool.VTABLE_RVA, NO_TABLE)?
+    let assigned: u64 = asked(pool, engine.parts.AirWingPool.AIR_BASE_REFERENCE)?
+    let base = object<engine.parts.AirBase>(some(registry.resolve(assigned)?, "fuel demand capacity base reference unresolved")?)
+    check_class(base.address, engine.parts.AirBase.VTABLE_RVA, NO_TABLE)?
+    let state: u64 = asked(base, engine.parts.AirBase.STATE)?
+    let kind: u64 = 0
+    if state == 0 {
+        let host: u64 = asked(base, engine.parts.AirBase.HOST_REFERENCE)?
+        let ship = object<engine.ship.Ship>(some(registry.resolve(host)?, "fuel demand capacity host ship reference unresolved")?)
+        check_class(ship.address, engine.ship.Ship.VTABLE_RVA, NO_TABLE)?
+        let formation: u8 = asked(ship, engine.ship.Ship.FORMATION_FLAGS.now())?
+        kind = if formation & 0x80 != 0 { 3 } else if has_deck_module(ship)? { 2 } else { 1 }
+    }
+    let definition = object<engine.army.SubUnitDefinition>(asked(pool, engine.parts.AirWingPool.DEFINITION)?)
+    check_class(definition.address, engine.army.SubUnitDefinition.VTABLE_RVA, NO_TABLE)?
+    let flags: u64 = asked(definition, DEFINITION_AIR_FLAGS.now())?
+    if flags & FILLS_BY_BASE != 0 { return asked(base, engine.parts.AirBase.CAPACITY)? }
+    asked(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: DEFINITION_CAPACITIES.now().offset + kind * 4 })?
+}
+
+/// The ship's designs and their modules, 16 bytes each, and the mark of a module that changes how planes fit.
+priv const SHIP_DESIGNS: engine.memory.Field<engine.ship.Ship, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+priv const DESIGN_MODULES: engine.memory.Field<engine.equipment.EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+priv const MODULE_MARK: engine.memory.Field<FuelDemand, u8> = engine.memory.Field { offset: 0x2d0 }
+
+/// Whether a ship has such a module. The game keeps the answer with the ship once it has worked it out.
+priv fn has_deck_module(ship: engine.memory.Object<engine.ship.Ship>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = engine.ship.ShipAirCapacity.MODULE_PREDICATE.now().offset
+    let is_known: u8 = asked(ship, engine.memory.Field<engine.ship.Ship, u8> { offset: kept + 1 })?
+    if is_known != 0 {
+        let answer: u8 = asked(ship, engine.memory.Field<engine.ship.Ship, u8> { offset: kept })?
+        return answer != 0
+    }
+    let no_design = "fuel demand host variant pointer unreadable"
+    let no_module = "fuel demand host module pointer unreadable"
+    let designs = asked_list(ship, SHIP_DESIGNS, 16)?
+    let found = false
+    for i in 0..designs.count {
+        let design = object<engine.equipment.EquipmentVariant>(some(engine.memory.read<u64>(some(designs.element(i, 16), no_design)?), no_design)?)
+        let modules = asked_list(design, DESIGN_MODULES, 16)?
+        for j in 0..modules.count {
+            let module = some(engine.memory.read<u64>(some(modules.element(j, 16), no_module)?.wrapping_add(8)), no_module)?
+            let mark: u8 = asked(object<FuelDemand>(module), MODULE_MARK)?
+            if mark != 0 {
+                found = true
+                break
+            }
+        }
+    }
+    found
+}
+
+/// What the wing's ace changes.
+priv fn read_ace(ace: engine.memory.Object<engine.parts.Ace>, countries: engine.country.CountryReader, mut row: game.values.fuel_demand.AirInputs, mut registry: engine.equipment.HeaderResolver) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_class(ace.address, engine.parts.Ace.VTABLE_RVA, NO_TABLE)?
+    row.ace_alive = asked(ace, engine.parts.Ace.ALIVE)?
+    if row.ace_alive == 0 { return }
+    row.ace_modifier = engine.world.ModifierAccumulator.requested_operand_at(ace.address_of(engine.parts.Ace.MODIFIERS), FUEL_FACTOR)?
+    row.ace_assigned_wing = asked(ace, engine.parts.Ace.ASSIGNED_WING_REFERENCE)?
+    if row.ace_assigned_wing != 0 {
+        let part = registry.resolve(row.ace_assigned_wing)? ?? 0
+        // A reference to no wing leads to the part of the null pointer.
+        if part != 0 && part != engine.parts.AirWing.SECONDARY.offset {
+            if part < engine.parts.AirWing.SECONDARY.offset { return refused("fuel demand ace wing address invalid")? }
+            let assigned = object<engine.parts.AirWing>(part - engine.parts.AirWing.SECONDARY.offset)
+            check_class(assigned.address, engine.parts.AirWing.VTABLE_RVA, NO_TABLE)?
+            let planes: i32 = asked(assigned, engine.parts.AirWing.PLANE_COUNT)?
+            row.ace_assigned_planes = .Some(planes)
+            if planes != 0 {
+                row.ace_count = asked_global(engine.parts.AirFuelDefines.ACE_COUNT_RVA)?
+                row.ace_cap = asked_global(engine.parts.AirFuelDefines.ACE_CAP_RVA)?
+            }
+        }
+    }
+    let owner = object<engine.country.Country>(asked(ace, engine.parts.Ace.OWNER_COUNTRY)?)
+    let id: u32 = asked(owner, engine.country.Country.ID)?
+    if id == 0 {
+        let reserved = some(engine.equipment.GameScoreCountry.read_slot_zero(countries.arrays()[0])?, "fuel demand ace reserved country object is null")?
+        if reserved.pointer != owner.address { return refused("fuel demand ace reserved country identity mismatch")? }
+    } else { let _ = countries.of_pointer(owner.address)? }
+    row.ace_country_modifier = country_fuel_modifier(owner.address, ACE_FACTOR)?
+}
+
+/// The place of a region's context. It is read when the first wing asks for it.
+priv fn context_of(state: u64, area: u64, mut out: FuelDemandCountries) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = out.context_of.lookup(area)
+    if known.is_none() {
+        let number: u32 = asked(object<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
+        let row = FuelDemandContext { area: number, pointer: area }
+        let read = try read_context(state, object(area), mut row)
+        row.reason = reason_of(read)
+        let _ = out.context_of.insert(area, out.contexts.len())
+        out.contexts.push(move row)
+    }
+    let place = known ?? (out.contexts.len() - 1)
+    if out.contexts[place].reason is .Some(why) { return refused(why)? }
+    place
+}
+
+priv const DAYLIGHT: engine.memory.Field<engine.world.WeatherManager, engine.memory.Place> = engine.memory.Field { offset: engine.world.WeatherManager.DAYLIGHT_DIRECTION.offset }
+priv const WEATHER_GRID: engine.memory.Field<engine.world.WeatherManager, u64> = engine.memory.Field { offset: engine.world.WeatherManager.PROVINCE_CLOCKS.offset }
+/// Each province has 34 places of 24 bytes, and the first 24 are its hours.
+priv const GRID_ROW: i64 = 0x22 * 0x18
+priv const GRID_HOURS_BYTES: u64 = 24 * 24
+priv const ONE: i64 = 100_000
+
+priv fn read_context(state: u64, area: engine.memory.Object<engine.world.StrategicRegion>, mut row: FuelDemandContext) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.world.WeatherManager>(asked(object<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?)
+    let count: i32 = asked(area, engine.world.StrategicRegion.PROVINCES_COUNT)?
+    row.counts = [count; 24]
+    if count > 0 {
+        check_class(manager.address, engine.world.WeatherManager.VTABLE_RVA, NO_TABLE)?
+        let provinces = asked_list(area, engine.world.StrategicRegion.PROVINCES, 8)?
+        if provinces.count != count.to_u32() { return refused("fuel demand context province count changed within read")? }
+        let grid: u64 = asked(manager, WEATHER_GRID)?
+        let first: i64 = asked(manager, DAYLIGHT)?
+        let second: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 8 })?
+        let third: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 16 })?
+        let subtract: i64 = asked_global(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA)?
+        let light = Light { direction: [first, second, third], subtract, scale: asked_global(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA)? }
+        provinces.pointers("fuel demand array element unreadable") { _, pointer =>
+            if pointer == 0 { return refused("fuel demand element pointer null")? }
+            check_class(pointer, engine.world.Province.VTABLE_RVA, NO_TABLE)?
+            let number: u32 = asked(object<engine.world.Province>(pointer), engine.world.Province.ID)?
+            let at = indexed(grid, number.to_i32().to_i64() * GRID_ROW, "fuel demand weather address overflow")?
+            let hours: [u8; 576] = [0; 576]
+            if !engine.memory.read_bytes(at, mut hours) { return refused(NO_OPERAND)? }
+            for hour in 0u64..24 { row.sums[hour] = row.sums[hour].wrapping_add(light.strength(hours[hour * 24..(hour + 1) * 24])) }
+        }?
+    }
+    row.thresholds = [asked_global(engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA)?; 24]
+}
+
+/// How the game turns the direction of the sun over a province into light.
+@derive(Copy)
+priv struct Light { direction: [i64; 3], subtract: i64, scale: i64 }
+/// From 0 for night to `ONE`. The game's own products wrap.
+@overflow(wrap)
+priv fn Light.strength(light: Light, cell: [u8]) -> i64 {
+    let facing = light.direction[0] * i64_in(cell, 0) / ONE + light.direction[2] * i64_in(cell, 16) / ONE + light.direction[1] * i64_in(cell, 8) / ONE
+    std.num.clamp((facing - light.subtract) * light.scale / ONE, 0, ONE)
+}

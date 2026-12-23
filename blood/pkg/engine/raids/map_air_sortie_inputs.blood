@@ -1,11 +1,27 @@
+/// What the efficiency of air sorties is worked out from: the missions, the bases they start from, the weather, and the
+/// numbers with which a script may replace the game's own.
 namespace engine.raids
 
 @derive(Copy)
 pub struct MapAirSortieInputs {}
 
+/// How many objects the collector used to ask for at once.
 pub const MapAirSortieInputs.DEFINITION_BATCH: u64 = 64
-pub const MapAirSortieInputs.DETECTION_OVERRIDE_WRITER_RVA: exe.Rva = exe.Rva { at: 0x27ffc0 }
 pub const MapAirSortieInputs.MISSION_BATCH: u64 = 64
+/// Where a script changes how well a country sees planes.
+pub const MapAirSortieInputs.DETECTION_OVERRIDE_WRITER_RVA: exe.Rva = exe.Rva { at: 0x27ffc0 }
+priv const EFFICIENCY_OVERRIDES: exe.Rva = exe.Rva { at: 0x33dda48 }
+priv const DETECTION_OVERRIDES: exe.Rva = exe.Rva { at: 0x33dda60 }
+/// An entry of either: the country's place, and the number.
+priv const OVERRIDE_BYTES: u64 = 0x10
+priv const OVERRIDE_VALUE: u64 = 0x08
+
+priv const MISSION_COVERAGE: engine.memory.Field<engine.parts.AirMission, i64> = engine.memory.Field { offset: 0x50 }
+priv const MISSION_TRACES: engine.memory.Field<engine.parts.AirMission, i32> = engine.memory.Field { offset: 0x64 }
+priv const MISSION_REASSIGNMENT_PENALTY: engine.memory.Field<engine.parts.AirMission, i64> = engine.memory.Field { offset: 0xc0 }
+priv const MISSION_CAS_RATIO: engine.memory.Field<engine.parts.AirMission, i64> = engine.memory.Field { offset: 0xd0 }
+/// A province that a mission reaches begins with its number.
+priv const REACHED_BYTES: u64 = 0x10
 
 @derive(Copy, Eq)
 pub struct MapAirSortieInputsContainer { pub capacity_raw: i64, pub supply_raw: i64, pub fuel_demand_raw: i64, pub fuel_allocated_raw: i64 }
@@ -18,35 +34,234 @@ pub struct MapAirSortieInputsMission {
     pub reached: engine.memory.List
     pub region_pointer: u64
     pub cas_ratio_raw: Option<i64>
+    /// Whether more than one trace of the enemy raises the alarm for interceptors.
     pub interception_alert_gate: Option<bool>
     pub current_type: Option<u32>
-    pub effective_aircraft: Option<i32>
-    pub normalization: Option<MapAirSortieInputsNormalization>
+    pub effective_aircraft: Option<i32> = .None
+    pub normalization: Option<MapAirSortieInputsNormalization> = .None
 }
 
+/// What of a wing's stats goes into the efficiency of the kind of mission that it flies.
 @derive(Eq)
 pub struct MapAirSortieInputsNormalization {
-    pub night_stat: Option<i64>
-    pub modifiers: [Option<game.values.fuel_demand.RequestedOperand>; 2]
-    pub detection: [Option<i64>; 2]
-    pub patrol: MapAirSortieInputsPatrolInputs
+    pub night_stat: Option<i64> = .None
+    pub modifiers: [Option<game.values.fuel_demand.RequestedOperand>; 2] = [.None, .None]
+    /// How well it sees ships and submarines.
+    pub detection: [Option<i64>; 2] = [.None, .None]
+    pub patrol: MapAirSortieInputsPatrolInputs = MapAirSortieInputsPatrolInputs {}
 }
 
 @derive(Copy, Eq)
 pub struct ModifierMetadata { pub flags: u32, pub feature_selector: u32, pub callback_kind: u8 }
 
-pub fn MapAirSortieInputs.country_containers(air_base: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.country_modifier(country: u64) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.definition_air_flags(pool: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.definition_air_flags_gathered(pools: [u64], mut output: [u64]) -> u64 needs { engine.memory.Game } { sys.missing() }
-pub fn MapAirSortieInputs.detection_overrides(mut output: Vec<(u32, i64)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.efficiency_overrides_fallible(visit: (u32, i64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn MapAirSortieInputs.read_container(containers: engine.memory.List, slot: u32, countries: engine.country.CountryReader) -> Option<MapAirSortieInputsContainer> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.read_missions_with_spotting(missions: [u64], execution: Option<[engine.equipment.AirWingFuelInputs]>, mut spotting: SpottingFactors, mut output: [MapAirSortieInputsMission]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.read_modifier_metadata() -> ModifierMetadata needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.read_reached(reached: engine.memory.List, mut output: [u32]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.storage_demand(state: u64) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.volunteer_hosts(country: u64, mut output: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.weather_manager(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.weather_modifier(regions: engine.memory.List, area: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.weather_regions_from_manager(manager: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_SORTIE: str = "map sortie operand unreadable"
+priv const NO_SORTIE_SITE: str = "map sortie module address overflow"
+
+priv const MISSION: engine.memory.Shape<engine.parts.AirMission> = engine.memory.Shape.new([
+    TABLE
+    engine.parts.AirMission.REGION.part()
+    engine.parts.AirMission.REACHED_PROVINCES_DATA.span(engine.memory.List.HEADER)
+    MISSION_COVERAGE.part()
+    MISSION_REASSIGNMENT_PENALTY.part()
+    engine.parts.AirMission.LAST_TARGET_PROVINCE.part()
+    MISSION_CAS_RATIO.part()
+    MISSION_TRACES.part()
+    engine.parts.AirMission.CURRENT_TYPE.part()
+])
+
+/// Reads missions by their addresses. `execution` has what the walk over the wings has already read of each of them.
+pub fn MapAirSortieInputs.read_missions(missions: [u64], execution: Option<[engine.equipment.AirWingFuelInputs]>, mut spotting: SpottingFactors) -> Vec<MapAirSortieInputsMission> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let output: Vec<MapAirSortieInputsMission> = []
+    let rows = engine.memory.gather(missions.to_vec(), MISSION)
+    let table = site(engine.parts.AirMission.VTABLE_RVA, NO_SORTIE_SITE)?
+    for i in 0..rows.len() { output.push(read_mission(rows, i, table)?) }
+    for i in 0..output.len() {
+        let pointer = rows.object(i)
+        if execution is .Some(known) {
+            output[i].current_type = if known[i].current_type is .Some(kind) { .Some(kind.to_u32()) } else { .None }
+            output[i].effective_aircraft = known[i].effective_aircraft
+        } else if (output[i].current_type ?? 0) != 0 { output[i].effective_aircraft = pointer.read(engine.parts.AirMission.EFFECTIVE_AIRCRAFTS) }
+        let mask = output[i].current_type ?? 0
+        let count = output[i].effective_aircraft ?? 0
+        if mask != 0 && count != 0 {
+            let admitted = try spotting.admits(mask)
+            output[i].normalization = .Some(read_normalization(pointer.address, mask, count, admitted == .Ok(true)))
+        }
+    }
+    output
+}
+priv fn read_mission(rows: engine.memory.Gathered<engine.parts.AirMission>, at: u64, table: u64) -> MapAirSortieInputsMission needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "air mission operands unreadable"
+    let own = some(table_of(rows, at), unreadable)?
+    let region_pointer = some(rows.read(at, engine.parts.AirMission.REGION), unreadable)?
+    let header = Vec.zeroed_u8(engine.memory.List.HEADER)
+    if !engine.memory.read_bytes(rows.object(at).address_of(engine.parts.AirMission.REACHED_PROVINCES_DATA), mut header) { return refused(unreadable)? }
+    let coverage_raw = some(rows.read(at, MISSION_COVERAGE), unreadable)?
+    let reassignment_penalty_raw = some(rows.read(at, MISSION_REASSIGNMENT_PENALTY), unreadable)?
+    let last_target_province = some(rows.read(at, engine.parts.AirMission.LAST_TARGET_PROVINCE), unreadable)?
+    if own != table { return refused("air mission identity mismatch")? }
+    let reached = some(engine.memory.List.from_header(header, REACHED_BYTES), "air mission reached vector invalid")?
+    let traces = rows.read(at, MISSION_TRACES)
+    let kind = rows.read(at, engine.parts.AirMission.CURRENT_TYPE)
+    MapAirSortieInputsMission {
+        coverage_raw, reassignment_penalty_raw, last_target_province, reached, region_pointer, cas_ratio_raw: rows.read(at, MISSION_CAS_RATIO)
+        interception_alert_gate: if traces is .Some(count) { .Some(count > 1) } else { .None }
+        current_type: if kind is .Some(mask) { .Some(mask.to_u32()) } else { .None }
+    }
+}
+
+/// The modifiers of a wing that make a mission by night better.
+priv const NIGHT_KEYS: [u32; 2] = [0x105, 0x106]
+/// The places of two stats in a wing's record for a kind of mission.
+priv const SURFACE_DETECTION: u64 = 0x13
+priv const SUBMARINE_DETECTION: u64 = 0x14
+
+priv fn read_normalization(mission: u64, mask: u32, count: i32, is_spotting: bool) -> MapAirSortieInputsNormalization needs { engine.memory.Game } {
+    let row = MapAirSortieInputsNormalization {}
+    if mission < engine.parts.AirWing.MISSION.offset { return row }
+    let wing = mission - engine.parts.AirWing.MISSION.offset
+    let record = stat_record(wing, mask)
+    let night = exe.sites.native_stat_index(engine.parts.AirWing.NIGHT_OPERATIONS_STAT)
+    row.night_stat = stat_of(record, night)
+    if is_spotting { row.detection = [stat_of(record, SURFACE_DETECTION), stat_of(record, SUBMARINE_DETECTION)] }
+    for i in 0u64..2 {
+        let read = try engine.world.ModifierAccumulator.requested_operand_at(wing + engine.parts.AirWing.MODIFIERS.offset, NIGHT_KEYS[i])
+        if read is .Ok(operand) { row.modifiers[i] = .Some(operand) }
+    }
+    if is_spotting { row.patrol = read_patrol(wing, mission, record, mask, count) }
+    row
+}
+/// Where a wing keeps its stats for a kind of mission.
+priv fn stat_record(wing: u64, mask: u32) -> Option<u64> needs { engine.memory.Game } {
+    let named = try engine.equipment.AirWingMissionStats.mission_stat_index(wing, mask)
+    let .Ok(index) = named else { return .None }
+    let found = try engine.equipment.AirWingMissionStats.mission_stat_record(wing, index)
+    if found is .Ok(record) { .Some(record) } else { .None }
+}
+priv fn stat_of(record: Option<u64>, stat: u64) -> Option<i64> needs { engine.memory.Game } { engine.memory.read<i64>(record?.wrapping_add(stat * 8)) }
+
+/// What planes a definition stands for, for the pools of wings at the addresses `pools`. A pool without one has 0.
+pub fn MapAirSortieInputs.definition_air_flags(pools: [u64]) -> Vec<Result<u64, engine.memory.Refused>> needs { engine.memory.Game } {
+    let definitions = [object<engine.parts.AirWingPool>(pool).read(engine.parts.AirWingPool.DEFINITION) for pool in pools]
+    let rows = engine.memory.gather([definition ?? 0 for definition in definitions], DEFINITION.now())
+    let flags: Vec<Result<u64, engine.memory.Refused>> = []
+    for i in 0..rows.len() { flags.push(try { if definitions[i].is_none() { refused(NO_SORTIE)? } else { read_air_flags(rows, i)? } }) }
+    flags
+}
+priv const DEFINITION_AIR_FLAGS: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: 0x5a8 }
+priv const DEFINITION: engine.memory.MovedShape<engine.army.SubUnitDefinition> = engine.memory.MovedShape.new([TABLE], [DEFINITION_AIR_FLAGS.part()])
+priv fn read_air_flags(rows: engine.memory.Gathered<engine.army.SubUnitDefinition>, at: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = some(table_of(rows, at), NO_SORTIE)?
+    if table == site(engine.army.SubUnitDefinition.VTABLE_RVA, NO_SORTIE_SITE)? { return some(rows.read(at, DEFINITION_AIR_FLAGS.now()), NO_SORTIE)? }
+    if table == site(engine.army.SubUnitDefinition.NULL_VTABLE_RVA, NO_SORTIE_SITE)? { return 0 }
+    refused("air wing pool definition identity mismatch")?
+}
+
+/// Pushes the provinces that a mission reaches.
+pub fn MapAirSortieInputs.read_reached(reached: engine.memory.List, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words = EntryWords { address: "air mission reached address overflow", unreadable: "air mission reached provinces unreadable" }
+    read_entries(reached, words) { bytes => output.push(u32_in(bytes, 0)) }?
+}
+
+priv struct EntryWords { address: str, unreadable: str }
+priv const ENTRIES_AT_ONCE: u32 = 64
+/// Calls `each` with the 16 bytes of every entry of a list.
+priv fn read_entries(list: engine.memory.List, words: EntryWords, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, ENTRIES_AT_ONCE)
+        let bytes = bytes_at(some(list.element(first, OVERRIDE_BYTES), words.address)?, count.to_u64() * OVERRIDE_BYTES, words.unreadable)?
+        for i in 0..count.to_u64() { each(bytes[i * OVERRIDE_BYTES..(i + 1) * OVERRIDE_BYTES])? }
+        first += count
+    }
+}
+
+/// The parts of an air base that belong to each country, by the country's place.
+pub fn MapAirSortieInputs.country_containers(air_base: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    some(object<engine.parts.AirBase>(air_base).list(engine.parts.AirBase.COUNTRY_CONTAINERS, 8), "air base country containers invalid")?
+}
+pub fn MapAirSortieInputs.read_container(containers: engine.memory.List, slot: u32, countries: engine.country.CountryReader) -> Option<MapAirSortieInputsContainer> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry = some(containers.element(slot, 8), "air base country container outside its array")?
+    let container = object<engine.parts.CountryAirContainer>(some(engine.memory.read<u64>(entry), NO_SORTIE)?)
+    if container.address == 0 { return .None }
+    let unreadable = "air base country container unreadable"
+    let table = some(engine.memory.read<u64>(container.address), unreadable)?
+    let supply_raw: i64 = field(container, engine.parts.CountryAirContainer.SUPPLY_RATIO_RAW, unreadable)?
+    let owner = container.expect(engine.parts.CountryAirContainer.COUNTRY, unreadable)?
+    let capacity_raw: i64 = field(container, engine.parts.CountryAirContainer.SORTIE_CAPACITY_FACTOR_RAW, unreadable)?
+    let fuel_demand_raw = container.expect(engine.parts.CountryAirContainer.FUEL_DEMAND_RAW, unreadable)?
+    let fuel_allocated_raw = container.expect(engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW, unreadable)?
+    let mismatch = "air base country container identity mismatch"
+    if table != site(engine.parts.CountryAirContainer.VTABLE_RVA, NO_SORTIE_SITE)? || owner == 0 { return refused(mismatch)? }
+    if countries.link(owner)? != .Some(slot) { return refused(mismatch)? }
+    .Some(MapAirSortieInputsContainer { capacity_raw, supply_raw, fuel_demand_raw, fuel_allocated_raw })
+}
+
+pub fn MapAirSortieInputs.weather_manager(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.world.GameState>(game_state).expect(engine.world.GameState.WEATHER_MANAGER, NO_SORTIE)?
+    let mismatch = "weather manager identity mismatch"
+    if manager == 0 { return refused(mismatch)? }
+    if some(engine.memory.read<u64>(manager), NO_SORTIE)? != site(engine.world.WeatherManager.VTABLE_RVA, NO_SORTIE_SITE)? { return refused(mismatch)? }
+    manager
+}
+pub fn MapAirSortieInputs.weather_regions_from_manager(manager: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    some(object<engine.world.WeatherManager>(manager).list(engine.world.WeatherManager.REGIONS, engine.world.WeatherManagerRegionWeather.STRIDE), "weather regions invalid")?
+}
+/// What the weather of a region does to sorties.
+pub fn MapAirSortieInputs.weather_modifier(regions: engine.memory.List, area: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let record = object<engine.world.WeatherManagerRegionWeather>(some(regions.element(area, engine.world.WeatherManagerRegionWeather.STRIDE), "weather region outside its array")?)
+    let mismatch = "weather region identity mismatch"
+    let identity = bytes_at(record.address, 12, mismatch)?
+    if u64_in(identity, 0) != site(engine.world.WeatherManagerRegionWeather.VTABLE_RVA, NO_SORTIE_SITE)? || u32_in(identity, engine.world.WeatherManagerRegionWeather.ID.offset) != area { return refused(mismatch)? }
+    engine.world.ModifierAccumulator.lookup_at(record.address_of(engine.world.WeatherManagerRegionWeather.MODIFIERS), SORTIE_KEY)?
+}
+/// What a country does to its sorties.
+pub fn MapAirSortieInputs.country_modifier(country: u64) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.world.ModifierAccumulator.lookup_at(plus(country, COUNTRY_MODIFIERS, "country modifier address overflow")?, SORTIE_KEY)?
+}
+priv const COUNTRY_MODIFIERS: u64 = 0x5b8
+
+/// How the game counts the modifier of sorties. `callback_kind` is 1 when it asks its own function for the features.
+pub fn MapAirSortieInputs.read_modifier_metadata() -> ModifierMetadata needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definitions = sortie_global(engine.world.ModifierDefinition.TABLE_RVA)?
+    if definitions == 0 { return refused("modifier definitions absent")? }
+    let own = object<engine.world.ModifierDefinition>(definitions.wrapping_add(SORTIE_KEY.to_u64() * engine.world.ModifierDefinition.STRIDE))
+    let feature_selector = own.expect(engine.world.ModifierDefinition.FEATURE_SELECTOR, NO_SORTIE)?
+    let callback_kind: u8 = 0
+    if feature_selector != 0 {
+        let callback = sortie_global(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA)?
+        if callback != 0 {
+            if callback != site(engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA, NO_SORTIE_SITE)? { return refused("modifier eligibility callback unsupported")? }
+            callback_kind = 1
+        }
+    }
+    ModifierMetadata { flags: own.expect(engine.world.ModifierDefinition.FLAGS, NO_SORTIE)?, feature_selector, callback_kind }
+}
+priv fn sortie_global(place: exe.Rva) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u64>(site(place, NO_SORTIE)?), NO_SORTIE)? }
+
+/// Calls `visit` with the place and the number of each country whose efficiency a script has set.
+pub fn MapAirSortieInputs.efficiency_overrides(visit: (u32, i64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let invalid = "sortie efficiency overrides invalid"
+    let entries = some(engine.memory.List.read(site(EFFICIENCY_OVERRIDES, invalid)?, OVERRIDE_BYTES), invalid)?
+    read_entries(entries, EntryWords { address: "sortie efficiency override address overflow", unreadable: "sortie efficiency overrides unreadable" }) { bytes =>
+        visit(u32_in(bytes, 0), i64_in(bytes, OVERRIDE_VALUE))?
+    }?
+}
+/// The same for how well a country sees planes, sorted by its place.
+pub fn MapAirSortieInputs.detection_overrides() -> Vec<(u32, i64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "Air detection override vector header unreadable"
+    let entries = some(engine.memory.List.read(site(DETECTION_OVERRIDES, invalid)?, OVERRIDE_BYTES), invalid)?
+    let output: Vec<(u32, i64)> = []
+    read_entries(entries, EntryWords { address: "Air detection override vector extent invalid", unreadable: "Air detection override vector entry unreadable" }) { bytes =>
+        output.push((u32_in(bytes, 0), i64_in(bytes, OVERRIDE_VALUE)))
+    }?
+    output.sort_by_key { row => row.0 }
+    for i in 1..output.len() { if output[i - 1].0 == output[i].0 { return refused("Air detection override vector repeats a country")? } }
+    output
+}
+
+/// Pushes the countries to which a country has sent volunteers.
+pub fn MapAirSortieInputs.volunteer_hosts(country: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hosts = some(object<engine.country.Country>(country).list(engine.country.Country.VOLUNTEER_HOSTS, 4), "country volunteer hosts invalid")?
+    hosts.push_numbers(mut output, "country volunteer hosts unreadable")?
+}

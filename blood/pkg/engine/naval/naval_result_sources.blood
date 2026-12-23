@@ -1,14 +1,43 @@
+/// Where the result of a sea battle comes from: the hooks that see it born, and what is read there.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalResultSources {}
 
-pub const NavalResultSources.CONSTRUCTOR_CALLERS: [exe.Rva; 8] = [exe.Rva { at: 0xc0b22d }, exe.Rva { at: 0xc0b3ad }, exe.Rva { at: 0xc0b91f }, exe.Rva { at: 0xc0d813 }, exe.Rva { at: 0xc0bbb3 }, exe.Rva { at: 0xc0bdb9 }, exe.Rva { at: 0xc0bf4c }, exe.Rva { at: 0xc0dc19 }]
-pub fn NavalResultSources.sites() -> [NavalResultSourcesSite; 3] { sys.missing() }
-pub const NavalResultSources.TARGETS: [exe.Rva; 2] = [exe.Rva { at: 0xd45c60 }, exe.Rva { at: 0xd44ea0 }]
+/// A place in the program that a hook replaces, `span` bytes long.
+pub struct NavalResultSourcesSite { pub name: str, pub rva: exe.Rva, pub span: u64 }
 
+/// The call that fills a new result, the call that adds to an old one, and the start of the battle's constructor.
+pub fn NavalResultSources.sites() -> [NavalResultSourcesSite; 3] {
+    [
+        NavalResultSourcesSite { name: "naval_result_new", rva: exe.Rva { at: 0x1661510 }, span: 16 }
+        NavalResultSourcesSite { name: "naval_result_merge", rva: exe.Rva { at: 0x1661613 }, span: 13 }
+        NavalResultSourcesSite { name: "naval_combat_constructor", rva: exe.Rva { at: 0x165e980 }, span: 16 }
+    ]
+}
+/// What the first two of them call.
+pub const NavalResultSources.TARGETS: [exe.Rva; 2] = [NavalCombatResults.FILL_FROM_COMBAT_RVA, NavalCombatResults.MERGE_RVA]
+
+/// Whether a battle outlasts the hour: it goes on, it is over as soon as it began, or it came out of a save.
 @derive(Copy, Eq)
 pub enum BirthKind { Unknown, Persistent, Transient, Loaded }
+
+/// Where the game goes on after it made a battle: four times for one that goes on, three times for one that is over at
+/// once, and one time while it loads.
+pub const NavalResultSources.CONSTRUCTOR_CALLERS: [exe.Rva; 8] = [
+    exe.Rva { at: 0xc0b22d }, exe.Rva { at: 0xc0b3ad }, exe.Rva { at: 0xc0b91f }, exe.Rva { at: 0xc0d813 }
+    exe.Rva { at: 0xc0bbb3 }, exe.Rva { at: 0xc0bdb9 }, exe.Rva { at: 0xc0bf4c }
+    exe.Rva { at: 0xc0dc19 }
+]
+pub fn NavalResultSources.constructor_caller(return_address: u64) -> BirthKind needs { exe.sites.Sites } {
+    let .Some(caller) = exe.sites.which(return_address, NavalResultSources.CONSTRUCTOR_CALLERS) else { return .Unknown }
+    match caller.at {
+        0xc0b22d | 0xc0b3ad | 0xc0b91f | 0xc0d813 => .Persistent
+        0xc0bbb3 | 0xc0bdb9 | 0xc0bf4c => .Transient
+        0xc0dc19 => .Loaded
+        _ => .Unknown
+    }
+}
 
 @derive(Copy, Eq)
 pub struct NavalResultSourcesInputs {
@@ -20,9 +49,53 @@ pub struct NavalResultSourcesInputs {
     pub naval_strike: bool
 }
 
-pub struct NavalResultSourcesSite { pub name: str, pub rva: exe.Rva, pub span: u64 }
+priv const NO_OPERAND: str = "naval source operand unreadable"
+priv const RESULT_TABLE: engine.memory.Field<NavalCombatResults, u64> = engine.memory.Field { offset: 0 }
+priv const RESULT_REGISTERED: engine.memory.Field<NavalCombatResults, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+priv const COMBAT_TABLE: engine.memory.Field<engine.ship.NavalCombat, u64> = engine.memory.Field { offset: 0 }
+priv const COMBAT_REGISTERED: engine.memory.Field<engine.ship.NavalCombat, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
 
-pub fn NavalResultSources.constructor_caller(return_address: u64) -> BirthKind needs { exe.sites.Sites } { sys.missing() }
-pub fn NavalResultSources.creation_hour() -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalResultSources.population() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalResultSources.read_inputs(result: u64, combat: u64) -> NavalResultSourcesInputs needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv fn global_word(place: exe.Rva) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u64>(site(place, "naval source operand address overflow")?), NO_OPERAND)? }
+priv fn boolean<Of>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, engine.memory.Place>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value: u8 = field(at, place, NO_OPERAND)?
+    if value > 1 { return refused("naval source boolean is invalid")? }
+    value == 1
+}
+priv fn running_game() -> engine.memory.Object<engine.world.GameState> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = global_word(engine.world.GameState.SINGLETON_RVA)?
+    if state == 0 { return refused("naval source game state is null")? }
+    object(state)
+}
+
+pub fn NavalResultSources.creation_hour() -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { running_game()?.expect(engine.world.GameState.CURRENT_HOUR, NO_OPERAND)? }
+
+/// How many battles and wings there are, any of which may make a result this hour.
+pub fn NavalResultSources.population() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = running_game()?
+    let combats = some(engine.memory.List.read(game.address_of(engine.world.GameState.COMBATS).wrapping_add(8), 8), "naval source combat registry unreadable or invalid")?
+    combats.count.to_u64() + engine.equipment.ReferenceRegistry.entry_count(engine.parts.AirWing.TYPE)?
+}
+
+/// What a result and its battle say of each other while the game makes the result.
+pub fn NavalResultSources.read_inputs(result: u64, combat: u64) -> NavalResultSourcesInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let of_result = object<NavalCombatResults>(result)
+    let of_combat = object<engine.ship.NavalCombat>(combat)
+    let mismatch = "naval source object identity mismatch"
+    let withheld = "naval source vtable address overflow"
+    if result == 0 { return refused(mismatch)? }
+    if of_result.expect(RESULT_TABLE, NO_OPERAND)? != site(NavalCombatResults.VTABLE_RVA, withheld)? { return refused(mismatch)? }
+    if combat == 0 { return refused(mismatch)? }
+    if of_combat.expect(COMBAT_TABLE, NO_OPERAND)? != site(engine.ship.NavalCombat.VTABLE_RVA, withheld)? { return refused(mismatch)? }
+    let invalid = global_word(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA)?
+    let result_reference = of_result.expect(NavalCombatResults.HANDLE, NO_OPERAND)?
+    if !boolean(of_result, RESULT_REGISTERED)? || result_reference == invalid { return refused("naval source result reference is unregistered")? }
+    let combat_reference = of_combat.expect(engine.ship.NavalCombat.HANDLE, NO_OPERAND)?
+    let registered = boolean(of_combat, COMBAT_REGISTERED)?
+    if registered == (combat_reference == invalid) { return refused("naval source combat reference registration mismatch")? }
+    let port_strike = boolean(of_combat, engine.ship.NavalCombat.RESULT_FLAG_A)?
+    let naval_strike = boolean(of_combat, engine.ship.NavalCombat.RESULT_FLAG_B)?
+    if !registered && !port_strike && !naval_strike { return refused("naval source unregistered non-strike combat")? }
+    let game_hour = NavalResultSources.creation_hour()?
+    if of_result.expect(NavalCombatResults.RESULT_HOUR, NO_OPERAND)? != game_hour { return refused("naval source result hour differs from native hour")? }
+    NavalResultSourcesInputs { game_hour, result: result_reference, combat: combat_reference, registered, port_strike, naval_strike }
+}

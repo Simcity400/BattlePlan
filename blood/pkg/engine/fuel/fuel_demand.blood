@@ -1,72 +1,266 @@
+/// Who asks for fuel, and why so much: the divisions and air bases of countries, the fleets, and the army's chain of
+/// command that adds the divisions up. Three captures that can run beside each other.
 namespace engine.fuel
 
+@derive(Copy)
+pub struct FuelDemand {}
+
+/// A division and the group of orders that it belongs to, 0 for none. The owners are those of its roster, of its
+/// expeditionary force, and of its logistics.
 @derive(Eq)
-pub struct CachedUnit {
+pub struct FuelDemandDivision {
     pub country: u32
     pub reference: u64
-    pub parent: u64
     pub ordinal: u32
     pub owners: Option<[u32; 3]>
-    pub rate: Option<i64>
-    pub reason: Option<str>
-    pub name: FuelDemandName
-    pub group: Option<u64>
-    pub group_reason: Option<str>
+    pub rate: Result<i64, engine.memory.Refused>
+    pub name: Result<engine.memory.Span, engine.memory.Refused>
+    pub group: Result<u64, engine.memory.Refused>
 }
 
-@derive(Eq)
-pub struct FuelDemandContext {
-    pub area: u32
-    pub pointer: u64
-    pub weather: FuelDemandSpan
-    pub sums: [i64; 24]
-    pub counts: [i32; 24]
-    pub thresholds: [i64; 24]
-    pub reason: Option<str>
-}
-
+/// A country with its divisions and air bases, by where they begin and how many they are. One of the two can fail alone.
+/// What was read of it before stays.
 @derive(Eq)
 pub struct FuelDemandCountry {
+    /// Its place in the game's list of countries.
+    pub slot: u32
     pub country: u32
     pub instance: Option<u32>
-    pub divisions: FuelDemandSpan
+    pub divisions: engine.memory.Span
     pub army_reason: Option<str>
+    pub sites: engine.memory.Span
     pub air_reason: Option<str>
-    pub sites: FuelDemandSpan
 }
 
-@derive(Eq)
-pub struct FuelDemandFleet { pub country: u32, pub reference: u64, pub name: FuelDemandName }
-
-@derive(Eq)
-pub struct FuelDemandName { pub bytes: Option<FuelDemandSpan>, pub reason: Option<str> }
-
+/// An air base of a country: from the first list of its bases (0) or from the second (1). What comes after the first
+/// thing that does not hold stays `.None`.
 @derive(Eq)
 pub struct FuelDemandSite {
     pub list: u8
     pub ordinal: u32
-    pub base: u64
-    pub container_owner: Option<u32>
-    pub capacity: Option<i64>
-    pub demilitarized: Option<u8>
-    pub wings: FuelDemandSpan
-    pub reason: Option<str>
+    pub base: u64 = 0
+    pub container_owner: Option<u32> = .None
+    pub capacity: Option<i64> = .None
+    pub demilitarized: Option<u8> = .None
+    pub wings: engine.memory.Span = engine.memory.Span { start: 0, length: 0 }
+    pub reason: Option<str> = .None
 }
-
-@derive(Copy, Eq)
-pub struct FuelDemandSpan { pub start: u64, pub len: u64 }
 
 @derive(Eq)
 pub struct FuelDemandWing {
     pub reference: u64
-    pub owner: Option<u32>
-    pub country_override: Option<i32>
-    pub owner_reason: Option<str>
+    /// Its country's number, and the number that overrides its pool's country, 0 for none.
+    pub owner: Result<(u32, i32), engine.memory.Refused>
     pub pool_ordinal: u32
     pub wing_ordinal: u32
-    pub name: FuelDemandName
-    pub inputs: Option<game.values.fuel_demand.AirInputs>
-    pub weather: FuelDemandSpan
+    pub name: Result<engine.memory.Span, engine.memory.Refused>
+    pub inputs: Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>
+    /// Which of the contexts its region has.
     pub context: Option<u64>
-    pub reason: Option<str>
+}
+
+/// What all wings over a strategic region share: how the weather of its provinces adds up at each hour of the day.
+@derive(Eq)
+pub struct FuelDemandContext {
+    pub area: u32
+    pub pointer: u64
+    pub sums: [i64; 24] = [0; 24]
+    pub counts: [i32; 24] = [0; 24]
+    pub thresholds: [i64; 24] = [0; 24]
+    pub reason: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct FuelDemandFleet { pub country: u32, pub reference: u64, pub name: Result<engine.memory.Span, engine.memory.Refused> }
+@derive(Eq)
+pub struct FuelDemandTaskForce {
+    pub country: u32
+    pub reference: u64
+    pub fleet: u64
+    pub ordinal: u32
+    pub owners: Option<[u32; 3]>
+    pub rate: Result<i64, engine.memory.Refused>
+    pub name: Result<engine.memory.Span, engine.memory.Refused>
+}
+
+/// The countries of one part of the game's list. Names lie in `names`.
+pub struct FuelDemandCountries {
+    pub countries: Vec<FuelDemandCountry> = []
+    pub divisions: Vec<FuelDemandDivision> = []
+    pub sites: Vec<FuelDemandSite> = []
+    pub wings: Vec<FuelDemandWing> = []
+    pub contexts: Vec<FuelDemandContext> = []
+    pub names: Vec<u8> = []
+    /// The place of a region's context by the region's address.
+    priv context_of: Map<u64, u64> = Map.new()
+}
+
+/// All fleets. `reason` is why there may be more.
+pub struct FuelDemandNavy { pub fleets: Vec<FuelDemandFleet> = [], pub task_forces: Vec<FuelDemandTaskForce> = [], pub names: Vec<u8> = [], pub reason: Option<str> = .None }
+
+/// The army's chain of command. For each group in turn its name and its country's number.
+pub struct FuelDemandTopology {
+    pub battle: engine.army.OrderOfBattle
+    pub group_names: Vec<Result<engine.memory.Span, engine.memory.Refused>>
+    pub group_countries: Vec<Option<u32>>
+    /// Why the first of the missing countries is missing.
+    pub owner_reason: Option<str>
+    pub names: Vec<u8>
+}
+
+priv const NO_OPERAND: str = "fuel demand operand unreadable"
+priv const NO_PLACE: str = "fuel demand address overflow"
+priv const NO_TABLE: str = "fuel demand graph vtable mismatch"
+
+/// A field of an object, for which an address must be possible.
+priv fn asked<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if place.offset > std.u64.MAX - at.address { return refused(NO_PLACE)? }
+    some(engine.memory.read<T>(at.address_of(place)), NO_OPERAND)?
+}
+priv fn asked_list<Of, P>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if place.offset > std.u64.MAX - at.address { return refused(NO_PLACE)? }
+    some(engine.memory.List.read(at.address_of(place), stride), "fuel demand native array unreadable or invalid")?
+}
+priv fn asked_pointer(list: engine.memory.List, ordinal: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "fuel demand graph pointer unreadable"
+    some(engine.memory.read<u64>(some(list.element(ordinal, 8), why)?), why)?
+}
+priv fn asked_global<T: engine.memory.Raw>(place: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<T>(some(exe.sites.at(place), NO_PLACE)?), NO_OPERAND)? }
+
+priv const FIRST_WORD: engine.memory.Field<FuelDemand, u64> = engine.memory.Field { offset: 0 }
+/// Refuses an object that is not of the class whose method table lies at `table`.
+priv fn check_class(pointer: u64, table: exe.Rva, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(why)? }
+    let found: u64 = asked(object<FuelDemand>(pointer), FIRST_WORD)?
+    if found != some(exe.sites.at(table), NO_PLACE)? { return refused(why)? }
+}
+
+/// An object's own handle, which the registry of references must know by its part at `part`.
+priv fn known_reference<Of>(at: engine.memory.Object<Of>, table: exe.Rva, handle: engine.memory.Field<Of, u64>, part: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_class(at.address, table, "fuel demand object identity mismatch")?
+    let mismatch = "fuel demand registry identity mismatch"
+    let reference: u64 = asked(at, handle)?
+    if reference == 0 { return refused(mismatch)? }
+    if registry.resolve(reference)? != .Some(at.address.wrapping_add(part)) { return refused(mismatch)? }
+    reference
+}
+
+/// Pushes the text at `holder + offset`.
+priv fn push_name(holder: u64, offset: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - holder { return refused(NO_PLACE)? }
+    engine.memory.append_text(holder + offset, mut names)?
+}
+
+/// The three owners of a unit, which lie side by side.
+priv fn owners_of(unit: u64) -> Option<[u32; 3]> needs { engine.memory.Game } {
+    let bytes: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(unit.wrapping_add(engine.army.Unit.ROSTER_OWNER.offset), mut bytes) { return .None }
+    .Some([u32_in(bytes, 0), u32_in(bytes, 4), u32_in(bytes, 8)])
+}
+
+/// Reads the countries at the places `slots` of the game's list. Places without a country are left out.
+pub fn FuelDemandCountries.capture(state: u64, slots: [u32]) -> FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let registry = engine.equipment.HeaderResolver.new()
+    let out = FuelDemandCountries {}
+    for slot in slots {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let first_division = out.divisions.len()
+        let army = try push_divisions(country, mut registry, mut out)
+        let first_site = out.sites.len()
+        let air = try push_sites(state, countries, country, mut registry, mut out)
+        out.countries.push(FuelDemandCountry {
+            slot, country: country.id
+            instance: object<engine.country.Country>(country.pointer).read(engine.country.Country.SURRENDER_TARGET)
+            divisions: engine.memory.Span { start: first_division, length: out.divisions.len() - first_division }
+            army_reason: reason_of(army)
+            sites: engine.memory.Span { start: first_site, length: out.sites.len() - first_site }
+            air_reason: reason_of(air)
+        })
+    }
+    out
+}
+priv fn reason_of(result: Result<(), engine.memory.Refused>) -> Option<str> { if result is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
+
+/// How much a division and a task force burn, as the game keeps it.
+priv const DIVISION_RATE: engine.memory.Field<engine.army.Army, i64> = engine.memory.Field { offset: 0x628 }
+priv const DIVISION_NAME: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset }
+priv const TASK_FORCE_RATE: engine.memory.Field<engine.ship.TaskForce, i64> = engine.memory.Field { offset: engine.ship.TaskForce.CURRENT_FUEL_USAGE.offset }
+
+priv fn push_divisions(country: engine.memory.Country, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = object<engine.country.Country>(country.pointer)
+    if engine.country.Country.DIVISIONS.offset > std.u64.MAX - country.pointer { return refused(NO_PLACE)? }
+    let divisions = some(roster.list(engine.country.Country.DIVISIONS, 8), "fuel demand division roster unreadable or invalid")?
+    divisions.pointers("fuel demand division pointer unreadable") { ordinal, pointer =>
+        if pointer == 0 { return refused("fuel demand native division contributor is null")? }
+        let (reference, class) = engine.army.Unit.counter_identity(pointer, mut registry)?
+        if class != game.values.native.land_combat.DIVISION_CLASS { return refused("fuel demand division roster contains another unit class")? }
+        let rate: Result<i64, engine.memory.Refused> = try asked(object<engine.army.Army>(pointer), DIVISION_RATE)
+        let group = try orders_group_of(pointer, mut registry)
+        let name = try push_division_name(pointer, mut out.names)
+        out.divisions.push(FuelDemandDivision { country: country.id, reference, ordinal, owners: owners_of(pointer), rate: move rate, name: move name, group: move group })
+    }?
+}
+priv fn push_division_name(division: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let member: u64 = asked(object<engine.army.Army>(division), DIVISION_NAME)?
+    if member == 0 { return refused("fuel demand division name member is null")? }
+    push_name(member, engine.army.NameGroupMember.CACHED_NAME.offset, mut names)?
+}
+/// The army or army group whose orders a division follows, 0 for none.
+priv fn orders_group_of(division: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let group = object<engine.army.OrdersGroup>(asked(object<engine.army.Army>(division), engine.army.Army.ORDERS_GROUP)?)
+    if group.address == 0 { return 0 }
+    let table: u64 = asked(group, engine.army.OrdersGroup.VTABLE_FIELD)?
+    let is_army_group: u8 = asked(group, engine.army.OrdersGroup.IS_ARMY_GROUP)?
+    let class = if is_army_group != 0 { engine.parts.ArmyGroup.VTABLE_RVA } else { engine.army.OrdersGroup.VTABLE_RVA }
+    if table != some(exe.sites.at(class), NO_PLACE)? { return refused("fuel demand orders-group vtable mismatch")? }
+    known_reference(group, class, engine.army.OrdersGroup.HANDLE, 0, mut registry)?
+}
+
+/// Reads every fleet with its task forces.
+pub fn FuelDemandNavy.capture(state: u64) -> FuelDemandNavy needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let out = FuelDemandNavy {}
+    let walked = try {
+        engine.ship.Fleet.visit_fuel_task_forces(countries) { visit =>
+            match visit {
+                .Fleet { country, fleet, handle, .. } => {
+                    let name = try push_name(fleet, engine.ship.Fleet.NAME.offset, mut out.names)
+                    out.fleets.push(FuelDemandFleet { country: country.id, reference: handle, name: move name })
+                }
+                .TaskForce(task, ordinal) => {
+                    let rate: Result<i64, engine.memory.Refused> = try asked(object<engine.ship.TaskForce>(task.task), TASK_FORCE_RATE)
+                    let name = try push_name(task.task, TASK_FORCE_NAME, mut out.names)
+                    out.task_forces.push(FuelDemandTaskForce { country: task.country.id, reference: task.id, fleet: task.fleet_handle, ordinal, owners: owners_of(task.task), rate: move rate, name: move name })
+                }
+            }
+        }?
+    }
+    out.reason = reason_of(walked)
+    out
+}
+
+/// Reads the groups of orders of all armies, in the order in which the game lists them.
+pub fn FuelDemandTopology.capture(state: u64) -> FuelDemandTopology needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    engine.army.OrdersGroup.walk_roots(mut roots)?
+    let battle = engine.army.OrdersGroup.walk_order_of_battle(roots)?
+    let out = FuelDemandTopology { battle: move battle, group_names: [], group_countries: [], owner_reason: .None, names: [] }
+    for i in 0..out.battle.groups.len() {
+        let root = roots[i]
+        if root.country == 0 { out.group_countries.push(.Some(0)) }
+        else {
+            match (try countries.resolve(root.country)) {
+                .Ok(country) => out.group_countries.push(.Some(country.id))
+                .Err(refusal) => {
+                    out.group_countries.push(.None)
+                    if out.owner_reason.is_none() { out.owner_reason = .Some(refusal.why.clone()) }
+                }
+            }
+        }
+        let name = try engine.army.OrdersGroup.copy_name(root.pointer, mut out.names)
+        out.group_names.push(move name)
+    }
+    out
 }

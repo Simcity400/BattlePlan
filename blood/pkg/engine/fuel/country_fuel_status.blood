@@ -1,16 +1,34 @@
+/// A country's fuel, `CCountryFuelStatus`: its stock, the last 24 hours, and its three kinds of consumers.
 namespace engine.fuel
 
 @derive(Copy)
 pub struct CountryFuelStatus {}
 
+pub const CountryFuelStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a07068 }
 pub const CountryFuelStatus.MAX_CONSUMERS: u32 = 3
+priv const CountryFuelStatus.TABLE: engine.memory.Field<CountryFuelStatus, u64> = engine.memory.Field { offset: 0 }
+priv const CountryFuelStatus.CURRENT: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x08 }
+priv const CountryFuelStatus.MAXIMUM: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x10 }
+priv const CountryFuelStatus.LEND_LEASE_GAIN: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x28 }
+/// The table that `CountryFuelStatus.walk` and the awards read, not only the part of the country's status that is above.
+const STATUS_CONSUMERS: engine.memory.Field<CountryFuelStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+priv const CountryFuelStatus.HISTORY_RING: engine.memory.Field<CountryFuelStatus, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+const STATUS_COUNTRY: engine.memory.Field<CountryFuelStatus, u64> = engine.memory.Field { offset: 0xe0 }
 
-@derive(Copy, Eq)
-pub struct ConsumerRow { pub country: u32, pub index: u32, pub priority: i32, pub requested_raw: i64, pub received_raw: i64 }
+/// A kind of consumer: army, air or navy.
+@derive(Copy)
+struct FuelConsumer {}
+const FuelConsumer.STRIDE: u64 = 0x18
+const FuelConsumer.PRIORITY: engine.memory.Field<FuelConsumer, i32> = engine.memory.Field { offset: 0 }
+const FuelConsumer.REQUESTED: engine.memory.Field<FuelConsumer, i64> = engine.memory.Field { offset: 0x08 }
+const FuelConsumer.RECEIVED: engine.memory.Field<FuelConsumer, i64> = engine.memory.Field { offset: 0x10 }
 
-@derive(Eq)
-pub struct CountryFuelStatusOutcomes { pub fuel: engine.memory.Outcome, pub consumers: engine.memory.Outcome }
+/// An hour of the last day: where its gain, its use, the rest, and what each consumer received lie.
+priv const HOUR_STRIDE: u64 = 0x50
+priv const HOUR_AMOUNTS: [u64; 6] = [0x08, 0x10, 0x30, 0x38, 0x40, 0x48]
+priv const HOURS: u32 = game.values.native.fuel_status.HISTORY_RING_ENTRIES
 
+/// Amounts are the game's own raw numbers. The sums run over the last 24 hours.
 @derive(Eq)
 pub struct CountryFuelStatusRow {
     pub country: u32
@@ -18,10 +36,138 @@ pub struct CountryFuelStatusRow {
     pub current_raw: i64
     pub maximum_raw: i64
     pub lend_lease_gain_raw: i64
-    pub ring_gain_raw: i64
-    pub ring_consumed_raw: i64
-    pub ring_other_raw: i64
-    pub ring_received_raw: [i64; 3]
+    pub ring_gain_raw: i64 = 0
+    pub ring_consumed_raw: i64 = 0
+    pub ring_other_raw: i64 = 0
+    pub ring_received_raw: [i64; 3] = [0, 0, 0]
 }
 
-pub fn CountryFuelStatus.walk_buffer(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes needs { engine.memory.Game } { sys.missing() }
+@derive(Copy, Eq)
+pub struct ConsumerRow { pub country: u32, pub index: u32, pub priority: i32, pub requested_raw: i64, pub received_raw: i64 }
+
+/// One table can fail without the other.
+@derive(Eq)
+pub struct CountryFuelStatusOutcomes { pub fuel: engine.memory.Outcome, pub consumers: engine.memory.Outcome }
+
+/// What a country's status says before its hours and its consumers are read. Each list may be wrong alone.
+priv struct StatusHead { row: CountryFuelStatusRow, consumers: Result<engine.memory.List, engine.memory.Refused>, hours: Result<engine.memory.List, engine.memory.Refused> }
+
+/// Why a table has no rows. The first reason stays.
+priv struct FuelReasons { fuel: Option<str> = .None, consumers: Option<str> = .None }
+priv fn note(mut reason: Option<str>, result: Result<(), engine.memory.Refused>) {
+    if reason.is_some() { return }
+    if result is .Err(refusal) { reason = .Some(refusal.why.clone()) }
+}
+
+pub fn CountryFuelStatus.walk(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes needs { engine.memory.Game } {
+    let (first_row, first_consumer) = (rows.len(), consumers.len())
+    let reasons = FuelReasons {}
+    let walked = try walk_countries(game_state, mut rows, mut consumers, mut reasons)
+    note(mut reasons.fuel, walked)
+    note(mut reasons.consumers, walked)
+    let fuel = ended(mut rows, first_row, reasons.fuel)
+    let of_consumers = ended(mut consumers, first_consumer, reasons.consumers)
+    CountryFuelStatusOutcomes { fuel: move fuel, consumers: move of_consumers }
+}
+priv fn ended<T>(mut rows: Vec<T>, before: u64, reason: Option<str>) -> engine.memory.Outcome {
+    let .Some(why) = reason else { return .Rows(rows.len() - before) }
+    rows.truncate(before)
+    .Unavailable(why.clone())
+}
+
+priv fn walk_countries(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>, mut reasons: FuelReasons) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = some(exe.sites.at(CountryFuelStatus.VTABLE_RVA), "fuel module address overflow")?
+    let found = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        found = true
+        let head = read_head(table, country)?
+        if reasons.fuel.is_none() {
+            let pushed = try push_fuel(head, mut rows)
+            note(mut reasons.fuel, pushed)
+        }
+        if reasons.consumers.is_none() {
+            let pushed = try push_consumers(country.id, head, mut consumers)
+            note(mut reasons.consumers, pushed)
+        }
+    }
+    if !found { return refused("fuel country table has no countries")? }
+}
+
+/// From the start of the status up to the end of the list of consumers.
+priv const HEAD_BYTES: u64 = STATUS_CONSUMERS.offset + engine.memory.List.HEADER
+
+priv fn read_head(table: u64, country: engine.memory.Country) -> StatusHead needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let whole = object<engine.country.Country>(country.pointer)
+    let status = object<CountryFuelStatus>(whole.read(engine.country.Country.FUEL_STATUS) ?? 0)
+    if status.address == 0 { return refused("fuel status pointer unreadable or null")? }
+    let head = Vec.zeroed_u8(HEAD_BYTES)
+    if !engine.memory.read_bytes(status.address, mut head) { return refused("fuel status quantities unreadable")? }
+    if u64_in(head, 0) != table { return refused("fuel status vtable mismatch")? }
+    let ring: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(status.address_of(CountryFuelStatus.HISTORY_RING), mut ring) { return refused("fuel status history ring header unreadable")? }
+    if status.expect(STATUS_COUNTRY, "fuel status country pointer unreadable")? != country.pointer { return refused("fuel status country mismatch")? }
+    let row = CountryFuelStatusRow {
+        country: country.id
+        country_instance: whole.read(engine.country.Country.SURRENDER_TARGET)
+        current_raw: i64_in(head, CountryFuelStatus.CURRENT.offset)
+        maximum_raw: i64_in(head, CountryFuelStatus.MAXIMUM.offset)
+        lend_lease_gain_raw: i64_in(head, CountryFuelStatus.LEND_LEASE_GAIN.offset)
+    }
+    let consumers = try consumer_list(head[STATUS_CONSUMERS.offset..])
+    let hours = try hour_list(ring)
+    StatusHead { row: move row, consumers: move consumers, hours: move hours }
+}
+priv fn consumer_list(header: [u8]) -> engine.memory.List fails { engine.memory.Refused } {
+    let list = some(engine.memory.List.from_header(header, FuelConsumer.STRIDE), "fuel consumer array header invalid")?
+    if list.count > CountryFuelStatus.MAX_CONSUMERS { return refused("fuel consumer count exceeds the engine's three consumers")? }
+    list
+}
+priv fn hour_list(header: [u8]) -> engine.memory.List fails { engine.memory.Refused } {
+    let why = "fuel history ring header is not the constructed 24-entry ring"
+    let list = some(engine.memory.List.from_header(header, HOUR_STRIDE), why)?
+    if list.count != HOURS { return refused(why)? }
+    list
+}
+priv fn settled(result: Result<engine.memory.List, engine.memory.Refused>) -> engine.memory.List fails { engine.memory.Refused } {
+    match result {
+        .Ok(list) => list
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+
+priv fn push_fuel(head: StatusHead, mut rows: Vec<CountryFuelStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hours = settled(head.hours)?
+    let bytes = Vec.zeroed_u8(HOURS.to_u64() * HOUR_STRIDE)
+    if !engine.memory.read_bytes(hours.data, mut bytes) { return refused("fuel history ring unreadable")? }
+    let sums: [i64; 6] = [0; 6]
+    for amount in 0u64..6 {
+        let sum = game.number.Wide.ZERO
+        for hour in 0..HOURS.to_u64() { sum = sum.wrapping_add(game.number.Wide.from_i64(i64_in(bytes, hour * HOUR_STRIDE + HOUR_AMOUNTS[amount]))) }
+        let narrow = try sum.to_i64()
+        let .Ok(fitting) = narrow else { return refused("fuel history ring sum exceeds i64")? }
+        sums[amount] = fitting
+    }
+    let row = head.row.clone()
+    row.ring_gain_raw = sums[0]
+    row.ring_consumed_raw = sums[1]
+    row.ring_other_raw = sums[2]
+    row.ring_received_raw = [sums[3], sums[4], sums[5]]
+    rows.push(move row)
+}
+
+priv fn push_consumers(country: u32, head: StatusHead, mut consumers: Vec<ConsumerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = settled(head.consumers)?
+    let bytes = Vec.zeroed_u8(list.count.to_u64() * FuelConsumer.STRIDE)
+    if !engine.memory.read_bytes(list.data, mut bytes) { return refused("fuel consumer entries unreadable")? }
+    for index in 0..list.count {
+        let at = index.to_u64() * FuelConsumer.STRIDE
+        consumers.push(ConsumerRow {
+            country, index
+            priority: i32_in(bytes, at + FuelConsumer.PRIORITY.offset)
+            requested_raw: i64_in(bytes, at + FuelConsumer.REQUESTED.offset)
+            received_raw: i64_in(bytes, at + FuelConsumer.RECEIVED.offset)
+        })
+    }
+}

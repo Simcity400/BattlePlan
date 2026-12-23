@@ -1,0 +1,67 @@
+/// What raids and the map's air mode are worked out from: air bases and their hosts, sorties, supply in the air, radar,
+/// and what a country knows of targets, paths and scores.
+namespace engine.raids
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What had to be there.
+@inline
+priv fn some<T>(move value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = move value else { fail engine.memory.Refused { why: why.clone() } }
+    found
+}
+
+@inline
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// Where a part of the program lies.
+@inline
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { some(exe.sites.at(place), why)? }
+
+/// `address + offset`, or a refusal when that is no address.
+@inline
+priv fn plus(address: u64, offset: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - address { return refused(why)? }
+    address + offset
+}
+
+/// A field whose type is left open where it is declared.
+@inline
+priv fn field<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    some(engine.memory.read<T>(at.address_of(place)), why)?
+}
+
+/// A list at a field whose type is left open where it is declared.
+priv fn list_at<Of, P>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, stride: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    some(engine.memory.List.read(at.address_of(place), stride), why)?
+}
+
+/// The words of a reader for an object that is not of its class: when the program does not say where the class lies, and
+/// when the object is another or none.
+priv struct ClassWords { withheld: str, mismatch: str }
+priv fn check_class(pointer: u64, table: exe.Rva, words: ClassWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, words.withheld)?
+    if pointer == 0 || engine.memory.read<u64>(pointer) != .Some(expected) { return refused(words.mismatch)? }
+}
+
+/// `length` bytes from an address.
+priv fn bytes_at(address: u64, length: u64, why: str) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(length)
+    if !engine.memory.read_bytes(address, mut bytes) { return refused(why)? }
+    bytes
+}
+priv fn u16_in(bytes: [u8], at: u64) -> u16 { std.bytes.load_u16_le(bytes, at) }
+priv fn u32_in(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+priv fn i32_in(bytes: [u8], at: u64) -> i32 { std.bytes.load_i32_le(bytes, at) }
+priv fn u64_in(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }
+priv fn i64_in(bytes: [u8], at: u64) -> i64 { std.bytes.load_u64_le(bytes, at).to_i64() }
+
+/// Where a field lies in its class, for a `Shape`.
+priv fn part<Of, P>(place: engine.memory.Field<Of, P>, length: u64) -> engine.memory.Part { engine.memory.Part { from: place.offset, length } }
+/// The method table at the start of an object, for a `Shape`.
+priv const TABLE: engine.memory.Part = engine.memory.Part { from: 0, length: 8 }
+priv fn table_of<Of>(rows: engine.memory.Gathered<Of>, row: u64) -> Option<u64> needs { engine.memory.Memory } { rows.read(row, engine.memory.Field<Of, u64> { offset: 0 }) }
+
+/// The modifier that makes sorties better, by its place in the game's table. It is another one than the
+/// `SORTIE_EFFICIENCY` of a sea battle.
+priv const SORTIE_KEY: u32 = 0x11

@@ -1,21 +1,171 @@
+/// The navies by their place in the game's list, and what a navy's missions, bases and launches are read from.
 namespace engine.naval
 
+/// The list of navies, read once for a pass over the paused game.
+pub struct CountryNavalMovementInputsReader { priv manager: Result<Option<NavyManager>, engine.memory.Refused> }
+@derive(Copy)
+priv struct NavyManager { pointer: u64, navies: engine.memory.List }
+
+/// How many places the list has.
 @derive(Eq)
 pub struct CountryNavalMovementInputsBounds { pub navy_slots: Result<u64, engine.memory.Refused> }
 
-pub struct CountryNavalMovementInputsReader {}
+/// What was read of the navy at a place of the list. Each part can be taken once.
+pub struct NavyInputs {
+    pub slot: u32
+    pub present: bool
+    priv launch_navy: Option<u64>
+    priv ledger_navy: Option<u64>
+    priv ledgers: Option<Result<engine.memory.List, engine.memory.Refused>>
+    priv registered_missions: Option<u32> = .None
+    priv presence: Option<[u8; 17]> = .None
+    priv hubs: Option<engine.memory.List> = .None
+}
 
-pub struct NavyInputs { pub slot: u32, pub present: bool }
+priv const NAVY_TABLE: engine.memory.Field<engine.ship.StrategicNavy, u64> = engine.memory.Field { offset: 0 }
+pub const CountryNavalMovementInputsReader.MANAGER: engine.memory.Field<engine.ship.StrategicNavy, u64> = engine.memory.Field { offset: 0x60 }
+priv const PRESENCE_BYTES: u64 = 17
+priv const NAVY: engine.memory.Shape<engine.ship.StrategicNavy> = engine.memory.Shape.new([
+    NAVY_TABLE.part()
+    engine.ship.StrategicNavy.SECONDARY.part()
+    CountryNavalMovementInputsReader.MANAGER.part()
+    engine.ship.StrategicNavy.REGION_MISSIONS.span(engine.memory.List.HEADER)
+    engine.ship.StrategicNavy.REGISTERED_MISSIONS.span(engine.memory.List.HEADER)
+    engine.memory.Part { from: engine.parts.NavalMissionInputs.PRESENCE_ENTRIES.offset, length: PRESENCE_BYTES }
+    engine.memory.Part { from: engine.parts.NavalMissionInputs.HUBS.offset, length: engine.memory.List.HEADER }
+])
 
-pub fn NavyInputs.clear(mut inputs: NavyInputs) { sys.missing() }
-pub fn NavyInputs.ledger_navy(inputs: NavyInputs) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn NavyInputs.registered_missions(inputs: NavyInputs) -> Option<u32> { sys.missing() }
-pub fn NavyInputs.presence_bytes(inputs: NavyInputs) -> Option<[u8; 17]> { sys.missing() }
-pub fn NavyInputs.hubs_array(inputs: NavyInputs) -> Option<engine.memory.List> { sys.missing() }
-pub fn NavyInputs.take_ledger_regions(mut inputs: NavyInputs) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
-pub fn NavyInputs.capture_launch(mut inputs: NavyInputs, mut scratch: Vec<engine.country.CountryLaunchSourcesOccurrence>, mut output: Vec<engine.country.LaunchNavalBase>) -> engine.country.NavalCapture needs { engine.memory.Game } { sys.missing() }
-pub fn CountryNavalMovementInputsReader.new(state: u64) -> CountryNavalMovementInputsReader needs { engine.memory.Game } { sys.missing() }
-pub fn CountryNavalMovementInputsReader.bounds(reader: CountryNavalMovementInputsReader) -> CountryNavalMovementInputsBounds { sys.missing() }
-pub fn CountryNavalMovementInputsReader.clear(mut reader: CountryNavalMovementInputsReader) { sys.missing() }
-pub fn CountryNavalMovementInputsReader.observe_navy(reader: CountryNavalMovementInputsReader, slot: u32) -> NavyInputs fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryNavalMovementInputsReader.observe_navies_range(reader: CountryNavalMovementInputsReader, count: u64, each: (u32, Result<NavyInputs, engine.memory.Refused>) -> ()) { sys.missing() }
+priv const CONSUMED: str = "naval movement input already consumed"
+priv const NO_MODULE: str = "naval movement module overflow"
+priv const NO_POINTER: str = "naval movement pointer unreadable"
+priv const NO_ARRAY: str = "naval movement array unreadable or invalid"
+
+priv fn NavyInputs.absent(slot: u32) -> NavyInputs {
+    NavyInputs { slot, present: false, launch_navy: .Some(0), ledger_navy: .Some(0), ledgers: .Some(.Ok(engine.memory.List {})) }
+}
+pub fn NavyInputs.clear(mut inputs: NavyInputs) {
+    inputs.launch_navy = .None
+    inputs.ledger_navy = .None
+    inputs.ledgers = .None
+    inputs.registered_missions = .None
+    inputs.presence = .None
+    inputs.hubs = .None
+}
+/// The navy whose missions follow, 0 for none.
+pub fn NavyInputs.ledger_navy(inputs: NavyInputs) -> u64 fails { engine.memory.Refused } { some(inputs.ledger_navy, CONSUMED)? }
+/// The rest is `.None` when it was not read together with the navy. Then whoever needs it reads it himself.
+pub fn NavyInputs.registered_missions(inputs: NavyInputs) -> Option<u32> { inputs.registered_missions }
+pub fn NavyInputs.presence_bytes(inputs: NavyInputs) -> Option<[u8; 17]> { inputs.presence }
+pub fn NavyInputs.hubs_array(inputs: NavyInputs) -> Option<engine.memory.List> { inputs.hubs }
+pub fn NavyInputs.take_ledger_regions(mut inputs: NavyInputs) -> engine.memory.List fails { engine.memory.Refused } {
+    let taken = std.mem.replace(mut inputs.ledgers, .None)
+    let .Some(result) = move taken else { return refused(CONSUMED)? }
+    match move result {
+        .Ok(list) => list
+        .Err(refusal) => fail refusal
+    }
+}
+/// The naval bases from which the reserved country could launch.
+pub fn NavyInputs.capture_launch(mut inputs: NavyInputs, mut output: Vec<engine.country.LaunchNavalBase>) -> engine.country.NavalCapture needs { engine.memory.Game } {
+    let taken = std.mem.replace(mut inputs.launch_navy, .None)
+    let .Some(navy) = taken else { return engine.country.NavalCapture { required: 0, provider: .Err(engine.memory.Refused { why: "reserved launch navy control consumed" }) } }
+    engine.country.CountryLaunchSources.capture_naval_buffer(navy, mut output)
+}
+
+pub fn CountryNavalMovementInputsReader.new(state: u64) -> CountryNavalMovementInputsReader needs { engine.memory.Game } {
+    CountryNavalMovementInputsReader { manager: try navy_manager(state) }
+}
+priv fn navy_manager(state: u64) -> Option<NavyManager> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = object<engine.world.GameState>(state).expect(engine.world.GameState.STRATEGIC_NAVY_MANAGER, NO_POINTER)?
+    if pointer == 0 { return .None }
+    let table = site(engine.ship.StrategicNavyManager.VTABLE_RVA, NO_MODULE)?
+    if engine.memory.read<u64>(pointer) != .Some(table) { return refused("naval movement identity mismatch")? }
+    let navies = some(engine.memory.List.read(pointer.wrapping_add(engine.ship.StrategicNavyManager.NAVIES.offset), 8), NO_ARRAY)?
+    .Some(NavyManager { pointer, navies })
+}
+
+pub fn CountryNavalMovementInputsReader.bounds(reader: CountryNavalMovementInputsReader) -> CountryNavalMovementInputsBounds {
+    let navy_slots: Result<u64, engine.memory.Refused> = match reader.manager {
+        .Ok(.Some(manager)) => .Ok(manager.navies.count.to_u64())
+        .Ok(.None) => .Ok(0)
+        .Err(refusal) => .Err(refusal.clone())
+    }
+    CountryNavalMovementInputsBounds { navy_slots }
+}
+pub fn CountryNavalMovementInputsReader.clear(mut reader: CountryNavalMovementInputsReader) {
+    reader.manager = .Err(engine.memory.Refused { why: "naval movement pass cleared" })
+}
+
+priv fn NavyManager.check(manager: NavyManager, table: u64, secondary: u64, backlink: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = site(engine.ship.StrategicNavy.VTABLE_RVA, NO_MODULE)?
+    let own_secondary = site(engine.ship.StrategicNavy.SECONDARY_VTABLE_RVA, NO_MODULE)?
+    if table != own || secondary != own_secondary || backlink != manager.pointer { return refused("naval movement navy identity or manager mismatch")? }
+}
+
+/// The navy at `pointer`, with nothing read ahead.
+priv fn NavyManager.navy(manager: NavyManager, slot: u32, pointer: u64) -> NavyInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return NavyInputs.absent(slot) }
+    let navy = object<engine.ship.StrategicNavy>(pointer)
+    let unreadable = "naval movement navy identity unreadable"
+    let table = navy.expect(NAVY_TABLE, unreadable)?
+    let secondary = navy.expect(engine.ship.StrategicNavy.SECONDARY, unreadable)?
+    manager.check(table, secondary, navy.expect(CountryNavalMovementInputsReader.MANAGER, unreadable)?)?
+    let ledgers = try some(navy.list(engine.ship.StrategicNavy.REGION_MISSIONS, engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE), NO_ARRAY)
+    NavyInputs { slot, present: true, launch_navy: .Some(pointer), ledger_navy: .Some(pointer), ledgers: .Some(move ledgers) }
+}
+
+/// The navy in a copied row, with all of its lists.
+priv fn NavyManager.navy_in(manager: NavyManager, slot: u32, rows: engine.memory.Gathered<engine.ship.StrategicNavy>, row: u64) -> NavyInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = rows.object(row).address
+    if !rows.is_whole(row) { return manager.navy(slot, pointer)? }
+    let table = rows.get(row, NAVY_TABLE) ?? 0
+    let secondary = rows.get(row, engine.ship.StrategicNavy.SECONDARY) ?? 0
+    manager.check(table, secondary, rows.get(row, CountryNavalMovementInputsReader.MANAGER) ?? 0)?
+    let ledgers = try some(navy_list(rows, row, engine.ship.StrategicNavy.REGION_MISSIONS.offset, engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE), NO_ARRAY)
+    let registered: Option<u32> = .None
+    if navy_list(rows, row, engine.ship.StrategicNavy.REGISTERED_MISSIONS.offset, 8) is .Some(missions) { registered = .Some(missions.count) }
+    let presence: Option<[u8; 17]> = .None
+    if rows.bytes(row, engine.parts.NavalMissionInputs.PRESENCE_ENTRIES.offset, PRESENCE_BYTES) is .Some(bytes) {
+        let copied: [u8; 17] = [0; 17]
+        sys.bytes.copy(mut copied, bytes)
+        presence = .Some(copied)
+    }
+    NavyInputs {
+        slot, present: true, launch_navy: .Some(pointer), ledger_navy: .Some(pointer), ledgers: .Some(move ledgers), registered_missions: registered, presence
+        hubs: navy_list(rows, row, engine.parts.NavalMissionInputs.HUBS.offset, 4)
+    }
+}
+priv fn navy_list(rows: engine.memory.Gathered<engine.ship.StrategicNavy>, row: u64, offset: u64, stride: u64) -> Option<engine.memory.List> {
+    engine.memory.List.from_header(rows.bytes(row, offset, engine.memory.List.HEADER)?, stride)
+}
+
+pub fn CountryNavalMovementInputsReader.observe_navy(reader: CountryNavalMovementInputsReader, slot: u32) -> NavyInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager: Option<NavyManager> = match reader.manager {
+        .Ok(found) => found
+        .Err(refusal) => return refused(refusal.why)?
+    }
+    let .Some(known) = manager else { return NavyInputs.absent(slot) }
+    if known.navies.count == 0 { return NavyInputs.absent(slot) }
+    let entry = some(known.navies.element(slot, 8), "naval movement physical navy slot outside manager")?
+    known.navy(slot, some(engine.memory.read<u64>(entry), NO_POINTER)?)?
+}
+
+/// Calls `each` for the places from 0 up to `count`, also for those that the list does not have.
+pub fn CountryNavalMovementInputsReader.observe_navies_range(reader: CountryNavalMovementInputsReader, count: u64, each: (u32, Result<NavyInputs, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    let listed: u64 = 0
+    if reader.manager is .Ok(.Some(manager)) {
+        listed = std.num.min(count, manager.navies.count.to_u64())
+        let first: u64 = 0
+        while first < listed {
+            let some = std.num.min(listed - first, engine.memory.PAGE)
+            let pointers = [engine.memory.read<u64>(manager.navies.data.wrapping_add((first + i) * 8)) for i in 0..some]
+            let rows = engine.memory.gather([pointer ?? 0 for pointer in pointers], NAVY)
+            for i in 0..some {
+                let slot = (first + i).to_u32()
+                each(slot, if pointers[i].is_none() { try refused(NO_POINTER) } else { try manager.navy_in(slot, rows, i) })
+            }
+            first += some
+        }
+    }
+    for slot in listed..count { each(slot.to_u32(), try reader.observe_navy(slot.to_u32())) }
+}

@@ -1,13 +1,23 @@
+/// Who rules the air over each strategic region, as every country sees it. The game works a region out anew only once in
+/// a while, so what did not change since the last hour is kept.
 namespace engine.raids
 
-@derive(Copy)
-pub struct RaidAirScores {}
+/// The table, which goes on from hour to hour. `rows` are those of the last `walk` that did not fail, by country and then
+/// by region. A row is left out when all of it is 0; only the last region is always there.
+pub struct RaidAirScores {
+    pub rows: Vec<RaidAirScoresRow> = []
+    priv hour: Option<i32> = .None
+    priv period: i32 = 0
+    priv areas: Vec<ScoredArea> = []
+    priv countries: Vec<ScoredCountry> = []
+    priv token: Option<u64> = .None
+}
 
-pub struct RaidAirScoresHeld {}
-
+@derive(Eq)
 pub struct RaidAirScoresRow {
     pub country: u32
     pub area: u32
+    /// The region's place in the game's list.
     pub slot: u32
     pub friendly: i64
     pub enemy: i64
@@ -18,10 +28,277 @@ pub struct RaidAirScoresRow {
     pub menu: Option<game.values.air_power.Menu>
 }
 
-pub struct RaidAirScoresWalk { pub outcome: engine.memory.Outcome, pub regions: u64, pub countries: u64, pub full: bool }
+/// A strategic region as the scores need it: the game works it out in the hours whose phase is its own.
+@derive(Copy, Eq)
+priv struct ScoredArea { id: u32 = 0, phase: i32 = 0, present: bool = false, has_provinces: bool = false }
+/// Where a country's scores lie, and how many rows it has in the table.
+@derive(Copy, Eq)
+priv struct ScoredCountry { canonical_slot: u32, id: u32, address: u64, data: u64, rows: u64 }
 
-pub fn RaidAirScores.walk(game: u64, hour: i32, mut held: RaidAirScoresHeld, mut output: Vec<RaidAirScoresRow>) -> RaidAirScoresWalk needs { engine.memory.Game } { sys.missing() }
-pub fn RaidAirScoresHeld.invalidate(mut held: RaidAirScoresHeld) { sys.missing() }
-pub fn RaidAirScoresHeld.certify(mut held: RaidAirScoresHeld, token: Option<u64>) { sys.missing() }
-pub fn RaidAirScoresHeld.grow(mut held: RaidAirScoresHeld, regions: u64, countries: u64, rows: u64) { sys.missing() }
-pub fn RaidAirScoresHeld.allocated_bytes(held: RaidAirScoresHeld) -> u64 { sys.missing() }
+priv const COMBAT_DELAY: exe.Rva = exe.Rva { at: 0x33e0bbc }
+priv const PHASE_START: i32 = 43_800_000
+priv const COUNTRY_SCORES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+
+/// The score of a country in a region.
+@derive(Copy)
+priv struct AirScore {}
+priv const AirScore.STRIDE: u64 = 0xa0
+priv const SCORE_FRIENDLY: u64 = 0
+priv const SCORE_ENEMY: u64 = 0x08
+priv const SCORE_IMPACT: u64 = 0x18
+priv const SCORE_FRIENDLY_MISSIONS: u64 = 0x28
+priv const SCORE_ENEMY_MISSIONS: u64 = 0x2a
+/// The numbers themselves, then what the menu shows of them, then how well the region is seen.
+priv const SCORE_NUMBERS: u64 = 0x2c
+priv const SCORE_MENU: u64 = 0x30
+priv const SCORE_MENU_BYTES: u64 = 0x40
+priv const SCORE_SPOTTING: u64 = 0x80
+priv const SCORE_BYTES: u64 = 0x88
+priv const SCORE: engine.memory.Shape<AirScore> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: SCORE_BYTES }])
+priv const SCORES_AT_ONCE: u64 = 128
+
+pub fn RaidAirScores.new() -> RaidAirScores { RaidAirScores {} }
+/// The next walk reads everything anew.
+pub fn RaidAirScores.invalidate(mut scores: RaidAirScores) { scores.hour = .None }
+/// `token` stands for the stretch of time in which nothing else than the game's own hours changed the scores.
+pub fn RaidAirScores.certify(mut scores: RaidAirScores, token: Option<u64>) {
+    if token.is_none() || token != scores.token { scores.hour = .None }
+    scores.token = token
+}
+
+/// Brings `rows` to an hour. Answers whether everything was read anew. After a failure the rows do not count.
+pub fn RaidAirScores.walk(mut scores: RaidAirScores, game: u64, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = scores.hour
+    scores.hour = .None
+    let no_delay = "air combat delay define unreadable"
+    let delay = some(engine.memory.read<i32>(site(COMBAT_DELAY, no_delay)?), no_delay)?
+    let period = delay.wrapping_add(delay)
+    if period == 0 || (period == -1 && hour.wrapping_sub(PHASE_START) == std.i32.MIN) { return refused("air combat delay define has no phase period")? }
+    let phase = hour.wrapping_sub(PHASE_START) % period
+    let roster = some(object<engine.world.GameState>(game).list(engine.world.GameState.STRATEGIC_REGIONS, 8), "raid air region roster unreadable")?
+    let areas = scored_areas(roster)?
+    let last: Option<u64> = .None
+    for i in 0..areas.len() { if areas[i].present { last = .Some(i) } }
+    let target = ScoreTarget { country: 0, last: some(last, "raid air region roster empty")? }
+    let is_carried = before == .Some(hour.wrapping_sub(1)) && scores.period == period && scores.areas == areas
+    let updated = [slot for slot in 0..areas.len() if is_updated(areas[slot], slot, phase)]
+    let old = std.mem.replace(mut scores.rows, [])
+    let kept = if is_carried { scores.countries.clone() } else { [] }
+    let countries: Vec<ScoredCountry> = []
+    let rows: Vec<RaidAirScoresRow> = []
+    // The kept country that comes next, and the first of its rows.
+    let at: u64 = 0
+    let first_old: u64 = 0
+    engine.world.StrategicAir.visit(game) { root =>
+        let list = some(object<engine.world.StrategicAir>(root.address).list(COUNTRY_SCORES, AirScore.STRIDE), "raid air score array unreadable")?
+        if list.count.to_u64() != areas.len() { return refused("raid air score count differs from region roster")? }
+        while at < kept.len() && kept[at].canonical_slot < root.canonical_slot {
+            first_old += kept[at].rows
+            at += 1
+        }
+        target.country = root.country
+        let first = rows.len()
+        let is_same = at < kept.len() && kept[at].canonical_slot == root.canonical_slot && kept[at].id == root.country && kept[at].address == root.address && kept[at].data == list.data
+        if is_same { carry_scores(list, target, areas, updated, mut old[first_old..first_old + kept[at].rows], mut rows)? }
+        else { push_scores(list, target, areas, mut rows)? }
+        countries.push(ScoredCountry { canonical_slot: root.canonical_slot, id: root.country, address: root.address, data: list.data, rows: rows.len() - first })
+    }?
+    scores.rows = move rows
+    scores.countries = move countries
+    scores.areas = move areas
+    scores.period = period
+    scores.hour = .Some(hour)
+    !is_carried
+}
+
+priv fn is_updated(area: ScoredArea, slot: u64, phase: i32) -> bool { slot != 0 && area.has_provinces && area.phase == phase }
+
+priv const AREA_PHASE: engine.memory.Moved<engine.world.StrategicRegion, i32> = engine.memory.Moved { original: 0x140 }
+priv const AREA_SLOT: engine.memory.Field<engine.world.StrategicRegion, u32> = engine.memory.Field { offset: engine.world.StrategicRegion.RUNTIME_SLOT.offset }
+/// From the region's number up to the end of its place.
+priv const AREA_IDENTITY: u64 = engine.world.StrategicRegion.RUNTIME_SLOT.offset + 4 - engine.world.StrategicRegion.ID.offset
+priv const AREA: engine.memory.MovedShape<engine.world.StrategicRegion> = engine.memory.MovedShape.new(
+    [TABLE, engine.world.StrategicRegion.PROVINCES_COUNT.part(), engine.world.StrategicRegion.ID.span(AREA_IDENTITY)]
+    [AREA_PHASE.part()]
+)
+
+/// The regions by their places. The first place may be empty.
+priv fn scored_areas(roster: engine.memory.List) -> Vec<ScoredArea> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.world.StrategicRegion.VTABLE_RVA, "raid air region vtable address overflow")?
+    let unreadable = "raid air region unreadable"
+    let areas: Vec<ScoredArea> = []
+    roster.pages("raid air region pointers unreadable") { first, page =>
+        for i in 0..page.len() { if page[i] == 0 && first.to_u64() + i != 0 { return refused("raid air region pointer null")? } }
+        let rows = engine.memory.gather(page.to_vec(), AREA.now())
+        for i in 0..rows.len() {
+            if page[i] == 0 {
+                areas.push(ScoredArea {})
+                continue
+            }
+            let own = some(table_of(rows, i), unreadable)?
+            let provinces = some(rows.read(i, engine.world.StrategicRegion.PROVINCES_COUNT), unreadable)?
+            let id = some(rows.read(i, engine.world.StrategicRegion.ID), unreadable)?
+            let slot = some(rows.read(i, AREA_SLOT), unreadable)?
+            let phase = some(rows.read(i, AREA_PHASE.now()), unreadable)?
+            if own != table { return refused("raid air region vtable mismatch")? }
+            if slot.to_u64() != first.to_u64() + i { return refused("raid air region runtime slot differs from roster")? }
+            areas.push(ScoredArea { id, phase, present: true, has_provinces: provinces != 0 })
+        }
+    }?
+    areas
+}
+
+/// Whose scores are read, and the place of the region that always has a row.
+@derive(Copy)
+priv struct ScoreTarget { country: u32, last: u64 }
+
+/// Reads the scores of a country in all regions.
+priv fn push_scores(list: engine.memory.List, target: ScoreTarget, areas: [ScoredArea], mut output: Vec<RaidAirScoresRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slots = [slot for slot in 0..areas.len()]
+    push_some(list, target, areas, slots) { slot, row =>
+        if areas[slot].present { if row is .Some(score) { output.push(score.clone()) } }
+    }?
+}
+
+/// Reads the scores of a country in the regions that the game has worked out this hour, and takes the others from `old`.
+priv fn carry_scores(list: engine.memory.List, target: ScoreTarget, areas: [ScoredArea], updated: [u64], mut old: [RaidAirScoresRow], mut output: Vec<RaidAirScoresRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_new = Vec.filled(areas.len(), false)
+    for slot in updated { is_new[slot] = true }
+    let next: u64 = 0
+    push_some(list, target, areas, updated) { slot, row =>
+        while next < old.len() && old[next].slot.to_u64() <= slot {
+            if !is_new[old[next].slot.to_u64()] { output.push(taken(mut old[next])) }
+            next += 1
+        }
+        if row is .Some(score) { output.push(score.clone()) }
+    }?
+    while next < old.len() {
+        if !is_new[old[next].slot.to_u64()] { output.push(taken(mut old[next])) }
+        next += 1
+    }
+}
+/// The row, whose menu moves along with it.
+priv fn taken(mut row: RaidAirScoresRow) -> RaidAirScoresRow {
+    let menu = std.mem.replace(mut row.menu, .None)
+    RaidAirScoresRow {
+        country: row.country, area: row.area, slot: row.slot, friendly: row.friendly, enemy: row.enemy, impact: row.impact
+        friendly_missions: row.friendly_missions, enemy_missions: row.enemy_missions, air_spotting_scale: row.air_spotting_scale, menu: move menu
+    }
+}
+
+/// Reads the scores at some places and calls `each` with the place and the row, `.None` for one that is left out.
+priv fn push_some(list: engine.memory.List, target: ScoreTarget, areas: [ScoredArea], slots: [u64], each: (u64, Option<RaidAirScoresRow>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u64 = 0
+    while first < slots.len() {
+        let some_slots = slots[first..std.num.min(first + SCORES_AT_ONCE, slots.len())]
+        let addresses: Vec<u64> = []
+        for slot in some_slots { addresses.push(some(list.element(slot.to_u32(), AirScore.STRIDE), "raid air score address overflow")?) }
+        let scores = engine.memory.gather(move addresses, SCORE)
+        for i in 0..scores.len() { hint_menu(scores, i) }
+        for i in 0..scores.len() { each(some_slots[i], read_score(scores, i, target, areas[some_slots[i]].id, some_slots[i])?) }
+        first += some_slots.len()
+    }
+}
+priv fn hint_menu(scores: engine.memory.Gathered<AirScore>, at: u64) needs { engine.memory.Game } {
+    let .Some(bytes) = scores.bytes(at, 0, SCORE_BYTES) else { return }
+    for place in MENU_MAPS { if u64_in(bytes, place + 8) != 0 { engine.memory.Memory.hint(u64_in(bytes, place), TREE_HEAD_BYTES) } }
+}
+
+/// The row of one region. The menu and the spotting may be missing alone.
+priv fn read_score(scores: engine.memory.Gathered<AirScore>, at: u64, target: ScoreTarget, area: u32, slot: u64) -> Option<RaidAirScoresRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let score = Vec.zeroed_u8(SCORE_BYTES)
+    let has_menu = true
+    let spotting: Option<i64> = .None
+    if scores.bytes(at, 0, SCORE_BYTES) is .Some(copied) {
+        sys.bytes.copy(mut score, copied)
+        spotting = .Some(i64_in(score, SCORE_SPOTTING))
+    } else {
+        let address = scores.object(at).address
+        if !engine.memory.read_bytes(address, mut score[..SCORE_NUMBERS]) { return refused("raid air score pair unreadable")? }
+        has_menu = engine.memory.read_bytes(address.wrapping_add(SCORE_MENU), mut score[SCORE_MENU..SCORE_MENU + SCORE_MENU_BYTES])
+        spotting = engine.memory.read<i64>(address.wrapping_add(SCORE_SPOTTING))
+    }
+    let menu: Option<game.values.air_power.Menu> = .None
+    if has_menu {
+        let read = try read_menu(score)
+        if read is .Ok(found) { menu = .Some(found.clone()) }
+    }
+    let row = RaidAirScoresRow {
+        country: target.country, area, slot: slot.to_u32()
+        friendly: i64_in(score, SCORE_FRIENDLY)
+        enemy: i64_in(score, SCORE_ENEMY)
+        impact: i64_in(score, SCORE_IMPACT)
+        friendly_missions: u16_in(score, SCORE_FRIENDLY_MISSIONS)
+        enemy_missions: u16_in(score, SCORE_ENEMY_MISSIONS)
+        air_spotting_scale: spotting, menu: move menu
+    }
+    let is_empty = row.friendly == 0 && row.enemy == 0 && row.friendly_missions == 0 && row.enemy_missions == 0 && spotting == .Some(0) && has_zero_menu(row)
+    if is_empty && slot != target.last { .None } else { .Some(move row) }
+}
+priv fn has_zero_menu(row: RaidAirScoresRow) -> bool { if row.menu is .Some(menu) { menu.is_zero() } else { false } }
+
+/// Where a score has the part of the region that is covered, what takes from the score, and the two maps of who adds how
+/// much to either side.
+priv const MENU_COVERAGE: u64 = 0x10
+priv const MENU_REDUCTIONS: u64 = 0x30
+priv const MENU_MAPS: [u64; 2] = [0x50, 0x60]
+priv const TREE_HEAD_BYTES: u64 = 26
+priv const MENU_NODE_BYTES: u64 = 0x30
+
+priv fn read_menu(score: [u8]) -> game.values.air_power.Menu needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = read_contributions(score[MENU_MAPS[0]..])?
+    let theirs = read_contributions(score[MENU_MAPS[1]..])?
+    game.values.air_power.Menu {
+        coverage: i64_in(score, MENU_COVERAGE)
+        reductions: [i64_in(score, MENU_REDUCTIONS), i64_in(score, MENU_REDUCTIONS + 8), i64_in(score, MENU_REDUCTIONS + 16), i64_in(score, MENU_REDUCTIONS + 24)]
+        contributions: [move own, move theirs]
+    }
+}
+
+/// A node whose left side is being walked.
+@derive(Copy)
+priv struct OpenContribution { address: u64, right: u64, contribution: game.values.air_power.Contribution }
+
+priv fn tree_link(node: [u8], place: u64) -> u64 fails { engine.memory.Refused } {
+    let link = u64_in(node, place)
+    if link == 0 { return refused("air power contribution map link unreadable or null")? }
+    link
+}
+
+/// The countries of a map in rising order, each with what it adds.
+priv fn read_contributions(header: [u8]) -> Vec<game.values.air_power.Contribution> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<game.values.air_power.Contribution> = []
+    let (head, count) = engine.memory.TreeCursor.header(header)?
+    if count == 0 { return rows }
+    let sentinel = bytes_at(head, TREE_HEAD_BYTES, "air power contribution map sentinel unreadable")?
+    let nil = engine.memory.TreeNode.NIL.offset
+    if sentinel[nil] != 1 { return refused("air power contribution map sentinel invalid")? }
+    let leftmost = tree_link(sentinel, engine.memory.TreeNode.LEFT.offset)?
+    let current = tree_link(sentinel, engine.memory.TreeNode.PARENT.offset)?
+    if leftmost == head || current == head { return refused("air power contribution map size disagrees with sentinel")? }
+    let early = "air power contribution map ended before declared count"
+    let open: Vec<OpenContribution> = []
+    let parent = head
+    let seen: u32 = 0
+    loop {
+        while current != head {
+            if seen == count { return refused("air power contribution map contains excess nodes")? }
+            seen += 1
+            let node = bytes_at(current, MENU_NODE_BYTES, "air power contribution unreadable")?
+            if node[nil] != 0 { return refused(early)? }
+            if tree_link(node, engine.memory.TreeNode.PARENT.offset)? != parent { return refused("air power contribution map parent mismatch")? }
+            let payload = engine.memory.TreeNode.PAYLOAD.offset
+            let contribution = game.values.air_power.Contribution { country: u32_in(node, payload), amount: i64_in(node, payload + 8) }
+            open.push(OpenContribution { address: current, right: tree_link(node, engine.memory.TreeNode.RIGHT.offset)?, contribution })
+            parent = current
+            current = tree_link(node, engine.memory.TreeNode.LEFT.offset)?
+        }
+        let .Some(done) = open.pop() else { break }
+        if rows.is_empty() && done.address != leftmost { return refused("air power contribution map leftmost link invalid")? }
+        rows.push(done.contribution)
+        parent = done.address
+        current = done.right
+    }
+    if rows.len() != count.to_u64() { return refused(early)? }
+    rows
+}

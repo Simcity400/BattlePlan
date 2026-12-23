@@ -1,0 +1,20 @@
+/// The fuel of the countries: what they hold and burn, what each division, task force and air wing asks for, and what
+/// the game hands out.
+namespace engine.fuel
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What had to be there.
+@inline
+priv fn some<T>(move value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = move value else { fail engine.memory.Refused { why: why.clone() } }
+    found
+}
+
+@inline
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+priv fn u32_in(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+priv fn i32_in(bytes: [u8], at: u64) -> i32 { std.bytes.load_i32_le(bytes, at) }
+priv fn u64_in(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }
+priv fn i64_in(bytes: [u8], at: u64) -> i64 { std.bytes.load_u64_le(bytes, at).to_i64() }

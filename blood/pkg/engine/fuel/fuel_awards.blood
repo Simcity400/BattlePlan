@@ -1,40 +1,32 @@
+/// What a hook reads while the game hands out a country's fuel: how the hour begins and ends for the country, and who
+/// gets some. The functions are called many times an hour inside the game, so they keep nothing and make no lists.
 namespace engine.fuel
 
 @derive(Copy)
 pub struct FuelAwards {}
 
-pub const FuelAwards.AIR: exe.Rva = exe.Rva { at: 0xca8df1 }
+/// Where the hooks sit: the begin and the end of a country's turn, the five places that give to divisions, the one for
+/// task forces, the one for air bases, and where the game sets everything back.
 pub const FuelAwards.BEGIN: exe.Rva = exe.Rva { at: 0x117e3a3 }
-pub const FuelAwards.EAGER_NAME_BYTES: u64 = 128
 pub const FuelAwards.END: exe.Rva = exe.Rva { at: 0x117f1b3 }
 pub const FuelAwards.LAND: [exe.Rva; 5] = [exe.Rva { at: 0x1179d7d }, exe.Rva { at: 0x1179dc2 }, exe.Rva { at: 0x1179e07 }, exe.Rva { at: 0x1179e4d }, exe.Rva { at: 0x1179eba }]
 pub const FuelAwards.NAVAL: exe.Rva = exe.Rva { at: 0xdcab00 }
+pub const FuelAwards.AIR: exe.Rva = exe.Rva { at: 0xca8df1 }
 pub const FuelAwards.RESET: exe.Rva = exe.Rva { at: 0x1179839 }
 
-@derive(Copy)
-pub struct AirHint { pub cell: u64, pub slot_at: u64 }
+priv const STATUS_GAIN: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x18 }
+priv const STATUS_GAIN_FROM_STATES: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x20 }
+priv const STATUS_LEND_LEASE_CONSUMPTION: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x30 }
+priv const STATUS_COST: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x38 }
+/// Of the hour that is not over yet.
+priv const STATUS_PENDING_GAIN: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x68 }
+priv const STATUS_PENDING_CONSUMED: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x70 }
+priv const STATUS_PENDING_OTHER: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x90 }
+priv const STATUS_HISTORY_INDEX: engine.memory.Field<CountryFuelStatus, i32> = engine.memory.Field { offset: 0xc8 }
+priv const STATUS_REMAINING_HOURS: engine.memory.Field<CountryFuelStatus, i32> = engine.memory.Field { offset: 0xcc }
 
+/// A country's fuel as its turn begins.
 @derive(Copy, Eq)
-pub struct FuelAwardsDemand { pub entries: u64, pub names: u64, pub name_stride: u64 }
-
-pub struct FuelAwardsLocated { pub owner: u64, pub country: engine.memory.Country }
-
-@derive(Copy, Eq)
-pub struct FuelAwardsRecipient { pub kind: u32, pub reference: u64, pub owner: u32, pub host: u64 }
-
-pub struct FuelAwardsRegistry {}
-
-@derive(Eq)
-pub struct FuelAwardsSettled {
-    pub gains: [i64; 4]
-    pub own_gain: i64
-    pub transfers: [i64; 4]
-    pub consumed: i64
-    pub received: [i64; 3]
-    pub current: i64
-}
-
-@derive(Eq)
 pub struct FuelAwardsStarted {
     pub status: u64
     pub country: u32
@@ -50,25 +42,142 @@ pub struct FuelAwardsStarted {
     pub remaining_hours: i32
 }
 
-pub enum LoadedName { Loaded(Vec<u8>), Deferred(engine.memory.TextAt) }
+/// What its turn came to. `gains` are the base, the states, the oil, and what a negative cost gives back; `transfers` are
+/// lend-lease in and out, the rest, and all but lend-lease in.
+@derive(Copy, Eq)
+pub struct FuelAwardsSettled {
+    pub gains: [i64; 4]
+    pub own_gain: i64
+    pub transfers: [i64; 4]
+    pub consumed: i64
+    pub received: [i64; 3]
+    pub current: i64
+}
 
-pub struct StoredName {}
+/// Who gets fuel: a division (kind 0), an air base (1) or a task force (2). `host` is the ship of a carrier's air base.
+@derive(Copy, Eq)
+pub struct FuelAwardsRecipient { pub kind: u32, pub reference: u64, pub owner: u32, pub host: u64 }
 
-@derive(Copy)
-pub struct UnitHint { pub cell: u64, pub name_at: u64, pub heap_data: u64, pub heap_span: u64 }
+/// The amount that the game shows for a raw one.
+pub fn FuelAwards.quantity(raw: i64) -> i64 { (raw % 100_000) * 0x4000_0000 / 0xc350_0000 + (raw / 100_000) * 0x8000 }
 
-pub fn FuelAwards.air_held(pointer: u64, container: u64, consuming: u32, held: Option<view engine.memory.Country>) -> (FuelAwardsRecipient, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FuelAwards.air_held_with_hinted(pointer: u64, container: u64, consuming: u32, held: Option<view engine.memory.Country>, mut registry: Option<FuelAwardsRegistry>, mut hint: Option<AirHint>) -> (FuelAwardsRecipient, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FuelAwards.demand(game_state: u64) -> FuelAwardsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FuelAwards.quantity(raw: i64) -> i64 { sys.missing() }
-pub fn FuelAwards.settle_held(begun: FuelAwardsStarted, status: u64, held: Option<view exe.sites.Located>) -> (FuelAwardsSettled, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FuelAwards.start_held(status: u64, held: Option<view exe.sites.Located>) -> (FuelAwardsStarted, exe.sites.Located, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FuelAwards.unit_with_name_hinted_into(pointer: u64, kind: u32, mut registry: Option<FuelAwardsRegistry>, mut hint: Option<UnitHint>, mut name_buf: [u8; 128]) -> (FuelAwardsRecipient, Result<LoadedName, engine.memory.Refused>, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LoadedName.byte_len(name: LoadedName) -> u64 { sys.missing() }
-pub fn LoadedName.loaded_bytes(name: LoadedName) -> Option<[u8]> from { name } { sys.missing() }
-pub fn LoadedName.copy_to(name: LoadedName, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LoadedName.to_stored(name: LoadedName) -> StoredName { sys.missing() }
-pub fn FuelAwardsLocated.new(owner: u64, country: engine.memory.Country) -> FuelAwardsLocated { sys.missing() }
-pub fn StoredName.byte_len(name: StoredName) -> u64 { sys.missing() }
-pub fn StoredName.loaded_bytes(name: StoredName) -> Option<[u8]> from { name } { sys.missing() }
-pub fn StoredName.copy_to(name: StoredName, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_AWARD: str = "fuel award operand unreadable or overflowed"
+priv const NO_IDENTITY: str = "fuel award object identity mismatch"
+
+priv fn expect_award_table(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(NO_IDENTITY)? }
+    let expected = some(exe.sites.at(table), NO_IDENTITY)?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused(NO_IDENTITY)? }
+}
+priv fn award_countries() -> engine.country.CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = some(engine.memory.read<u64>(some(exe.sites.at(engine.world.GameState.SINGLETON_RVA), NO_AWARD)?), NO_AWARD)?
+    engine.country.CountryReader.new(state)?
+}
+
+/// The status of a country at the begin of its turn.
+pub fn FuelAwards.start(status: u64) -> FuelAwardsStarted needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_award_table(status, CountryFuelStatus.VTABLE_RVA)?
+    let countries = award_countries()?
+    let owner = object<engine.country.Country>(object<CountryFuelStatus>(status).expect(STATUS_COUNTRY, NO_AWARD)?)
+    let country = countries.of_pointer(owner.address)?
+    if owner.expect(engine.country.Country.FUEL_STATUS, NO_AWARD)? != status { return refused("fuel award owner backlink mismatch")? }
+    read_status(status, country.id, owner.expect(engine.country.Country.SURRENDER_TARGET, NO_AWARD)?)?
+}
+priv fn read_status(status: u64, country: u32, country_instance: u32) -> FuelAwardsStarted needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fuel = object<CountryFuelStatus>(status)
+    FuelAwardsStarted {
+        status, country, country_instance
+        pending_gain: fuel.expect(STATUS_PENDING_GAIN, NO_AWARD)?
+        pending_consumed: fuel.expect(STATUS_PENDING_CONSUMED, NO_AWARD)?
+        pending_other: fuel.expect(STATUS_PENDING_OTHER, NO_AWARD)?
+        base: fuel.expect(STATUS_GAIN, NO_AWARD)?
+        states: fuel.expect(STATUS_GAIN_FROM_STATES, NO_AWARD)?
+        cost: fuel.expect(STATUS_COST, NO_AWARD)?
+        lend_lease_in: fuel.expect(CountryFuelStatus.LEND_LEASE_GAIN, NO_AWARD)?
+        history_index: fuel.expect(STATUS_HISTORY_INDEX, NO_AWARD)?
+        remaining_hours: fuel.expect(STATUS_REMAINING_HOURS, NO_AWARD)?
+    }
+}
+
+/// What the turn that `begun` saw begin came to. The country is not looked up again: its status is the same object.
+/// The game's own sums wrap, and so do these.
+@overflow(wrap)
+pub fn FuelAwards.settle(begun: FuelAwardsStarted, status: u64) -> FuelAwardsSettled needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let changed = "fuel award root or applied operands changed"
+    if status != begun.status {
+        let _ = FuelAwards.start(status)?
+        return refused(changed)?
+    }
+    let now = read_status(status, begun.country, begun.country_instance)?
+    let is_same = now.history_index == begun.history_index && now.remaining_hours == begun.remaining_hours && now.base == begun.base && now.states == begun.states && now.cost == begun.cost && now.lend_lease_in == begun.lend_lease_in
+    if !is_same { return refused(changed)? }
+    let fuel = object<CountryFuelStatus>(status)
+    let own_gain = now.pending_gain - begun.pending_gain
+    let cost_gain = if begun.cost < 0 { 0 - begun.cost } else { 0 }
+    let oil = own_gain - begun.base - begun.states - cost_gain
+    let other = now.pending_other - begun.pending_other
+    let outgoing = fuel.expect(STATUS_LEND_LEASE_CONSUMPTION, NO_AWARD)?
+    let no_consumers = "fuel award consumers unreadable or invalid"
+    let consumers = some(fuel.list(STATUS_CONSUMERS, FuelConsumer.STRIDE), no_consumers)?
+    if consumers.count != CountryFuelStatus.MAX_CONSUMERS { return refused(no_consumers)? }
+    let received: [i64; 3] = [0, 0, 0]
+    for i in 0u64..3 { received[i] = object<FuelConsumer>(consumers.data + i * FuelConsumer.STRIDE).expect(FuelConsumer.RECEIVED, NO_AWARD)? }
+    FuelAwardsSettled {
+        gains: [begun.base, begun.states, oil, cost_gain], own_gain, transfers: [begun.lend_lease_in, outgoing, other - outgoing, other]
+        consumed: now.pending_consumed - begun.pending_consumed, received, current: fuel.expect(CountryFuelStatus.CURRENT, NO_AWARD)?
+    }
+}
+
+/// The division (kind 0) or task force (kind 2) that gets fuel, and its name. The name is only found here; its bytes are
+/// read when they are wanted, and one that cannot be found refuses nothing else.
+pub fn FuelAwards.unit(pointer: u64, kind: u32, mut registry: engine.equipment.HeaderResolver) -> (FuelAwardsRecipient, Result<engine.memory.TextAt, engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_division = kind == 0
+    if !is_division && kind != 2 { return refused("fuel recipient kind unsupported")? }
+    let wanted = if is_division { game.values.native.land_combat.DIVISION_CLASS } else { game.values.native.land_combat.TASK_FORCE_CLASS }
+    let unit = object<engine.army.Unit>(pointer)
+    if pointer != 0 && unit.read(engine.army.Unit.CLASS) is .Some(class) {
+        let is_known = class == game.values.native.land_combat.DIVISION_CLASS || class == game.values.native.land_combat.TASK_FORCE_CLASS || class == game.values.native.land_combat.RAILWAY_GUN_CLASS
+        if is_known && class != wanted { return refused("fuel recipient unit class mismatch")? }
+    }
+    let (reference, _) = engine.army.Unit.counter_identity(pointer, mut registry)?
+    let owner = unit.expect(engine.army.Unit.ROSTER_OWNER, NO_AWARD)?
+    (FuelAwardsRecipient { kind, reference, owner, host: 0 }, try award_name(pointer, is_division))
+}
+priv const TASK_FORCE_NAME: u64 = 0x258
+priv fn award_name(unit: u64, is_division: bool) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (holder, offset) = if is_division {
+        (object<engine.army.ArmyCombatInputs>(unit).expect(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER, NO_AWARD)?, engine.army.NameGroupMember.CACHED_NAME.offset)
+    } else { (unit, TASK_FORCE_NAME) }
+    if offset > std.u64.MAX - holder { return refused("fuel recipient name address overflow")? }
+    engine.memory.TextAt.read(holder + offset)?
+}
+
+/// The air base that gets fuel. `container` is the country's part of the base and `consuming` the country whose turn it
+/// is. `held` may be that country, when it has been looked up before in the same turn.
+pub fn FuelAwards.air(pointer: u64, container: u64, consuming: u32, held: Option<engine.memory.Country>, mut registry: engine.equipment.HeaderResolver) -> FuelAwardsRecipient needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(pointer)
+    let part = object<engine.parts.CountryAirContainer>(container)
+    if pointer == 0 || container == 0 { return refused(NO_IDENTITY)? }
+    engine.memory.Memory.hint(part.address_of(engine.parts.CountryAirContainer.COUNTRY), 4)
+    expect_award_table(pointer, engine.parts.AirBase.VTABLE_RVA)?
+    expect_award_table(container, engine.parts.CountryAirContainer.VTABLE_RVA)?
+    let reference = base.expect(engine.parts.AirBase.HANDLE, NO_AWARD)?
+    let owner = part.expect(engine.parts.CountryAirContainer.COUNTRY, NO_AWARD)?
+    let found = registry.resolve(reference)?
+    if reference >> 32 == 0 || found != .Some(pointer) { return refused("fuel air base registry identity mismatch")? }
+    let country = consuming_country(consuming, owner, held)?
+    let parts = some(base.list(engine.parts.AirBase.COUNTRY_CONTAINERS, 8), "fuel air container vector invalid")?
+    let mismatch = "fuel air container backlink mismatch"
+    if engine.memory.read<u64>(some(parts.element(country.canonical_slot, 8), mismatch)?) != .Some(container) { return refused(mismatch)? }
+    FuelAwardsRecipient { kind: 1, reference, owner, host: base.expect(engine.parts.AirBase.HOST_REFERENCE, NO_AWARD)? }
+}
+/// The country whose turn it is, once the owner of the container is found to be the same one.
+priv fn consuming_country(consuming: u32, owner: u32, held: Option<engine.memory.Country>) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known: Option<engine.memory.Country> = .None
+    if held is .Some(country) { if country.id == consuming { known = .Some(country) } }
+    if known is .Some(country) { if owner == consuming { return country } }
+    let countries = award_countries()?
+    let country = if known is .Some(found) { found } else { countries.resolve(consuming)? }
+    if countries.resolve(owner)?.pointer != country.pointer { return refused("fuel air recipient consumes another country")? }
+    country
+}

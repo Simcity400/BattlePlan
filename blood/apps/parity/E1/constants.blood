@@ -146,7 +146,6 @@ priv fn constants_1(mut out: std.bytes.Bytes) {
     line(mut out, "engine.fuel.CountryFuelStatus.MAX_CONSUMERS", engine.fuel.CountryFuelStatus.MAX_CONSUMERS.to_u64())
     line(mut out, "engine.fuel.FuelAwards.AIR", engine.fuel.FuelAwards.AIR.at)
     line(mut out, "engine.fuel.FuelAwards.BEGIN", engine.fuel.FuelAwards.BEGIN.at)
-    line(mut out, "engine.fuel.FuelAwards.EAGER_NAME_BYTES", engine.fuel.FuelAwards.EAGER_NAME_BYTES)
     line(mut out, "engine.fuel.FuelAwards.END", engine.fuel.FuelAwards.END.at)
     for x in engine.fuel.FuelAwards.LAND { line(mut out, "engine.fuel.FuelAwards.LAND", x.at) }
     line(mut out, "engine.fuel.FuelAwards.NAVAL", engine.fuel.FuelAwards.NAVAL.at)
