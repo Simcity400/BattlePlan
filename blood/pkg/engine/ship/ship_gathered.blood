@@ -52,17 +52,18 @@ priv fn task_row(rows: engine.memory.Gathered<engine.army.Unit>, row: u64) -> Op
     })
 }
 
-/// The fields of a ship that are copied. The first ones make its model, the others only its organisation.
+/// The fields of a ship that are copied, one behind the other.
 priv const SHIP_COPY: u64 = 189
-priv const MODEL_COPY: u64 = 133
 /// Where the copy keeps some of them.
 priv const COPIED_POOL: u64 = 16
 priv const COPIED_POOL_ITEMS: u64 = 24
 priv const COPIED_CLASS: u64 = 48
 priv const COPIED_SPRITE: u64 = 53
-priv const COPIED_TASK_FORCE: u64 = 113
-priv const COPIED_AIR_BASE: u64 = 121
+priv const COPIED_TASK_FORCE: u64 = 129
+priv const COPIED_AIR_BASE: u64 = 137
 priv const COPIED_EXPERIENCE: u64 = 165
+/// From where to where the copy holds what makes the ship's model. The rest only makes its organisation.
+priv const COPIED_MODEL: [(u64, u64); 3] = [(0, 93), (109, 145), (161, 165)]
 priv fn ship_parts() -> [engine.memory.Part; 17] needs { engine.memory.Game } {
     let pool_items = Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset
     [
@@ -73,14 +74,14 @@ priv fn ship_parts() -> [engine.memory.Part; 17] needs { engine.memory.Game } {
         Ship.DEFINITION_VALID.part()
         engine.memory.Part { from: Ship.FALLBACK_SPRITE.offset, length: engine.memory.Text.STRIDE }
         Ship.ANTI_AIR_BASE.part()
+        Ship.WEATHER_FACTOR.part()
+        Ship.BASE_ORGANISATION.part()
         Ship.MAXIMUM_STRENGTH.part()
         behind_strength(Ship.SUBUNIT_INDEX).part()
         behind_strength(Ship.FORMATION_FLAGS).part()
         engine.memory.Part { from: behind_strength(Ship.TASK_FORCE).offset, length: 16 }
-        behind_strength(Ship.MODEL_NUMBER).part()
-        Ship.BASE_ORGANISATION.part()
-        Ship.WEATHER_FACTOR.part()
         engine.memory.Part { from: behind_strength(Ship.MODIFIER).offset + ACCUMULATOR, length: 16 }
+        behind_strength(Ship.MODEL_NUMBER).part()
         behind_strength(Ship.EXPERIENCE_OBJECT).part()
         engine.memory.Part { from: behind_strength(Ship.CRITICALS).offset, length: engine.memory.List.HEADER }
     ]
@@ -98,22 +99,37 @@ priv fn read_outside(place: engine.memory.Part) -> Outside needs { engine.memory
     Outside { place, bytes: if read.is_ok() { .Some(move bytes) } else { .None } }
 }
 
-/// The bytes of a ship. `fields` are missing when the ship could not be read.
-@derive(Eq)
-priv struct ShipCopy { pointer: u64, fields: Option<[u8; 189]>, pool: Outside, sprite: Outside }
+/// Copies the parts of an object one behind the other, up to the first that cannot be read. Answers how many bytes are
+/// known; the others are 0.
+priv fn copy_front(pointer: u64, parts: [engine.memory.Part], mut bytes: [u8]) -> u64 needs { engine.memory.Game } {
+    if pointer == 0 { return 0 }
+    if engine.memory.Memory.rows([pointer], parts, bytes.len(), mut bytes) == 1 { return bytes.len() }
+    let known: u64 = 0
+    for part in parts {
+        if !engine.memory.read_bytes(pointer.wrapping_add(part.from), mut bytes[known..known + part.length]) { break }
+        known += part.length
+    }
+    for i in known..bytes.len() { bytes[i] = 0 }
+    known
+}
 
-priv fn ShipCopy.word(ship: ShipCopy, at: u64) -> u64 { if ship.fields is .Some(fields) { std.bytes.load_u64_le(fields, at) } else { 0 } }
+/// The bytes of a ship, of which the first `known` could be read.
+@derive(Eq)
+priv struct ShipCopy { pointer: u64, bytes: [u8; 189], known: u64, pool: Outside, sprite: Outside }
+
+priv fn ShipCopy.word(ship: ShipCopy, at: u64) -> u64 { if at + 8 <= ship.known { std.bytes.load_u64_le(ship.bytes, at) } else { 0 } }
 /// Where the entries of the pool lie, or nowhere when the ship has none. `.None` when that cannot be told.
 priv fn ShipCopy.pool_place(ship: ShipCopy) -> Option<engine.memory.Part> {
-    let .Some(fields) = ship.fields else { return .None }
-    let .Some(list) = engine.memory.List.from_header(fields[COPIED_POOL_ITEMS..COPIED_POOL_ITEMS + engine.memory.List.HEADER], engine.equipment.EquipmentEntry.STRIDE) else { return .None }
+    let end = COPIED_POOL_ITEMS + engine.memory.List.HEADER
+    if ship.known < end { return .None }
+    let .Some(list) = engine.memory.List.from_header(ship.bytes[COPIED_POOL_ITEMS..end], engine.equipment.EquipmentEntry.STRIDE) else { return .None }
     .Some(if list.count == 0 { NOWHERE } else { engine.memory.Part { from: list.data, length: list.count.to_u64() * engine.equipment.EquipmentEntry.STRIDE } })
 }
 /// Where the name of the picture lies with its end, or nowhere when the ship itself has it.
 priv fn ShipCopy.sprite_place(ship: ShipCopy) -> engine.memory.Part {
-    let .Some(fields) = ship.fields else { return NOWHERE }
+    if ship.known < COPIED_SPRITE + engine.memory.Text.STRIDE { return NOWHERE }
     let header: [u8; 32] = [0; 32]
-    sys.bytes.copy(mut header, fields[COPIED_SPRITE..COPIED_SPRITE + 32])
+    sys.bytes.copy(mut header, ship.bytes[COPIED_SPRITE..COPIED_SPRITE + engine.memory.Text.STRIDE])
     engine.memory.heap_span(header) ?? NOWHERE
 }
 /// Whether the pool was read, if there is one.
@@ -123,9 +139,9 @@ priv fn ShipCopy.has_pool(ship: ShipCopy) -> bool {
 }
 
 priv fn copy_ship(pointer: u64) -> ShipCopy needs { engine.memory.Game } {
-    let fields: [u8; 189] = [0; 189]
-    let is_whole = pointer != 0 && engine.memory.Memory.rows([pointer], ship_parts(), SHIP_COPY, mut fields) == 1
-    let ship = ShipCopy { pointer, fields: if is_whole { .Some(fields) } else { .None }, pool: Outside { place: NOWHERE, bytes: .None }, sprite: Outside { place: NOWHERE, bytes: .None } }
+    let bytes: [u8; 189] = [0; 189]
+    let known = copy_front(pointer, ship_parts(), mut bytes)
+    let ship = ShipCopy { pointer, bytes, known, pool: Outside { place: NOWHERE, bytes: .None }, sprite: Outside { place: NOWHERE, bytes: .None } }
     if exe.sites.at(engine.equipment.EquipmentVariantPool.VTABLE_RVA) == .Some(ship.word(COPIED_POOL)) { ship.pool = read_outside(ship.pool_place() ?? NOWHERE) }
     ship.sprite = read_outside(ship.sprite_place())
     ship
@@ -147,37 +163,41 @@ priv fn variant_parts() -> [engine.memory.Part; 8] needs { engine.memory.Game } 
     ]
 }
 
-/// Nobody asked for the stats that make a ship's power at sea, they cannot be read, or here they are.
-@derive(Eq)
-priv enum PowerCopy { Unwanted, Unreadable, Read([u8; 32]) }
+/// The stats that make a ship's power at sea, of which the first `known` bytes could be read, or `.None` when nobody asked.
+@derive(Copy, Eq)
+priv struct PowerCopy { bytes: [u8; 32], known: u64 }
 
-/// A design as it was. Without a pointer it stands for a place in the pool that does not matter.
-@derive(Eq)
-pub struct HeldVariant { priv address: u64 = 0, priv fields: Option<[u8; 53]> = .None, priv power: PowerCopy = .Unwanted }
+/// A design as it was, of which the first `known` bytes could be read. Without a pointer it stands for a place in the pool
+/// that does not matter.
+@derive(Copy, Eq)
+pub struct HeldVariant { priv address: u64 = 0, priv bytes: [u8; 53] = [0; 53], priv known: u64 = 0, priv power: Option<PowerCopy> = .None }
 
 pub fn HeldVariant.pointer(variant: HeldVariant) -> u64 { variant.address }
 /// Whether both hold the same bytes of the same design.
 pub fn HeldVariant.same(variant: HeldVariant, other: HeldVariant) -> bool { variant == other }
 /// Whether all of it could be read.
-pub fn HeldVariant.complete(variant: HeldVariant) -> bool { variant.address == 0 || (variant.fields.is_some() && !(variant.power is .Unreadable)) }
+pub fn HeldVariant.complete(variant: HeldVariant) -> bool {
+    if variant.power is .Some(power) && power.known != power.bytes.len() { return false }
+    variant.address == 0 || variant.known == VARIANT_COPY
+}
 
 priv fn copy_variant(address: u64) -> HeldVariant needs { engine.memory.Game } {
-    let fields: [u8; 53] = [0; 53]
-    let is_whole = engine.memory.Memory.rows([address], variant_parts(), VARIANT_COPY, mut fields) == 1
-    HeldVariant { address, fields: if is_whole { .Some(fields) } else { .None } }
+    let bytes: [u8; 53] = [0; 53]
+    let known = copy_front(address, variant_parts(), mut bytes)
+    HeldVariant { address, bytes, known }
 }
 /// Reads what is wanted of the power as well. A design that is none has no power.
 priv fn copy_power(mut variant: HeldVariant) needs { engine.memory.Game } {
-    let .Some(fields) = variant.fields else { return }
+    if variant.known < COPIED_FLAGS + 8 { return }
     let .Some(table) = exe.sites.at(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA) else { return }
     let identity: [u8; 16] = [0; 16]
-    sys.bytes.copy(mut identity, fields[..16])
+    sys.bytes.copy(mut identity, variant.bytes[..16])
     if (try engine.equipment.EquipmentVariantIdentity.identity_from_header(table, identity)).is_err() { return }
-    let flags = std.bytes.load_u64_le(fields, COPIED_FLAGS)
+    let flags = std.bytes.load_u64_le(variant.bytes, COPIED_FLAGS)
     let bytes: [u8; 32] = [0; 32]
     let parts = [HEAVY_ATTACK.part(), engine.memory.Part { from: NAVAL_SPEED.offset, length: 16 }, carrier_size(flags).part()]
-    let is_whole = engine.memory.Memory.rows([variant.address], parts, 32, mut bytes) == 1
-    variant.power = if is_whole { .Read(bytes) } else { .Unreadable }
+    let known = copy_front(variant.address, parts, mut bytes)
+    variant.power = .Some(PowerCopy { bytes, known })
 }
 
 /// A ship as it was.
@@ -190,7 +210,7 @@ pub fn HeldShip.variants(held: HeldShip) -> [HeldVariant] { held.designs.view_of
 pub fn HeldShip.variants_complete(held: HeldShip) -> bool { held.ship.has_pool() && are_complete(held.designs) }
 /// Whether all of the ship itself could be read, so that it can be compared.
 pub fn HeldShip.revalidation_complete(held: HeldShip) -> bool {
-    held.ship.has_pool() && (held.ship.sprite.place.length == 0 || held.ship.sprite.bytes.is_some())
+    held.ship.known == SHIP_COPY && held.ship.has_pool() && (held.ship.sprite.place.length == 0 || held.ship.sprite.bytes.is_some())
 }
 pub fn HeldShip.task_force(held: HeldShip) -> u64 { held.ship.word(COPIED_TASK_FORCE) }
 pub fn HeldShip.carrier_air_base(held: HeldShip) -> u64 { held.ship.word(COPIED_AIR_BASE) }
@@ -206,9 +226,9 @@ pub fn HeldShip.same(held: HeldShip, other: HeldShip) -> bool { held.revalidatio
 /// The same for what makes its model, when it is of the class `class_id`.
 pub fn HeldShip.same_model(held: HeldShip, other: HeldShip, class_id: i32) -> bool {
     if !held.revalidation_complete() || !other.revalidation_complete() || held.ship.pointer != other.ship.pointer { return false }
-    let .Some(mine) = held.ship.fields else { return false }
-    let .Some(theirs) = other.ship.fields else { return false }
-    std.bytes.load_u32_le(mine, COPIED_CLASS) == class_id.to_u32() && mine[..MODEL_COPY] == theirs[..MODEL_COPY] && held.ship.pool == other.ship.pool && held.ship.sprite == other.ship.sprite
+    if std.bytes.load_u32_le(held.ship.bytes, COPIED_CLASS) != class_id.to_u32() { return false }
+    for (from, to) in COPIED_MODEL { if held.ship.bytes[from..to] != other.ship.bytes[from..to] { return false } }
+    held.ship.pool == other.ship.pool && held.ship.sprite == other.ship.sprite
 }
 priv fn are_complete(designs: Vec<HeldVariant>) -> bool {
     for design in designs { if !design.complete() { return false } }
@@ -230,7 +250,7 @@ pub struct ShipFields {
 
 pub fn ShipFields.new() -> ShipFields {
     let nothing = Outside { place: NOWHERE, bytes: .None }
-    ShipFields { ship: ShipCopy { pointer: 0, fields: .None, pool: nothing.clone(), sprite: move nothing }, task_at: 0, task: .None, game_state: .None, designs: Map.new(), current: [], wants_power: false }
+    ShipFields { ship: ShipCopy { pointer: 0, bytes: [0; 189], known: 0, pool: nothing.clone(), sprite: move nothing }, task_at: 0, task: .None, game_state: .None, designs: Map.new(), current: [], wants_power: false }
 }
 /// From now on the designs are held with what makes a ship's power at sea.
 pub fn ShipFields.enable_naval_power(mut fields: ShipFields) { fields.wants_power = true }
@@ -254,7 +274,7 @@ pub fn ShipFields.visit_held_certified(mut fields: ShipFields, held: HeldShip) n
     fields.ship = held.ship.clone()
     let _ = fields.task_force_at(held.task_force())
     fields.current = held.designs.clone()
-    for design in held.designs { if design.address != 0 { fields.designs.insert(design.address, design.clone()) } }
+    for design in held.designs { if design.address != 0 { fields.designs.insert(design.address, design) } }
 }
 /// What was visited, to keep it.
 pub fn ShipFields.held(fields: ShipFields) -> HeldShip { HeldShip { ship: fields.ship.clone(), designs: fields.current.clone() } }
@@ -266,7 +286,7 @@ pub fn ShipFields.held_variants_unchanged(mut fields: ShipFields, held: HeldShip
 }
 pub fn ShipFields.held_variant_unchanged(mut fields: ShipFields, held: HeldVariant) -> bool needs { engine.memory.Game } {
     if !held.complete() { return false }
-    held.address == 0 || fields.design(held.address, !(held.power is .Unwanted)) == held
+    held.address == 0 || fields.design(held.address, held.power.is_some()) == held
 }
 /// Whether the ship at hand has the same designs as the one that is held.
 pub fn ShipFields.same_variants(fields: ShipFields, held: HeldShip) -> bool {
@@ -317,8 +337,8 @@ priv fn amount_at(entries: [u8], index: u64) -> i64 { std.bytes.load_i64_le(entr
 /// A design as it is in this pass.
 priv fn ShipFields.design(mut fields: ShipFields, address: u64, with_power: bool) -> HeldVariant needs { engine.memory.Game } {
     let kept = fields.designs.lookup(address) ?? copy_variant(address)
-    if with_power && kept.power is .Unwanted { copy_power(mut kept) }
-    fields.designs.insert(address, kept.clone())
-    if !with_power { kept.power = .Unwanted }
+    if with_power && kept.power.is_none() { copy_power(mut kept) }
+    fields.designs.insert(address, kept)
+    if !with_power { kept.power = .None }
     kept
 }

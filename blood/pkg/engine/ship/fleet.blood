@@ -46,7 +46,8 @@ pub enum CensusVisit {
 }
 
 /// The names of ships and the names that players gave them, one behind the other.
-pub struct FleetShipNaming { pub ship_names: Vec<u8> = [], pub ship_overrides: Vec<u8> = [], priv designs: Map<u64, u64> = Map.new() }
+pub struct FleetShipNaming { pub ship_names: Vec<u8>, pub ship_overrides: Vec<u8>, priv designs: Map<u64, u64> }
+pub fn FleetShipNaming.new() -> FleetShipNaming { FleetShipNaming { ship_names: [], ship_overrides: [], designs: Map.new() } }
 
 priv const NO_ROSTER_POINTER: str = "naval roster pointer unreadable or null"
 priv const NO_FLEET: str = "fleet pointer unreadable or null"
@@ -65,7 +66,7 @@ pub fn Fleet.province(provinces: engine.memory.List, pointer: u64) -> u32 needs 
 /// Counts everything that floats. `visit` may change the row of a ship before it is kept. `now(0)`, `now(1)` and `now(2)`
 /// are asked for the time around fleets, task forces and ships.
 pub fn Fleet.walk_timed_with_names(game_state: u64, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>) -> FleetTimedCapture needs { engine.memory.Game } {
-    let unnamed = FleetShipNaming {}
+    let unnamed = FleetShipNaming.new()
     walk_census(game_state, mut fleets, mut task_forces, mut ships, now, visit, mut names, { _ => () }, false, mut unnamed, { => Option<(u64, u64)>.None })
 }
 /// The same with the names and the crews of the ships. `quiet` answers the game's count of writes to crews, and nothing
@@ -142,17 +143,21 @@ priv fn walk_countries(state: u64, mut census: Census, mut fleets: Vec<FleetRow>
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         is_found = true
-        management(.Country(country))
-        let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
-        listed.pages(NO_FLEET) { _, page =>
-            let rows = engine.memory.gather(page.to_vec(), CENSUS_FLEET)
-            for row in 0..rows.len() {
-                let (tasks, id) = census_fleet(rows, row, country, mut census, mut fleets, mut names, management)?
-                walk_tasks(rows.object(row).address, id, tasks, mut census, mut task_forces, mut ships, now, visit, management, shape, wants_names, mut naming, quiet)
-            }
-        }?
+        walk_country(country, mut census, mut fleets, mut task_forces, mut ships, now, visit, mut names, management, shape, wants_names, mut naming, quiet)?
     }
     if !is_found { fail engine.memory.Refused { why: NO_COUNTRIES } }
+}
+
+priv fn walk_country(country: engine.memory.Country, mut census: Census, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>, management: (CensusVisit) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    management(.Country(country))
+    let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
+    listed.pages(NO_FLEET) { _, page =>
+        let rows = engine.memory.gather(page.to_vec(), CENSUS_FLEET)
+        for row in 0..rows.len() {
+            let (tasks, id) = census_fleet(rows, row, country, mut census, mut fleets, mut names, management)?
+            walk_tasks(rows.object(row).address, id, tasks, mut census, mut task_forces, mut ships, now, visit, management, shape, wants_names, mut naming, quiet)
+        }
+    }?
 }
 
 /// Adds the row of a fleet, and answers its task forces and its reference.
@@ -187,16 +192,22 @@ priv fn fleet_home(rows: engine.memory.Gathered<Fleet>, row: u64, mut provinces:
     if home == 0 { 0 } else { province_id(mut provinces, home)? }
 }
 
+/// Where `count` task forces of a list lie, and whether the list could be read as a whole there. If not it is read pointer
+/// by pointer, and one that is refused is 0.
+priv fn task_page(tasks: engine.memory.List, first: u32, count: u32) -> (Vec<u64>, bool) needs { engine.memory.Game } {
+    let page: Vec<u64> = []
+    let is_whole = (try engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }.pages("") { _, some => for pointer in some { page.push(pointer) } }).is_ok()
+    if !is_whole { page = [registered(.Some(tasks), first + i) ?? 0 for i in 0..count] }
+    (move page, is_whole)
+}
+
 /// The task forces of a fleet. One that is refused leaves its table and that of the ships without rows, and the census
 /// goes on.
 priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut census: Census, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), management: (CensusVisit) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
     let first: u32 = 0
     while first < tasks.count {
         let count = std.num.min((tasks.count - first).to_u64(), engine.memory.PAGE).to_u32()
-        let page: Vec<u64> = []
-        // A page that cannot be read as a whole is read pointer by pointer. Such a pointer has a reason of its own.
-        let is_whole = (try engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }.pages("") { _, some => for pointer in some { page.push(pointer) } }).is_ok()
-        if !is_whole { page = [registered(.Some(tasks), first + i) ?? 0 for i in 0..count] }
+        let (page, is_whole) = task_page(tasks, first, count)
         let rows = engine.memory.gather(move page, CENSUS_TASK)
         for row in 0..rows.len() {
             let from = now(1)
