@@ -1,0 +1,191 @@
+/// The mods that are installed here: those of the player's own folder and those of the Workshop.
+namespace content.layers
+
+/// An installed mod, usable or not. `workshop_item` is the item whose folder it lies in.
+priv struct Candidate {
+    item: content.layers.visual.InstalledMod
+    request: str
+    descriptor: str
+    document: Option<content.parser.Document>
+    source: Option<LayerSource>
+    replace_paths: Vec<Vec<u8>>
+    workshop_item: Option<str>
+}
+priv fn new_candidate(move id: str, move name: str, move request: str, move descriptor: str) -> Candidate {
+    Candidate { item: content.layers.visual.InstalledMod { id, name: name.clone(), recorded_id: name, source: "", problem: .None }, request, descriptor, document: .None, source: .None, replace_paths: [], workshop_item: .None }
+}
+priv fn unreadable(move id: str, name: str, move problem: str) -> Candidate {
+    let candidate = new_candidate(id, name.clone(), "", "")
+    candidate.item.problem = .Some(problem)
+    candidate
+}
+priv fn path_of(source: LayerSource) -> str { match source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
+
+priv fn replaced_paths(document: content.parser.Document) -> Vec<Vec<u8>> fails { content.Failure } {
+    let out: Vec<Vec<u8>> = []
+    for value in document.get_all("replace_path") {
+        let .Some(text) = value.scalar() else { fail content.Failure.invalid("replace_path is not a scalar") }
+        let end = text.len()
+        while end > 0 && text[end - 1] is '/' | '\\' { end -= 1 }
+        out.push(normalize_path(text[..end])?)
+    }
+    out
+}
+
+/// What the descriptor says of name, id and replaced folders.
+priv fn describe(mut candidate: Candidate, document: content.parser.Document) fails { content.Failure } {
+    let name = scalar(document, "name")? ?? ""
+    if name != "" { candidate.item.name = name }
+    candidate.item.recorded_id = mod_id(document, candidate.request)?
+    candidate.replace_paths = replaced_paths(document)?
+}
+priv fn local_source(document: content.parser.Document, user_dir: str) -> LayerSource needs { std.sys.Fs } fails { content.Failure } {
+    let folder = scalar(document, "path")?
+    let archive = scalar(document, "archive")?
+    if folder is .Some(text) && archive is .None {
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
+        return .Folder(source_path(user_dir, cut(text, 0, end), true, true) catch { content.Failure { why, .. } => fail content.Failure.invalid("its folder $text cannot be read: $why") })
+    }
+    if archive is .Some(text) && folder is .None {
+        return .Archive(source_path(user_dir, text, true, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $text cannot be read: $why") })
+    }
+    fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
+}
+priv fn local_mod(user_dir: str, file: str) -> Candidate needs { std.sys.Fs } {
+    let path = joined(joined(user_dir, "mod"), file)
+    let candidate = new_candidate("mod/$file", file.clone(), "mod/$file", path.clone())
+    let told = try fill_local(mut candidate, path, user_dir)
+    if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
+    candidate
+}
+priv fn fill_local(mut candidate: Candidate, path: str, user_dir: str) needs { std.sys.Fs } fails { content.Failure } {
+    let document = read_document(path)?
+    candidate.document = .Some(document.clone())
+    describe(mut candidate, document)?
+    let source = local_source(document, user_dir)?
+    candidate.item.source = path_of(source)
+    candidate.source = .Some(source)
+}
+priv fn workshop_mod(folder: str, item: str) -> Candidate needs { std.sys.Fs } {
+    let candidate = new_candidate("workshop/$item", item.clone(), "mod/ugc_$item.mod", joined(folder, "descriptor.mod"))
+    candidate.item.source = folder.clone()
+    candidate.workshop_item = .Some(item.clone())
+    let told = try fill_workshop(mut candidate, folder, item)
+    if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
+    candidate
+}
+priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { std.sys.Fs } fails { content.Failure } {
+    let names = matching(folder, "descriptor.mod", .File)?
+    if names.len() > 0 { candidate.descriptor = joined(folder, names[0]) }
+    let document = read_document(candidate.descriptor)?
+    candidate.document = .Some(document.clone())
+    describe(mut candidate, document)?
+    let claimed = scalar(document, "remote_file_id")? ?? ""
+    if claimed != "" && !same_mod_id(claimed, item) { fail content.Failure.invalid("it is installed in Workshop folder $item, but its descriptor names mod $claimed") }
+    let source: LayerSource = .Folder(folder.clone())
+    if scalar(document, "archive")? is .Some(archive) {
+        let name = last_name(archive)
+        if name == "" || (try normalize_text(name)) is .Err(_) { fail content.Failure.invalid("its archive $archive has no file name") }
+        source = .Archive(source_path(folder, name, true, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $archive cannot be read: $why") })
+    }
+    candidate.item.source = path_of(source)
+    candidate.source = .Some(source)
+}
+
+/// The entries of a folder. A missing folder has none; one that can't be listed is a problem of its own.
+priv fn entries_of(folder: str, mut problems: Vec<Candidate>) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(folder)
+    match move listed {
+        .Ok(entries) => entries
+        .Err(error) => {
+            if !(error.kind is .NotFound) { problems.push(unreadable("unreadable/$folder", folder, "this folder cannot be listed: ${error.kind.message()}")) }
+            []
+        }
+    }
+}
+
+/// Every installed mod once: a mod that the player's folder and the Workshop both know is the player's.
+priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<Candidate> needs { std.sys.Fs } fails { content.Failure } {
+    let found: Vec<Candidate> = []
+    let problems: Vec<Candidate> = []
+    let root: Option<str> = if game_dir == "" { .None } else { workshop_root(game_dir) }
+    if user_dir != "" {
+        for entry in entries_of(joined(user_dir, "mod"), mut problems) {
+            if stop is .Some(asked) && asked.requested() { fail cancelled() }
+            if entry.name.ends_with(".mod") && entry.kind is .File { found.push(local_mod(user_dir, entry.name)) }
+        }
+    }
+    let sources: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    let candidates: Vec<Candidate> = []
+    for candidate in move found {
+        if root is .Some(workshop) && candidate.source is .Some(source) {
+            let folder: str = match source { .Folder(path) => path.clone(), .Archive(path) => folder_of(path) }
+            if folder_of(folder) == workshop {
+                let item = last_name(folder)
+                candidate.item.id = "workshop/$item"
+                candidate.workshop_item = .Some(item.clone())
+                let claimed: str = if candidate.document is .Some(document) { quietly(document, "remote_file_id") } else { "" }
+                if claimed != "" && !same_mod_id(claimed, item) { candidate.item.problem = .Some("its descriptor names mod $claimed, but its folder is Workshop item $item") }
+            }
+        }
+        let fresh = if candidate.source is .Some(source) { sources.insert(path_of(source)) } else { true }
+        if fresh && ids.insert(candidate.item.id.clone()) { candidates.push(candidate) }
+    }
+    if root is .Some(workshop) {
+        for entry in entries_of(workshop, mut problems) {
+            if stop is .Some(asked) && asked.requested() { fail cancelled() }
+            if entry.kind is .File { continue }
+            let folder = joined(workshop, entry.name)
+            let real = try canonical(folder)
+            let candidate: Candidate = match real {
+                .Ok(path) => workshop_mod(path, entry.name)
+                .Err(failure) => unreadable("workshop/${entry.name}", entry.name, "its Workshop folder cannot be read: ${failure.why}")
+            }
+            if candidate.source is .Some(source) && sources.contains(path_of(source)) || !ids.insert(candidate.item.id.clone()) { continue }
+            if candidate.source is .Some(source) { let _ = sources.insert(path_of(source)) }
+            candidates.push(candidate)
+        }
+    }
+    for problem in move problems { if ids.insert(problem.item.id.clone()) { candidates.push(problem) } }
+    candidates
+}
+priv fn cancelled() -> content.Failure { content.Failure { cause: .Stopped, why: "Mod scan cancelled" } }
+
+/// The installed mod that a recording means by an id, and its descriptor. `claimed` are all ids of the recording.
+priv fn recorded_mod(candidates: Vec<Candidate>, id: str, claimed: Vec<str>) -> (LayerSource, Option<str>) fails { content.Refused } {
+    let matched: Vec<u64> = []
+    let by_file: Vec<u64> = []
+    for at in 0..candidates.len() {
+        let candidate: view Candidate = candidates[at]
+        let file = last_name(candidate.descriptor)
+        if file == id { by_file.push(at) }
+        // A descriptor whose own file name is another mod of the recording belongs to that one.
+        if candidate.request == "mod/$file" && file != id && claimed.contains(file) { continue }
+        if same_mod_id(candidate.item.recorded_id, id) || candidate.workshop_item is .Some(item) && same_mod_id(item, id) { matched.push(at) }
+    }
+    if matched.len() == 0 {
+        if by_file.len() != 1 { fail content.Refused { why: "not installed" } }
+        return usable(candidates[by_file[0]])?
+    }
+    if matched.len() > 1 {
+        let items: Vec<u64> = []
+        for at in matched { if candidates[at].workshop_item is .Some(item) && same_mod_id(item, id) { items.push(at) } }
+        if items.len() != 1 { fail content.Refused { why: "several installed descriptors have its id" } }
+        matched = items
+    }
+    usable(candidates[matched[0]])?
+}
+priv fn usable(candidate: Candidate) -> (LayerSource, Option<str>) fails { content.Refused } {
+    if candidate.item.problem is .Some(why) { fail content.Refused { why: why.clone() } }
+    let .Some(source) = candidate.source else { fail content.Refused { why: "not installed" } }
+    (source.clone(), if candidate.descriptor == "" { .None } else { .Some(candidate.descriptor.clone()) })
+}
+
+pub fn installed_mods(options: ResolveOptions, stop: Stop) -> Vec<content.layers.visual.InstalledMod> needs { content.Reading } fails { content.Failure } {
+    let out: Vec<content.layers.visual.InstalledMod> = []
+    for candidate in discover(options.game_dir, options.user_dir, .Some(stop))? { out.push(candidate.item.clone()) }
+    out.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)).then(a.id.cmp(b.id)) }
+    out
+}

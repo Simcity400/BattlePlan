@@ -291,7 +291,11 @@ fn mounts(list: &str) -> String {
         for name in &found.mod_descriptors { writeln!(out, "descriptor {name}").unwrap(); }
         for (at, why) in &found.withheld { writeln!(out, "withheld {at} {}", unsystem(why)).unwrap(); }
         for (at, why) in &found.withheld_causes { writeln!(out, "cause {at} {}", unsystem(why)).unwrap(); }
-        let stack = &found.layers;
+        answers(&mut out, &found.layers, work, step);
+    }
+    out
+}
+fn answers(out: &mut String, stack: &layers::ResolvedLayers, work: &Path, step: usize) {
         writeln!(out, "effective | {}", refused(stack.effective_paths().map(|paths| paths.map(|(path, layer)| [path, format!(" {layer}").as_bytes()].concat()).collect::<Vec<_>>()), listed)).unwrap();
         let shown: Vec<Vec<u8>> = stack.art_paths().map(<[u8]>::to_vec).collect();
         writeln!(out, "art | {}", listed(shown.clone())).unwrap();
@@ -322,6 +326,58 @@ fn mounts(list: &str) -> String {
         let mut lines = Vec::new();
         layers::content::diagnostics::observe(|| stack.read_uncovered("launcher.txt").ok()).1.append_to(&mut lines);
         writeln!(out, "told | {lines:?}").unwrap();
+}
+/// Recorded stacks: a pack, an installation and what the game was seen to load.
+fn recorded(list: &str) -> String {
+    use content_reader_layers::content::facts::Pack;
+    use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification};
+    let work = Path::new(list).parent().unwrap();
+    let mut out = String::new();
+    for line in lines(list) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        writeln!(out, "== {line}").unwrap();
+        let bytes = fs::read(parts[0]).unwrap();
+        let length = bytes.len() as u64;
+        let Ok(pack) = Pack::open(std::sync::Arc::new(bytes), 0, length) else { writeln!(out, "no pack").unwrap(); continue };
+        let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
+        let mut identity = Identity {
+            game_version: "1".into(), exe_hash: pack.exe_hash, exe_size: 1, vanilla_hash: pack.vanilla_hash,
+            dlc: of(layers::LayerRole::Dlc).map(|layer| Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: None }).collect(),
+            mods: of(layers::LayerRole::Mod).map(|layer| Mod { id: layer.id.clone(), display_name: format!("Mod {}", layer.id), declared_version: String::new(), hash: layer.hash }).collect(),
+            coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: Verification::Unchecked,
+        };
+        let ids = Roster { dlc: identity.dlc.iter().map(|dlc| dlc.id.clone()).collect(), mods: identity.mods.iter().map(|one| one.id.clone()).collect() };
+        let nth = |step: usize, from: usize| Roster { dlc: ids.dlc.iter().skip(from).step_by(step).cloned().collect(), mods: ids.mods.iter().skip(from).step_by(step).cloned().collect() };
+        let mut facts = Ok(std::sync::Arc::new(pack));
+        let mut loaded = Loaded::default();
+        match parts[3] {
+            "exact" => {}
+            "build" => identity.exe_hash = [9; 32],
+            "none" => facts = Err("this recording has no game facts".to_owned()),
+            "dlc" => identity.dlc.reverse(),
+            "mods" => { identity.mods.pop(); }
+            "absent" => loaded.absent = nth(2, 0),
+            "unproven" => { loaded.unproven = nth(2, 0); loaded.shadowed = nth(4, 0); }
+            "order" => { loaded.order = ids.clone(); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
+            "short" => { loaded.order = nth(2, 1); }
+            other => panic!("no variant called {other}"),
+        }
+        if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
+        let options = layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: work.join("cache") };
+        let found = match layers::playback(&identity, facts, &options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
+        // The tables of the executable are unit B2's.
+        for note in found.notes.iter().filter(|note| !note.contains("tables cannot be read") && !note.contains("another executable's")) { writeln!(out, "line {}", unsystem(note)).unwrap(); }
+        for one in &found.changed { writeln!(out, "changed {one} {} {}", hex(&one.recorded), hex(&one.installed)).unwrap(); }
+        writeln!(out, "as recorded {}", match found.as_recorded() { Ok(()) => "yes".into(), Err(why) => unsystem(&why) }).unwrap();
+        for (at, layer) in found.layers.layers.iter().enumerate() {
+            writeln!(out, "layer {at} {:?} {} | {} | {} | {}", layer.role, layer.id, one_line(layer.display_name().unwrap_or("-")), unsystem(layer.art_unmounted().unwrap_or("-")), unsystem(found.layers.unproven_layer(at).unwrap_or("-"))).unwrap();
+        }
+        writeln!(out, "dlc names {}", refused(found.layers.dlc_names(), |names| format!("{names:?}"))).unwrap();
+        writeln!(out, "language {:?} carried {}", found.layers.recorded_language(), found.layers.all_carried()).unwrap();
+        writeln!(out, "unproven {}", listed(found.layers.unproven_paths().into_iter().map(|(path, layer)| [path.as_slice(), format!(" {layer}").as_bytes()].concat()))).unwrap();
+        answers(&mut out, &found.layers, work, parts[4].parse().unwrap());
+        let _ = found.layers.report_uncovered_reads();
+        for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { writeln!(out, "reported {path} {}", refused(found.layers.read(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
     }
     out
 }
@@ -455,6 +511,7 @@ fn main() {
         "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
         "packs" => packs(&args[1]),
+        "recorded" => recorded(&args[1]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();

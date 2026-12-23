@@ -130,3 +130,10 @@ requests = [
     "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
+
+# A recorded stack: pack, game folder, user folder, what differs, and every how manyth file is read.
+packs = work.parent
+rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), ("pack-1.bin", game, "L:/battleplan-blood/stacks/uk", "exact", 9),
+        ("pack-1.bin", small, broken, "exact", 1), ("pack-1.bin", "", "", "none", 9)]
+rows += [(f"pack-made-{at}.bin", folder, who, how, 1) for at in range(50) for folder, who, how in [(small, ordered, ["exact", "build", "none", "dlc", "mods", "absent", "unproven", "order", "short"][at % 9])]]
+(packs / "recorded.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in (packs / name, *rest)) + "\n" for name, *rest in rows), encoding="utf-8", newline="\n")
