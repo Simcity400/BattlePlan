@@ -422,6 +422,7 @@ const PROVINCE: u64 = mask::<ProvinceRow>(&[
     "controller_area",
 ]);
 const STATE: u64 = mask::<StateRow>(&["owner", "controller", "continent"]);
+pub const CORE: [(TableId, u64); 4] = [(TableId::CountryLinks, LINK), (TableId::Countries, COUNTRY), (TableId::Provinces, PROVINCE), (TableId::States, STATE)];
 const LITERAL: u64 = mask::<LexicalTokenRow>(&["literal"]);
 const SPAN: u64 = mask::<replay_data::rows::WarRelationRow>(&["start_hour", "end_hour"]);
 const FOCUS_TOKEN: usize = column::<replay_data::rows::CompletedFocusRow>("token");

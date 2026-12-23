@@ -1,5 +1,7 @@
 use app_state::details::Fit;
+use content_reader_military::special_projects::{Catalog, PrototypeOption, PrototypeReward};
 use dashboard_base::products::game_text::{EntityKind, GameRun};
+use dashboard_text::triggers::world::CORE;
 use dataset::State;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,7 +15,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::TextValue;
 
 use super::Spec;
-use super::game_text::{Described, Kept, ProjectAt, Text};
+use super::game_text::{Described, Iteration, Kept, ProjectAt, Text};
 use super::reading::{Handle, Missing};
 
 pub const PROJECT: &str = native_research::special_projects_live_view::DETAIL;
@@ -158,7 +160,7 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
     }
 }
 
-fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
+fn option_label(names: &dataset::Names, option: &PrototypeOption) -> String {
     let localised = |key: &str| if names.is_withheld(key) { Ok(Some(dataset::WITHHELD_LABEL.to_owned())) } else { names.get(key).map(|name| name.filter(|name| !name.trim().is_empty())) };
     let key = option.name.as_deref().unwrap_or(&option.token);
     let described = || option.description.as_deref().map_or(Ok(None), localised);
@@ -250,26 +252,27 @@ fn parse_entity(subject: &str) -> Option<(EntityKind, &str)> {
     (!token.is_empty()).then_some((kind, token))
 }
 
-pub fn project_tables() -> Vec<TableId> {
-    let mut tables = super::game_text::technology_tables();
-    tables.extend([
-        TableId::Projects,
-        TableId::ProjectHistory,
-        TableId::ProjectPrograms,
-        TableId::ProjectBreakthroughs,
-        TableId::Scientists,
-        TableId::ScientistSkills,
-        TableId::ScientistDaily,
-        TableId::CharacterRoleTraits,
-        TableId::Characters,
-        TableId::LexicalTokens,
-        TableId::SliceReads,
-        TableId::CountryLinks,
-        TableId::ModifierDefinitions,
-    ]);
-    tables.sort_unstable();
-    tables.dedup();
-    tables
+const WINDOW: [TableId; 14] = [
+    TableId::Projects,
+    TableId::ProjectHistory,
+    TableId::ProjectPrograms,
+    TableId::ProjectBreakthroughs,
+    TableId::Scientists,
+    TableId::ScientistSkills,
+    TableId::ScientistDaily,
+    TableId::CharacterRoleTraits,
+    TableId::Characters,
+    TableId::LexicalTokens,
+    TableId::SliceReads,
+    TableId::CountryLinks,
+    TableId::ModifierDefinitions,
+    TableId::RaidFacilities,
+];
+const PROVINCE_STATE: u64 = replay_data::rows::mask::<replay_data::rows::ProvinceRow>(&["state"]);
+const CHOICE: [TableId; 5] = [TableId::Projects, TableId::ProjectHistory, TableId::LexicalTokens, TableId::SliceReads, TableId::CountryLinks];
+
+fn whole(tables: &[TableId]) -> impl Iterator<Item = (TableId, u64)> + '_ {
+    tables.iter().map(|&table| (table, u64::MAX))
 }
 
 fn text_of(handle: &Handle, owner: Option<&Kept>) -> Result<Arc<Text>, String> {
@@ -366,46 +369,154 @@ fn project(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -> (
             }
         }
     }
-    let tables = project_tables();
-    let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
-        Some(Ok(frame)) => frame,
-        Some(Err(missing_read)) => {
-            shown.push(TipRow::new(missing_text(&missing_read), text(String::new())));
-            return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links);
-        }
-        None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
-    };
-    let hours: Vec<i32> = completion_marker(&frame)
-        .ok()
-        .and_then(|marker| frame.complete::<tables::ProjectHistory>().ok().map(|rows| (marker, rows)))
-        .map(|(marker, rows)| {
-            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local), marker).into_iter().map(|(_, row)| row.date).collect();
-            hours.sort_unstable();
-            hours.dedup();
-            hours
-        })
-        .unwrap_or_default();
-    let owners = owners_of(&frame, subject.slot);
-    let templated = frame.complete::<tables::ScientistDaily>().is_ok_and(|rows| rows.iter().any(|row| owners.contains(&row.country) && matches!(row.template_visibility, Recorded::Value(Some(1)))));
-    let mut asked: Vec<(i32, &[TableId])> = hours.iter().map(|&at| (at, tables.as_slice())).collect();
-    if templated {
-        asked.push((native_research::detail::project::daily_read(TableId::ScientistDaily, hour), dashboard_text::triggers::RECORDED_TABLES));
-    }
-    let mut second = if asked.is_empty() { Vec::new() } else { handle.rows(&asked) }.into_iter().map(|read| read.map_err(|missing_read| missing_text(&missing_read)));
-    let choices: BTreeMap<i32, Result<DecodedFrame, String>> = hours.iter().copied().zip(second.by_ref()).collect();
-    let world = second.next().unwrap_or_else(|| Err(NO_ROW.to_owned()));
-    let facts = handle.facts();
-    let names = &*facts.names;
-    let text_content = text_of(handle, owner);
-    let reads = Reads { frame: &frame, world: world.as_ref().map_err(String::as_str), choices: &choices };
-    dossier(&mut shown, &reads, names, text_content.as_deref().map_err(String::as_str), &subject, hour);
+    let shown = page(handle, owner, shown.clone(), &subject, hour).unwrap_or_else(|missing_read| {
+        shown.push(TipRow::new(missing_text(&missing_read), text(String::new())));
+        shown
+    });
     (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links)
 }
 
-struct Reads<'r> {
-    frame: &'r DecodedFrame,
-    world: Result<&'r DecodedFrame, &'r str>,
-    choices: &'r BTreeMap<i32, Result<DecodedFrame, String>>,
+fn page(handle: &Handle, owner: Option<&Kept>, head: Shown, subject: &ProjectSubject, hour: i32) -> Result<Shown, Missing> {
+    let names = &*handle.facts().names;
+    let content = text_of(handle, owner);
+    let content = content.as_deref().map_err(String::as_str);
+    let mut now = handle.at(&[hour], whole(&WINDOW).chain(CORE));
+    let first = now.look_once(|frame| first(frame, names, content, subject))?;
+    let other = first.as_ref().map(|first| Other { outputs: outputs(handle, now.found(), content, first, subject.slot), visible: visible(handle, content, &first.templated, subject.slot, hour) });
+    now.look_once(|frame| {
+        let mut shown = head.clone();
+        dossier(&mut shown, frame, names, content, first.as_ref().zip(other.as_ref()), subject);
+        shown
+    })
+}
+
+struct First<'c> {
+    project: ProjectRow,
+    token: Result<String, String>,
+    at: ProjectAt,
+    output: Result<Described, String>,
+    listing: Vec<ProjectHistoryRow>,
+    attempts: Result<Vec<Attempt<'c>>, String>,
+    templated: Vec<Templated>,
+}
+
+struct Attempt<'c> {
+    earlier: bool,
+    row: ProjectHistoryRow,
+    label: String,
+    chosen: Result<&'c PrototypeOption, String>,
+}
+
+struct Templated {
+    country: u32,
+    character: u32,
+    path: String,
+    line: u32,
+}
+
+struct Other {
+    outputs: Vec<Result<Iteration, String>>,
+    visible: BTreeMap<(u32, u32), Result<bool, String>>,
+}
+
+fn catalog_of<'c>(content: Result<&'c Text, &str>) -> Result<&'c Catalog, String> {
+    content.map_err(str::to_owned).and_then(|content| content.projects.as_deref().map_err(Clone::clone))
+}
+
+fn first<'c>(frame: &DecodedFrame, names: &dataset::Names, content: Result<&'c Text, &str>, subject: &ProjectSubject) -> Option<First<'c>> {
+    let project: ProjectRow = frame.complete::<tables::Projects>().ok()?.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local)?.clone();
+    let token = spelled(frame, project.definition_id);
+    let catalog = catalog_of(content);
+    let at = ProjectAt { owner: subject.owner, local: subject.local, scientist: scientist_of(frame, &project), facility: facility_of(frame, &project) };
+    let output = content.map_err(str::to_owned).and_then(|content| {
+        let token = token.as_ref().map_err(Clone::clone)?;
+        let definition = catalog.as_ref().map_err(Clone::clone)?.projects.iter().find(|(name, _)| name.eq_ignore_ascii_case(token)).map(|(_, definition)| definition).ok_or(NO_DEFINITION)?;
+        Ok(content.project_output(frame, subject.slot, at.clone(), &definition.output))
+    });
+    let owners = owners_of(frame, subject.slot);
+    let templated = frame
+        .complete::<tables::ScientistDaily>()
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| owners.contains(&row.country) && matches!(native_research::detail::project::visibility_without_world(row), Ok(None)))
+                .filter_map(|row| native_research::detail::project::visibility_origin(row).ok().map(|(path, line)| Templated { country: row.country, character: row.character, path: path.to_owned(), line }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let listing = frame.complete::<tables::ProjectHistory>().map(|rows| native_research::detail::project::history_of(rows, project.owner, project.local_id)).map_err(|why| why.to_string());
+    let attempts = listing.as_ref().map_err(Clone::clone).and_then(|listing| Ok(attempts(frame, names, listing, completion_marker(frame)?, token.as_deref().ok().zip(catalog.ok()))));
+    let listing = listing.unwrap_or_default().into_iter().cloned().collect();
+    Some(First { project, token, at, output, listing, attempts, templated })
+}
+
+fn attempts<'c>(frame: &DecodedFrame, names: &dataset::Names, listing: &[&ProjectHistoryRow], marker: u32, defined: Option<(&str, &'c Catalog)>) -> Vec<Attempt<'c>> {
+    native_research::detail::project::attempts(listing, marker)
+        .into_iter()
+        .map(|(earlier, row)| {
+            let reward = spelled(frame, row.prototype_reward_handle);
+            let option = spelled(frame, row.option_handle);
+            let authored = reward.as_ref().ok().zip(defined).and_then(|(reward, (token, catalog))| catalog.reward_named(token, reward).ok());
+            let (reward_name, option_name) = match authored {
+                Some(found) => {
+                    let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
+                    let option_name = option.as_ref().map_or_else(
+                        |why| plain(&dash(why)),
+                        |option| found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).map_or_else(|| plain(&named(names, option)), |candidate| option_label(names, candidate)),
+                    );
+                    (reward_name, option_name)
+                }
+                None => (
+                    reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))),
+                    option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option))),
+                ),
+            };
+            let unnamed = option.as_ref().is_ok_and(|token| option_name.eq_ignore_ascii_case(token));
+            let label = if unnamed || reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
+            let chosen = match (authored, &option) {
+                (Some(found), Ok(option)) => chosen(found, option),
+                (None, _) => Err(reward.as_ref().err().cloned().unwrap_or_else(|| NO_DEFINITION.to_owned())),
+                (_, Err(why)) => Err(why.clone()),
+            };
+            Attempt { earlier, row: row.clone(), label, chosen }
+        })
+        .collect()
+}
+
+fn outputs(handle: &Handle, found: impl Iterator<Item = (TableId, u64)>, content: Result<&Text, &str>, first: &First<'_>, slot: u32) -> Vec<Result<Iteration, String>> {
+    let attempts = first.attempts.as_deref().unwrap_or_default();
+    let mut out: Vec<Result<Iteration, String>> = attempts.iter().map(|attempt| Err(attempt.chosen.as_ref().err().cloned().unwrap_or_else(|| content.err().unwrap_or(NO_ROW).to_owned()))).collect();
+    let Ok(content) = content else { return out };
+    let asked: Vec<(usize, &ProjectHistoryRow, &PrototypeOption)> = attempts.iter().enumerate().filter_map(|(at, attempt)| Some((at, &attempt.row, *attempt.chosen.as_ref().ok()?))).collect();
+    let mut hours: Vec<i32> = asked.iter().map(|(_, row, _)| row.date).collect();
+    hours.sort_unstable();
+    hours.dedup();
+    let listing: Vec<&ProjectHistoryRow> = first.listing.iter().collect();
+    let project = &first.project;
+    let read = handle.at(&hours, whole(&CHOICE).chain(CORE).chain(found)).look(|then| {
+        asked
+            .iter()
+            .filter(|(_, row, _)| row.date == then.hour)
+            .map(|&(at, row, option)| {
+                let proven = choice_proven(then, &listing, row, project, slot);
+                (at, proven.map(|()| content.iteration(then, slot, project.owner, project.local_id, scopes(then, row), &option.output)))
+            })
+            .collect::<Vec<_>>()
+    });
+    for (hour, read) in hours.into_iter().zip(read) {
+        match read {
+            Ok(read) => read.into_iter().for_each(|(at, output)| out[at] = output),
+            Err(missing_read) => asked.iter().filter(|(_, row, _)| row.date == hour).for_each(|&(at, ..)| out[at] = Err(missing_text(&missing_read))),
+        }
+    }
+    out
+}
+
+fn visible(handle: &Handle, content: Result<&Text, &str>, templated: &[Templated], slot: u32, hour: i32) -> BTreeMap<(u32, u32), Result<bool, String>> {
+    let (Ok(content), false) = (content, templated.is_empty()) else { return BTreeMap::new() };
+    let hour = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
+    let read = handle.at(&[hour], CORE).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
+    let read = read.unwrap_or_else(|missing_read| templated.iter().map(|_| Err(missing_text(&missing_read))).collect());
+    templated.iter().map(|of| (of.country, of.character)).zip(read).collect()
 }
 
 fn owners_of(frame: &DecodedFrame, slot: u32) -> Vec<u32> {
@@ -429,36 +540,27 @@ fn person(frame: &DecodedFrame, names: &dataset::Names, reference: u64) -> TipVa
     }
 }
 
-fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content: Result<&Text, &str>, subject: &ProjectSubject, hour: i32) {
-    let frame = reads.frame;
-    let read = frame.complete::<tables::SliceReads>().ok().and_then(|reads| replay_data::sliced::read_hour(reads, TableId::Projects, subject.owner));
-    match read {
+fn dossier(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, content: Result<&Text, &str>, read: Option<(&First<'_>, &Other)>, subject: &ProjectSubject) {
+    let hour = frame.hour;
+    let sliced = frame.complete::<tables::SliceReads>().ok().and_then(|reads| replay_data::sliced::read_hour(reads, TableId::Projects, subject.owner));
+    match sliced {
         Some(read) if widget_data::date::same_day(read, hour) => {}
         read => shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_day(read))))),
     }
-    let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
-    let Some(project) = project else {
+    let Some((first, other)) = read else {
         shown.push(TipRow::new(crate::missing::BLANK_VALUE, text(String::new())));
         return;
     };
-    let token = spelled(frame, project.definition_id);
-    let projects = content.map_err(str::to_owned).and_then(|content| content.projects.clone());
-    let definition = match (&token, &projects) {
-        (Ok(token), Ok(catalog)) => catalog.projects.iter().find(|(name, _)| name.eq_ignore_ascii_case(token)).map(|(_, definition)| definition).ok_or(NO_DEFINITION.to_owned()),
-        (Err(why), _) | (_, Err(why)) => Err(why.clone()),
-    };
-    let at = ProjectAt { owner: subject.owner, local: subject.local, scientist: scientist_of(frame, &project), facility: facility_of(frame, &project) };
-    pending(shown, frame, names, content, &project, token.as_deref().map_err(String::as_str), projects.as_deref().map_err(String::as_str), subject, &at, hour);
-    iterations(shown, reads, names, content, &project, token.as_deref().map_err(String::as_str), projects.as_deref().map_err(String::as_str), subject.slot);
+    pending(shown, frame, names, content, first, subject.slot);
+    iterations(shown, names, first, &other.outputs, subject.slot);
     shown.push(heading(OUTPUT));
-    match (content, &definition) {
-        (Ok(content), Ok(definition)) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &definition.output), subject.slot, hour),
-        (Err(why), _) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
-        (_, Err(why)) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
+    match &first.output {
+        Ok(output) => effects_rows(shown, output, subject.slot, hour),
+        Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
     }
-    variables(shown, &project);
+    variables(shown, &first.project);
     let owners = owners_of(frame, subject.slot);
-    scientists(shown, frame, names, &owners, content, reads.world, subject.slot);
+    scientists(shown, frame, names, &owners, content, &other.visible);
     breakthroughs(shown, frame, names, &owners);
     facilities(shown, frame, names, &owners);
 }
@@ -489,23 +591,12 @@ fn facility_of(frame: &DecodedFrame, project: &ProjectRow) -> Result<Option<(u32
     }
     let id = (project.program_reference >> 32) as u32;
     let facility = frame.complete::<tables::RaidFacilities>().map_err(|why| why.to_string())?.iter().find(|row| row.id == id).map(|row| row.province).ok_or(NO_ROW)?;
-    let state = frame.complete::<tables::Provinces>().map_err(|why| why.to_string())?.iter().find(|row| row.id == facility).map(|row| row.state).ok_or(NO_ROW)?;
+    let state = frame.complete_fields::<tables::Provinces>(PROVINCE_STATE).map_err(|why| why.to_string())?.iter().find(|row| row.id == facility).map(|row| row.state).ok_or(NO_ROW)?;
     Ok(Some((facility, state)))
 }
 
-#[expect(clippy::too_many_arguments, reason = "the pending reward reads the project, its definition, the hour's rows and the evaluator together")]
-fn pending(
-    shown: &mut Shown,
-    frame: &DecodedFrame,
-    names: &dataset::Names,
-    content: Result<&Text, &str>,
-    project: &ProjectRow,
-    token: Result<&str, &str>,
-    catalog: Result<&content_reader_military::special_projects::Catalog, &str>,
-    subject: &ProjectSubject,
-    at: &ProjectAt,
-    hour: i32,
-) {
+fn pending(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, content: Result<&Text, &str>, first: &First<'_>, slot: u32) {
+    let (project, hour) = (&first.project, frame.hour);
     if project.completed != 0 {
         return;
     }
@@ -518,7 +609,7 @@ fn pending(
     let found = (|| -> Result<_, String> {
         let reward_token = reward_token.clone()?;
         let ordinal = runtime.pending_ordinal.ok_or(NO_ROW)?;
-        catalog.map_err(str::to_owned)?.reward_at(token.map_err(str::to_owned)?, ordinal, &reward_token)
+        catalog_of(content)?.reward_at(first.token.as_ref().map_err(Clone::clone)?, ordinal, &reward_token)
     })();
     match found {
         Ok(reward) => {
@@ -530,7 +621,7 @@ fn pending(
             for option in &reward.options {
                 shown.push(TipRow::new(OPTION, text(option_label(names, option))).strong());
                 match content {
-                    Ok(content) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &option.output), subject.slot, hour),
+                    Ok(content) => effects_rows(shown, &content.project_output(frame, slot, first.at.clone(), &option.output), slot, hour),
                     Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
                 }
             }
@@ -543,89 +634,39 @@ fn pending(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "an iteration reads the listing, its own hour's rows, the project's definition and the evaluator together")]
-fn iterations(
-    shown: &mut Shown,
-    reads: &Reads<'_>,
-    names: &dataset::Names,
-    content: Result<&Text, &str>,
-    project: &ProjectRow,
-    token: Result<&str, &str>,
-    catalog: Result<&content_reader_military::special_projects::Catalog, &str>,
-    slot: u32,
-) {
-    let frame = reads.frame;
-    shown.push(TipRow::new(ITERATIONS, TipValue::Figure(project.state.iterations.max(0).to_string())).strong());
-    let listing = match frame.complete::<tables::ProjectHistory>() {
-        Ok(rows) => native_research::detail::project::history_of(rows, project.owner, project.local_id),
-        Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why.to_string())))),
+fn iterations(shown: &mut Shown, names: &dataset::Names, first: &First<'_>, outputs: &[Result<Iteration, String>], slot: u32) {
+    shown.push(TipRow::new(ITERATIONS, TipValue::Figure(first.project.state.iterations.max(0).to_string())).strong());
+    let attempts = match &first.attempts {
+        Ok(attempts) => attempts,
+        Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(why)))),
     };
-    let marker = match completion_marker(frame) {
-        Ok(marker) => marker,
-        Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why)))),
-    };
-    let split = native_research::detail::project::attempts(&listing, marker);
-    let (earlier, current): (Vec<_>, Vec<_>) = split.into_iter().partition(|(earlier, _)| *earlier);
     let header = names.get(OUTPUTS_HEADER).ok().flatten().map(|header| header.trim().to_owned());
-    let list = |shown: &mut Shown, rows: Vec<(bool, &ProjectHistoryRow)>| {
-        for (_, row) in rows {
-            let reward = spelled(frame, row.prototype_reward_handle);
-            let option = spelled(frame, row.option_handle);
-            let authored = match (&reward, catalog, token) {
-                (Ok(reward_token), Ok(catalog), Ok(token)) => catalog.reward_named(token, reward_token).ok(),
-                _ => None,
-            };
-            let (reward_name, option_name) = match (&reward, authored) {
-                (Ok(_), Some(found)) => {
-                    let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
-                    let option_name = option.as_ref().map_or_else(
-                        |why| plain(&dash(why)),
-                        |option| found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).map_or_else(|| plain(&named(names, option)), |candidate| option_label(names, candidate)),
-                    );
-                    (reward_name, option_name)
-                }
-                _ => (
-                    reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))),
-                    option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option))),
-                ),
-            };
-            let unnamed = option.as_ref().is_ok_and(|token| option_name.eq_ignore_ascii_case(token));
-            let label = if unnamed || reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
-            shown.push(indented(TipRow::new(format_day(row.date), text(label))));
-            let chosen = match (authored, &option) {
-                (Some(found), Ok(option)) => chosen(found, option),
-                (None, _) => Err(reward.as_ref().err().cloned().unwrap_or_else(|| NO_DEFINITION.to_owned())),
-                (_, Err(why)) => Err(why.clone()),
-            };
-            let output = (|| -> Result<super::game_text::Iteration, String> {
-                let option = chosen?;
-                let content = content.map_err(str::to_owned)?;
-                let then = reads.choices.get(&row.date).ok_or(NO_ROW)?.as_ref().map_err(Clone::clone)?;
-                choice_proven(then, &listing, row, project, slot)?;
-                Ok(content.iteration(then, slot, project.owner, project.local_id, scopes(then, row), &option.output))
-            })();
+    let list = |shown: &mut Shown, earlier: bool| {
+        for (attempt, output) in attempts.iter().zip(outputs).filter(|(attempt, _)| attempt.earlier == earlier) {
+            shown.push(indented(TipRow::new(format_day(attempt.row.date), text(attempt.label.as_str()))));
             match output {
                 Ok(iteration) if iteration.no_changes => shown.push(indented(TipRow::new(OUTPUT, text(NO_CHANGES)))),
                 Ok(iteration) => {
                     let from = shown.rows.len();
-                    effects_rows(shown, &iteration.described, slot, row.date);
+                    effects_rows(shown, &iteration.described, slot, attempt.row.date);
                     if shown.rows.get(from).is_some_and(|row| Some(&row.label) == header.as_ref()) {
                         shown.rows.remove(from);
                         shown.links.iter_mut().filter(|(at, _)| *at > from).for_each(|(at, _)| *at -= 1);
                     }
                 }
-                Err(why) => shown.push(indented(TipRow::new(OUTPUT, dash(&why)))),
+                Err(why) => shown.push(indented(TipRow::new(OUTPUT, dash(why)))),
             }
         }
     };
-    list(shown, current);
-    if !earlier.is_empty() {
-        shown.push(TipRow::new(EARLIER, TipValue::Figure(earlier.len().to_string())).strong());
-        list(shown, earlier);
+    list(shown, false);
+    let earlier = attempts.iter().filter(|attempt| attempt.earlier).count();
+    if earlier > 0 {
+        shown.push(TipRow::new(EARLIER, TipValue::Figure(earlier.to_string())).strong());
+        list(shown, true);
     }
 }
 
-fn chosen<'c>(reward: &'c content_reader_military::special_projects::PrototypeReward, option: &str) -> Result<&'c content_reader_military::special_projects::PrototypeOption, String> {
+fn chosen<'c>(reward: &'c PrototypeReward, option: &str) -> Result<&'c PrototypeOption, String> {
     let mut options = reward.options.iter().filter(|candidate| candidate.token.eq_ignore_ascii_case(option));
     let found = options.next().ok_or(CHOSEN_ABSENT)?;
     if options.any(|other| other.output != found.output) {
@@ -670,7 +711,7 @@ fn scopes(frame: &DecodedFrame, row: &ProjectHistoryRow) -> dashboard_effects::e
     let facility = match u32::try_from(context.province) {
         Ok(0) | Err(_) => Ok(None),
         Ok(province) => frame
-            .complete::<tables::Provinces>()
+            .complete_fields::<tables::Provinces>(PROVINCE_STATE)
             .map_err(|why| why.to_string())
             .and_then(|rows| rows.iter().find(|row| row.id == province).map(|row| Some((province, row.state))).ok_or_else(|| NO_ROW.to_owned())),
     };
@@ -700,14 +741,14 @@ fn variables(shown: &mut Shown, project: &ProjectRow) {
     }
 }
 
-fn visibility(row: &ScientistDailyRow, content: Result<&Text, &str>, world: Result<&DecodedFrame, &str>, slot: u32) -> TipValue {
+fn visibility(row: &ScientistDailyRow, content: Result<&Text, &str>, visible: &BTreeMap<(u32, u32), Result<bool, String>>) -> TipValue {
     use native_research::detail::project::{visibility_origin, visibility_without_world};
     let verdict = visibility_without_world(row).map_err(str::to_owned).and_then(|verdict| match verdict {
         Some(visible) => Ok(visible),
         None => {
-            let (path, line) = visibility_origin(row)?;
-            let content = content.map_err(str::to_owned)?;
-            content.visible(world.map_err(str::to_owned)?, slot, row.character, path, line)
+            visibility_origin(row)?;
+            content.map_err(str::to_owned)?;
+            visible.get(&(row.country, row.character)).cloned().unwrap_or_else(|| Err(NO_ROW.to_owned()))
         }
     });
     match verdict {
@@ -717,7 +758,7 @@ fn visibility(row: &ScientistDailyRow, content: Result<&Text, &str>, world: Resu
     }
 }
 
-fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32], content: Result<&Text, &str>, world: Result<&DecodedFrame, &str>, slot: u32) {
+fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32], content: Result<&Text, &str>, visible: &BTreeMap<(u32, u32), Result<bool, String>>) {
     let rows = match frame.complete::<tables::Scientists>() {
         Ok(rows) => rows,
         Err(why) => {
@@ -767,7 +808,7 @@ fn scientists(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, o
         };
         shown.push(indented(TipRow::new(TRAITS, held)));
         let visible = match &observed {
-            Ok(Some(row)) => visibility(row, content, world, slot),
+            Ok(Some(row)) => visibility(row, content, visible),
             Ok(None) => dash(NO_ROW),
             Err(why) => dash(&why.to_string()),
         };
@@ -867,14 +908,11 @@ fn technology(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -
     let name = named(&facts.names, &token);
     let mut shown = Shown::default();
     shown.push(heading(EFFECTS));
-    let tables = super::game_text::technology_tables();
-    match handle.rows(&[(hour, &tables)]).pop() {
-        Some(Ok(frame)) => match text_of(handle, owner) {
-            Ok(content) => effects_rows(&mut shown, &content.technology(&frame, slot, &token, database_index), slot, hour),
-            Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(&why)))),
-        },
-        Some(Err(missing_read)) => return (gap_or_missing(&plain(&name), hour, &missing_read), Vec::new()),
-        None => shown.push(indented(TipRow::new(EFFECTS, dash(NO_ROW)))),
+    let content = text_of(handle, owner);
+    match handle.at(&[hour], CORE).look_once(|frame| content.as_ref().map(|content| content.technology(frame, slot, &token, database_index))) {
+        Ok(Ok(described)) => effects_rows(&mut shown, &described, slot, hour),
+        Ok(Err(why)) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
+        Err(missing_read) => return (gap_or_missing(&plain(&name), hour, &missing_read), Vec::new()),
     }
     (Tooltip::new(plain(&name), Some(hour), shown.rows, NOWHERE), shown.links)
 }

@@ -1,10 +1,12 @@
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dashboard_live::live::{Ask, Counts, Generation, Live, OnReader, Refusal};
 use dataset::{Instance, Registration, State};
+use replay_data::rows::TableId;
+use replay_frame::frame::{DecodedFrame, SharedView, discovering_fields, not_declared};
 
+const NOT_FINISHED: &str = "the read was not finished";
 pub const NO_READER: &str = "This window reads only through the recording’s reader.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,12 +21,26 @@ pub fn registered(name: &str) -> Option<Registration> {
     native_production::detail::query(name).or_else(|| native_naval::detail::query(name)).or_else(|| catalogue::dataset(name))
 }
 
+type Fields = BTreeMap<TableId, u64>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowCounts {
+    pub batches: usize,
+    pub tables: usize,
+    pub columns: usize,
+}
+
+#[derive(Default)]
+struct Declared {
+    fields: Fields,
+    counts: RowCounts,
+}
+
 pub struct Handle {
     on: Arc<OnReader>,
     live: Live,
     asker: recording::Asker,
-    declared: Mutex<BTreeSet<replay_data::rows::TableId>>,
-    row_batches: AtomicU64,
+    declared: Mutex<Declared>,
 }
 
 impl Handle {
@@ -32,7 +48,7 @@ impl Handle {
         let shared = branch.reader();
         let on = Arc::new(OnReader::new(shared.reader().clone(), shared.line().clone(), shared.facts().clone()).keeping_rows_of(shared));
         let asker = on.reader().asker();
-        Self { live: Live::on_reader(Arc::clone(&on), registered, catalogue::recorded_series), on, asker, declared: Mutex::default(), row_batches: AtomicU64::new(0) }
+        Self { live: Live::on_reader(Arc::clone(&on), registered, catalogue::recorded_series), on, asker, declared: Mutex::default() }
     }
 
     pub fn read(&self, instances: &[Instance], hour: i32) -> Vec<Table> {
@@ -51,20 +67,36 @@ impl Handle {
                     Refusal::Outside { first, last } => Missing::Refused(format!("outside the recorded hours {first} to {last}")),
                     Refusal::Beyond { through } => Missing::Refused(format!("hours after {through} are not recorded yet")),
                     Refusal::Refused { name, detail } => Missing::Refused(format!("{name}: {detail}")),
-                    Refusal::Cancelled | Refusal::Late | Refusal::Superseded => Missing::Refused("the read was not finished".to_owned()),
+                    Refusal::Cancelled | Refusal::Late | Refusal::Superseded => Missing::Refused(NOT_FINISHED.to_owned()),
                 })
             })
             .collect()
     }
 
-    pub fn rows(&self, asked: &[(i32, &[replay_data::rows::TableId])]) -> Vec<Result<replay_frame::frame::DecodedFrame, Missing>> {
+    pub(crate) fn at<'h>(&'h self, hours: &[i32], start: impl IntoIterator<Item = (TableId, u64)>) -> Rows<'h> {
+        let mut rows = Rows { handle: self, frames: hours.iter().map(|&hour| (hour, None)).collect(), needed: Fields::new(), found: Fields::new() };
+        start.into_iter().for_each(|(table, fields)| need(&mut rows.needed, table, fields));
+        rows
+    }
+
+    fn rows(&self, asked: &[(i32, Vec<(TableId, u64)>)]) -> Vec<Result<DecodedFrame, Missing>> {
         let (reader, line) = (self.on.reader(), self.on.line());
         {
             let mut declared = self.declared.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = declared.len();
-            declared.extend(asked.iter().flat_map(|(_, tables)| tables.iter().copied()));
-            if declared.len() != before {
-                let wanted: Vec<recording::Interest> = declared.iter().flat_map(|&table| columns(table)).map(|column| recording::Interest { column, keys: recording::Keys::All }).collect();
+            let before = declared.fields.clone();
+            for &(table, fields) in asked.iter().flat_map(|(_, tables)| tables) {
+                need(&mut declared.fields, table, fields);
+                declared.counts.tables += 1;
+                declared.counts.columns += columns(table, fields).count();
+            }
+            declared.counts.batches += 1;
+            if declared.fields != before {
+                let wanted: Vec<recording::Interest> = declared
+                    .fields
+                    .iter()
+                    .flat_map(|(&table, &fields)| std::iter::once(recording::Field::Alive).chain(columns(table, fields)).map(move |field| recording::ColumnId { table: table.into(), field }))
+                    .map(|column| recording::Interest { column, keys: recording::Keys::All })
+                    .collect();
                 self.asker.declare(line, &wanted);
             }
         }
@@ -72,11 +104,10 @@ impl Handle {
         let slots: Vec<_> = asked
             .iter()
             .map(|(hour, tables)| {
-                let tables: Vec<recording::TableId> = tables.iter().map(|&table| recording::TableId::from(table)).collect();
-                batch.rows(&recording::At { revision: reader.revision(), line: line.id, hour: *hour }, &tables)
+                let tables: Vec<(recording::TableId, u64)> = tables.iter().map(|&(table, fields)| (table.into(), fields)).collect();
+                batch.rows_masked(&recording::At { revision: reader.revision(), line: line.id, hour: *hour }, &tables)
             })
             .collect();
-        self.row_batches.fetch_add(1, Ordering::Relaxed);
         let mut answers = batch.run(None);
         slots
             .into_iter()
@@ -86,14 +117,14 @@ impl Handle {
                     recording::Refusal::Outside { first, last } => Missing::Refused(format!("outside the recorded hours {first} to {last}")),
                     recording::Refusal::Beyond { through } => Missing::Refused(format!("hours after {through} are not recorded yet")),
                     recording::Refusal::Refused { name, detail } => Missing::Refused(format!("{name}: {detail}")),
-                    recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded => Missing::Refused("the read was not finished".to_owned()),
+                    recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded => Missing::Refused(NOT_FINISHED.to_owned()),
                 })
             })
             .collect()
     }
 
-    pub fn row_batches(&self) -> u64 {
-        self.row_batches.load(Ordering::Relaxed)
+    pub fn row_counts(&self) -> RowCounts {
+        self.declared.lock().unwrap_or_else(PoisonError::into_inner).counts
     }
 
     pub fn facts(&self) -> &dataset::Facts {
@@ -109,8 +140,96 @@ impl Handle {
     }
 }
 
-fn columns(table: replay_data::rows::TableId) -> impl Iterator<Item = recording::ColumnId> {
-    let recorded = recording::TableId::from(table);
-    let values = (0..table.schema().len()).map(|column| recording::Field::Value(u16::try_from(column).unwrap_or(u16::MAX)));
-    std::iter::once(recording::Field::Alive).chain(values).map(move |field| recording::ColumnId { table: recorded, field })
+pub(crate) struct Rows<'h> {
+    handle: &'h Handle,
+    frames: Vec<(i32, Option<DecodedFrame>)>,
+    needed: Fields,
+    found: Fields,
+}
+
+impl Rows<'_> {
+    pub(crate) fn look<T>(&mut self, mut look: impl FnMut(&DecodedFrame) -> T) -> Vec<Result<T, Missing>> {
+        let mut answers: Vec<Option<Result<T, Missing>>> = self.frames.iter().map(|_| None).collect();
+        loop {
+            let open: Vec<usize> = (0..answers.len()).filter(|&at| answers[at].is_none()).collect();
+            if open.is_empty() {
+                return answers.into_iter().flatten().collect();
+            }
+            for (at, missing) in self.fetch(&open) {
+                answers[at] = Some(Err(missing));
+            }
+            for at in open {
+                let (_, Some(frame)) = &self.frames[at] else { continue };
+                if answers[at].is_some() {
+                    continue;
+                }
+                let (value, missed) = discovering_fields(|| look(frame));
+                if missed.is_empty() {
+                    answers[at] = Some(Ok(value));
+                }
+                for (table, fields) in missed {
+                    need(&mut self.needed, table, fields);
+                    need(&mut self.found, table, fields);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn look_once<T>(&mut self, look: impl FnMut(&DecodedFrame) -> T) -> Result<T, Missing> {
+        self.look(look).pop().unwrap_or_else(|| Err(Missing::Refused(NOT_FINISHED.to_owned())))
+    }
+
+    pub(crate) fn found(&self) -> impl Iterator<Item = (TableId, u64)> + '_ {
+        self.found.iter().map(|(&table, &fields)| (table, fields))
+    }
+
+    fn fetch(&mut self, open: &[usize]) -> Vec<(usize, Missing)> {
+        let (at, asked): (Vec<usize>, Vec<_>) = open
+            .iter()
+            .map(|&at| (at, (self.frames[at].0, self.lacking(self.frames[at].1.as_ref()))))
+            .filter(|(at, (_, tables))| self.frames[*at].1.is_none() || !tables.is_empty())
+            .unzip();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let mut refused = Vec::new();
+        for ((at, (_, tables)), read) in at.into_iter().zip(&asked).zip(self.handle.rows(&asked)) {
+            match read {
+                Ok(read) => {
+                    let frame = self.frames[at].1.get_or_insert_with(|| DecodedFrame { branch: read.branch, hour: read.hour, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: read.metrics.clone() });
+                    for &(table, fields) in tables {
+                        frame.tables[table.index()] = holding(read.tables[table.index()].clone(), table, fields);
+                    }
+                }
+                Err(missing) => refused.push((at, missing)),
+            }
+        }
+        refused
+    }
+
+    fn lacking(&self, frame: Option<&DecodedFrame>) -> Vec<(TableId, u64)> {
+        self.needed
+            .iter()
+            .filter_map(|(&table, &fields)| {
+                let held = match frame.map(|frame| &frame.tables[table.index()]) {
+                    Some(view) if !view.is_not_declared() => view.fields().unwrap_or(u64::MAX),
+                    _ => return Some((table, fields)),
+                };
+                (fields & !held != 0).then_some((table, fields | held))
+            })
+            .collect()
+    }
+}
+
+fn need(needed: &mut Fields, table: TableId, fields: u64) {
+    *needed.entry(table).or_default() |= fields;
+}
+
+fn holding(view: SharedView, table: TableId, fields: u64) -> SharedView {
+    let every = table.full_mask();
+    if fields & every == every { view } else { view.with_fields(fields) }
+}
+
+fn columns(table: TableId, fields: u64) -> impl Iterator<Item = recording::Field> {
+    (0..table.schema().len()).filter(move |&column| fields == u64::MAX || (column < 64 && fields & (1 << column) != 0)).map(|column| recording::Field::Value(u16::try_from(column).unwrap_or(u16::MAX)))
 }
