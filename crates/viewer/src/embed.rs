@@ -1050,6 +1050,10 @@ impl Map {
             held.painting = None;
             return picture();
         }
+        if let Some(name) = held.viewer.waiting_draw() {
+            held.painting = None;
+            return Readiness::Waiting(vec![Waiting { placement, on: Wait::Draw { name: name.into(), hour } }]);
+        }
         Readiness::Ready(Shot::Picture(MapShot { key: frame.key, branch, hour, next, fraction_bits: fraction.to_bits(), epoch: stamp.epoch }))
     }
 }
