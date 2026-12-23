@@ -487,8 +487,8 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking
     complete_first.flat_map(|lacking| load_overlays_of(&recording_dir_in(root, primary, lacking), primary)).map(|(_, source)| source).collect()
 }
 
-pub(crate) fn kept_without(root: &Path, primary: &RecordingFile, lacking: &Lacking) -> Vec<(PathBuf, Vec<String>)> {
-    let kept = load_overlays_of(&recording_dir_in(root, primary, Some(lacking)), primary);
+pub(crate) fn kept_files(root: &Path, primary: &RecordingFile, lacking: Option<&Lacking>) -> Vec<(PathBuf, Vec<String>)> {
+    let kept = load_overlays_of(&recording_dir_in(root, primary, lacking), primary);
     kept.into_iter().filter_map(|(path, source)| Some((path, whole_groups(&source_verified_forms(&source)?).into_iter().collect()))).collect()
 }
 

@@ -83,6 +83,17 @@ pub fn is_active(path: &Path) -> bool {
     }
 }
 
+pub fn is_wanted(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_wanted(&key_of(path))
+    }
+    #[cfg(not(windows))]
+    {
+        unix::is_wanted(&key_of(path))
+    }
+}
+
 pub fn acquire(path: &Path, cancel: Option<&AtomicBool>, on_waiting: impl Fn()) -> io::Result<Guard> {
     let key = key_of(path);
     let mut notified = false;
@@ -145,7 +156,7 @@ mod windows {
     use std::sync::atomic::AtomicBool;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, ReleaseMutex, WaitForSingleObject};
 
     use super::check_cancelled;
 
@@ -175,6 +186,41 @@ mod windows {
 
     fn mutex_name(key: &str) -> Vec<u16> {
         format!("Local\\BattlePlan.Refresh.{key}").encode_utf16().chain([0]).collect()
+    }
+
+    struct Wanting(HANDLE);
+
+    impl Wanting {
+        fn say(key: &str) -> Self {
+            let name = wanting_name(key);
+            // SAFETY: `name` is a NUL-terminated UTF-16 string and no security attributes are given; a null handle is never used.
+            Self(unsafe { CreateEventW(std::ptr::null(), 1, 1, name.as_ptr()) })
+        }
+    }
+
+    impl Drop for Wanting {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the handle was made above and is closed once.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn wanting_name(key: &str) -> Vec<u16> {
+        format!("Local\\BattlePlan.Refresh.{key}.Wanted").encode_utf16().chain([0]).collect()
+    }
+
+    pub(super) fn is_wanted(key: &str) -> bool {
+        let name = wanting_name(key);
+        // SAFETY: `name` is a NUL-terminated UTF-16 string; the returned handle is closed below when non-null.
+        let handle = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return false;
+        }
+        // SAFETY: the handle was opened above and is closed once.
+        unsafe { CloseHandle(handle) };
+        true
     }
 
     pub(super) fn is_locked(key: &str) -> bool {
@@ -213,6 +259,7 @@ mod windows {
             return Ok(OsGuard { handle, released: false });
         }
         notify();
+        let _wanting = Wanting::say(key);
         loop {
             if let Err(err) = check_cancelled(cancel) {
                 // SAFETY: this thread does not own the mutex and closes the handle before returning.
@@ -248,23 +295,36 @@ mod unix {
         std::env::temp_dir().join(format!("battleplan-refresh-{key}.lock"))
     }
 
+    fn wanting_path(key: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("battleplan-refresh-{key}.wanted"))
+    }
+
+    fn held(path: &std::path::Path) -> bool {
+        OpenOptions::new().read(true).write(true).open(path).is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    }
+
+    pub(super) fn is_wanted(key: &str) -> bool {
+        held(&wanting_path(key))
+    }
+
     pub(super) fn is_locked(key: &str) -> bool {
-        let path = lock_path(key);
-        let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
-            return false;
-        };
-        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        held(&lock_path(key))
     }
 
     pub(super) fn acquire(key: &str, cancel: Option<&AtomicBool>, notify: &mut impl FnMut()) -> io::Result<File> {
         let path = lock_path(key);
         let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+        let mut wanting = None;
         loop {
             check_cancelled(cancel)?;
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(std::fs::TryLockError::WouldBlock) => {
                     notify();
+                    if wanting.is_none() {
+                        let said = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(wanting_path(key))?;
+                        wanting = said.try_lock_shared().is_ok().then_some(said);
+                    }
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(std::fs::TryLockError::Error(err)) => return Err(err),

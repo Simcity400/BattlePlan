@@ -1057,7 +1057,8 @@ impl Recorder {
             }
             match &listed {
                 Ok((Discovery::None, _)) => tightening.game_closed(app, &shelves.root()),
-                _ => tightening.stop(),
+                Ok(_) => tightening.game_open(),
+                Err(_) => tightening.stop(),
             }
             match listed.map(|(choice, _)| choice) {
                 Err(error) => self.idle(

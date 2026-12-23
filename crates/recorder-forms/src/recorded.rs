@@ -82,6 +82,18 @@ pub fn refresh(path: &Path, threads: Threads, control: &OpenControl, on_waiting:
     }
 }
 
+pub fn work_ahead(path: &Path, cache_root: PathBuf) -> io::Result<()> {
+    if refresh_lock::is_active(path) {
+        return Ok(());
+    }
+    let control = OpenControl { lanes: Some(NonZeroUsize::MIN), cache_root: Some(cache_root), ..OpenControl::default() };
+    match refresh(path, Threads::Inline, &control, || {}, None)? {
+        Refreshed::Updated { .. } | Refreshed::Kept(Views::Current | Views::StillRecording) => Ok(()),
+        Refreshed::Kept(Views::NotUpdated(why)) => Err(io::Error::other(why)),
+        Refreshed::Kept(views) => Err(io::Error::other(format!("{views:?}"))),
+    }
+}
+
 pub fn attach_overlays(recorded: &Recorded, overlays: Vec<Arc<RecordingSource>>) -> Option<Viewed> {
     let updated = recorded.with_overlays(overlays)?;
     let missing = local_cache::missing_groups(updated.reader());
@@ -245,16 +257,19 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
+    let mut shown = opened.as_deref().map_or_else(|| complete.clone(), |opened| local_cache::present_groups(opened.reader()));
     let primary = opened.and_then(|opened| opened.reader().primary_file()).filter(|primary| primary.recording_file().revision() == src.revision());
     let lacking = facts.definitions.lacking();
-    let mut already = complete;
-    let mut kept = lacking.map(|lacking| local_cache::kept_without(&root, src, &lacking)).unwrap_or_default();
-    kept.sort_by_cached_key(|(_, groups)| (!control.demand.awaits(groups), std::cmp::Reverse(groups.len())));
-    kept.retain(|(_, groups)| groups.iter().fold(false, |new, group| already.insert(group.clone()) || new));
+    let mut kept = local_cache::kept_files(&root, src, None);
+    let kept_while_lacking = lacking.map(|lacking| local_cache::kept_files(&root, src, Some(&lacking))).unwrap_or_default();
+    let already: BTreeSet<String> = kept_while_lacking.iter().flat_map(|(_, groups)| groups).chain(&complete).cloned().collect();
     if wanted.is_subset(&already) {
         return Ok(RefreshOutcome::Ready(lacking.into_iter().collect()));
     }
     if let Some(show) = &control.on_shard_ready {
+        kept.extend(kept_while_lacking);
+        kept.sort_by_cached_key(|(_, groups)| (!control.demand.awaits(groups), !groups.iter().all(|group| complete.contains(group)), std::cmp::Reverse(groups.len())));
+        kept.retain(|(_, groups)| groups.iter().fold(false, |new, group| shown.insert(group.clone()) || new));
         kept.into_iter().for_each(|(path, groups)| show(path, groups));
     }
     let options = cache_options_from(control, wanted, already, lacking, primary);

@@ -281,7 +281,37 @@ fn encoder_worker(_: Vec<OsString>) -> u8 {
     u8::try_from(video_export::mf_worker::run_worker()).unwrap_or(1)
 }
 
-const COMMANDS: [(&str, bool, Command); 1] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker)];
+fn work_ahead(arguments: Vec<OsString>) -> u8 {
+    let [version, recording] = &arguments[..] else { return 2 };
+    let Ok(cache) = dashboard_core::config::Config::content_cache_dir_in(&platform::Folders::from_env()) else { return 1 };
+    let forms = cache.join("form-cache");
+    if version != app_update::version() || !forms.is_dir() {
+        return 0;
+    }
+    let (game, user) = crate::agent::resolved_install_dirs(None);
+    recording_facts::set_cache_dir(cache.clone());
+    content_reader_layers::set_hash_cache_dir(cache);
+    content_reader_layers::set_install_dirs(game, user);
+    let recording = std::path::PathBuf::from(recording);
+    let opened = recording.clone();
+    std::thread::spawn(move || {
+        job_priority::notice_at_once();
+        while !replay::campaign::refresh_lock::is_wanted(&opened) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::process::exit(0);
+    });
+    match job_priority::stay_out_of_the_way().and_then(|()| recorder_forms::recorded::work_ahead(&recording, forms)) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("battleplan: {}'s analytics are not worked out ahead: {error}", recording.display());
+            1
+        }
+    }
+}
+
+pub const WORK_AHEAD: &str = "work-ahead";
+const COMMANDS: [(&str, bool, Command); 2] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker), (WORK_AHEAD, false, work_ahead)];
 
 pub(crate) fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     let Some(first) = first.to_str() else { return false };
