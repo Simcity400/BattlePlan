@@ -38,7 +38,7 @@ priv fn new_hulls() -> HullMemo { HullMemo { last: .None, whole: Map.new() } }
 
 /// Forgets the last answer unless it is for this design.
 priv fn retain_source(mut memo: HullMemo, source: Option<SelectedModelVariant>) {
-    if memo.last is .Some(kept) && .Some(kept.0) != source { memo.last = .None }
+    if memo.last is .Some(kept) && source != Option.Some(kept.0) { memo.last = .None }
 }
 
 pub fn ShipHullVariant.read_hull_variant(source: SelectedModelVariant, mut memo: ModelMemo) -> Option<HullVariantInputs> needs { engine.memory.Game } {

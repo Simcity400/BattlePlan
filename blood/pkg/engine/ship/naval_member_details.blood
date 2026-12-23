@@ -130,7 +130,7 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
     engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
     let object = the<engine.army.FexMember>(pointer)
     let member = member_row(pointer, group, combat, side)?
-    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES, DAMAGE_ENTRY, "naval detail nested array invalid")?
+    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES.offset, DAMAGE_ENTRY, "naval detail nested array invalid")?
     let air = [
         detail_list(pointer, MEMBER_AIR_HITS[0], 8, "naval detail nested array invalid")?
         detail_list(pointer, MEMBER_AIR_HITS[1], 8, "naval detail nested array invalid")?
@@ -142,8 +142,8 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
         convoy: naval(object, engine.army.FexMember.CONVOY_HANDLE)?
         subunit_index: naval(object, MEMBER_SUBUNIT)?
         formation_type: naval(object, MEMBER_FORMATION)?
-        build_cost_ic: naval(object, engine.army.FexMember.BUILD_COST_IC)?.to_i64()
-        cached_strength_ratio: naval(object, engine.army.FexMember.CACHED_STRENGTH)?.to_i64()
+        build_cost_ic: naval(object, engine.army.FexMember.BUILD_COST_IC)?
+        cached_strength_ratio: naval(object, engine.army.FexMember.CACHED_STRENGTH)?
         pride: naval(object, MEMBER_PRIDE)?
         is_convoy: naval(object, MEMBER_IS_CONVOY)?
         name: text_or(pointer.wrapping_add(MEMBER_NAME), DETAIL_TEXT)?
@@ -155,7 +155,7 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
         received_criticals: naval(object, engine.army.FexMember.RECEIVED_CRITICALS)?.to_i32()
         evacuation_state: naval(object, engine.army.FexMember.EVACUATION_STATE)?.to_i32()
         detection_state: naval(object, engine.army.FexMember.DETECTION_STATE)?.to_i32()
-        escape_progress: naval(object, engine.army.FexMember.ESCAPE_PROGRESS)?.to_i64()
+        escape_progress: naval(object, engine.army.FexMember.ESCAPE_PROGRESS)?
         last_target: engine.equipment.LastTargetInfo.read(pointer.wrapping_add(MEMBER_LAST_TARGET))?
         received_damage: [0, 0, 0, 0, 0, 0]
     }

@@ -78,17 +78,17 @@ priv struct TerrainTerms { modifier: u64, weights: [i64; 2], movement: i64 }
 /// What an officer attached to a task force adds, the terms at `definition + 0xe0`.
 @derive(Copy)
 priv struct AttachedOfficer {}
-priv const AttachedOfficer.INFLUENCE: engine.memory.Field<AttachedOfficer, u64> = engine.memory.Field { offset: 0x40 }
+priv const OFFICER_INFLUENCE: engine.memory.Field<AttachedOfficer, u64> = engine.memory.Field { offset: 0x40 }
 @derive(Copy)
 priv struct Influence {}
-priv const Influence.CHARACTER: engine.memory.Field<Influence, u64> = engine.memory.Field { offset: 0x8 }
+priv const INFLUENCE_CHARACTER: engine.memory.Field<Influence, u64> = engine.memory.Field { offset: 0x8 }
 priv const NAVY_LEADER: i32 = 2
 
 /// The sources that an officer adds when he is an admiral.
 priv fn influence_sources(wrapper: u64, index: u32, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let influence = naval(the<AttachedOfficer>(wrapper), AttachedOfficer.INFLUENCE)?
+    let influence = naval(the<AttachedOfficer>(wrapper), OFFICER_INFLUENCE)?
     if influence == 0 { return }
-    let reference = naval(the<Influence>(influence), Influence.CHARACTER)?
+    let reference = naval(the<Influence>(influence), INFLUENCE_CHARACTER)?
     let .Some(found) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return }
     let character = the<TaskForceMission>(found)
     let leader = naval(character, TaskForceMission.CHARACTER_UNIT_LEADER)?
@@ -179,10 +179,10 @@ priv fn modifier_source(scope: u8, modifier: u64) -> Source fails { engine.memor
 /// A doctrine's modifier in a task force's tree: how many of its ships it is for, and of how many.
 @derive(Copy)
 priv struct DoctrineNode {}
-priv const DoctrineNode.SELECTOR: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x20 }
-priv const DoctrineNode.WHOLE: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x28 }
-priv const DoctrineNode.PART: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x2c }
-priv const DoctrineNode.MODIFIER: engine.memory.Field<DoctrineNode, u64> = engine.memory.Field { offset: 0x30 }
+priv const DOCTRINE_SELECTOR: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x20 }
+priv const DOCTRINE_WHOLE: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x28 }
+priv const DOCTRINE_PART: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x2c }
+priv const DOCTRINE_MODIFIER: engine.memory.Field<DoctrineNode, u64> = engine.memory.Field { offset: 0x30 }
 
 priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let read = try engine.memory.TreeCursor.read(task.wrapping_add(TaskForce.DOCTRINES.offset))
@@ -195,13 +195,13 @@ priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>)
         let .Ok(next) = stepped else { fail engine.memory.Refused { why: "naval doctrine tree links or count invalid" } }
         let .Some(address) = next else { return }
         let node = the<DoctrineNode>(address)
-        let selector = naval(node, DoctrineNode.SELECTOR)?
+        let selector = naval(node, DOCTRINE_SELECTOR)?
         if before is .Some(last) && last >= selector { fail engine.memory.Refused { why: "naval doctrine order invalid" } }
         before = .Some(selector)
-        let modifier = naval(node, DoctrineNode.MODIFIER)?
+        let modifier = naval(node, DOCTRINE_MODIFIER)?
         let dynamic_keys = keys_of(mut keys, selector.to_u32())?
-        let part = naval(node, DoctrineNode.PART)?.to_i64()
-        let weights = [part, naval(node, DoctrineNode.WHOLE)?.to_i64()]
+        let part = naval(node, DOCTRINE_PART)?.to_i64()
+        let weights = [part, naval(node, DOCTRINE_WHOLE)?.to_i64()]
         let accumulator = weapon_part(modifier, ACCUMULATOR)?
         to.push(Source { row: SourceRow { scope: 4, index, selector: selector.to_u32(), dynamic_keys, weights }, accumulator: .Some(accumulator) })
         index += 1
@@ -320,7 +320,7 @@ priv const PRIDE_OF_THE_FLEET: engine.memory.Field<engine.country.Country, u64> 
 priv const PRIDE_ROOT: exe.Rva = exe.Rva { at: 0x33de590 }
 @derive(Copy)
 priv struct PrideRoot {}
-priv const PrideRoot.MODIFIER: engine.memory.Field<PrideRoot, u64> = engine.memory.Field { offset: 0xb0 }
+priv const PRIDE_MODIFIER: engine.memory.Field<PrideRoot, u64> = engine.memory.Field { offset: 0xb0 }
 priv const MEDALS_MODIFIER: u64 = 0x1a0
 /// The admiral of a side or of a fleet.
 priv const ADMIRAL_HANDLE: engine.memory.Field<engine.parts.NavyLeader, u64> = engine.memory.Field { offset: 0x8 }
@@ -338,9 +338,9 @@ priv const VARIANT_HANDLE: engine.memory.Field<engine.equipment.EquipmentVariant
 /// A critical hit on a ship: what it is, and how often it happened.
 @derive(Copy)
 priv struct CriticalHit {}
-priv const CriticalHit.DEFINITION: engine.memory.Field<CriticalHit, u64> = engine.memory.Field { offset: 0 }
-priv const CriticalHit.COUNT: engine.memory.Field<CriticalHit, i32> = engine.memory.Field { offset: 0x8 }
-priv const CriticalHit.STRIDE: u64 = 16
+priv const CRITICAL_DEFINITION: engine.memory.Field<CriticalHit, u64> = engine.memory.Field { offset: 0 }
+priv const CRITICAL_COUNT: engine.memory.Field<CriticalHit, i32> = engine.memory.Field { offset: 0x8 }
+priv const CRITICAL_STRIDE: u64 = 16
 priv const CRITICAL_ACCUMULATOR: u64 = 0x98
 
 /// What a ship of a side brings into the battle. Pushes its sources, the same for each ship as long as the game stands.
@@ -366,7 +366,7 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
     push_source(modifier_source(0, weapon_part(country, COUNTRY_MODIFIER)?)?, mut to, mut memo.terms)?
     if naval(the<engine.country.Country>(country), PRIDE_OF_THE_FLEET)? == naval(vessel, Ship.HANDLE)? {
         let root = naval(weapon_global(PRIDE_ROOT)?, FIRST_WORD)?
-        push_source(modifier_source(1, naval(the<PrideRoot>(root), PrideRoot.MODIFIER)?)?, mut to, mut memo.terms)?
+        push_source(modifier_source(1, naval(the<PrideRoot>(root), PRIDE_MODIFIER)?)?, mut to, mut memo.terms)?
     }
     push_source(modifier_source(2, weapon_part(ship, behind_strength(Ship.MODIFIER).offset)?)?, mut to, mut memo.terms)?
     let experience = naval(vessel, behind_strength(Ship.EXPERIENCE_OBJECT))?
@@ -382,11 +382,11 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
     if location != 0 { terrain = .Some(push_location(game, task, location, mut row, mut to, mut memo)?) }
     if leader != 0 { push_admiral(leader, terrain, row.subunit, mut to, mut memo)? }
     if fleet_leader != 0 { push_fleet_admiral(fleet_leader, row.subunit, mut to, mut memo)? }
-    let criticals = naval_list(vessel, behind_strength(Ship.CRITICALS), CriticalHit.STRIDE, NO_LIST)?
+    let criticals = naval_list(vessel, behind_strength(Ship.CRITICALS), CRITICAL_STRIDE, NO_LIST)?
     for index in 0..criticals.count {
-        let hit = the<CriticalHit>(element_or(criticals, index, CriticalHit.STRIDE, NO_ELEMENT)?)
-        let definition = naval(hit, CriticalHit.DEFINITION)?
-        let count = naval(hit, CriticalHit.COUNT)?.to_i64()
+        let hit = the<CriticalHit>(element_or(criticals, index, CRITICAL_STRIDE, NO_ELEMENT)?)
+        let definition = naval(hit, CRITICAL_DEFINITION)?
+        let count = naval(hit, CRITICAL_COUNT)?.to_i64()
         push_source(Source { row: SourceRow { scope: 11, index, weights: [count, 0] }, accumulator: .Some(weapon_part(definition, CRITICAL_ACCUMULATOR)?) }, mut to, mut memo.terms)?
     }
     if !memo.task_influences.contains(task) {

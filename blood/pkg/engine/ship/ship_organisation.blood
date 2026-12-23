@@ -177,13 +177,13 @@ priv fn guard_of(flags: Option<u32>) -> u16 {
 pub fn Ship.organisation_modifier_guard_matches(guard: u16, mut memo: OrganisationMemo) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     if guard == 0 { return true }
     let present: u64 = 0
-    for i in 0u64..4 { if (guard >> (i * 2)) & 3 != 0 { present |= 1u64 << i } }
+    for i in 0u64..4 { if (guard >> (i * 2).to_u16()) & 3 != 0 { present |= 1u64 << i } }
     if memo.guards[present] is .Some(known) { return known == guard }
     let current: u16 = 0
     for i in 0u64..4 {
-        if (guard >> (i * 2)) & 3 == 0 { continue }
+        if (guard >> (i * 2).to_u16()) & 3 == 0 { continue }
         let (_, flags) = engine.world.ModifierDefinition.effective_observed_memo(ORGANISATION_KEYS[i], 0, memo.definitions)?
-        current |= guard_of(flags) << (i * 2)
+        current |= guard_of(flags) << (i * 2).to_u16()
     }
     memo.guards[present] = .Some(current)
     current == guard
@@ -209,7 +209,7 @@ pub fn TaskTerms.leader(terms: TaskTerms) -> Option<u64> { terms.fleet.1 }
 pub fn TaskTerms.differences(terms: TaskTerms, other: TaskTerms) -> u8 {
     let parts = [terms.owner != other.owner, terms.country != other.country, terms.pride != other.pride, terms.doctrine != other.doctrine, terms.location != other.location, terms.fleet != other.fleet, terms.support != other.support]
     let bits: u8 = 0
-    for i in 0u64..7 { bits |= flag(parts[i]) << i }
+    for i in 0u64..7 { bits |= flag(parts[i]) << i.to_u8() }
     bits
 }
 
@@ -263,7 +263,7 @@ priv fn counted(raw: [engine.memory.ModifierValue; 4], definitions: engine.world
         if !raw[i].present { continue }
         let (value, flags) = engine.world.ModifierDefinition.effective_observed_memo(ORGANISATION_KEYS[i], raw[i].raw, definitions)?
         found.values[i] = value
-        found.guard |= guard_of(flags) << (i * 2)
+        found.guard |= guard_of(flags) << (i * 2).to_u16()
     }
     found
 }
@@ -327,8 +327,8 @@ priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world
         let parent = place.expect(engine.memory.TreeNode.PARENT, unreadable)?.address
         let right = place.expect(engine.memory.TreeNode.RIGHT, unreadable)?.address
         let nil = place.expect(engine.memory.TreeNode.NIL, unreadable)?
-        let selector = doctrine.expect(DoctrineNode.SELECTOR, unreadable)?
-        let modifier = doctrine.expect(DoctrineNode.MODIFIER, unreadable)?
+        let selector = doctrine.expect(DOCTRINE_SELECTOR, unreadable)?
+        let modifier = doctrine.expect(DOCTRINE_MODIFIER, unreadable)?
         if nil != 0 { fail engine.memory.Refused { why: "ship organisation doctrine node invalid" } }
         if before is .Some(last) && last >= selector { fail engine.memory.Refused { why: "ship organisation doctrine order invalid" } }
         before = .Some(selector)
@@ -429,9 +429,9 @@ priv fn read_support(task: u64, mut memo: OrganisationMemo) -> [i64; 4] needs { 
     let support = NOTHING
     for index in 0..officers.count {
         let wrapper = naval(the<NavalObject>(element_or(officers, index, 8, "ship support address overflow")?), FIRST_WORD)?
-        let influence = naval(the<AttachedOfficer>(wrapper), AttachedOfficer.INFLUENCE)?
+        let influence = naval(the<AttachedOfficer>(wrapper), OFFICER_INFLUENCE)?
         if influence == 0 { continue }
-        let reference = naval(the<Influence>(influence), Influence.CHARACTER)?
+        let reference = naval(the<Influence>(influence), INFLUENCE_CHARACTER)?
         if !memo.influences.contains(reference) {
             let terms = influence_terms(reference, memo.definitions)?
             memo.influences.insert(reference, terms)
@@ -548,7 +548,7 @@ pub fn Ship.read_maximum_organisation_memo(ship: u64, mut memo: OrganisationMemo
     }
     let subunit: Option<u32> = .None
     if terms.leader().is_some() { subunit = .Some(naval(vessel, behind_strength(Ship.SUBUNIT_INDEX))?) }
-    let .Some(criticals) = vessel.list(behind_strength(Ship.CRITICALS), CriticalHit.STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
+    let .Some(criticals) = vessel.list(behind_strength(Ship.CRITICALS), CRITICAL_STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
     let operands = OrganisationOperands {
         ship, handle, class, subunit, weather_factor, base_organisation: naval(vessel, Ship.BASE_ORGANISATION)?
         modifiers: [own.raw, medals.raw], criticals, modifier_guard: own.guard | medals.guard
@@ -574,7 +574,7 @@ priv fn organisation_of(operands: OrganisationOperands, terms: TaskTerms, own: [
     let total = plus(plus(plus(terms.country, own), medals), terms.doctrine)
     if operands.handle == terms.pride {
         let root = naval(the<NavalObject>(site(PRIDE_ROOT, ORGANISATION.withheld)?), FIRST_WORD)?
-        let modifier = naval(the<PrideRoot>(root), PrideRoot.MODIFIER)?
+        let modifier = naval(the<PrideRoot>(root), PRIDE_MODIFIER)?
         total = plus(total, organisation_values(organisation_part(modifier, ACCUMULATOR)?, memo.definitions)?)
     }
     if terms.location is .Some(location) {
@@ -600,9 +600,9 @@ priv fn organisation_of(operands: OrganisationOperands, terms: TaskTerms, own: [
     let hits: Vec<[i64; 4]> = []
     let severity = total[3] + terms.support[3] + ONE
     for index in 0..operands.criticals.count {
-        let hit = the<CriticalHit>(element_or(operands.criticals, index, CriticalHit.STRIDE, "ship critical address overflow")?)
-        let count = naval(hit, CriticalHit.COUNT)?.to_i64()
-        let values = organisation_values(organisation_part(naval(hit, CriticalHit.DEFINITION)?, CRITICAL_ACCUMULATOR)?, memo.definitions)?
+        let hit = the<CriticalHit>(element_or(operands.criticals, index, CRITICAL_STRIDE, "ship critical address overflow")?)
+        let count = naval(hit, CRITICAL_COUNT)?.to_i64()
+        let values = organisation_values(organisation_part(naval(hit, CRITICAL_DEFINITION)?, CRITICAL_ACCUMULATOR)?, memo.definitions)?
         for i in 0u64..4 { values[i] = values[i] * count * ONE / ONE }
         severity += values[3]
         hits.push(values)
