@@ -1,0 +1,30 @@
+/// Runs scripts one after the other in one Lua.
+namespace lua
+
+/// How much a script may use.
+@derive(Copy)
+pub struct Limits {
+    pub memory_bytes: u64 = 268435456
+    /// Lua counts its instructions in steps of this many.
+    pub step_instructions: u32 = 1000000
+    /// It ends when another step begins after this many.
+    pub steps: u32 = 100
+}
+
+/// The C side. Lua's own jumps never leave it.
+pub shareable extern service Native {
+    fn close(lua: u64) = "bp_lua_close"
+}
+
+/// A Lua with the string, table and math libraries, but without `dofile`, `loadfile` and `print`. Close it when all
+/// values have been taken out.
+pub linear struct Script { priv lua: u64 }
+
+pub fn Script.new(limits: Limits) -> Script needs { Native } fails { Error } { missing() }
+/// Runs `source`. Errors name it as `[string "name"]`. A script that has spent its steps can't hide it.
+pub fn Script.run(mut s: Script, name: str, source: [u8]) needs { Native } fails { Error } { missing() }
+/// Takes a global variable out, whole.
+pub fn Script.global(mut s: Script, name: str) -> Global needs { Native } fails { Error } { missing() }
+/// Builds the tables anew in this Lua, entry after entry, and puts `value` in a global variable.
+pub fn Script.set_global(mut s: Script, name: str, tables: Tables, value: Value) needs { Native } fails { Error } { missing() }
+pub fn Script.close(move s: Script) needs { Native } { let Script { lua } = move s; Native.close(lua) }
