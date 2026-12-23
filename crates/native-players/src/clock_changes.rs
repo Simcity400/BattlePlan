@@ -9,7 +9,7 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, SPEED_UNRECORDED, TIME};
 
 pub const EMPTY: &str = "No Pauses Or Speed Changes";
-pub const NO_PAUSES: &str = "No Pauses";
+pub(crate) const NO_PAUSES: &str = "No Pauses";
 const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];
@@ -44,7 +44,7 @@ fn country(labels: &Labels, cell: &Cell, hour: i32) -> Who {
     }
 }
 
-pub fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn clock_table(_: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     views::recorded(state)?;
     let table = &state.table;
     let at = |key: &str| table.column(key).ok_or_else(|| format!("the pause and speed changes hold no {key} column"));

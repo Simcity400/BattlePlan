@@ -17,21 +17,21 @@ use widget_data::{Bound, Fixed, Format, TextValue, Value};
 use crate::losses::{Count, FIELDS, Holder, LOST, LossTracker, NOT_COUNTING, PERIOD_PARAM, Period, SUNK_BY};
 use dataset::source::u32_of;
 
-pub const ATTRIBUTION_PARAM: ParamSpec = ParamSpec {
+pub(crate) const ATTRIBUTION_PARAM: ParamSpec = ParamSpec {
     name: "attribution",
     choices: &["lost", "sunkBy"],
     default: "lost",
     meaning: "Whether to count ships and convoys the country lost (lost) or enemy ships and convoys it sank (sunkBy)",
 };
 
-pub const SHIP_PART_PREFIX: &str = "part:ship:";
-pub const CONVOY_PART: &str = "part:convoys";
+pub(crate) const SHIP_PART_PREFIX: &str = "part:ship:";
+pub(crate) const CONVOY_PART: &str = "part:convoys";
 
-pub const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships And Convoys").unit("Ships And Convoys");
-pub const SHIPS_COL: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships in the selected attribution and period").label("Ships").unit("Ships");
-pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, "Convoys in the selected attribution and period").label("Convoys").unit("Convoys");
+pub(crate) const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships And Convoys").unit("Ships And Convoys");
+pub(crate) const SHIPS_COL: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships in the selected attribution and period").label("Ships").unit("Ships");
+pub(crate) const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, "Convoys in the selected attribution and period").label("Convoys").unit("Convoys");
 
-pub static SUNK_CLASSES: Descriptor = Descriptor {
+pub(crate) static SUNK_CLASSES: Descriptor = Descriptor {
     name: "naval.sunk-classes",
     version: 8,
     title: "Naval losses by ship class",
@@ -88,7 +88,7 @@ fn part_words(key: &str) -> Option<String> {
     key.strip_prefix(PART)?.starts_with("ship::token/").then(|| UNAVAILABLE.to_owned())
 }
 pub const NOT_RECONCILED: &str = "Ship class breakdown does not reconcile with the recorded ship loss total at this hour";
-pub const MONTH_CLASSES_MISSING: &str = "The month's opening ship class counts were not recorded";
+pub(crate) const MONTH_CLASSES_MISSING: &str = "The month's opening ship class counts were not recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClassPart {
@@ -326,7 +326,7 @@ fn sinking_refused(entry: &SunkShipEntry, hour: i32) -> bool {
         || entry.attribution_class_present > 1
 }
 
-pub struct SunkClasses {
+pub(crate) struct SunkClasses {
     attribution: u8,
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -367,7 +367,7 @@ impl SunkClasses {
         Self::with_params(attribution, period, Arc::clone(&facts.names), Arc::clone(&facts.definitions))
     }
 
-    pub fn with_params(attribution: u8, period: Period, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    pub(crate) fn with_params(attribution: u8, period: Period, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let mut fold = Self {
             attribution,
             names,

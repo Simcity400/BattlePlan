@@ -6,7 +6,7 @@ type Point = [i64; 2];
 const LAUNCHED: i32 = 4;
 const ENDED: i32 = 5;
 
-pub fn clamped_lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn clamped_lerp(a: f32, b: f32, t: f32) -> f32 {
     if !(a.is_finite() && b.is_finite() && t.is_finite()) {
         return a + t * (b - a);
     }
@@ -24,7 +24,7 @@ pub fn clamped_lerp(a: f32, b: f32, t: f32) -> f32 {
     (1.0 - t) * a + b * t
 }
 
-pub fn air_slope(x: f32, low: f32, high: f32, steepness: f32, length: f32) -> f32 {
+pub(crate) fn air_slope(x: f32, low: f32, high: f32, steepness: f32, length: f32) -> f32 {
     if length == 0.0 {
         return high;
     }
@@ -274,7 +274,7 @@ fn point_along(controls: &[Point], distance: f32) -> (usize, f32) {
     (controls.len().saturating_sub(2), 1.0)
 }
 
-pub fn stored_length(controls: &[Point]) -> f32 {
+pub(crate) fn stored_length(controls: &[Point]) -> f32 {
     controls
         .windows(2)
         .map(|pair| {
@@ -307,7 +307,7 @@ fn control_direction(
     }
 }
 
-pub fn arrow_point(
+pub(crate) fn arrow_point(
     controls: &[Point],
     u: f32,
     height: &dyn Fn(usize, f32, f32) -> f32,
@@ -437,7 +437,7 @@ pub fn phase_progress(elapsed: i32, remaining: i32) -> i64 {
     }
 }
 
-pub fn next_hour_progress(elapsed: i32, remaining: i32) -> i64 {
+pub(crate) fn next_hour_progress(elapsed: i32, remaining: i32) -> i64 {
     let total = i64::from(elapsed.wrapping_add(remaining)) * SCALE;
     let mut next = (i64::from(elapsed) + 1) * SCALE;
     if total == 0 {

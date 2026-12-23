@@ -86,7 +86,7 @@ impl Term {
     }
 }
 
-pub const NO_EQUIPMENT: &str = "The recorded terms list no equipment";
+pub(crate) const NO_EQUIPMENT: &str = "The recorded terms list no equipment";
 
 pub fn terms(cx: &mut Cx<'_, '_>, key: u128, pool: &MarketPool, variants: &mut Vec<u64>) -> Vec<Term> {
     variants.extend(pool.items.iter().map(|item| item.variant));
@@ -106,7 +106,7 @@ pub fn terms(cx: &mut Cx<'_, '_>, key: u128, pool: &MarketPool, variants: &mut V
     }
 }
 
-pub const FUEL_SCALE: u8 = 15;
+pub(crate) const FUEL_SCALE: u8 = 15;
 
 pub fn fuel(raw: i64) -> Value {
     Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).map_or_else(|_| Value::NotRecorded(reason("The recorded fuel figure is out of range")), Value::known)
@@ -116,13 +116,13 @@ pub fn decimal(raw: i64, scale: u8) -> String {
     Fixed::from_i64(raw, scale).map_or_else(|_| raw.to_string(), |value| value.to_string())
 }
 
-pub fn fuel_fixed(raw: i64) -> Option<Fixed> {
+pub(crate) fn fuel_fixed(raw: i64) -> Option<Fixed> {
     Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).ok()
 }
 
-pub const UNLISTED_LEVEL: i32 = 1;
+pub(crate) const UNLISTED_LEVEL: i32 = 1;
 
-pub fn price_level(level: i32) -> TextValue {
+pub(crate) fn price_level(level: i32) -> TextValue {
     match level {
         0 => text("Low"),
         1 => text("Normal"),

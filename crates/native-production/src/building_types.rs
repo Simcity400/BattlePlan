@@ -8,7 +8,7 @@ use widget_data::model::{Cell, Column, RowKey};
 
 use crate::construction_log::building_art;
 
-pub static BUILDING_TYPES: Descriptor = Descriptor {
+pub(crate) static BUILDING_TYPES: Descriptor = Descriptor {
     name: "production.building-types",
     version: 1,
     title: "Building types",
@@ -23,7 +23,7 @@ pub static BUILDING_TYPES: Descriptor = Descriptor {
 
 pub static DATASET: Dataset = Dataset { descriptor: &BUILDING_TYPES, inputs: &[], stored: Stored::Nothing, seed: Seed::HourBefore, series: false, open: |_, facts| Box::new(BuildingTypes::new(facts)) };
 
-pub struct BuildingTypes {
+pub(crate) struct BuildingTypes {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     shown: Shown<u32>,

@@ -6,21 +6,21 @@ use native::{Dense, DynamicPool, Lanes, SourceReference, StaticPool, StaticSourc
 use replay_data::rows::{IntelContributionRow, IntelSourceRow};
 
 pub const RESET: u8 = 0;
-pub const STATIC_SET: u8 = 1;
-pub const STATIC_REMOVE: u8 = 2;
-pub const STATIC_CREATE: u8 = 3;
-pub const STATIC_PRUNE: u8 = 4;
-pub const STATIC_CLEAR: u8 = 5;
-pub const DYNAMIC_ADD: u8 = 6;
-pub const DYNAMIC_CLEAR: u8 = 7;
-pub const DYNAMIC_AGGREGATE: u8 = 8;
-pub const DYNAMIC_DECAY: u8 = 9;
-pub const ALLIED_REPLACE: u8 = 10;
-pub const CRYPTOLOGY_REPLACE: u8 = 11;
-pub const CONTRIBUTIONS_REPLACE: u8 = 12;
-pub const PRIOR_ROTATE: u8 = 13;
+pub(crate) const STATIC_SET: u8 = 1;
+pub(crate) const STATIC_REMOVE: u8 = 2;
+pub(crate) const STATIC_CREATE: u8 = 3;
+pub(crate) const STATIC_PRUNE: u8 = 4;
+pub(crate) const STATIC_CLEAR: u8 = 5;
+pub(crate) const DYNAMIC_ADD: u8 = 6;
+pub(crate) const DYNAMIC_CLEAR: u8 = 7;
+pub(crate) const DYNAMIC_AGGREGATE: u8 = 8;
+pub(crate) const DYNAMIC_DECAY: u8 = 9;
+pub(crate) const ALLIED_REPLACE: u8 = 10;
+pub(crate) const CRYPTOLOGY_REPLACE: u8 = 11;
+pub(crate) const CONTRIBUTIONS_REPLACE: u8 = 12;
+pub(crate) const PRIOR_ROTATE: u8 = 13;
 pub const REFERENCE: u8 = 14;
-pub const ALLIED_CLEAR: u8 = 15;
+pub(crate) const ALLIED_CLEAR: u8 = 15;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Event {
@@ -447,7 +447,7 @@ impl Owner {
         Ok(changed)
     }
 
-    pub fn contribution_rows(
+    pub(crate) fn contribution_rows(
         &self,
         contributions: &mut Vec<IntelContributionRow>,
     ) -> Result<(), &'static str> {
@@ -530,7 +530,7 @@ impl Owner {
         count
     }
 
-    pub fn contribution_arc(
+    pub(crate) fn contribution_arc(
         &mut self,
     ) -> Result<allocation::SharedBox<Vec<IntelContributionRow>>, &'static str> {
         if let Some(cached) = &self.cached_contributions {

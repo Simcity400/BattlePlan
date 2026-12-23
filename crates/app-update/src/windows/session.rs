@@ -96,8 +96,8 @@ pub trait Ending: Send + Sync {
     fn retire_drafts(&self) {}
 }
 
-pub const UNSAVED: &str = "Unsaved layout or theme changes";
-pub const UNCHECKED: &str = "BattlePlan couldn’t check for unsaved changes";
+pub(crate) const UNSAVED: &str = "Unsaved layout or theme changes";
+pub(crate) const UNCHECKED: &str = "BattlePlan couldn’t check for unsaved changes";
 
 trait Blocking {
     fn block(&self, reason: &str);

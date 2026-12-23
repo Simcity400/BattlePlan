@@ -3,8 +3,8 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-pub const COLUMN_WIDTHS: RangeInclusive<u16> = 40..=1000;
-pub const COLUMN_WIDTH: &str = "A table column is 40 to 1,000 pixels wide.";
+pub(crate) const COLUMN_WIDTHS: RangeInclusive<u16> = 40..=1000;
+pub(crate) const COLUMN_WIDTH: &str = "A table column is 40 to 1,000 pixels wide.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RowHeight {
@@ -57,7 +57,7 @@ impl TableChoices {
         *self == TableChoices::default()
     }
 
-    pub fn widths_fit(&self) -> bool {
+    pub(crate) fn widths_fit(&self) -> bool {
         self.columns.values().filter_map(|column| column.width).all(|width| COLUMN_WIDTHS.contains(&width))
     }
 }

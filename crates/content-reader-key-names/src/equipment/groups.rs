@@ -4,7 +4,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{parser::c_string, tokens::Token};
 use content_reader_script::native::{self, Field, Shape};
 
-pub const GROUPS_DIRECTORY: &str = "common/equipment_groups/";
+pub(crate) const GROUPS_DIRECTORY: &str = "common/equipment_groups/";
 
 #[derive(Clone, Copy, Debug)]
 enum GroupNode {

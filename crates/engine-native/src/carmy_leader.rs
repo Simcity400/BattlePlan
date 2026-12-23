@@ -7,18 +7,17 @@ pub const DEFENSE: usize = 0xf68;
 pub const PLANNING: usize = 0xf78;
 pub const LOGISTICS: usize = 0xf88;
 pub const FORMATION_REFERENCE: usize = 0x1048;
-pub const CAPTOR_COUNTRY: usize = 0x105c;
-pub const DEPLOYED_HQ: usize = 0x1068;
+pub(crate) const CAPTOR_COUNTRY: usize = 0x105c;
 pub const DEPLOYMENT_COMMAND_POWER_COST: usize = 0x1070;
 pub const SIZE: usize = 0x10b8;
 
-pub const MOVEMENT_TERRAIN_DATA: usize = 0x248;
-pub const MOVEMENT_TERRAIN_STRIDE: usize = 0x28;
-pub const MOVEMENT_TERRAIN_SPEED: usize = 0x20;
+pub(crate) const MOVEMENT_TERRAIN_DATA: usize = 0x248;
+pub(crate) const MOVEMENT_TERRAIN_STRIDE: usize = 0x28;
+pub(crate) const MOVEMENT_TERRAIN_SPEED: usize = 0x20;
 pub const MOVEMENT_MODIFIER: usize = 0x408;
 pub const SEPARATE_HQ_MOVEMENT_MODIFIER: usize = 0x4c8;
 pub const MODIFIER_ACCUMULATOR: usize = 0x10;
-pub const MOVEMENT_MODIFIER_KEYS: [u32; 6] = [
+pub(crate) const MOVEMENT_MODIFIER_KEYS: [u32; 6] = [
     engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
     engine_executable::modifier_keys::ARMY_ARMOR_SPEED_FACTOR,
     engine_executable::modifier_keys::OUT_OF_SUPPLY_FACTOR,
@@ -849,7 +848,7 @@ pub fn movement_accumulator_memoized(
     movement_block_memoized(memory, base, seed, memo).map(|block| block.map(|(root, _)| root))
 }
 
-pub fn movement_block_memoized(
+pub(crate) fn movement_block_memoized(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     seed: &crate::carmy::DivisionSeed,
@@ -1214,8 +1213,8 @@ pub const CANNOT_RETREAT_WHILE_DEFENDING: u32 =
     engine_executable::modifier_keys::CANNOT_RETREAT_WHILE_DEFENDING;
 pub const CANNOT_RETREAT_WHILE_ATTACKING: u32 =
     engine_executable::modifier_keys::CANNOT_RETREAT_WHILE_ATTACKING;
-pub const RETREAT_BANNED_DEFENDING: u8 = 4;
-pub const RETREAT_BANNED_ATTACKING: u8 = 8;
+pub(crate) const RETREAT_BANNED_DEFENDING: u8 = 4;
+pub(crate) const RETREAT_BANNED_ATTACKING: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetreatBans {
@@ -1398,7 +1397,7 @@ fn bans_from_entries(
     Ok((bits, movement))
 }
 
-pub fn retreat_bans_many(
+pub(crate) fn retreat_bans_many(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     groups: &[usize],
@@ -1723,9 +1722,9 @@ pub fn movement_terrain(
 mod movement_tests;
 
 pub const ATTACK_NIGHT: usize = 0x270;
-pub const ATTACK_FORT: usize = 0xfb8;
-pub const ATTACK_RIVER: usize = 0xfe0;
-pub const ATTACK_SNOW: usize = 0x1030;
+pub(crate) const ATTACK_FORT: usize = 0xfb8;
+pub(crate) const ATTACK_RIVER: usize = 0xfe0;
+pub(crate) const ATTACK_SNOW: usize = 0x1030;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AttackStats {

@@ -72,7 +72,7 @@ impl Held {
 }
 
 #[derive(Debug)]
-pub struct LeaderCache {
+pub(crate) struct LeaderCache {
     current: Held,
     previous: Held,
     rows: Vec<ccountry_leader::Row>,

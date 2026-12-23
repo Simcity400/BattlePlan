@@ -36,17 +36,17 @@ pub struct ItemIntel {
     pub ships: Option<usize>,
 }
 
-pub const MISSION_ITEM_DETAIL: u16 = 150;
+pub(crate) const MISSION_ITEM_DETAIL: u16 = 150;
 
 impl Flotilla {
-    pub fn no_intel_type(&self) -> bool {
+    pub(crate) fn no_intel_type(&self) -> bool {
         match self.item {
             Some(item) => item.byte < MISSION_ITEM_DETAIL,
             None => self.hidden,
         }
     }
 
-    pub fn shows_pride(&self) -> Option<bool> {
+    pub(crate) fn shows_pride(&self) -> Option<bool> {
         if self
             .item
             .is_some_and(|item| item.byte < MISSION_ITEM_DETAIL)

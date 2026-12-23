@@ -6,16 +6,16 @@ use engine_allocation as allocation;
 pub const ACCOUNTS: usize = 0x08;
 pub const STRIDE: usize = 0xd0;
 pub const COUNTRY: usize = 0;
-pub const INFLUENCE: usize = 0x08;
-pub const POWER_PROJECTION: usize = 0x20;
+pub(crate) const INFLUENCE: usize = 0x08;
+pub(crate) const POWER_PROJECTION: usize = 0x20;
 pub const INFLUENCE_SHARE: usize = 0x38;
-pub const POWER_PROJECTION_SHARE: usize = 0x40;
+pub(crate) const POWER_PROJECTION_SHARE: usize = 0x40;
 pub const INITIATIVE: usize = 0x48;
-pub const POWER_PROJECTION_RANK: usize = 0x50;
+pub(crate) const POWER_PROJECTION_RANK: usize = 0x50;
 pub const UPGRADES: usize = 0x58;
 pub const CONTRIBUTION: usize = 0x78;
-pub const CONTRIBUTION_GAIN: usize = 0x80;
-pub const PREVIOUS_WAR_SCORE: usize = 0xb0;
+pub(crate) const CONTRIBUTION_GAIN: usize = 0x80;
+pub(crate) const PREVIOUS_WAR_SCORE: usize = 0xb0;
 pub const COMPLETED_GOALS: usize = 0xb8;
 pub const UPGRADE_VTABLE_RVA: Rva = Rva(0x0279_7c10);
 
@@ -148,7 +148,7 @@ pub fn read_upgrades(
     Ok(())
 }
 
-pub fn read_accounting_into(
+pub(crate) fn read_accounting_into(
     memory: &impl Memory,
     base: usize,
     accounts: Array,
@@ -244,7 +244,7 @@ pub fn read_into(
 #[cfg(test)]
 mod tests;
 
-pub const PROJECTION_FACTORS: [Rva; 7] = [
+pub(crate) const PROJECTION_FACTORS: [Rva; 7] = [
     Rva(0x33e4be0),
     Rva(0x33e4cf0),
     Rva(0x33e4dc8),

@@ -79,7 +79,7 @@ impl Winter {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProvinceExtent {
+pub(crate) struct ProvinceExtent {
     pub min: [i32; 2],
     pub size: [i32; 2],
     pub area: i32,
@@ -107,7 +107,7 @@ pub struct BoxVolume {
 }
 
 impl BoxVolume {
-    pub fn ground_bounds(&self) -> [f32; 4] {
+    pub(crate) fn ground_bounds(&self) -> [f32; 4] {
         [
             self.position[0] - self.size[0] * 0.5,
             self.position[2] - self.size[2] * 0.5,
@@ -130,7 +130,7 @@ pub fn band(value: f32, low: f32, high: f32) -> f32 {
     saturate((value - low) / width)
 }
 
-pub fn province_extents(map: &MapData) -> Vec<Option<ProvinceExtent>> {
+pub(crate) fn province_extents(map: &MapData) -> Vec<Option<ProvinceExtent>> {
     let len = map
         .definitions
         .keys()
@@ -175,7 +175,7 @@ pub fn province_extents(map: &MapData) -> Vec<Option<ProvinceExtent>> {
     extents
 }
 
-pub fn snow_records<'a>(
+pub(crate) fn snow_records<'a>(
     bounds: [f32; 4],
     regions: impl IntoIterator<Item = &'a [u32]>,
     extents: &[Option<ProvinceExtent>],

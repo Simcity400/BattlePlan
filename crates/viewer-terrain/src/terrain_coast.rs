@@ -3,7 +3,7 @@ use super::terrain_shader::{Patch, SIDE, heights_into, vertex_heights};
 
 const STORED_PER_BYTE: i16 = 10;
 
-pub struct Coast {
+pub(crate) struct Coast {
     cap: i16,
     levels: Vec<Level>,
 }

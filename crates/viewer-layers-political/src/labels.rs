@@ -66,7 +66,7 @@ struct Columns {
 const CORE: [TableId; 3] = [TableId::Provinces, TableId::CountryLinks, TableId::Countries];
 const OTHERS: [TableId; 5] = [TableId::States, TableId::Politics, TableId::CountryAppearance, TableId::ProvinceNames, TableId::WarRelations];
 
-fn class(status: Status) -> u8 {
+pub(crate) fn class(status: Status) -> u8 {
     match status {
         Status::Complete => 0,
         Status::Truncated { .. } => 1,

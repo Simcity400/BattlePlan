@@ -30,7 +30,7 @@ pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, 
 
 pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE, FROM, FROM_ART, TO, TO_ART, SPENT, UNITS, FACTORIES];
 
-pub static CONVERSIONS: Descriptor = Descriptor {
+pub(crate) static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
     version: 9,
     title: "Equipment conversions",
@@ -90,7 +90,7 @@ pub const INEXACT: &str = "Inexact output history";
 pub const ENDED: &str = "The line has ended";
 pub const EARLIER: &str = "Shown on the line's current source";
 pub const NO_ROW: &str = "This conversion's output was not recorded";
-pub const SOURCES_PREDATE: &str = "This part of the recording was made before the recorder kept a conversion's source design";
+pub(crate) const SOURCES_PREDATE: &str = "This part of the recording was made before the recorder kept a conversion's source design";
 const TOO_LARGE: &str = "The figure is too large to show";
 const TYPE_MISSING: &str = "Equipment type not recorded";
 const TYPE_UNNAMED: &str = "This equipment type's name was not recorded";

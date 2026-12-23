@@ -15,24 +15,24 @@ use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{ColourRole, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 use widget_models::time_chart::{Form, TimeChartModel};
 
-pub const PART_CONTRIBUTION: u32 = 0;
-pub const PART_TOTAL: u32 = 1;
-pub const PART_SHARE: u32 = 2;
-pub const PART_SUM: u32 = 3;
-pub const SUM_SHOWN_FROM: i64 = 5_000;
-pub const WORLD_SLOT: u64 = 0;
-pub const WORLD_SCALE_FACTOR: i64 = 100;
+pub(crate) const PART_CONTRIBUTION: u32 = 0;
+pub(crate) const PART_TOTAL: u32 = 1;
+pub(crate) const PART_SHARE: u32 = 2;
+pub(crate) const PART_SUM: u32 = 3;
+pub(crate) const SUM_SHOWN_FROM: i64 = 5_000;
+pub(crate) const WORLD_SLOT: u64 = 0;
+pub(crate) const WORLD_SCALE_FACTOR: i64 = 100;
 pub const FIXED5: u8 = 5;
 
 pub const ABSENT: &str = "World tension was not recorded for this country at this hour";
-pub const CONTRIBUTION_MISSING: &str = "The country's threat contribution was not recorded at this hour";
+pub(crate) const CONTRIBUTION_MISSING: &str = "The country's threat contribution was not recorded at this hour";
 pub const TOTAL_MISSING: &str = "World tension was not recorded at this hour";
-pub const NO_WORLD_ROW: &str = "World tension was not recorded at this hour";
+pub(crate) const NO_WORLD_ROW: &str = "World tension was not recorded at this hour";
 pub const OVERFLOW: &str = "World tension overflows the stored percentage-point scale";
-pub const SUM_UNKNOWN: &str = "The sum of threat contributions was not recorded at this hour";
-pub const NO_SUM_ROW: &str = "World tension totals were not recorded at this hour";
+pub(crate) const SUM_UNKNOWN: &str = "The sum of threat contributions was not recorded at this hour";
+pub(crate) const NO_SUM_ROW: &str = "World tension totals were not recorded at this hour";
 pub const NO_SHARE: &str = "Threat contributions sum to zero or less at this hour, so no share is defined";
-pub const SHARE_OVERFLOW: &str = "The country's share of world tension overflows the stored percentage-point scale";
+pub(crate) const SHARE_OVERFLOW: &str = "The country's share of world tension overflows the stored percentage-point scale";
 const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and its table holds no series keys";
 const NO_COUNTRY_READING: &str = "The recording holds no world tension contribution for this country at this hour.";
 
@@ -56,7 +56,7 @@ pub const SUM: ColumnSpec = ColumnSpec::new("sum", CellKind::Value, "The sum of 
     .unit("%")
     .decimals(FIXED5);
 
-pub static TENSION: Descriptor = Descriptor {
+pub(crate) static TENSION: Descriptor = Descriptor {
     name: "world.tension",
     version: 3,
     title: "World tension and country contributions",
@@ -281,7 +281,7 @@ impl Stream for WorldTensionStream {
 
 const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 1, fixed: true, signed: true, percent: Percent::Points, unit: None });
 
-pub const LINES_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub(crate) const LINES_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
 
 const PERCENT: Format = Format::Number(NumberFormat { decimals: 1, fixed: true, signed: false, percent: Percent::Points, unit: None });
@@ -457,7 +457,7 @@ fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
-pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
+pub(crate) fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     views::recorded(state)?;
     let t = &state.table;
     let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE).map_err(views::not_recorded)?;
@@ -570,7 +570,7 @@ pub static RACE: View = View {
     program: Program::Stamped(views::Stamped::Bars(race_bars)),
 };
 
-pub static TENSION_STACK: View = View {
+pub(crate) static TENSION_STACK: View = View {
     kind: "world-tension",
     view: "tension",
     title: "World Tension",

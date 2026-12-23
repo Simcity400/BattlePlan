@@ -23,7 +23,7 @@ pub const EMPTY: &str = "No Matching Market Contracts";
 pub const EMPTY_UNFILTERED: &str = "No Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
-pub const OPEN_REQUESTS: OptionSpec = OptionSpec { name: "requests", label: "Include Open Requests", kind: OptionKind::Toggle { default: true } };
+pub(crate) const OPEN_REQUESTS: OptionSpec = OptionSpec { name: "requests", label: "Include Open Requests", kind: OptionKind::Toggle { default: true } };
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Include Ended Contracts", kind: OptionKind::Toggle { default: true } };
 pub const ORDER: OptionSpec = OptionSpec {
     name: views::log::ORDER,
@@ -103,8 +103,8 @@ fn when_text(hour: i32) -> TextValue {
     Text::new(format_date_time(hour)).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)
 }
 
-pub const SHOWN_EVENTS: u16 = 32;
-pub const SHOW_FEWER: &str = "Show Fewer Events";
+pub(crate) const SHOWN_EVENTS: u16 = 32;
+pub(crate) const SHOW_FEWER: &str = "Show Fewer Events";
 
 fn is_terms(child: &Child) -> bool {
     written(&child.cells[ledger::STATUS]) == Some(ledger::TERMS)
@@ -340,7 +340,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.build().map_err(views::not_built)
 }
 
-pub static LEDGER_VIEW: View = View {
+pub(crate) static LEDGER_VIEW: View = View {
     kind: "market-ledger",
     view: "default",
     title: "Market Ledger",

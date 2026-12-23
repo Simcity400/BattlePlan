@@ -12,7 +12,7 @@ use replay_data::rows::TableId as RecordedTable;
 use replay_recording::branches::{BranchReason, BranchStart};
 use replay_recording::control::ControlRecord;
 
-pub const GAP_REASON: &str = "This hour was not recorded";
+pub(crate) const GAP_REASON: &str = "This hour was not recorded";
 
 #[derive(Clone, Debug, Default)]
 pub struct Records {
@@ -128,19 +128,6 @@ fn clock_change(timeline: &spool::Timeline, change: &spool::ClockChange) -> Cloc
         speed: change.speed,
         complete: change.complete,
         by,
-    }
-}
-
-pub type Placer = dyn Fn(i32, i32, &[u32]) -> Placements + Send + Sync;
-
-pub fn of_index(index: &Index, span: Option<(i32, i32)>, placer: Arc<Placer>) -> Commands {
-    let raws = raws(index);
-    let recorded = index.analysis.recorded;
-    let timelines = timelines(index);
-    match span.filter(|_| !raws.is_empty()) {
-        Some(span) => Commands::windowed(recorded, timelines, span, move |from, to| placer(from, to, &raws)),
-        None if raws.is_empty() => Commands::new(recorded, timelines, Vec::new()),
-        None => Commands::new(recorded, timelines, raws.iter().map(|&raw| (raw, Vec::new())).collect()),
     }
 }
 

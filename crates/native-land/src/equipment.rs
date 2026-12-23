@@ -25,11 +25,11 @@ pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Divisio
 
 pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "On an equipment type's row, the country's divisions whose equipment was not read at the hour (DivisionEquipmentCounts.unknown); not applicable on a design's row").label("Divisions Not Recorded").unit("Divisions");
 pub const STOCK: ColumnSpec = ColumnSpec::new("stock", CellKind::Value, "On an equipment type's row, items of the type in the country's stockpile, in whole items (DivisionEquipmentByType.stock); not applicable on a design's row").label("Stockpile").unit("Items");
-pub const STOCK_HOUR: ColumnSpec = ColumnSpec::new("stock-hour", CellKind::Value, "On an equipment type's row, the hour the stockpile was read (DivisionEquipmentCounts.stock_hour); not applicable on a design's row").label("Stockpile Read");
+pub(crate) const STOCK_HOUR: ColumnSpec = ColumnSpec::new("stock-hour", CellKind::Value, "On an equipment type's row, the hour the stockpile was read (DivisionEquipmentCounts.stock_hour); not applicable on a design's row").label("Stockpile Read");
 
 pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD, NEEDED, MISSING, FILL, SHORT, UNKNOWN, STOCK, STOCK_HOUR];
 
-pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
+pub(crate) static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
     version: 4,
     title: "Division equipment by type",

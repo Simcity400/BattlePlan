@@ -114,7 +114,7 @@ fn graph<B: Clone + AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Into<content_
 }
 
 #[derive(Debug, Default)]
-pub struct Audit {
+pub(crate) struct Audit {
     pub lines: Vec<String>,
     pub affected_passes: usize,
 }

@@ -12,7 +12,7 @@ use widget_data::value::Reason;
 use widget_data::{Art, Text, TextValue};
 use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
-pub const ALL_CATEGORIES: &str = "All Categories";
+pub(crate) const ALL_CATEGORIES: &str = "All Categories";
 
 use crate::ideas::{
     CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
@@ -20,11 +20,11 @@ use crate::ideas::{
 };
 use views::history::darkness;
 
-pub const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits over time.";
-pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
-pub const NO_SPIRITS: &str = "No National Spirits";
-pub const NO_IDEAS: &str = "No Idea Slots Recorded";
-pub const NOT_ACTIVE: &str = "Not Active";
+pub(crate) const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits over time.";
+pub(crate) const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
+pub(crate) const NO_SPIRITS: &str = "No National Spirits";
+pub(crate) const NO_IDEAS: &str = "No Idea Slots Recorded";
+pub(crate) const NOT_ACTIVE: &str = "Not Active";
 pub const EMPTY: &str = "Empty";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -40,7 +40,7 @@ pub const ENDED: OptionSpec = OptionSpec {
 
 pub const ICONS: OptionSpec = OptionSpec { name: views::chart::ICONS_ON_BARS, label: "Icons On Bars", kind: OptionKind::Toggle { default: true } };
 
-pub static CATEGORY_CHOICES: Choices = Choices {
+pub(crate) static CATEGORY_CHOICES: Choices = Choices {
     dataset: &CATEGORIES,
     key: "",
     label: "name",
@@ -52,7 +52,7 @@ pub static CATEGORY_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const CATEGORIES_OPTION: OptionSpec = OptionSpec {
+pub(crate) const CATEGORIES_OPTION: OptionSpec = OptionSpec {
     name: "categories",
     label: "Category",
     kind: OptionKind::Rows(&CATEGORY_CHOICES),
@@ -78,7 +78,7 @@ enum Shown {
     Slotted,
 }
 
-pub(crate) struct Names<'a> {
+pub struct Names<'a> {
     state: Option<&'a State>,
     why: Option<widget_data::missing::Missing>,
 }
@@ -535,7 +535,7 @@ fn step_ideas(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     step(options, slice, beside, model, gains, hour, Shown::Slotted)
 }
 
-pub static SPIRIT_HISTORY: View = View {
+pub(crate) static SPIRIT_HISTORY: View = View {
     kind: "spirit-history",
     view: "default",
     title: "National Spirits History",
@@ -547,7 +547,7 @@ pub static SPIRIT_HISTORY: View = View {
     program: Program::Timeline(Stepping { project: project_spirits, step: step_spirits, trailing: views::chart::trailing }),
 };
 
-pub static IDEA_TIMELINE: View = View {
+pub(crate) static IDEA_TIMELINE: View = View {
     kind: "idea-timeline",
     view: "default",
     title: "Idea Timeline",

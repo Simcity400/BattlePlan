@@ -32,19 +32,19 @@ const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const REGION_NAME_ABSENT: &str = "This recording does not hold this region's name";
 const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
-pub const CONTROL_LABEL: &str = "Control";
-pub const FRIENDLY_PAINT: Paint = Paint::Series(0);
-pub const ENEMY_PAINT: Paint = Paint::Series(1);
-pub const FRIENDLY_CONTROL: &str = "Friendly control";
-pub const ENEMY_CONTROL: &str = "Enemy control";
-pub const CONTESTED: &str = "Contested";
+pub(crate) const CONTROL_LABEL: &str = "Control";
+pub(crate) const FRIENDLY_PAINT: Paint = Paint::Series(0);
+pub(crate) const ENEMY_PAINT: Paint = Paint::Series(1);
+pub(crate) const FRIENDLY_CONTROL: &str = "Friendly control";
+pub(crate) const ENEMY_CONTROL: &str = "Enemy control";
+pub(crate) const CONTESTED: &str = "Contested";
 pub const NO_ACTIVITY: &str = "No activity";
 
 fn no_activity() -> TextValue {
     TextValue::Known(Text::new(NO_ACTIVITY).expect("a fixed state name is text"))
 }
 
-pub fn control_text(cell: &Cell) -> TextValue {
+pub(crate) fn control_text(cell: &Cell) -> TextValue {
     let named = match cell.value() {
         Some(value) => match value.measured().filter(|f| f.scale() == 0).map(Fixed::trunc) {
             Some(0) => Ok(CONTESTED),
@@ -298,7 +298,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     b.build().map_err(views::not_built)
 }
 
-pub static SHARES: View = View {
+pub(crate) static SHARES: View = View {
     kind: "naval-supremacy",
     view: "shares",
     title: "Naval Supremacy",

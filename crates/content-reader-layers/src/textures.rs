@@ -2,7 +2,7 @@ use crate::content::{Bytes, Generation};
 use content_reader_image::{dds, native};
 use std::io;
 
-pub const TEXTURE_FILE_LIMIT: usize = 16 << 20;
+pub(crate) const TEXTURE_FILE_LIMIT: usize = 16 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Texture {

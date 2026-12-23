@@ -31,7 +31,7 @@ pub const STATUS: usize = 5;
 pub const OWNER: usize = 6;
 pub const OTHER: usize = 7;
 pub const PLACE: usize = 8;
-pub const BATTLE_KEY: usize = 9;
+pub(crate) const BATTLE_KEY: usize = 9;
 
 pub fn battle_key(occurrence: &dataset::log::Occurrence) -> Option<LandBattleKey> {
     match occurrence.cells.get(BATTLE_KEY) {
@@ -40,13 +40,13 @@ pub fn battle_key(occurrence: &dataset::log::Occurrence) -> Option<LandBattleKey
     }
 }
 
-pub const KIND_BATTLE: &str = "battle";
-pub const KIND_CAREER: &str = "career";
-pub const KIND_AWARD: &str = "award";
-pub const KIND_CREATED: &str = "created";
-pub const KIND_REMOVED: &str = "removed";
+pub(crate) const KIND_BATTLE: &str = "battle";
+pub(crate) const KIND_CAREER: &str = "career";
+pub(crate) const KIND_AWARD: &str = "award";
+pub(crate) const KIND_CREATED: &str = "created";
+pub(crate) const KIND_REMOVED: &str = "removed";
 
-pub static SERVICE_RECORD: Descriptor = Descriptor {
+pub(crate) static SERVICE_RECORD: Descriptor = Descriptor {
     name: "land.service-record",
     version: 5,
     title: "Division service record",
@@ -178,7 +178,7 @@ impl Fields {
     }
 }
 
-pub struct ServiceRecord {
+pub(crate) struct ServiceRecord {
     out: LogOut,
     holding: Holding,
     names: Arc<Names>,

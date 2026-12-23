@@ -23,7 +23,7 @@ use crate::bars::ratio::fixed;
 
 pub const CHANGE_PARTIAL: &str = "The change is not shown as a figure, because a reading it compares is only partly recorded:";
 pub const CHANGE_TOO_LARGE: &str = "The change is too large to work out exactly.";
-pub const NO_READING: &str = "This reading holds no value for this figure.";
+pub(crate) const NO_READING: &str = "This reading holds no value for this figure.";
 pub const EARLIER: &str = "Earlier reading";
 pub const CHANGE: &str = "Change";
 pub const MORE: &str = "more";

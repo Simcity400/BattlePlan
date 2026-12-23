@@ -530,7 +530,7 @@ pub fn resetting() -> Reset {
         owner: None,
     }
 }
-pub fn resetting_owner(owner: Option<u32>) -> Reset {
+pub(crate) fn resetting_owner(owner: Option<u32>) -> Reset {
     let Some(owner) = owner else {
         return resetting();
     };

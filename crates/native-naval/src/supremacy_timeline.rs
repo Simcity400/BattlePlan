@@ -29,7 +29,7 @@ const FRIENDLY: &str = "Friendly";
 const CONTESTED: &str = "Contested";
 const ENEMY: &str = "Enemy";
 pub const DOMINANCE: &str = "Dominance";
-pub const CONTROL_LANE: &str = "Control";
+pub(crate) const CONTROL_LANE: &str = "Control";
 const UNNAMED_REGION: u32 = 0;
 
 const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }, ViewRead { dataset: &SEA_REGIONS, params: &[] }];

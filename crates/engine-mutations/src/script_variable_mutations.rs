@@ -16,9 +16,9 @@ pub const CLEAR_RVA: Rva = Rva(0xc1_b9c0);
 
 pub const END_CONTEXT_RVA: Rva = Rva(0x58_9580);
 
-pub const CONTEXT_ACTIVE: usize = 0;
-pub const CONTEXT_CHANGE_SEED: usize = 1;
-pub const CONTEXT_STORE: usize = 8;
+pub(crate) const CONTEXT_ACTIVE: usize = 0;
+pub(crate) const CONTEXT_CHANGE_SEED: usize = 1;
+pub(crate) const CONTEXT_STORE: usize = 8;
 
 pub const TLS_INDEX_RVA: Rva = Rva(0x369_3a98);
 pub const TEMPORARY_STORE: usize = 0x30;

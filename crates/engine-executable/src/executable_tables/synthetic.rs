@@ -66,7 +66,7 @@ impl Parts {
     }
 }
 
-pub fn keyword_table(
+pub(crate) fn keyword_table(
     mut names: Vec<(u32, &'static str)>,
     modifier_names: Vec<&'static str>,
     pinned: bool,
@@ -79,7 +79,7 @@ pub fn keyword_table(
     }
 }
 
-pub fn prove_fixed_rows(
+pub(crate) fn prove_fixed_rows(
     mut table: KeywordTables,
     unproven: &[crate::fixed_tokens::FixedToken],
 ) -> KeywordTables {

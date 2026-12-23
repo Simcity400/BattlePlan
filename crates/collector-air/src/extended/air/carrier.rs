@@ -57,7 +57,7 @@ impl Bases {
             state_cache_pass: 0,
         }
     }
-    pub fn prepare_states(&mut self, job: &super::AirBasesJob) -> Result<(), &'static str> {
+    pub(crate) fn prepare_states(&mut self, job: &super::AirBasesJob) -> Result<(), &'static str> {
         self.state_segments.clear();
         allocation::reserve(&mut self.state_segments, job.segments.len())
             .map_err(|_| ALLOCATION_FAILED)?;
@@ -309,7 +309,7 @@ impl Bases {
     pub fn capacity(&self) -> [usize; 3] {
         [self.rows.len(), self.countries.len(), self.names.len()]
     }
-    pub fn index_rows(&mut self) {
+    pub(crate) fn index_rows(&mut self) {
         self.rows[..self.len].sort_unstable_by_key(|row| row.base);
         self.indexed = true;
     }
@@ -448,11 +448,11 @@ impl Registrations {
     pub fn capacity(&self) -> [usize; 2] {
         [self.rows.len(), self.pools.len()]
     }
-    pub fn index_rows(&mut self) {
+    pub(crate) fn index_rows(&mut self) {
         self.rows[..self.len].sort_unstable_by_key(|row| (row.base, row.slot));
         self.indexed = true;
     }
-    pub fn install_states(
+    pub(crate) fn install_states(
         &mut self,
         packet: &super::state_fuel_inputs::Packet,
     ) -> Result<(), &'static str> {
@@ -884,7 +884,7 @@ impl Memo {
                 + vector_bytes(&self.pools),
         )
     }
-    pub fn input_equal(&self, log: &RawLog<2>) -> bool {
+    pub(crate) fn input_equal(&self, log: &RawLog<2>) -> bool {
         !log.overflowed
             && self.has_bulk == log.has_bulk
             && self.spans == log.spans

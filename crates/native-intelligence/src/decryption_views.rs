@@ -54,7 +54,7 @@ fn status_of(state: &State, row: usize) -> Option<&'static str> {
     }
 }
 
-pub const MATRIX_LOOK: MatrixLook = MatrixLook {
+pub(crate) const MATRIX_LOOK: MatrixLook = MatrixLook {
     value: COL_PROGRESS,
     names: &dataset::countries::COUNTRIES,
     scale: progress_scale,
@@ -189,7 +189,7 @@ fn sort_key(who: &Who, fallback: &str) -> String {
     who.name.text().map(|t| t.as_str().to_owned()).unwrap_or_else(|| fallback.to_owned())
 }
 
-pub fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
+pub(crate) fn project_ciphers(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MeterModel>, views::Blocked> {
     views::recorded(state)?;
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("intelligence.decryption is missing column {name}"));
     let from_col = col(COL_FROM).map_err(views::not_recorded)?;
@@ -321,7 +321,7 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     b.build().map_err(views::not_built)
 }
 
-pub static CIPHERS: View = View {
+pub(crate) static CIPHERS: View = View {
     kind: "decryption",
     view: "ciphers",
     title: "Decryption",

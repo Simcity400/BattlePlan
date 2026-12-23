@@ -198,7 +198,7 @@ impl Watches {
         (primary, progression)
     }
 
-    pub fn refreshed_country_names(&self, memory: &impl Memory, country: usize) {
+    pub(crate) fn refreshed_country_names(&self, memory: &impl Memory, country: usize) {
         self.calls.increment(REFRESH_COUNTRY_NAMES);
         if roster_members(memory, country, |members| self.registry.touch_batch(members)).is_none() {
             drop(self.registry.notify_every());
@@ -311,7 +311,7 @@ impl Changes for Observer {
     }
 }
 
-pub const WITNESS: bool = cfg!(feature = "attack_witness");
+pub const WITNESS: bool = false;
 
 pub fn registries() -> [(&'static str, &'static WatchRegistry); 4] {
     [
@@ -433,7 +433,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "army_stat_changes") {
+        {
             validate_sites(base)?;
             let callbacks: [usize; SITES] = [
                 update_active_stats as *const () as usize,

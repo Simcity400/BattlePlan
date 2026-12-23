@@ -14,9 +14,9 @@ use crate::cells;
 use crate::decl::{Decl, kept};
 
 #[derive(Clone, Default)]
-pub(crate) struct FastHash;
+pub struct FastHash;
 
-pub(crate) struct FastHasher(u64);
+pub struct FastHasher(u64);
 
 impl Hasher for FastHasher {
     #[inline]
@@ -54,14 +54,14 @@ fn is_strictly_sorted(indices: &[usize]) -> bool {
 
 pub const ROW: u32 = 0;
 pub const NAME: u32 = 1;
-pub const PACKED_RANK: u16 = 0;
-pub const PACKED_ROW: u16 = 1;
-pub const ATTR_COLUMNS: u16 = 0;
-pub const ATTR_MISSING: u16 = 1;
-pub const ATTR_POPULATION: u16 = 2;
-pub const ATTR_LABELS: u16 = 3;
-pub const ATTR_IN_PART: u16 = 4;
-pub const ATTR_KEY: Key = 0;
+pub(crate) const PACKED_RANK: u16 = 0;
+pub(crate) const PACKED_ROW: u16 = 1;
+pub(crate) const ATTR_COLUMNS: u16 = 0;
+pub(crate) const ATTR_MISSING: u16 = 1;
+pub(crate) const ATTR_POPULATION: u16 = 2;
+pub(crate) const ATTR_LABELS: u16 = 3;
+pub(crate) const ATTR_IN_PART: u16 = 4;
+pub(crate) const ATTR_KEY: Key = 0;
 
 fn hashed(text: &str) -> [u8; 32] {
     *blake3::hash(text.as_bytes()).as_bytes()
@@ -71,12 +71,12 @@ pub fn row_id(key: &str) -> Key {
     dataset::chain_row_id(key)
 }
 
-pub fn column_id(key: &str) -> u32 {
+pub(crate) fn column_id(key: &str) -> u32 {
     let hash = hashed(key);
     u32::from_le_bytes(hash[16..20].try_into().expect("four bytes")).max(NAME + 1)
 }
 
-pub fn cell_key(row: Key, column: u32) -> Key {
+pub(crate) fn cell_key(row: Key, column: u32) -> Key {
     row | Key::from(column)
 }
 
@@ -88,7 +88,7 @@ pub fn column_of(key: Key) -> u32 {
     key as u32
 }
 
-pub fn rank_status() -> [u8; 2] {
+pub(crate) fn rank_status() -> [u8; 2] {
     [cells::NUMBER, 1]
 }
 
@@ -240,7 +240,7 @@ pub(crate) fn unpack_row_raw(bytes: &[u8], kept_columns: &[usize], width: usize)
     Ok((key, cells, name_key))
 }
 
-pub(crate) struct ChainWriter {
+pub struct ChainWriter {
     cells: u32,
     attrs: u32,
     totals: bool,

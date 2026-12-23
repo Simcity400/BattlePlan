@@ -196,18 +196,6 @@ fn notify(site: usize, first: usize) -> Guard<'static> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn enable_for_test() {
-    OWN.store(true, Ordering::SeqCst);
-    FORWARD.store(true, Ordering::SeqCst);
-    refresh();
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn write_for_test(domain: Domain) {
-    drop(Guard::new(&STRUCTURE, &POPULARITY, domain));
-}
-
-#[cfg(any(test, feature = "test-support"))]
 pub struct Watches {
     structure: WatchRegistry,
     popularity: WatchRegistry,
@@ -271,8 +259,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "political_status_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _, _)| crate::located(base, site.rva).is_ok())
             && let Ok(set_popularity) = engine_sites::hook(base, SET_POPULARITY_RVA)

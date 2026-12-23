@@ -306,6 +306,7 @@ const COHERENT_BUCKETS: usize = 0x79100;
 const COHERENT_SHIP_HANDLE: u64 = (3_u64 << 32) | engine_native::cship::HANDLE_TYPE as u64;
 pub const COHERENT_NAME_BYTES: &[u8] = b"Deck fixture";
 
+#[cfg(test)]
 struct CoherentCarrierMemory<'a> {
     bytes: &'a [u8],
     globals: std::collections::BTreeMap<usize, u8>,
@@ -313,6 +314,7 @@ struct CoherentCarrierMemory<'a> {
     fault_reads: std::cell::Cell<usize>,
 }
 
+#[cfg(test)]
 impl<'a> CoherentCarrierMemory<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         let mut globals = std::collections::BTreeMap::new();
@@ -347,7 +349,6 @@ impl<'a> CoherentCarrierMemory<'a> {
         }
     }
 
-    #[cfg(test)]
     fn with_fault(bytes: &'a [u8], address: usize) -> Self {
         let mut memory = Self::new(bytes);
         memory.fault = Some(address);
@@ -355,6 +356,7 @@ impl<'a> CoherentCarrierMemory<'a> {
     }
 }
 
+#[cfg(test)]
 impl engine_native_memory::Memory for CoherentCarrierMemory<'_> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
         if self.fault.is_some_and(|fault| {
@@ -809,30 +811,6 @@ fn native_carrier_packets_and_memo_follow_current_fuel_word_changes() {
     assert_eq!(air.carrier.packet(COHERENT_HOST_HANDLE), first_base);
     assert_eq!(fog.carrier.packet(&source), changed_registration);
     assert_eq!(fog.registrations_snapshot().rows, snapshot.rows);
-}
-
-pub fn coherent_carrier_refresh(
-    job: &mut super::super::AirBasesJob,
-    bytes: &[u8],
-    hour: i32,
-    force_full: bool,
-) {
-    use super::super::air_bases_test_kit as kit;
-    let report = super::super::copy_air_bases_fixture(
-        &CoherentCarrierMemory::new(bytes),
-        super::super::AirBasesCopyContext {
-            base: kit::BASE,
-            game_state: kit::GAME_STATE,
-            hour,
-            force_full,
-        },
-        job,
-    );
-    assert!(report.raw_ok);
-    assert_eq!(job.log.fault, [false; 3]);
-    assert!(job.carrier.seed.is_ok());
-    assert!(!job.carrier.log.borrow().overflowed);
-    assert_eq!(job.carrier.log.borrow().fault, [false; 2]);
 }
 
 pub fn coherent_assert_complete_carrier_packets(

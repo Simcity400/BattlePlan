@@ -7,7 +7,7 @@ struct Held {
     scope: (usize, usize),
 }
 
-pub struct QuietRoster {
+pub(crate) struct QuietRoster {
     domain: &'static dyn Roster,
     held: Option<Held>,
     pub(super) quiet: bool,
@@ -115,8 +115,7 @@ fn capture_with(
     roster.quiet = false;
     roster.carry_begun = false;
     roster.gathered = false;
-    let matched = cfg!(feature = "roster_changes")
-        && !ctx.force_full
+    let matched = !ctx.force_full
         && token.is_some_and(|token| roster.held == Some(Held { token, scope }));
     let mut counts = Counts::default();
     if matched && gather && quiet_pass(memory, ctx, job, lanes, &mut run_shards) {
@@ -157,7 +156,7 @@ fn quiet_pass(
     >,
 ) -> bool {
     job.carry
-        .begin_hour(ctx.active[0] && !ctx.force_full && cfg!(feature = "character_changes"));
+        .begin_hour(ctx.active[0] && !ctx.force_full);
     job.roster.carry_begun = true;
     let ready = job
         .portrait_census

@@ -6,14 +6,14 @@ pub struct Site {
     pub rva: Rva,
 }
 
-pub const ACCEPTED: Site = Site {
+pub(crate) const ACCEPTED: Site = Site {
     name: "ScriptEventAccepted",
     rva: Rva(0x00a5_b163),
 };
 pub const DISPATCH_ACTOR_HOME: usize = 0x1a0;
 pub const DISPATCH_SCOPE_HOME: usize = 0x1b0;
 
-pub const EXISTING_INSTANCE: Site = Site {
+pub(crate) const EXISTING_INSTANCE: Site = Site {
     name: "ScriptEventExistingInstance",
     rva: Rva(0x00a5_b389),
 };
@@ -22,7 +22,7 @@ pub const OPTION: Site = Site {
     name: "ScriptEventOption",
     rva: Rva(0x0120_c6c2),
 };
-pub const IMMEDIATE_OPTION: Site = Site {
+pub(crate) const IMMEDIATE_OPTION: Site = Site {
     name: "ScriptEventImmediateOption",
     rva: Rva(0x0120_c67d),
 };
@@ -50,11 +50,11 @@ pub const INSERT_FIRED: Site = Site {
 };
 
 pub const REGISTRY_ENTRIES: [Site; 4] = [REGISTER, REMOVE_PENDING, RETIRE_PENDING, INSERT_FIRED];
-pub const DELAYED_SCHEDULE: Site = Site {
+pub(crate) const DELAYED_SCHEDULE: Site = Site {
     name: "ScheduleDelayedEvent",
     rva: Rva(0x0071_83d0),
 };
-pub const DELAYED_DESTROY: Site = Site {
+pub(crate) const DELAYED_DESTROY: Site = Site {
     name: "DestroyDelayedEvent",
     rva: Rva(0x0071_6ae0),
 };
@@ -62,23 +62,23 @@ pub const DELAYED_PASS: Site = Site {
     name: "DelayedEventPass",
     rva: Rva(0x0074_4760),
 };
-pub const DELAYED_FIRE_BOUNDARY: Site = Site {
+pub(crate) const DELAYED_FIRE_BOUNDARY: Site = Site {
     name: "DelayedEventFireBoundary",
     rva: Rva(0x0074_4856),
 };
-pub const DELAYED_RETIRE: Site = Site {
+pub(crate) const DELAYED_RETIRE: Site = Site {
     name: "RetireDelayedEvent",
     rva: Rva(0x0074_4912),
 };
 pub const DELAYED_TAPS: [Site; 2] = [DELAYED_FIRE_BOUNDARY, DELAYED_RETIRE];
 pub const DELAYED_ENTRIES: [Site; 3] = [DELAYED_SCHEDULE, DELAYED_DESTROY, DELAYED_PASS];
 
-pub const ERASE_FIRED: Site = Site {
+pub(crate) const ERASE_FIRED: Site = Site {
     name: "EraseFiredEvent",
     rva: Rva(0x001f_061f),
 };
 
-pub const MISSION_APPENDED: Site = Site {
+pub(crate) const MISSION_APPENDED: Site = Site {
     name: "MissionAppended",
     rva: Rva(0x0077_fa2b),
 };
@@ -86,7 +86,7 @@ pub const MISSION_REACTIVATED: Site = Site {
     name: "MissionReactivated",
     rva: Rva(0x0077_fa7d),
 };
-pub const ACTIVATE_MISSION: Site = Site {
+pub(crate) const ACTIVATE_MISSION: Site = Site {
     name: "ActivateMission",
     rva: Rva(0x0076_dfd0),
 };
@@ -95,11 +95,11 @@ pub const ACTIVATE_TARGETED: Site = Site {
     rva: Rva(0x0076_de20),
 };
 
-pub const SCRIPTED_MISSION_APPENDED: Site = Site {
+pub(crate) const SCRIPTED_MISSION_APPENDED: Site = Site {
     name: "ScriptedMissionAppended",
     rva: Rva(0x0076_e082),
 };
-pub const SCRIPTED_MISSION_REACTIVATED: Site = Site {
+pub(crate) const SCRIPTED_MISSION_REACTIVATED: Site = Site {
     name: "ScriptedMissionReactivated",
     rva: Rva(0x0076_e0b0),
 };
@@ -115,75 +115,75 @@ pub const TAPS: [Site; 9] = [
     ERASE_FIRED,
 ];
 
-pub const DECISION_EXPIRED: Site = Site {
+pub(crate) const DECISION_EXPIRED: Site = Site {
     name: "DecisionExpired",
     rva: Rva(0x0077_f79a),
 };
-pub const TARGETED_MISSION_REENABLED: Site = Site {
+pub(crate) const TARGETED_MISSION_REENABLED: Site = Site {
     name: "TargetedMissionReenabled",
     rva: Rva(0x0077_ef1a),
 };
-pub const REMOVE_DECISION: Site = Site {
+pub(crate) const REMOVE_DECISION: Site = Site {
     name: "RemoveSelectedDecision",
     rva: Rva(0x0077_d520),
 };
-pub const REMOVE_MISSION: Site = Site {
+pub(crate) const REMOVE_MISSION: Site = Site {
     name: "RemoveSelectedMission",
     rva: Rva(0x0077_d840),
 };
-pub const MISSION_COMPLETED: Site = Site {
+pub(crate) const MISSION_COMPLETED: Site = Site {
     name: "MissionCompleted",
     rva: Rva(0x0077_f3e9),
 };
-pub const MISSION_TIMED_OUT: Site = Site {
+pub(crate) const MISSION_TIMED_OUT: Site = Site {
     name: "MissionTimedOut",
     rva: Rva(0x0077_f4b8),
 };
-pub const TARGETED_DECISION_REENABLED: Site = Site {
+pub(crate) const TARGETED_DECISION_REENABLED: Site = Site {
     name: "TargetedDecisionReenabled",
     rva: Rva(0x0077_ed46),
 };
-pub const DECISION_COOLDOWN_FINISHED: Site = Site {
+pub(crate) const DECISION_COOLDOWN_FINISHED: Site = Site {
     name: "DecisionCooldownFinished",
     rva: Rva(0x0077_7f51),
 };
-pub const TAKEN_DECISION_REMOVED: Site = Site {
+pub(crate) const TAKEN_DECISION_REMOVED: Site = Site {
     name: "TakenDecisionRemoved",
     rva: Rva(0x007802c5),
 };
-pub const REFRESH_COOLDOWN_FINISHED: Site = Site {
+pub(crate) const REFRESH_COOLDOWN_FINISHED: Site = Site {
     name: "RefreshCooldownFinished",
     rva: Rva(0x0077f59d),
 };
-pub const MISSION_REMOVED: Site = Site {
+pub(crate) const MISSION_REMOVED: Site = Site {
     name: "MissionRemoved",
     rva: Rva(0x0077f23a),
 };
-pub const MISSION_CANCELLED: Site = Site {
+pub(crate) const MISSION_CANCELLED: Site = Site {
     name: "MissionCancelled",
     rva: Rva(0x0077f371),
 };
-pub const TARGETED_DECISION_REMOVED: Site = Site {
+pub(crate) const TARGETED_DECISION_REMOVED: Site = Site {
     name: "TargetedDecisionRemoved",
     rva: Rva(0x0077edca),
 };
-pub const TARGETED_MISSION_REMOVED: Site = Site {
+pub(crate) const TARGETED_MISSION_REMOVED: Site = Site {
     name: "TargetedMissionRemoved",
     rva: Rva(0x0077eebf),
 };
-pub const TARGETED_MISSION_CANCELLED: Site = Site {
+pub(crate) const TARGETED_MISSION_CANCELLED: Site = Site {
     name: "TargetedMissionCancelled",
     rva: Rva(0x0077efe9),
 };
-pub const TARGETED_MISSION_COMPLETED: Site = Site {
+pub(crate) const TARGETED_MISSION_COMPLETED: Site = Site {
     name: "TargetedMissionCompleted",
     rva: Rva(0x0077f03f),
 };
-pub const TARGETED_MISSION_TIMED_OUT: Site = Site {
+pub(crate) const TARGETED_MISSION_TIMED_OUT: Site = Site {
     name: "TargetedMissionTimedOut",
     rva: Rva(0x0077f079),
 };
-pub const TARGETED_DURATION_CHANGED: Site = Site {
+pub(crate) const TARGETED_DURATION_CHANGED: Site = Site {
     name: "TargetedDurationChanged",
     rva: Rva(0x0077_f0ed),
 };
@@ -205,11 +205,11 @@ pub const LIFECYCLE_TAPS: [Site; 16] = [
     TARGETED_MISSION_TIMED_OUT,
     TARGETED_DURATION_CHANGED,
 ];
-pub const CLEAR_COOLDOWN_DECISION: Site = Site {
+pub(crate) const CLEAR_COOLDOWN_DECISION: Site = Site {
     name: "ClearCooldownDecision",
     rva: Rva(0x0077d5f0),
 };
-pub const MISSION_DISPLAY_DURATION: Site = Site {
+pub(crate) const MISSION_DISPLAY_DURATION: Site = Site {
     name: "MissionDisplayDuration",
     rva: Rva(0x0077e200),
 };
@@ -228,7 +228,6 @@ pub const EXTEND_DECISION_REMOVAL: Site = Site {
     name: "ExtendDecisionRemoval",
     rva: Rva(0x00362456),
 };
-pub const DURATION_TAPS: [Site; 2] = [EXTEND_MISSION_TIMEOUT, EXTEND_DECISION_REMOVAL];
 
 pub mod decisions;
 

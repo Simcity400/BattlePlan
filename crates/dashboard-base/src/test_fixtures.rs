@@ -4,7 +4,7 @@ pub use frames::*;
 use replay_capture_spool::spool::Record;
 use replay_frame::frame::DecodedFrame;
 
-pub fn declare_languages(root: &std::path::Path) {
+pub(crate) fn declare_languages(root: &std::path::Path) {
     let list = root.join("localisation/languages.yml");
     if !list.exists() {
         std::fs::create_dir_all(list.parent().unwrap()).unwrap();
@@ -22,7 +22,7 @@ fn recorded_tables() -> engine_executable::executable_tables::Tables {
     TABLES.get_or_init(|| game::executable().executable(b"test").build())
 }
 
-pub fn content_identity(
+pub(crate) fn content_identity(
     root: &std::path::Path,
 ) -> (
     crate::products::ContentOptions,
@@ -31,7 +31,7 @@ pub fn content_identity(
     content_identity_with_tables(root, recorded_tables())
 }
 
-pub fn content_identity_with_tables(
+pub(crate) fn content_identity_with_tables(
     root: &std::path::Path,
     tables: engine_executable::executable_tables::Tables,
 ) -> (
@@ -383,10 +383,10 @@ pub struct NavyInputs {
 
 
 
-pub const PROJECTS_HOURS: i32 = 48;
-pub const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second}}}}";
-pub const SCIENTIST_FILE: &str = "common/characters/zz_scientists.txt";
-pub const SCIENTIST_CONTENT: &str = "characters={\n\tzz_ada={\n\t\tscientist={\n\t\t\tvisible={ always=no }\n\t\t}\n\t}\n}\n";
+pub(crate) const PROJECTS_HOURS: i32 = 48;
+pub(crate) const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second}}}}";
+pub(crate) const SCIENTIST_FILE: &str = "common/characters/zz_scientists.txt";
+pub(crate) const SCIENTIST_CONTENT: &str = "characters={\n\tzz_ada={\n\t\tscientist={\n\t\t\tvisible={ always=no }\n\t\t}\n\t}\n}\n";
 pub const PROJECT_CHOICE_READ: i32 = 5;
 pub const PROJECT_FACILITY: [(u32, u32, u32, i64); 8] = [
     (replay_data::rows::facility_operand::BUILDING, 0, 0, 90_000),

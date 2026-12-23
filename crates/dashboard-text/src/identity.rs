@@ -15,7 +15,7 @@ fn spelling<'a>(lexical: &Rowset<'a, LexicalTokenRow>, token: u32) -> Option<&'a
 
 const LITERAL: usize = replay_data::rows::column::<LexicalTokenRow>("literal");
 
-pub const CHARACTER_IDENTITY: u64 = mask::<CharacterRow>(&[
+pub(crate) const CHARACTER_IDENTITY: u64 = mask::<CharacterRow>(&[
     "name_token_id",
     "token",
     "template_present",
@@ -26,7 +26,7 @@ pub const CHARACTER_IDENTITY: u64 = mask::<CharacterRow>(&[
 ]);
 
 
-pub fn character_script_token_in<'a>(
+pub(crate) fn character_script_token_in<'a>(
     character: &CharacterRow,
     lexical: Rowset<'a, LexicalTokenRow>,
 ) -> Option<&'a str> {
@@ -34,7 +34,7 @@ pub fn character_script_token_in<'a>(
     character_script_literal(token, spelling(&lexical, token))
 }
 
-pub fn character_script_literal(token: u32, literal: Option<&[u8]>) -> Option<&str> {
+pub(crate) fn character_script_literal(token: u32, literal: Option<&[u8]>) -> Option<&str> {
     let missing = || {
         crate::triggers::refusal::missing_reference(replay_data::rows::TableId::LexicalTokens, None)
     };

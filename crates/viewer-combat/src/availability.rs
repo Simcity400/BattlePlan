@@ -4,7 +4,7 @@ use replay_frame::frame::DecodedFrame;
 use viewer_engagements::combat_selection::Selection;
 use viewer_foundation::tables::Limitations;
 
-pub fn combat_limitations(frame: &DecodedFrame, selection: Selection) -> Limitations {
+pub(crate) fn combat_limitations(frame: &DecodedFrame, selection: Selection) -> Limitations {
     let mut out = Limitations::default();
     out.note::<tables::Politics>(
         frame,

@@ -8,15 +8,15 @@ use widget_data::model::{Cell, Column};
 use widget_data::{Fixed, Format, NumberFormat, Value};
 
 pub const DECIMALS: u8 = 5;
-pub const INDUSTRY_RECEIVED: &str = "industry-received";
-pub const INDUSTRY_SENT: &str = "industry-sent";
-pub const FUEL_RECEIVED: &str = "fuel-received";
+pub(crate) const INDUSTRY_RECEIVED: &str = "industry-received";
+pub(crate) const INDUSTRY_SENT: &str = "industry-sent";
+pub(crate) const FUEL_RECEIVED: &str = "fuel-received";
 pub const FUEL_SENT: &str = "fuel-sent";
 
 const OUT_OF_RANGE: &str = "The recorded lend-lease total is out of range";
 pub const UNREAD: &str = "A lend-lease history's figure was not recorded at this hour";
 
-pub static LEND_LEASE_BALANCE: Descriptor = Descriptor {
+pub(crate) static LEND_LEASE_BALANCE: Descriptor = Descriptor {
     name: "economy.lend-lease-balance",
     version: 2,
     title: "Lend-lease received and sent by country",
@@ -82,7 +82,7 @@ pub fn slot_of(links: &In<'_>, column: usize, raw: u32) -> Option<u32> {
     links.number(column, row).and_then(|slot| u32::try_from(slot).ok())
 }
 
-pub struct LendLeaseBalance {
+pub(crate) struct LendLeaseBalance {
     shown: Shown<u32>,
     link: usize,
     fields: [usize; 4],

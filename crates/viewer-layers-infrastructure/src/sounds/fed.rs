@@ -139,7 +139,7 @@ impl SoundsFed {
         self.battles.as_deref().and_then(Option::as_ref)
     }
 
-    pub fn landed_battles(&self) -> Option<Landed<Option<Arc<Battles>>>> {
+    pub(crate) fn landed_battles(&self) -> Option<Landed<Option<Arc<Battles>>>> {
         self.battles.clone()
     }
 

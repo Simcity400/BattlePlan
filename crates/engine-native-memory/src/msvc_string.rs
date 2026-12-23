@@ -47,7 +47,7 @@ pub fn read_text_prefetched<const N: usize>(
     Some(value)
 }
 
-pub fn read_text_prefetched_into<const N: usize>(
+pub(crate) fn read_text_prefetched_into<const N: usize>(
     memory: &impl Memory,
     address: usize,
     value: &mut Text<N>,
@@ -88,7 +88,7 @@ fn read_text_inner<const N: usize, const PREFETCHED: bool>(
 }
 
 #[inline]
-pub fn read_text_with_layout_into<const N: usize>(
+pub(crate) fn read_text_with_layout_into<const N: usize>(
     memory: &impl Memory,
     address: usize,
     len: u64,
@@ -136,7 +136,7 @@ pub fn copy_growing(
     copy_with_policy::<true>(memory, source, len, output, start, unreadable, allocation)
 }
 
-pub fn copy_with_policy<const TERMINAL: bool>(
+pub(crate) fn copy_with_policy<const TERMINAL: bool>(
     memory: &impl Memory,
     source: usize,
     len: usize,

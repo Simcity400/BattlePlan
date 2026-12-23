@@ -398,7 +398,7 @@ impl Model {
         self.asked().is_some_and(|asked| asked.quitting)
     }
 
-    pub fn update_asked(&self) -> bool {
+    pub(crate) fn update_asked(&self) -> bool {
         self.update_ask.as_ref().is_some_and(|ask| ask.from == self.view && Some(&ask.version) == self.update.as_ref().and_then(|state| state.downloaded_version.as_ref()))
     }
 
@@ -489,7 +489,7 @@ impl Model {
         vec![Effect::Run(Work::Save(save))]
     }
 
-    pub fn prompt_busy(&self) -> bool {
+    pub(crate) fn prompt_busy(&self) -> bool {
         self.answering.is_some()
     }
 

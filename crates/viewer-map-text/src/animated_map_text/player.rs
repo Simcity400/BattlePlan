@@ -544,7 +544,7 @@ impl Player {
     }
 }
 
-pub const FREE_SIZE_SHARE: f32 = 0.5;
+pub(crate) const FREE_SIZE_SHARE: f32 = 0.5;
 
 fn free_look(
     camera: &Camera,

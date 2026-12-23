@@ -8,8 +8,8 @@ pub const PATCH: u8 = 1;
 pub const EDIT: u8 = 2;
 pub const GONE: u8 = 3;
 pub const SAME: u8 = 4;
-pub const POOLED: u8 = 5;
-pub const PIECES: u8 = 6;
+pub(crate) const POOLED: u8 = 5;
+pub(crate) const PIECES: u8 = 6;
 
 #[derive(Default)]
 pub struct Matcher {

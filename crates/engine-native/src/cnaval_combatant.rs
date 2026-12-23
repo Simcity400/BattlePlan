@@ -6,14 +6,14 @@ use crate::{cfex_member, cship};
 pub const VTABLE_RVA: Rva = Rva(0x02a5_d3b8);
 pub const COMBAT: usize = 0x18;
 pub const UNITS: usize = 0x20;
-pub const ENGAGED: usize = 0xda;
+pub(crate) const ENGAGED: usize = 0xda;
 pub const GROUPS: usize = 0xe8;
 pub const GROUPS_COUNT: usize = 0xf4;
 pub const POSITIONING: usize = 0x158;
-pub const ANTI_AIR: usize = 0x170;
+pub(crate) const ANTI_AIR: usize = 0x170;
 
 pub const COMMANDER: usize = 0x130;
-pub const SCREENING: usize = 0x148;
+pub(crate) const SCREENING: usize = 0x148;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

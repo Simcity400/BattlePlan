@@ -12,15 +12,15 @@ use crate::menu::build::Segments;
 use crate::menu::{Kind as Mark, Menu, build};
 
 pub const FIND: &str = "Start Search";
-pub const STOP_SEARCH: &str = "Stop";
+pub(crate) const STOP_SEARCH: &str = "Stop";
 pub const FLEETS_TO_TRY: &str = "Fleets To Try";
 pub const USE_FLEET: &str = "Use Fleet";
-pub const ADD_ENEMY: &str = "Add Another Enemy";
+pub(crate) const ADD_ENEMY: &str = "Add Another Enemy";
 pub const NOTHING_YET: &str = "Pick a goal and press Start Search. Every fleet it tries is fought against the enemy.";
-pub const NONE_BETTER: &str = "Nothing beat your fleet yet.";
-pub const YOURS: &str = "Yours";
-pub const NO_FLEET: &str = "Give this side ships that can fight first.";
-pub const COULD_NOT_SEARCH: &str = "The Search Stopped";
+pub(crate) const NONE_BETTER: &str = "Nothing beat your fleet yet.";
+pub(crate) const YOURS: &str = "Yours";
+pub(crate) const NO_FLEET: &str = "Give this side ships that can fight first.";
+pub(crate) const COULD_NOT_SEARCH: &str = "The Search Stopped";
 
 pub fn tab(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     let c = m.kit.c;

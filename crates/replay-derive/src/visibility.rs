@@ -23,41 +23,6 @@ impl IntelBranch {
     }
 }
 
-pub fn design_details(
-    frame: &dyn DecodedSource,
-    links: &BTreeMap<u32, u32>,
-    observer: u32,
-    target: u32,
-    fog: Result<bool, &'static str>,
-    bypass: bool,
-    branch: IntelBranch,
-    maximum: i64,
-    threshold: i64,
-) -> Result<bool, &'static str> {
-    if bypass || fog == Ok(false) {
-        return Ok(threshold <= 100_000);
-    }
-    if event_shared(frame, links, observer, target, false)? {
-        return Ok(threshold <= 100_000);
-    }
-    fog?;
-    let raw = if target as i32 <= 0 {
-        0
-    } else {
-        let owner = map_intel_slot(links, observer)?;
-        let target_slot = map_intel_slot(links, target)?;
-        let intel = Intel {
-            rows: complete::<tables::CountryIntel>(frame, "CountryIntel"),
-            raws: raw_references(links),
-        };
-        if owner == 0 {
-            intel.zero_channel(frame, target, target_slot, branch)?
-        } else {
-            intel.channel(owner, target_slot, branch)?
-        }
-    };
-    Ok(threshold <= intel_fraction(raw, maximum)?)
-}
 fn link(links: &BTreeMap<u32, u32>, raw: u32, what: &'static str) -> Result<u32, &'static str> {
     links.get(&raw).copied().ok_or(what)
 }
@@ -224,7 +189,7 @@ pub fn active_war(war: [u8; 2]) -> Result<bool, &'static str> {
     Ok(present == 1 && retired == 0)
 }
 
-pub fn map_intel_faction(
+pub(crate) fn map_intel_faction(
     frame: &dyn DecodedSource,
     links: &BTreeMap<u32, u32>,
     target: u32,
@@ -316,15 +281,6 @@ impl ZeroVisibility {
         Self {
             forward: Err(reason),
             reverse: Err(reason),
-            reverse_sample_hour: None,
-        }
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn for_tests(forward: impl IntoIterator<Item = (u32, Result<bool, &'static str>)>) -> Self {
-        Self {
-            forward: Ok(forward.into_iter().collect()),
-            reverse: Err("ReservedCountryNaming"),
             reverse_sample_hour: None,
         }
     }
@@ -605,7 +561,7 @@ pub fn forward_zero_shared_of(
     map_intel_subject(subject, links, Ok(0))
 }
 
-pub fn forward_visibility_shared(
+pub(crate) fn forward_visibility_shared(
     frame: &dyn DecodedSource,
     links: &BTreeMap<u32, u32>,
     owner: u32,
@@ -620,7 +576,7 @@ pub fn forward_visibility_shared(
     })
 }
 
-pub fn forward_visibility_shared_of(
+pub(crate) fn forward_visibility_shared_of(
     links: &BTreeMap<u32, u32>,
     inputs: &Recorded<Option<crate::rows::ReverseZeroVisibilityInputs>>,
     military: bool,
@@ -794,7 +750,7 @@ pub fn event_shared(
     })
 }
 
-pub fn event_or(
+pub(crate) fn event_or(
     first: Result<bool, &'static str>,
     second: impl FnOnce() -> Result<bool, &'static str>,
 ) -> Result<bool, &'static str> {
@@ -866,7 +822,7 @@ impl Families {
         Ok(())
     }
 
-    pub fn read_factions_tables<F: Tables + ?Sized>(
+    pub(crate) fn read_factions_tables<F: Tables + ?Sized>(
         &mut self,
         frame: &F,
         links: &BTreeMap<u32, u32>,
@@ -905,7 +861,7 @@ impl Families {
         Ok(())
     }
 
-    pub fn read_subjects_tables<F: Tables + ?Sized>(
+    pub(crate) fn read_subjects_tables<F: Tables + ?Sized>(
         &mut self,
         frame: &F,
         links: &BTreeMap<u32, u32>,
@@ -913,15 +869,6 @@ impl Families {
         each::<tables::Subjects, F>(frame, "Subjects", |row| {
             self.add_subject(row.overlord, row.subject, links)
         })
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn factions_for_tests(pairs: &[(u32, u32)]) -> Self {
-        let mut out = Self::default();
-        for (faction, &(a, b)) in (1..).zip(pairs) {
-            out.factions.extend([(a, faction), (b, faction)]);
-        }
-        out
     }
 
     pub fn with_attaches(
@@ -984,13 +931,6 @@ pub struct Relations {
 }
 
 impl Relations {
-    #[cfg(feature = "test-support")]
-    pub fn factions_for_tests(pairs: &[(u32, u32)]) -> Self {
-        Self {
-            families: Families::factions_for_tests(pairs),
-            wars: BTreeSet::new(),
-        }
-    }
 
     pub fn read(
         frame: &dyn DecodedSource,

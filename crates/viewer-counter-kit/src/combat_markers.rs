@@ -49,7 +49,7 @@ impl LandCombatDefines {
 
 }
 
-pub fn combat_tint(
+pub(crate) fn combat_tint(
     mut scores: [i64; 2],
     defending: bool,
     colors: &[[f32; 4]; 3],
@@ -528,7 +528,7 @@ pub fn first_attacker(
     Ok(None)
 }
 
-pub fn combat_direction(
+pub(crate) fn combat_direction(
     inputs: &CounterInputs<'_>,
     province: u32,
     attacker_anchor: Option<(u32, u32)>,

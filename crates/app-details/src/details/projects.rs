@@ -18,19 +18,19 @@ use super::reading::{Handle, Missing};
 pub const PROJECT: &str = native_research::special_projects_live_view::DETAIL;
 pub const TECHNOLOGY: &str = "research:technology";
 pub const ENTITY: &str = "research:entity";
-pub const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
+pub(crate) const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Anchored, pauses: false }
 }
-pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
+pub(crate) const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
-pub const CHOSEN_ABSENT: &str = "Chosen option is absent from recorded content";
-pub const CHOSEN_SHARED: &str = "Several options of this reward share the chosen token";
-pub const BAD_SUBJECT: &str = "the window's subject names no special project or technology";
+pub(crate) const CHOSEN_ABSENT: &str = "Chosen option is absent from recorded content";
+pub(crate) const CHOSEN_SHARED: &str = "Several options of this reward share the chosen token";
+pub(crate) const BAD_SUBJECT: &str = "the window's subject names no special project or technology";
 pub const NO_ROW: &str = "the project is not in the recording's projects at this hour";
 pub const NO_DEFINITION: &str = "the project's definition is not in the recording's content";
-pub const UNKNOWN_TOKEN: &str = "the token is not in the recording's lexical tokens";
+pub(crate) const UNKNOWN_TOKEN: &str = "the token is not in the recording's lexical tokens";
 pub const NO_NAMES: &str = "the recording's localisation is not read";
 
 pub const STATE: &str = "State";
@@ -40,11 +40,11 @@ pub const PROGRESS: &str = "Progress";
 pub const COMPLETED: &str = "Completed";
 pub const READ: &str = "Read";
 pub const PENDING: &str = "Pending Reward";
-pub const NONE_PENDING: &str = "None pending";
+pub(crate) const NONE_PENDING: &str = "None pending";
 pub const OPTION: &str = "Option";
 pub const ITERATIONS: &str = "Iterations";
 pub const EARLIER: &str = "Earlier Attempts";
-pub const NO_CHANGES: &str = "No changes";
+pub(crate) const NO_CHANGES: &str = "No changes";
 pub const OUTPUT: &str = "Project Output";
 pub const VARIABLES: &str = "Project Variables";
 pub const SEED: &str = "Variable Random Seed";
@@ -58,16 +58,16 @@ pub const TRAITS: &str = "Traits";
 pub const VISIBLE: &str = "Roster Visibility";
 pub const SHOWN: &str = "Visible";
 pub const HIDDEN: &str = "Hidden";
-pub const BREAKTHROUGHS: &str = "Specialization Progress";
-pub const FACILITIES: &str = "Facility Assignments";
+pub(crate) const BREAKTHROUGHS: &str = "Specialization Progress";
+pub(crate) const FACILITIES: &str = "Facility Assignments";
 pub const FACILITY_IN: &str = "Facility in Province";
 pub const LEAD: &str = "Lead";
-pub const SUPPORTING: &str = "Supporting";
+pub(crate) const SUPPORTING: &str = "Supporting";
 pub const DELAYED: &str = "Delayed unassignment, days left";
 pub const SPEED: &str = "Research Speed";
 pub const RESEARCH_BONUS: &str = "research bonus";
 pub const EFFECTS: &str = "Effects";
-pub const TECHNOLOGY_LINK: &str = "Technology";
+pub(crate) const TECHNOLOGY_LINK: &str = "Technology";
 
 const PROGRAM_REFERENCE: u32 = 83;
 const CHARACTER_REFERENCE: u32 = 73;
@@ -194,14 +194,14 @@ pub fn research_number(raw: i64) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectSubject {
+pub(crate) struct ProjectSubject {
     pub key: String,
     pub slot: u32,
     pub owner: u32,
     pub local: u32,
 }
 
-pub fn project_subject(subject: &str) -> Option<ProjectSubject> {
+pub(crate) fn project_subject(subject: &str) -> Option<ProjectSubject> {
     let key = subject.split_once(':').map_or(subject, |(_, key)| key);
     let (country, rest) = key.split_once("/p/")?;
     let slot = country.split_once('#')?.1.parse().ok()?;
@@ -225,7 +225,7 @@ fn parse_technology(subject: &str) -> Option<(u32, String, Option<i32>)> {
     (!token.is_empty()).then(|| (slot.parse().ok(), token.to_owned(), index)).and_then(|(slot, token, index)| Some((slot?, token, index)))
 }
 
-pub fn entity_label(kind: EntityKind) -> &'static str {
+pub(crate) fn entity_label(kind: EntityKind) -> &'static str {
     match kind {
         EntityKind::Equipment => "Equipment",
         EntityKind::Module => "Module",
@@ -281,7 +281,7 @@ pub fn read(handle: &Handle, endpoint: &str, subject: &str, hour: i32) -> (Toolt
     }
 }
 
-pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) {
+pub(crate) fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) {
     let mut line = String::new();
     let flush = |shown: &mut Shown, line: &mut String| {
         for piece in line.split('\n').map(str::trim).filter(|piece| !piece.is_empty()) {

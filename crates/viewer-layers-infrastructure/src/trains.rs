@@ -677,10 +677,6 @@ impl Trains {
         )
     }
 
-    pub fn shown_nodes(&self) -> &[ShownNode] {
-        &self.nodes
-    }
-
 
     pub fn owed(&self) -> String {
         format!("the trains' worker owes the plan of hour {:?}: newest made {:?}, shown {:?}", self.fed.through(), self.fed.made_through(), self.fed.shown())

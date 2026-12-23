@@ -15,7 +15,7 @@ pub struct Keybinds {
     pub notices: Vec<String>,
 }
 
-pub fn profile_not_found(name: &str) -> String {
+pub(crate) fn profile_not_found(name: &str) -> String {
     format!("Keybind Profile “{name}” Not Found")
 }
 
@@ -41,7 +41,7 @@ fn entries(file: &str, document: &parser::Document, into: &mut BTreeMap<String, 
     }
 }
 
-pub fn active_profile(user: &Path) -> Result<String, String> {
+pub(crate) fn active_profile(user: &Path) -> Result<String, String> {
     let path = user.join("settings.txt");
     if !path.exists() {
         return Ok(String::new());

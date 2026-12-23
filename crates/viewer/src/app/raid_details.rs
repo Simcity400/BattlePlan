@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use viewer_raids::map::raids::tooltips::Details;
 
-pub(crate) type Shown = (Option<(u32, Arc<Details>)>, Option<u32>);
+pub type Shown = (Option<(u32, Arc<Details>)>, Option<u32>);
 
 pub(crate) fn redraws(drawn: &Shown, now: &Shown) -> bool {
     let same_window = match (&drawn.0, &now.0) {

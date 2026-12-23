@@ -19,7 +19,7 @@ impl Panel {
     }
 }
 
-pub const PRODUCTION_COST: &str = "STAT_COMMON_BUILD_COST_IC";
+pub(crate) const PRODUCTION_COST: &str = "STAT_COMMON_BUILD_COST_IC";
 
 struct Panels {
     base: &'static [&'static str],

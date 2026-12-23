@@ -26,17 +26,17 @@ pub const SCOPE: OptionSpec = OptionSpec {
     label: views::MEASURE,
     kind: OptionKind::Measure { choices: &[("all", "All"), ("land", "Land"), ("air", "Air")], default: "all" },
 };
-pub const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
-pub const COUNT_REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
+pub(crate) const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
+pub(crate) const COUNT_REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
 
 pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory IC.";
 pub(crate) const DOCKYARD_CHOOSE: &str = "Choose a country to see its dockyard spending.";
 pub(crate) const BUILDING_CHOOSE: &str = "Choose a country to see its civilian factory IC.";
 const REPAIR_NONE: &str = "The recording holds no dockyard repairs for";
 
-pub const FACTORY_TITLE: &str = "Military Factory IC";
-pub const DOCKYARD_TITLE: &str = "Dockyard Spending";
-pub const BUILDING_TITLE: &str = "Civilian Factory IC";
+pub(crate) const FACTORY_TITLE: &str = "Military Factory IC";
+pub(crate) const DOCKYARD_TITLE: &str = "Dockyard Spending";
+pub(crate) const BUILDING_TITLE: &str = "Civilian Factory IC";
 pub(crate) const NO_DOCKYARD_SPENDING: &str = "No Dockyard Spending";
 
 pub(crate) fn no_factory_ic(scope: &str) -> &'static str {
@@ -79,17 +79,17 @@ fn at_start<'a>(options: &Options, beside: &Beside<'a>, dataset: &dataset::Descr
 }
 pub(crate) const BUILDING_READS: &[Read] = &[Read { dataset: &CIVILIAN_USE, params: &[] }, views::series::LABELS, Read { dataset: &CONSTRUCTION, params: &[] }, Read { dataset: &LOG, params: &[] }];
 
-pub const NEW_PRODUCTION: &str = "New Production";
-pub const CONVERSIONS: &str = "Conversions";
-pub const NEW_SHIPS: &str = "New Ships";
+pub(crate) const NEW_PRODUCTION: &str = "New Production";
+pub(crate) const CONVERSIONS: &str = "Conversions";
+pub(crate) const NEW_SHIPS: &str = "New Ships";
 pub const REFITS: &str = "Refits";
-pub const REPAIRS_NAME: &str = "Repairs";
-pub const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
-pub const OTHER_PURPOSES: &str = "Other Purposes";
+pub(crate) const REPAIRS_NAME: &str = "Repairs";
+pub(crate) const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
+pub(crate) const OTHER_PURPOSES: &str = "Other Purposes";
 const CONVERTED_FROM_WHY: &str = "No source design for this conversion";
-pub const LINES_NOW: &str = "Lines Running Now";
+pub(crate) const LINES_NOW: &str = "Lines Running Now";
 pub const PROJECTS: &str = "Projects";
-pub const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
+pub(crate) const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
 const NOT_A_PROJECT_CELL: &str = "The construction log holds no figure here";
 
 fn sum(values: &[&Value]) -> Value {
@@ -162,7 +162,7 @@ fn group_of(purpose: &str, naval: bool) -> Option<Group> {
     }
 }
 
-pub const CATEGORY_NOT_RECORDED: &str = "No Category";
+pub(crate) const CATEGORY_NOT_RECORDED: &str = "No Category";
 
 pub(crate) const UNKNOWN_CATEGORY: &str = "~category";
 
@@ -782,7 +782,7 @@ fn construction_ic(parts: &mut Parts, options: &Options, beside: &Beside<'_>) {
     parts.whole = Value::sum(parts.parts.iter().map(|part| &part.value)).unwrap_or_else(|_| Value::NotRecorded(reason("The parts could not be added.")));
 }
 
-pub const SPLIT_NOT_RECORDED: &str = "This recording holds no split of these factories by line: it was made before the recorder read them";
+pub(crate) const SPLIT_NOT_RECORDED: &str = "This recording holds no split of these factories by line: it was made before the recorder read them";
 
 fn unsplit(parts: &mut [Part]) {
     for top in parts.iter_mut().filter(|top| top.key == civilian_use::CONSTRUCTION || top.key == civilian_use::NATIONAL_PROJECTS) {
@@ -848,8 +848,8 @@ const FACTORY_BASE: View = View {
 };
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
-pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
-pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
+pub(crate) static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
+pub(crate) static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
     kind: "dockyard-spending",
@@ -863,9 +863,9 @@ const DOCKYARD_BASE: View = View {
     program: Program::Stamped(views::Stamped::Breakdown(dockyard_parts)),
 };
 
-pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
-pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
-pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
+pub(crate) static DOCKYARD_PARTS: View = DOCKYARD_BASE;
+pub(crate) static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
+pub(crate) static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
     kind: "construction-spending",
@@ -879,6 +879,6 @@ const BUILDING_BASE: View = View {
     program: Program::Breakdown(building_parts),
 };
 
-pub static BUILDING_PARTS: View = BUILDING_BASE;
-pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };
+pub(crate) static BUILDING_PARTS: View = BUILDING_BASE;
+pub(crate) static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
+pub(crate) static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };

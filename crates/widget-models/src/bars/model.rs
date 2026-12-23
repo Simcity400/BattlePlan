@@ -419,7 +419,7 @@ fn unsigned(form: Form, column: &str) -> bool {
         }
 }
 
-pub fn check_columns(form: Form, columns: &[Column]) -> Result<(), BuildError> {
+pub(crate) fn check_columns(form: Form, columns: &[Column]) -> Result<(), BuildError> {
     let mut seen = HashSet::with_capacity(columns.len());
     for c in columns {
         if !seen.insert(&*c.key) {
@@ -431,14 +431,6 @@ pub fn check_columns(form: Form, columns: &[Column]) -> Result<(), BuildError> {
         Some(column) => Err(BuildError::MissingColumn { form, column }),
         None => Ok(()),
     }
-}
-
-pub fn check_cell(form: Form, column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildError> {
-    let negative = cell.value().and_then(Value::measured).is_some_and(Fixed::is_negative);
-    if negative && unsigned(form, &column.key) {
-        return Err(BuildError::Negative { form, row: row.clone(), column: column.key.clone() });
-    }
-    Ok(())
 }
 
 fn check_row(form: Form, columns: &[Column], row: &Row) -> Result<(), BuildError> {
@@ -905,7 +897,7 @@ impl BarsBuilder {
         self
     }
 
-    pub fn counted_of(&mut self, top: u32, of: u32) -> &mut Self {
+    pub(crate) fn counted_of(&mut self, top: u32, of: u32) -> &mut Self {
         self.spec.counted = Some((top, of));
         self
     }

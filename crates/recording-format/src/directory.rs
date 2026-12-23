@@ -902,7 +902,7 @@ impl RunRef {
     }
 }
 
-pub fn encode_run_list(runs: &[RunRef]) -> Vec<u8> {
+pub(crate) fn encode_run_list(runs: &[RunRef]) -> Vec<u8> {
     let mut out = Out::new();
     out.varint(runs.len() as u64);
     for run in runs {
@@ -911,7 +911,7 @@ pub fn encode_run_list(runs: &[RunRef]) -> Vec<u8> {
     section(SectionKind::RunList, &out.bytes)
 }
 
-pub fn decode_run_list(raw: &[u8]) -> Result<Vec<RunRef>, Refused> {
+pub(crate) fn decode_run_list(raw: &[u8]) -> Result<Vec<RunRef>, Refused> {
     let mut bytes = open_section(SectionKind::RunList, raw)?;
     let count = bytes.count()?;
     let mut runs = Vec::with_capacity(count.min(bytes.remaining()));

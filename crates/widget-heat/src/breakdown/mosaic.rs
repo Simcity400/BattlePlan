@@ -27,7 +27,7 @@ fn worst(row: &[f64], sum: f64, short: f64, scale: f64) -> f64 {
     ((s2 * hi) / (area * area)).max((area * area) / (s2 * lo))
 }
 
-pub fn squarify(weights: &[f64], bounds: Rect, gap: f32, tiny: f32) -> Vec<Option<Rect>> {
+pub(crate) fn squarify(weights: &[f64], bounds: Rect, gap: f32, tiny: f32) -> Vec<Option<Rect>> {
     let mut rects = vec![None; weights.len()];
     let items: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
     let total: f64 = items.iter().map(|&i| weights[i]).sum();

@@ -17,15 +17,15 @@ use content_reader_gfx::{gfx::SpriteSet, gfx::SpriteType};
 use content_reader_image::{Rgba8Image, dds, native::Decode};
 
 
-pub const PICTORIAL_FRAME: u32 = 0;
+pub(crate) const PICTORIAL_FRAME: u32 = 0;
 
-pub const NATO_FRAME: u32 = 1;
+pub(crate) const NATO_FRAME: u32 = 1;
 
 const UNCERTAIN_CUSTOM: &str = "\0custom icons the recording cannot rule out";
 pub const UNIT_PREFIX: &str = "GFX_unit_";
 pub const UNIT_SUFFIX: &str = "_icon_medium_white";
-pub const CUSTOM_PREFIX: &str = "GFX_div_templ_";
-pub const CUSTOM_SUFFIX: &str = "_small";
+pub(crate) const CUSTOM_PREFIX: &str = "GFX_div_templ_";
+pub(crate) const CUSTOM_SUFFIX: &str = "_small";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeIcon {
@@ -33,7 +33,7 @@ pub struct TypeIcon {
     pub frame: u32,
 }
 
-pub fn unit_sprite(priority_unit_name: &str) -> String {
+pub(crate) fn unit_sprite(priority_unit_name: &str) -> String {
     format!("{UNIT_PREFIX}{priority_unit_name}{UNIT_SUFFIX}")
 }
 
@@ -45,7 +45,7 @@ pub fn custom_icon_index(custom_icon: i32) -> Option<u16> {
     Some(narrowed as u16)
 }
 
-pub fn custom_sprite(index: u16) -> String {
+pub(crate) fn custom_sprite(index: u16) -> String {
     format!("{CUSTOM_PREFIX}{index}{CUSTOM_SUFFIX}")
 }
 

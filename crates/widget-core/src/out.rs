@@ -31,7 +31,7 @@ pub struct Axis {
 }
 
 impl Axis {
-    pub fn scale_at(&self, shown: f32) -> f32 {
+    pub(crate) fn scale_at(&self, shown: f32) -> f32 {
         if shown > 0.0 { self.span / shown } else { 0.0 }
     }
 }
@@ -639,11 +639,11 @@ impl<T: Hash + Clone> Out<T> {
         &self.picture
     }
 
-    pub fn retain_targets(&mut self, live: impl Fn(&Key) -> bool) {
+    pub(crate) fn retain_targets(&mut self, live: impl Fn(&Key) -> bool) {
         self.picture.targets.retain(|k, _| live(k));
     }
 
-    pub fn target_count(&self) -> usize {
+    pub(crate) fn target_count(&self) -> usize {
         self.picture.targets.len()
     }
 
@@ -722,7 +722,7 @@ impl<T: Hash + Clone> Out<T> {
         self.record(Declaration::Axis(axis));
     }
 
-    pub fn begin_body(&mut self, dim: f32) {
+    pub(crate) fn begin_body(&mut self, dim: f32) {
         self.dim = dim;
         let key = Key::of("body");
         self.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
@@ -878,11 +878,11 @@ impl<T: Hash + Clone> Out<T> {
         self.record(Declaration::Art(handle.clone(), size));
     }
 
-    pub fn wake_after(&mut self, ms: u32) {
+    pub(crate) fn wake_after(&mut self, ms: u32) {
         self.record(Declaration::Wake(ms));
     }
 
-    pub fn with_frame_out(&mut self, paint: impl FnOnce(&mut Out<()>)) {
+    pub(crate) fn with_frame_out(&mut self, paint: impl FnOnce(&mut Out<()>)) {
         let mut frame = Out::<()>::new();
         std::mem::swap(&mut self.b, &mut frame.b);
         frame.root = self.root;

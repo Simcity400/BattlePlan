@@ -1,4 +1,5 @@
 
+use crate::counters::set;
 use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Inputs, KeptAt, Keys, Layer, List, Num, Upstream, View}, engagements::{Engagements, Index}};
 use super::{counters::key_of, naval_counters::Admits};
 use viewer_layer_core::counter_rows::Rows;
@@ -39,16 +40,6 @@ pub trait Front: Send + Sync {
 
 fn bit(bits: &[u64], at: u32) -> bool {
     bits.get(at as usize / 64).is_some_and(|word| word & (1 << (at % 64)) != 0)
-}
-
-fn set(bits: &mut Vec<u64>, at: u32) -> bool {
-    let word = at as usize / 64;
-    if bits.len() <= word {
-        bits.resize(word + 1, 0);
-    }
-    let was = bits[word] & (1 << (at % 64)) == 0;
-    bits[word] |= 1 << (at % 64);
-    was
 }
 
 fn ones(bits: &[u64]) -> impl Iterator<Item = u32> + '_ {

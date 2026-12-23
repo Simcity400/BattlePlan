@@ -12,11 +12,7 @@ use crate::{ccontinuous_national_focus, cnational_focus, cnational_focus_tree};
 use engine_native::ccountry;
 
 #[cfg(test)]
-pub const COMPLETED_CAPACITY: usize = 0x48;
-
-pub const COMPLETED_SENTINEL: [u8; 16] = [
-    0x4c, 0x89, 0x4c, 0x24, 0x20, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41,
-];
+pub(crate) const COMPLETED_CAPACITY: usize = 0x48;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TokenSpan {

@@ -32,9 +32,9 @@ use crate::{
 use engine_native_parts::coperative_leader_layout::VTABLE_RVA;
 use engine_sites::Rva;
 
-pub const ROOT_OUT_FACTOR: &[u8] = b"root_out_resistance_effectiveness_factor";
+pub(crate) const ROOT_OUT_FACTOR: &[u8] = b"root_out_resistance_effectiveness_factor";
 pub const RESISTANCE_COUNTRY: usize = 0x50;
-pub const RESISTANCE_ACTIVE: usize = 0x208;
+pub(crate) const RESISTANCE_ACTIVE: usize = 0x208;
 const MAP_SELECTED: usize = 0xf64;
 const OPERATIVE_CONTROLLER: usize = 0xa48;
 const WARNING_HANDLES: usize = 0x1b8;

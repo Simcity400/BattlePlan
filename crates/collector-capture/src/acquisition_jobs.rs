@@ -29,8 +29,6 @@ pub(crate) use collector_workers::acquisition::{Completion, Failure, SubmitError
 mod presentation;
 pub(crate) mod ship_details;
 pub(crate) mod variant_workers;
-#[cfg(feature = "acquisition_profile")]
-use engine_native_memory::memory::CountedMemory;
 use engine_native_memory::memory::LiveMemory;
 pub(crate) use presentation::{
     FinalInputsDispatch, PresentationDispatch, PresentationFanIn, PresentationInputs,
@@ -46,23 +44,23 @@ use std::{
     },
 };
 
-pub(crate) struct RawRequest<J, C> {
+pub struct RawRequest<J, C> {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: C,
     pub payload: J,
 }
 
-pub(crate) struct OrderRootsRequest {
+pub struct OrderRootsRequest {
     pub base: usize,
     pub orders: collector_divisions::orders::Orders,
     pub naval: naval_history::NavalJob,
 }
 
-pub(crate) struct WorldPart<J, C> {
+pub struct WorldPart<J, C> {
     pub context: C,
     pub payload: J,
 }
-pub(crate) struct WorldRequest {
+pub struct WorldRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub construction: Option<
@@ -72,14 +70,14 @@ pub(crate) struct WorldRequest {
         Option<WorldPart<production::ProductionRestJob, production::ProductionRestCopyContext>>,
 }
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WorldReport {
+pub struct WorldReport {
     pub construction: construction::ConstructionRestCopyReport,
     pub production: production::ProductionRestCopyReport,
     pub ticks: u64,
 }
-pub(crate) type EconomyRequest =
+pub type EconomyRequest =
     RawRequest<economy::EconomyRestJob, economy::EconomyRestCopyContext>;
-pub(crate) struct FuelDemandRequest {
+pub struct FuelDemandRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -87,7 +85,7 @@ pub(crate) struct FuelDemandRequest {
     pub hour: i32,
     pub demand: collector_economy::fuel_demand::Captured,
 }
-pub(crate) struct GovernanceRequest {
+pub struct GovernanceRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: governance::CaptureContext,
@@ -100,7 +98,7 @@ pub(crate) struct GovernanceRequest {
     pub(crate) focus_fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
     pub(crate) buildings_lent: bool,
 }
-pub(crate) struct BuildingsPart {
+pub struct BuildingsPart {
     workers: variant_workers::Dispatch,
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     context: governance::CaptureContext,
@@ -152,7 +150,7 @@ impl BuildingsPart {
     }
 }
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct GovernanceReport {
+pub struct GovernanceReport {
     pub governance: governance::CaptureReport,
     pub buildings: u64,
 }
@@ -192,7 +190,7 @@ impl GovernanceRequest {
         GovernanceReport::default()
     }
 }
-pub(crate) struct VariantsRequest {
+pub struct VariantsRequest {
     pub context: governance::CaptureContext,
     pub registry: crate::extended::Registry,
     pub variants: production::Variants,
@@ -231,7 +229,7 @@ fn variant_read_plan(
         force_full,
     )
 }
-pub(crate) struct ResearchRequest {
+pub struct ResearchRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: governance::CaptureContext,
@@ -239,10 +237,10 @@ pub(crate) struct ResearchRequest {
     pub(crate) fingerprints: Box<collector_certificates::slicing::SliceFingerprints>,
 }
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ResearchReport {
+pub struct ResearchReport {
     pub ticks: [u64; 3],
 }
-pub(crate) struct IntelResidualRequest {
+pub struct IntelResidualRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::CaptureContext,
@@ -250,7 +248,7 @@ pub(crate) struct IntelResidualRequest {
     pub flags: Option<Box<intel::FlagStore>>,
     pub(crate) aux_lent: bool,
 }
-pub(crate) struct IntelResidualAuxRequest {
+pub struct IntelResidualAuxRequest {
     pub part: intel::ResidualAux,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
 }
@@ -276,14 +274,14 @@ impl IntelResidualRequest {
         )
     }
 }
-pub(crate) struct ScriptVariablesRequest {
+pub struct ScriptVariablesRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::CaptureContext,
     pub(crate) part: intel::VariablePart,
     pub store: Option<Box<intel::VariableStore>>,
 }
-pub(crate) struct SupplyTrainsRequest {
+pub struct SupplyTrainsRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: supply_trains::CaptureContext,
@@ -293,7 +291,7 @@ pub(crate) struct SupplyTrainsRequest {
     pub trains: Option<supply_trains::Trains>,
     pub slice: Option<supply_trains::Slice>,
 }
-pub(crate) struct SupplyTrainsNodesAuxPart {
+pub struct SupplyTrainsNodesAuxPart {
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     context: supply_trains::CaptureContext,
     part: usize,
@@ -312,7 +310,7 @@ impl SupplyTrainsNodesAuxPart {
                 .capture_strided(&cached, self.context, self.part, self.parts, select);
     }
 }
-pub(crate) struct SupplyTrainsTrainsPart {
+pub struct SupplyTrainsTrainsPart {
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     context: supply_trains::CaptureContext,
     trains: supply_trains::Trains,
@@ -327,14 +325,14 @@ impl SupplyTrainsTrainsPart {
         self.ticks = self.trains.capture(&cached, self.context, select);
     }
 }
-pub(crate) struct CharacterPortraitsRequest {
+pub struct CharacterPortraitsRequest {
     pub context: character_portraits::CaptureContext,
     pub(crate) part: usize,
     pub captured: character_portraits::Part,
     pub census:
         Option<engine_allocation::SharedBox<engine_native::ccharacter::manager::PortraitCensus>>,
 }
-pub(crate) struct OrdinaryRequest {
+pub struct OrdinaryRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -349,7 +347,7 @@ impl OrdinaryRequest {
         OrdinaryReport
     }
 }
-pub(crate) struct OrdinaryPartRequest {
+pub struct OrdinaryPartRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -365,7 +363,7 @@ impl OrdinaryPartRequest {
         OrdinaryReport
     }
 }
-pub(crate) struct SlowRequest {
+pub struct SlowRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -375,7 +373,7 @@ pub(crate) struct SlowRequest {
     pub packs: Box<crate::extended::SlowPacks>,
     pub stores: crate::extended::SlowStores,
 }
-pub(crate) struct AirRelationsRequest {
+pub struct AirRelationsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -383,8 +381,8 @@ pub(crate) struct AirRelationsRequest {
     pub staging: collector_air_relations::air_relations::Staging,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct AirRelationsReport;
-pub(crate) struct AirMissionsRequest {
+pub struct AirRelationsReport;
+pub struct AirMissionsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -400,8 +398,8 @@ impl AirMissionsRequest {
     }
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct AirMissionsReport;
-pub(crate) struct AirHistoriesRequest {
+pub struct AirMissionsReport;
+pub struct AirHistoriesRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -409,10 +407,10 @@ pub(crate) struct AirHistoriesRequest {
     pub staging: collector_air_histories::air_histories::Staging,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct AirHistoriesReport;
+pub struct AirHistoriesReport;
 #[derive(Clone, Copy, Default)]
-pub(crate) struct SlowReport;
-pub(crate) struct StabilityRequest {
+pub struct SlowReport;
+pub struct StabilityRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -423,8 +421,8 @@ pub(crate) struct StabilityRequest {
     pub workers: variant_workers::Dispatch,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct StabilityReport;
-pub(crate) struct ProductionDailyRequest {
+pub struct StabilityReport;
+pub struct ProductionDailyRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -433,8 +431,8 @@ pub(crate) struct ProductionDailyRequest {
     pub packs: Box<crate::extended::ProductionDailyPacks>,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ProductionDailyReport;
-pub(crate) struct IndustrialOrganisationsRequest {
+pub struct ProductionDailyReport;
+pub struct IndustrialOrganisationsRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -444,10 +442,10 @@ pub(crate) struct IndustrialOrganisationsRequest {
     pub captured: collector_production_daily::industrial_organisations::Captured,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct IndustrialOrganisationsReport {
+pub struct IndustrialOrganisationsReport {
     pub ticks: [u64; collector_production_daily::industrial_organisations::N],
 }
-pub(crate) struct ProductionModifierPartRequest {
+pub struct ProductionModifierPartRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -460,10 +458,10 @@ pub(crate) struct ProductionModifierPartRequest {
     pub captured: Box<collector_production_daily::production_modifiers::Part>,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ProductionModifierPartReport {
+pub struct ProductionModifierPartReport {
     pub ticks: u64,
 }
-pub(crate) struct WarOverviewRequest {
+pub struct WarOverviewRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -472,8 +470,8 @@ pub(crate) struct WarOverviewRequest {
     pub packs: Box<crate::extended::WarOverviewPacks>,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct WarOverviewReport;
-pub(crate) struct RaidStateInputsPart {
+pub struct WarOverviewReport;
+pub struct RaidStateInputsPart {
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     base: usize,
     game_state: usize,
@@ -508,7 +506,7 @@ impl RaidStateInputsPart {
         );
     }
 }
-pub(crate) struct RailsPart {
+pub struct RailsPart {
     base: usize,
     game_state: usize,
     hour: i32,
@@ -526,7 +524,7 @@ impl RailsPart {
         );
     }
 }
-pub(crate) struct NaviesBeginPart {
+pub struct NaviesBeginPart {
     countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     game_state: usize,
     hour: i32,
@@ -539,7 +537,7 @@ impl NaviesBeginPart {
             .capture(&cached, base, self.game_state, self.hour);
     }
 }
-pub(crate) struct RaidStateRequest {
+pub struct RaidStateRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -598,8 +596,8 @@ impl RaidStateRequest {
     }
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RaidStateReport;
-pub(crate) struct RaidLaunchRequest {
+pub struct RaidStateReport;
+pub struct RaidLaunchRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -609,8 +607,8 @@ pub(crate) struct RaidLaunchRequest {
     pub store: Box<collector_certificates::slicing::SliceFingerprints>,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RaidLaunchReport;
-pub(crate) struct RaidTargetsRequest {
+pub struct RaidLaunchReport;
+pub struct RaidTargetsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -619,10 +617,10 @@ pub(crate) struct RaidTargetsRequest {
     pub packs: Box<crate::extended::RaidTargetPacks>,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct RaidTargetsReport;
+pub struct RaidTargetsReport;
 #[derive(Clone, Copy, Default)]
-pub(crate) struct OrdinaryReport;
-pub(crate) struct LateRequest {
+pub struct OrdinaryReport;
+pub struct LateRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub inputs:
         Option<engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>>,
@@ -634,10 +632,10 @@ pub(crate) struct LateRequest {
     pub(crate) plans: collector_plans::extended::plans::Captured,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct LateReport;
+pub struct LateReport;
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ScoresRailsReport;
-pub(crate) struct AirSupplyRequest {
+pub struct ScoresRailsReport;
+pub struct AirSupplyRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -645,8 +643,8 @@ pub(crate) struct AirSupplyRequest {
     pub ok: bool,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct AirSupplyReport;
-pub(crate) struct OrdersPartRequest {
+pub struct AirSupplyReport;
+pub struct OrdersPartRequest {
     pub base: usize,
     pub index: usize,
     pub(crate) part: Box<collector_divisions::orders_parts::Part>,
@@ -663,13 +661,13 @@ impl OrdersPartRequest {
         }
     }
 }
-pub(crate) struct FrontsRequest {
+pub struct FrontsRequest {
     pub base: usize,
     pub(crate) fronts: collector_plans::extended::plans::Fronts,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct FrontsReport;
-pub(crate) struct ArmyIconsRequest {
+pub struct FrontsReport;
+pub struct ArmyIconsRequest {
     pub base: usize,
     pub inputs:
         Option<engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>>,
@@ -677,7 +675,7 @@ pub(crate) struct ArmyIconsRequest {
     pub(crate) icons: collector_army_icons::army_icon_inputs::Captured,
     pub ticks: [u64; 1],
 }
-pub(crate) struct DivisionModelInputsRequest {
+pub struct DivisionModelInputsRequest {
     pub base: usize,
     pub game_state: usize,
     pub inputs:
@@ -685,8 +683,8 @@ pub(crate) struct DivisionModelInputsRequest {
     pub captured: collector_divisions::extended::division_model_inputs::Captured,
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct DivisionModelInputsReport;
-pub(crate) struct ScoresRailsRequest {
+pub struct DivisionModelInputsReport;
+pub struct ScoresRailsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -727,7 +725,7 @@ impl ScoresRailsRequest {
         }
     }
 }
-pub(crate) struct OrdersRequest {
+pub struct OrdersRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -786,14 +784,14 @@ impl Drop for OrdersRequest {
     }
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct OrdersReport;
+pub struct OrdersReport;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StitchReport {
+pub struct StitchReport {
     pub(crate) contained_panic: bool,
 }
 #[cfg(test)]
 pub(crate) const STITCH_PANIC_BASE: usize = usize::MAX - 0x5717;
-pub(crate) struct GatedRequest {
+pub struct GatedRequest {
     pub base: usize,
     pub game_state: usize,
     pub hour: i32,
@@ -803,7 +801,7 @@ pub(crate) struct GatedRequest {
         Option<Box<collector_certificates::slicing::SliceFingerprints>>,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
 }
-pub(crate) struct GatedProjectsRequest {
+pub struct GatedProjectsRequest {
     pub workers: variant_workers::Dispatch,
     pub base: usize,
     pub game_state: usize,
@@ -817,17 +815,17 @@ pub(crate) struct GatedProjectsRequest {
     pub ticks: [u64; projects::N],
     pub(crate) rest_lent: bool,
 }
-pub(crate) struct ProjectsRestPrimaryRequest {
+pub struct ProjectsRestPrimaryRequest {
     pub base: usize,
     pub rest: projects::RestPrimary,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
 }
-pub(crate) struct ProjectsRestAuxRequest {
+pub struct ProjectsRestAuxRequest {
     pub base: usize,
     pub rest: projects::RestAux,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
 }
-pub(crate) struct ProjectsRestPathsRequest {
+pub struct ProjectsRestPathsRequest {
     pub base: usize,
     pub rest: projects::RestPaths,
     pub countries: Option<engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>>,
@@ -984,17 +982,17 @@ impl GatedProjectsRequest {
     }
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct GatedReport;
-pub(crate) struct ProvinceUnitOrderRequest {
+pub struct GatedReport;
+pub struct ProvinceUnitOrderRequest {
     pub context: province_unit_order::CaptureContext,
     pub captured: province_unit_order::Captured,
     pub inputs:
         Option<engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>>,
     pub store: Option<Box<province_unit_order::ProvinceUnitStore>>,
 }
-pub(crate) type ProvincesRequest = GatherRequest<engine_native::cprovince::Capture>;
-pub(crate) type ProvincesReport = GatherReport;
-pub(crate) struct ShipModelsRequest {
+pub type ProvincesRequest = GatherRequest<engine_native::cprovince::Capture>;
+pub type ProvincesReport = GatherReport;
+pub struct ShipModelsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: ship_models::CaptureContext,
     pub game_state: usize,
@@ -1034,13 +1032,13 @@ impl collector_production_daily::industrial_organisations::EmbeddedCertificates 
     }
 }
 
-pub(crate) struct ShipModelDetailsRequest {
+pub struct ShipModelDetailsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: ship_models::CaptureContext,
     pub(crate) part: usize,
     pub captured: ship_models::Captured,
 }
-pub(crate) struct PresentationRequest {
+pub struct PresentationRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: division_presentation::CaptureContext,
     pub captured: division_presentation::Captured,
@@ -1098,7 +1096,7 @@ impl PresentationRequest {
         })
     }
 }
-pub(crate) struct PresentationStatusRequest {
+pub struct PresentationStatusRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: division_presentation::CaptureContext,
     pub inputs:
@@ -1108,7 +1106,7 @@ pub(crate) struct PresentationStatusRequest {
     pub(crate) stitch: Option<(Arc<PresentationFanIn>, usize)>,
 }
 
-pub(crate) struct PresentationSpeedTermsRequest {
+pub struct PresentationSpeedTermsRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: division_presentation::CaptureContext,
@@ -1123,7 +1121,7 @@ impl PresentationSpeedTermsRequest {
     }
 }
 
-pub(crate) struct PresentationMovementRequest {
+pub struct PresentationMovementRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: division_presentation::CaptureContext,
@@ -1131,7 +1129,7 @@ pub(crate) struct PresentationMovementRequest {
         Option<engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>>,
     pub pass: division_presentation::MovementPass,
 }
-pub(crate) struct IntelRequest {
+pub struct IntelRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: fog::IntelCopyContext,
     pub payload: fog::IntelJob,
@@ -1139,48 +1137,48 @@ pub(crate) struct IntelRequest {
         Option<engine_allocation::SharedBox<collector_divisions::division_census::UnitInputs>>,
     pub(crate) input_failure: Option<&'static str>,
 }
-pub(crate) struct CharactersRequest {
+pub struct CharactersRequest {
     pub workers: variant_workers::Dispatch,
     pub(crate) final_inputs: Option<Arc<FinalInputsDispatch>>,
     pub context: characters::CharactersCopyContext,
     pub payload: characters::CharactersJob,
     pub roles: characters::Roles<engine_allocation::SharedBox<characters::census::RoleCensus>>,
 }
-pub(crate) struct StatesRequest {
+pub struct StatesRequest {
     pub workers: variant_workers::Dispatch,
     pub request: acquisition_states::Request,
 }
-pub(crate) struct RelationsRequest {
+pub struct RelationsRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: intel::RelationsCopyContext,
     pub payload: intel::RelationsJob,
 }
-pub(crate) type AirWingRequest = RawRequest<air::AirWingJob, air::AirWingCopyContext>;
-pub(crate) type AirStatsRequest = RawRequest<air::AirStatsJob, air::AirStatsCopyContext>;
-pub(crate) struct AirBasesRequest {
+pub type AirWingRequest = RawRequest<air::AirWingJob, air::AirWingCopyContext>;
+pub type AirStatsRequest = RawRequest<air::AirStatsJob, air::AirStatsCopyContext>;
+pub struct AirBasesRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: air::AirBasesCopyContext,
     pub payload: air::AirBasesJob,
 }
-pub(crate) type NavalRequest = RawRequest<naval_history::NavalJob, naval_history::NavalCopyContext>;
-pub(crate) type SupremacyRequest =
+pub type NavalRequest = RawRequest<naval_history::NavalJob, naval_history::NavalCopyContext>;
+pub type SupremacyRequest =
     RawRequest<naval_history::SupremacyJob, naval_history::SupremacyCopyContext>;
-pub(crate) type SunkRequest = RawRequest<naval_history::SunkJob, naval_history::SunkCopyContext>;
-pub(crate) type CapitulationRequest =
+pub type SunkRequest = RawRequest<naval_history::SunkJob, naval_history::SunkCopyContext>;
+pub type CapitulationRequest =
     RawRequest<intel::CapitulationJob, intel::CapitulationCopyContext>;
-pub(crate) type PlayersRequest =
+pub type PlayersRequest =
     RawRequest<map_capture::PlayersJob, map_capture::PlayersCopyContext>;
-pub(crate) type ProjectsRequest = RawRequest<projects::ProjectsJob, projects::ProjectsCopyContext>;
-pub(crate) type LexicalRequest = RawRequest<lexical::LexicalJob, lexical::LexicalCopyContext>;
-pub(crate) type SessionRequest = RawRequest<session::SessionJob, session::SessionCopyContext>;
-pub(crate) type WeatherRequest = RawRequest<weather::WeatherJob, weather::WeatherCopyContext>;
-pub(crate) type RadarRequest = RawRequest<fog::RadarJob, fog::RadarCopyContext>;
-pub(crate) type DivisionsRequest =
+pub type ProjectsRequest = RawRequest<projects::ProjectsJob, projects::ProjectsCopyContext>;
+pub type LexicalRequest = RawRequest<lexical::LexicalJob, lexical::LexicalCopyContext>;
+pub type SessionRequest = RawRequest<session::SessionJob, session::SessionCopyContext>;
+pub type WeatherRequest = RawRequest<weather::WeatherJob, weather::WeatherCopyContext>;
+pub type RadarRequest = RawRequest<fog::RadarJob, fog::RadarCopyContext>;
+pub type DivisionsRequest =
     RawRequest<sampling::DivisionsJob, sampling::DivisionsCopyContext>;
 
-pub(crate) struct DivisionDetailsRequest {
+pub struct DivisionDetailsRequest {
     pub workers: variant_workers::Dispatch,
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
@@ -1190,7 +1188,7 @@ pub(crate) struct DivisionDetailsRequest {
     pub details: crate::division_detail::OwnedDetails,
 }
 
-pub(crate) struct DivisionPartRequest {
+pub struct DivisionPartRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub base: usize,
     pub game_state: usize,
@@ -1203,7 +1201,7 @@ pub(crate) struct DivisionPartRequest {
     clippy::large_enum_variant,
     reason = "jobs move through the executor by value so dispatch never allocates"
 )]
-pub(crate) enum Job {
+pub enum Job {
     Characters(CharactersRequest),
     Relations(RelationsRequest),
     AirWing(AirWingRequest),
@@ -1297,7 +1295,7 @@ pub(crate) enum Job {
     clippy::large_enum_variant,
     reason = "reports are copied out by value so collection never allocates"
 )]
-pub(crate) enum Report {
+pub enum Report {
     Characters(characters::CharactersCopyReport),
     Relations(intel::RelationsCopyReport),
     AirWing(air::AirWingCopyReport),
@@ -1591,8 +1589,6 @@ fn note_completion<R>(counters: &Counters, report: &Result<R, Failure>) {
 }
 
 fn account_completion(calibration: &SharedCalibration, completed: &Completion<Job, Report>) {
-    #[cfg(feature = "acquisition_profile")]
-    collector_memory::read_accounting::merge(&completed.table_reads);
     let role = completed.request.role();
     note_completion(&calibration.roles[role as usize], &completed.report);
 }
@@ -3830,8 +3826,6 @@ impl Pool {
             // SAFETY: submit's callback lease remains admitted until every
             // accepted request is collected, including on callback unwind.
             let memory = unsafe { LiveMemory::new() };
-            #[cfg(feature = "acquisition_profile")]
-            let memory = CountedMemory::new(memory);
             run_with_memory(job, &memory, &runner_calibration)
         };
         // SAFETY: Caller owns the active session's acquisition pool and shuts it down
@@ -3952,24 +3946,11 @@ impl Pool {
     pub(crate) unsafe fn run_inline(&self, mut request: Job) -> Completion<Job, Report> {
         assert!(!request.worker_only(), "acquisition requires a worker");
         let role = request.role();
-        #[cfg(feature = "acquisition_profile")]
-        let reads = collector_memory::read_accounting::Capture::new();
-        #[cfg(not(feature = "acquisition_profile"))]
         let reads = collector_memory::read_accounting::Scope::new();
         let report = catch_failure(|| {
             let memory = unsafe { LiveMemory::new() };
-            #[cfg(feature = "acquisition_profile")]
-            let memory = CountedMemory::new(memory);
             run_with_memory(&mut request, &memory, &self.calibration)
         });
-        #[cfg(feature = "acquisition_profile")]
-        let table_reads = {
-            let mut table_reads = collector_memory::read_accounting::ZERO;
-            reads.finish_into(&mut table_reads);
-            collector_memory::read_accounting::merge(&table_reads);
-            table_reads
-        };
-        #[cfg(not(feature = "acquisition_profile"))]
         drop(reads);
         let counters = &self.calibration.roles[role as usize];
         counters.inline_completed.fetch_add(1, Ordering::Relaxed);
@@ -3977,11 +3958,6 @@ impl Pool {
             counters.inline_panicked.fetch_add(1, Ordering::Relaxed);
         }
         let completed = Completion::inline(request, report);
-        #[cfg(feature = "acquisition_profile")]
-        let completed = Completion {
-            table_reads,
-            ..completed
-        };
         completed
     }
 
@@ -4546,16 +4522,10 @@ mod tests {
         expected[TableId::ProductionLines.index()] = copies(1, 3);
         expected[TableId::Focus.index()] = copies(1, 4);
         assert_eq!(trace.take(Role::World as usize), expected);
-        #[cfg(not(feature = "acquisition_profile"))]
         {
             let mut caller = read_accounting::ZERO;
             caller[TableId::Clock.index()] = copies(1, 2);
             assert_eq!(capture.finish(), caller);
-        }
-        #[cfg(feature = "acquisition_profile")]
-        {
-            expected[TableId::Clock.index()] = copies(1, 2);
-            assert_eq!(capture.finish(), expected);
         }
     }
 

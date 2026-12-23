@@ -82,7 +82,7 @@ impl CameraLaw {
         }
     }
 
-    pub fn edge_scrolls(&self, cursor: [f32; 2], viewport: [u32; 2]) -> bool {
+    pub(crate) fn edge_scrolls(&self, cursor: [f32; 2], viewport: [u32; 2]) -> bool {
         let [width, height] = viewport.map(|side| side as i32);
         let [x, y] = cursor.map(|value| value as i32);
         self.edge_scrolling

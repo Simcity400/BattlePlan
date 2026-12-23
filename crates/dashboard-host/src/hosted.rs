@@ -133,7 +133,7 @@ pub fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
         .sum()
 }
 
-pub fn window_rows(slice: &Slice, hour: i32) -> u64 {
+pub(crate) fn window_rows(slice: &Slice, hour: i32) -> u64 {
     let through = hour.min(slice.through);
     let gains = slice.window.gains(None, through, gain_rows);
     match &slice.window.base {

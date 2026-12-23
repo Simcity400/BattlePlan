@@ -9,7 +9,7 @@ use views::series::{part_key, split};
 
 pub type Read = fn(&In<'_>, u32, &[usize]) -> Option<Reading>;
 
-pub struct SubSeries {
+pub(crate) struct SubSeries {
     out: SeriesOut,
     holding: Holding,
     what: &'static str,

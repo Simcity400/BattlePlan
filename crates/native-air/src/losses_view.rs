@@ -36,7 +36,7 @@ const BAR_READS: &[Read] = &[FILTERED, REGION_ROWS, CAUSE_ROWS];
 
 static LOOK: Look = Look { measure: "Air Kills & Losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 
-pub const DRAWN: &[Drawn] = &[(DEALT_PART, Role::Primary, DEALT_COL.label), (TAKEN_PART, Role::Comparison, TAKEN_COL.label)];
+pub(crate) const DRAWN: &[Drawn] = &[(DEALT_PART, Role::Primary, DEALT_COL.label), (TAKEN_PART, Role::Comparison, TAKEN_COL.label)];
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     let rank = if options.choice(RANK_BY.name) == "dealt" { DEALT_PART } else { TAKEN_PART };

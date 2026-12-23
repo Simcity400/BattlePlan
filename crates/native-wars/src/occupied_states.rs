@@ -15,23 +15,23 @@ const fn percent(key: &'static str, label: &'static str, meaning: &'static str) 
 
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions, or that name's key where the recording's localisation has no entry for it; otherwise State and its recorded id, partial, with why");
 pub const OWNER: ColumnSpec = ColumnSpec::new("owner", CellKind::Text, "The name of the country that owns the state at the hour, from the recording's own content and identities").label("Owner");
-pub const OWNER_ART: ColumnSpec = ColumnSpec::new("owner-art", CellKind::Art, "The owner's recorded flag chain at the hour");
+pub(crate) const OWNER_ART: ColumnSpec = ColumnSpec::new("owner-art", CellKind::Art, "The owner's recorded flag chain at the hour");
 pub const RESISTANCE: ColumnSpec = percent("resistance", "Resistance", "The state's resistance in percent; the recording holds hundred-thousandths of a percent");
 pub const COMPLIANCE: ColumnSpec = percent("compliance", "Compliance", "The state's compliance in percent; the recording holds hundred-thousandths of a percent");
 pub const OCCUPIER: ColumnSpec = ColumnSpec::new("occupier", CellKind::Text, "The name of the country that controls the state at the hour, from the recording's own content and identities").label("Occupier");
-pub const OCCUPIER_ART: ColumnSpec = ColumnSpec::new("occupier-art", CellKind::Art, "The occupier's recorded flag chain at the hour");
+pub(crate) const OCCUPIER_ART: ColumnSpec = ColumnSpec::new("occupier-art", CellKind::Art, "The occupier's recorded flag chain at the hour");
 pub const LAW: ColumnSpec = ColumnSpec::new("law", CellKind::Text, "The occupation law in force in the state, localised from its recorded token: the state's own law, else the law the occupier set for the occupied country, else the fallback law when the occupier set none for it, else the occupier's default law where its admission rules, read from the recording's content and DLC set and the occupier's ruling party, allow it; not recorded naming why when those rules name any other condition").label("Occupation Law");
 pub const GARRISON: ColumnSpec = ColumnSpec::new("garrison", CellKind::Value, "The garrison the state requires, from StateGarrisons.garrison_required in hundred-thousandths; not applicable, naming why, when the occupier's complete garrison records hold none for the state").label("Garrison").decimals(5);
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("garrison-strength", CellKind::Value, "The garrison's strength in percent, from the derived GarrisonStrengths figure (hundred-thousandths of the whole); not recorded naming why the derivation could not give it").label("Garrison Strength").unit("%").decimals(5);
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required-manpower", CellKind::Value, "The manpower the garrison requires, from StateGarrisons.required_manpower").label("Required Manpower");
 pub const ASSIGNED: ColumnSpec = ColumnSpec::new("assigned-manpower", CellKind::Value, "The manpower assigned to the garrison: the sum of the state's StateAssignedManpower amounts, zero where it has none").label("Assigned Manpower");
-pub const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance Speed").unit("PP/Day").decimals(5);
+pub(crate) const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance Speed").unit("PP/Day").decimals(5);
 pub const COMPLIANCE_SPEED: ColumnSpec = ColumnSpec::new("compliance-speed", CellKind::Value, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths").label("Compliance Speed").unit("PP/Day").decimals(5);
 pub const OCCUPIED: ColumnSpec = ColumnSpec::new("occupied", CellKind::Text, "The name of the occupied country the state's resistance acts for, from StateResistance.country, which can differ from the owner").label("Occupied Country");
-pub const OCCUPIER_KEY: ColumnSpec = ColumnSpec::new("occupier-key", CellKind::Text, "The occupier's tag#slot at the hour, the key a country filter matches");
-pub const OCCUPIED_KEY: ColumnSpec = ColumnSpec::new("occupied-key", CellKind::Text, "The occupied country's tag#slot at the hour, the key a country filter matches");
+pub(crate) const OCCUPIER_KEY: ColumnSpec = ColumnSpec::new("occupier-key", CellKind::Text, "The occupier's tag#slot at the hour, the key a country filter matches");
+pub(crate) const OCCUPIED_KEY: ColumnSpec = ColumnSpec::new("occupied-key", CellKind::Text, "The occupied country's tag#slot at the hour, the key a country filter matches");
 
-pub static OCCUPIED_STATES: Descriptor = Descriptor {
+pub(crate) static OCCUPIED_STATES: Descriptor = Descriptor {
     name: "wars.occupied-states",
     version: 2,
     title: "Occupied states",
@@ -77,7 +77,7 @@ pub fn occupied(country: Option<i64>, active: Option<i64>) -> bool {
     active.is_some_and(|active| active != 0) && country.is_some_and(|country| i32::try_from(country).is_ok_and(|country| country > 0))
 }
 
-pub fn percent_cell(raw: Option<i64>, missing: &str) -> Cell {
+pub(crate) fn percent_cell(raw: Option<i64>, missing: &str) -> Cell {
     Cell::Value(match raw {
         Some(raw) => Fixed::new(i128::from(raw), RESISTANCE.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         None => Value::NotRecorded(reason(missing)),
@@ -331,7 +331,7 @@ impl Joins {
     }
 }
 
-pub struct OccupiedStates {
+pub(crate) struct OccupiedStates {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     state_names: HashMap<u32, TextValue>,

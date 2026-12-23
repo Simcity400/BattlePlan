@@ -205,7 +205,7 @@ impl AirInputs {
             pending_sites_cache: Vec::new(),
         }
     }
-    pub fn for_wing_job(wings: usize) -> Self {
+    pub(crate) fn for_wing_job(wings: usize) -> Self {
         let [sites, observed_wings] = arena_hints();
         let inputs = Self::new(
             false,
@@ -317,7 +317,7 @@ impl AirInputs {
             *destination = AirCountry { read, start };
         }
     }
-    pub fn flush_sites_cache(&mut self) {
+    pub(crate) fn flush_sites_cache(&mut self) {
         if self.pending_sites_cache.is_empty() {
             return;
         }
@@ -500,7 +500,7 @@ impl AirInputs {
             || self.sites.required > self.sites.first.len()
             || self.required_wings > self.wings.rows.len()
     }
-    pub fn grow_owned(&mut self) {
+    pub(crate) fn grow_owned(&mut self) {
         let (mut countries, mut sites, mut wings) = (
             self.countries.len(),
             self.sites.first.len(),

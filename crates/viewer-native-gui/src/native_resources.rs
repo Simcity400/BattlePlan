@@ -22,9 +22,9 @@ use super::{
     sprites::{NO_TEXTURE, SpriteSheet},
 };
 
-pub const TEXT_EFFECT: &str = "gfx/FX/text.lua";
+pub(crate) const TEXT_EFFECT: &str = "gfx/FX/text.lua";
 
-pub const CIRCULAR_EFFECT: &str = "gfx/FX/circularprogressbar.shader";
+pub(crate) const CIRCULAR_EFFECT: &str = "gfx/FX/circularprogressbar.shader";
 
 pub use content_reader_gui::gui::native::resources::SHIELD_OVERLAY_EFFECT;
 
@@ -45,7 +45,7 @@ fn load_cached_gui_effect(
         hasher.update_str(g);
     }
     let key = hasher.finish();
-    match layers.retained_product("gui-compiled-effect-v1", 1, &key.0, |_| {
+    match layers.retained_product("gui-compiled-effect-v1", 1, key.bytes(), |_| {
         let mut library = shader_pipeline::library::Library::new(Arc::clone(layers))
             .with_globals(globals.to_vec());
         let c_file = content_reader_parser::parser::c_string(file);

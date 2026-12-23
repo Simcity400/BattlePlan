@@ -68,8 +68,8 @@ impl RecordedOrder {
 }
 
 pub const CAPITAL_FLAG: u64 = 1 << 6;
-pub const CARRIER_FLAG: u64 = 1 << 22;
-pub const MISSILE_CARRIER_FLAG: u64 = 1 << 37;
+pub(crate) const CARRIER_FLAG: u64 = 1 << 22;
+pub(crate) const MISSILE_CARRIER_FLAG: u64 = 1 << 37;
 pub const FORMATION_CAPITAL_MASK: u64 = 0x40_0040;
 
 pub fn is_carrier(row: &ShipModelRow) -> Option<bool> {
@@ -417,7 +417,7 @@ pub fn leader_category(category: i32) -> u32 {
     }
 }
 
-pub const HQ_PORTRAIT_SIZE: u32 = 1;
+pub(crate) const HQ_PORTRAIT_SIZE: u32 = 1;
 pub const UNKNOWN_LEADER_PORTRAIT: &str = "GFX_leader_unknown";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

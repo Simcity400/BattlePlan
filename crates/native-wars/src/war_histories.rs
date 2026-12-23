@@ -16,10 +16,10 @@ use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
 use views::history::{darkness, data_paint};
 
-pub const BY_SIDE: &str = "side";
+pub(crate) const BY_SIDE: &str = "side";
 pub const COLOUR: OptionSpec = OptionSpec { name: views::chart::COLOUR, label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By War"), (BY_SIDE, "By Side")], default: BY_SIDE } };
-pub const ATTACKER_PAINT: Paint = Paint::Series(1);
-pub const DEFENDER_PAINT: Paint = Paint::Series(0);
+pub(crate) const ATTACKER_PAINT: Paint = Paint::Series(1);
+pub(crate) const DEFENDER_PAINT: Paint = Paint::Series(0);
 pub const SIDE: &str = "Side";
 const SIDE_LEGEND: OptionSpec = views::chart::legend_when(views::When::equal(COLOUR.name, BY_SIDE));
 const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW, SIDE_LEGEND, views::chart::HIDDEN];
@@ -33,7 +33,7 @@ const READS: &[Read] = &[Read { dataset: &PARTICIPANTS, params: &[] }, HOLDERS, 
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 pub const NO_LABELS: &str = "This timeline reads war labels (wars.war-labels), and they were not read";
-pub const UNLABELLED: &str = "wars.war-labels holds no row for this war at this hour";
+pub(crate) const UNLABELLED: &str = "wars.war-labels holds no row for this war at this hour";
 const EMPTY_TEXT: &str = "The text is empty";
 
 fn reason(text: &str) -> Reason {
@@ -505,7 +505,7 @@ fn step_countries(_options: &Options, slice: &Slice, beside: &Beside<'_>, model:
     quiet_step(slice, beside, model, gains, hour)
 }
 
-pub static GANTT: View = View {
+pub(crate) static GANTT: View = View {
     kind: "wars",
     view: "gantt",
     title: "Wars Timeline",

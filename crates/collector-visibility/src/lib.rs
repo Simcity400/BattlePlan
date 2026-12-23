@@ -6,7 +6,6 @@ use collector_primitives::clock;
 use collector_primitives::country_slots as country_scale;
 use collector_primitives::table_capture;
 use collector_projection::table_conversion;
-use collector_status::status;
 
 #[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
 #[doc(hidden)]

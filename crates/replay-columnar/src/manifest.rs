@@ -5,16 +5,16 @@ use crate::{
 };
 use std::io;
 
-pub const BLOCK_START: u8 = 1;
-pub const AFTER_GAP: u8 = 2;
-pub const AFTER_LOAD: u8 = 4;
+pub(crate) const BLOCK_START: u8 = 1;
+pub(crate) const AFTER_GAP: u8 = 2;
+pub(crate) const AFTER_LOAD: u8 = 4;
 pub const SAMPLES: u8 = 8;
 const FLAGS: u8 = BLOCK_START | AFTER_GAP | AFTER_LOAD | SAMPLES;
 
 pub const INSERTS: u8 = 1;
-pub const DELETES: u8 = 2;
+pub(crate) const DELETES: u8 = 2;
 pub const FILLS: u8 = 4;
-pub const TOUCHES: u8 = 8;
+pub(crate) const TOUCHES: u8 = 8;
 const OPS: u8 = INSERTS | DELETES | FILLS | TOUCHES;
 
 fn within_columns(bits: &[u64], columns: usize) -> bool {

@@ -23,15 +23,15 @@ const NOT_READ: &str = "The equipment designs were not read at this hour";
 
 static DESIGN_CHOICES: Choices = Choices { dataset: &DESIGNS, key: "", label: DESIGN_NAME.key, art: Some(FLAG.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Design", every: None, unset: Unset::Lead(most_produced_of) };
 
-pub const DESIGNS_OPTION: OptionSpec = OptionSpec { name: "designs", label: "Designs", kind: OptionKind::Rows(&DESIGN_CHOICES) };
+pub(crate) const DESIGNS_OPTION: OptionSpec = OptionSpec { name: "designs", label: "Designs", kind: OptionKind::Rows(&DESIGN_CHOICES) };
 
 const READS: &[Read] = &[Read { dataset: &DESIGN_STATS, params: &[] }, Read { dataset: &DESIGNS, params: &[] }, Read { dataset: &STAT_PANELS, params: &[] }, Read { dataset: &COUNTRIES, params: &[] }, Read { dataset: &PRODUCED_MODELS, params: &[] }];
 
-pub const NONE_PRODUCED: &str = "This country has produced no equipment design yet";
-pub const NO_PAIR: &str = "This country has not yet produced two designs of one kind of equipment";
+pub(crate) const NONE_PRODUCED: &str = "This country has produced no equipment design yet";
+pub(crate) const NO_PAIR: &str = "This country has not yet produced two designs of one kind of equipment";
 const LEADING: usize = 2;
 
-pub fn most_produced_of(country: &str, designs: &State, beside: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
+pub(crate) fn most_produced_of(country: &str, designs: &State, beside: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
     let produced = match beside.of(&PRODUCED_MODELS) {
         Some(Side::Read(state)) if state.missing.is_none() => state,
         _ => return Ok(Followed::Row(Vec::new())),

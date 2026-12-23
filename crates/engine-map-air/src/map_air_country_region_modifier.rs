@@ -14,7 +14,7 @@ const NODE_STRIDE: usize = 0x20;
 const NODE_VALUE: usize = 0x18;
 const REGION_ACCUMULATOR: usize = 0x50;
 const REGION_OBJECT_VTABLE_RVA: Rva = Rva(0x0286_44f0);
-pub const SORTIE_EFFICIENCY_KEY: u32 = 0x11;
+pub(crate) const SORTIE_EFFICIENCY_KEY: u32 = 0x11;
 
 pub const GROUND_CREWS_ENABLE_RVA: Rva = Rva(0x0073_13f0);
 pub const GROUND_CREWS_DISABLE_RVA: Rva = Rva(0x0073_0e80);

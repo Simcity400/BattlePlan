@@ -11,7 +11,7 @@ pub const ELIGIBLE_TYPES: usize = 0x68;
 pub const COOLDOWN_VTABLE_RVA: Rva = Rva(0x02a4_6878);
 pub const COOLDOWN_TYPE: usize = 0x08;
 pub const COOLDOWN_SCOPE: usize = 0x10;
-pub const COOLDOWN_DAYS: usize = 0x38;
+pub(crate) const COOLDOWN_DAYS: usize = 0x38;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x0158_3a50);
 
 pub const POINTER_STRIDE: usize = 8;
@@ -68,7 +68,7 @@ const PARENT_FIELDS: [RecordField; 5] = [
     field(TARGET_COOLDOWNS, 60, 16),
 ];
 pub const PARENT_BYTES: usize = 76;
-pub const PARENT_LAYOUT: RecordLayout<'static> =
+pub(crate) const PARENT_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&PARENT_FIELDS, PARENT_BYTES).expect("valid raid parent layout");
 
 pub fn copy_parents(
@@ -156,7 +156,7 @@ pub struct TypeTokens {
 
 impl TypeTokens {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn try_with_definitions(definitions: usize) -> std::io::Result<Self> {
+    pub(crate) fn try_with_definitions(definitions: usize) -> std::io::Result<Self> {
         Ok(Self {
             slots: engine_allocation::filled(Self::slots_for(definitions)?, (0, 0))?,
             len: 0,

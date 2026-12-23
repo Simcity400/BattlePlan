@@ -7,7 +7,7 @@ pub const DEFINITION: usize = 0x08;
 pub const DAYS: usize = 0x10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Record {
+pub struct Record {
     pub definition: usize,
     pub days: i32,
 }

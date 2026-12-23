@@ -8,6 +8,6 @@ pub(crate) use widget_models::timeline::model;
 pub use widget_models::timeline::window;
 
 pub use family::{Timeline, tooltip};
-pub use layout::{Mark, Placed, TimelineLayout, TimelineState, TimelineTarget};
+pub use layout::{Mark, Placed, TimelineState};
 pub use widget_models::timeline::{Span, Zoom};
 pub use widget_models::timeline::model::*;

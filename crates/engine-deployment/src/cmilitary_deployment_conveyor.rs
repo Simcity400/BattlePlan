@@ -13,10 +13,10 @@ pub const AMOUNT: usize = 0x48;
 pub const LOCATION: usize = 0x4c;
 pub const PRIORITY: usize = 0x50;
 pub const LINES: usize = 0x78;
-pub const LINE_STRIDE: usize = 0x08;
+pub(crate) const LINE_STRIDE: usize = 0x08;
 pub const ROLE_TOKEN: usize = 0x90;
 pub const CLOSED: usize = 0x94;
-pub const GATED_COUNTRY: usize = 0x98;
+pub(crate) const GATED_COUNTRY: usize = 0x98;
 pub const CONSTRUCT_RVA: Rva = Rva(0x00d4_6e00);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct Row {
     pub exile_country: Option<u32>,
 }
 
-pub(crate) struct Read {
+pub struct Read {
     pub handle: u64,
     pub row: Option<Row>,
     pub lines: Array,

@@ -1,15 +1,10 @@
 
+use crate::effect_description::ability::newline;
 use super::*;
 use content_reader_script::equipment_stats::{MAX_STAT_COUNT, stat_metadata, unit_bonus_stat_index};
 use engine_executable::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE;
 use content_reader_parser::tokens::Token;
 use content_reader_key_names::unit_leader::Adjuster;
-
-fn newline(text: &mut String) {
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-}
 
 fn stats(items: &[Item]) -> Result<Vec<(usize, i64)>, String> {
     let mut values: Vec<_> = (0..stat_metadata()?.len()).map(|index| (index, 0)).collect();

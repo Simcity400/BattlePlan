@@ -2,25 +2,25 @@ use engine_sites::Rva;
 use super::*;
 
 pub const PARENT: usize = 0x3f8;
-pub const MAX_VERSION: usize = 0x41d;
-pub const IS_FRAME: usize = 0x41e;
+pub(crate) const MAX_VERSION: usize = 0x41d;
+pub(crate) const IS_FRAME: usize = 0x41e;
 pub const MANPOWER: usize = 0x420;
 pub const AUTO_UPGRADED: usize = 0x425;
 pub const HIGHLIGHT: usize = 0x426;
-pub const CAN_UPGRADE_TYPE: usize = 0x427;
+pub(crate) const CAN_UPGRADE_TYPE: usize = 0x427;
 pub const CAN_UPGRADE_VARIANT: usize = 0x428;
-pub const CAN_UPGRADE_MODULES: usize = 0x429;
-pub const ROLE_ICON_INDEX: usize = 0x42c;
+pub(crate) const CAN_UPGRADE_MODULES: usize = 0x429;
+pub(crate) const ROLE_ICON_INDEX: usize = 0x42c;
 pub const DIVISION_NAMES_GROUP: usize = 0x480;
 pub const DESIGN_TEAM: usize = 0x488;
-pub const DESIGN_TEAM_BONUS: usize = 0x498;
-pub const PENDING_PARENT_VERSION: usize = 0x42a;
-pub const MODULE_PRIORITY_SUM: usize = 0x418;
-pub const MODULE_MISSION_EXCLUSIONS: usize = 0x388;
+pub(crate) const DESIGN_TEAM_BONUS: usize = 0x498;
+pub(crate) const PENDING_PARENT_VERSION: usize = 0x42a;
+pub(crate) const MODULE_PRIORITY_SUM: usize = 0x418;
+pub(crate) const MODULE_MISSION_EXCLUSIONS: usize = 0x388;
 pub const TERRAIN_ATTRITION: usize = 0x3a0;
 pub const NICHES: usize = 0x3b8;
 pub const BUILD_COST: usize = 0x3d0;
-pub const BUILD_RESOURCES: usize = 0x3d8;
+pub(crate) const BUILD_RESOURCES: usize = 0x3d8;
 pub const DESIGN_TEAM_TRAITS: usize = 0x4b0;
 pub const NAMED_BONUSES: usize = 0xe8;
 pub const BONUS_SOURCES: usize = 0xd0;
@@ -30,12 +30,12 @@ pub const BONUS_STATS: usize = 0x40;
 pub const BONUS_TERRAIN: usize = 0x58;
 pub const BONUS_IDEA: usize = 0x78;
 pub const TRAIT_BONUS_NAME: usize = 0x80;
-pub const TRAIT_BONUS_SIZE: usize = TRAIT_BONUS_NAME + 32;
+pub(crate) const TRAIT_BONUS_SIZE: usize = TRAIT_BONUS_NAME + 32;
 pub const NAMED_BONUS_VTABLE_RVA: Rva = Rva(0x029e_cff8);
 pub const COUNTRY_NAMED_BONUSES: usize = 0x178;
 pub const NAMED_BONUS_STRIDE: usize = 200;
 pub const NAMED_BONUS_HANDLE: usize = 0xc0;
-pub const NAMED_BONUS_SPECIFIC: usize = 8;
+pub(crate) const NAMED_BONUS_SPECIFIC: usize = 8;
 pub const NAMED_BONUS_NAME: usize = 0x80;
 pub const NAMED_BONUS_DESCRIPTION: usize = 0xa0;
 
@@ -531,7 +531,7 @@ pub fn read_named_bonus_source(
     Ok(source)
 }
 
-pub fn visit_named_sources(
+pub(crate) fn visit_named_sources(
     memory: &impl Memory,
     base: usize,
     object: usize,

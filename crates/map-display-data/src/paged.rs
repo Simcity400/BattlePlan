@@ -129,7 +129,7 @@ impl<T> Paged<T> {
             _ => false,
         }
     }
-    pub fn eq_by(&self, other: &Self, mut same: impl FnMut(&T, &T) -> bool) -> bool {
+    pub(crate) fn eq_by(&self, other: &Self, mut same: impl FnMut(&T, &T) -> bool) -> bool {
         self.ptr_eq(other)
             || (self.len() == other.len()
                 && self
@@ -139,14 +139,14 @@ impl<T> Paged<T> {
                     .zip(other.0.iter().flat_map(|root| &root.pages))
                     .all(|(a, b)| a.ptr_eq(b) || a.iter().zip(b.iter()).all(|(a, b)| same(a, b))))
     }
-    pub fn changed_pages_by(
+    pub(crate) fn changed_pages_by(
         &self,
         previous: &Self,
         same: impl FnMut(&T, &T) -> bool,
     ) -> Vec<usize> {
         self.changed_page_indices_by(previous, same).collect()
     }
-    pub fn changed_page_indices_by<'a>(
+    pub(crate) fn changed_page_indices_by<'a>(
         &'a self,
         previous: &'a Self,
         mut same: impl FnMut(&T, &T) -> bool + 'a,
@@ -307,7 +307,7 @@ impl<T: Clone + PartialEq> Paged<T> {
             Some(pages) => Self::install(self.len(), pages),
         })
     }
-    pub fn try_edited_results_by(
+    pub(crate) fn try_edited_results_by(
         &self,
         edits: impl IntoIterator<Item = io::Result<(usize, T)>>,
         mut same: impl FnMut(&T, &T) -> bool,
@@ -349,7 +349,7 @@ impl<T: Clone + PartialEq> Paged<T> {
     pub fn changed_pages(&self, previous: &Self) -> Vec<usize> {
         self.changed_page_indices(previous).collect()
     }
-    pub fn changed_page_indices<'a>(
+    pub(crate) fn changed_page_indices<'a>(
         &'a self,
         previous: &'a Self,
     ) -> impl Iterator<Item = usize> + 'a {

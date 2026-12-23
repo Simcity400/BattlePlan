@@ -10,8 +10,8 @@ use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
 pub const NOTHING: &str = "Add a battle, change something, then add it again to see what the change did.";
-pub const OPEN_THIS: &str = "Open";
-pub const ADD_BATTLE: &str = "Add This Battle";
+pub(crate) const OPEN_THIS: &str = "Open";
+pub(crate) const ADD_BATTLE: &str = "Add This Battle";
 pub const ALIKE: &str = "These battles are set up the same way.";
 
 pub fn tab(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {

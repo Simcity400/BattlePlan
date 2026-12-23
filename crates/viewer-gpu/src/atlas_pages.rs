@@ -8,7 +8,7 @@ use wgpu;
 
 static DEVICE_LIMIT: AtomicU32 = AtomicU32::new(0);
 
-pub fn record_device_limit(limit: u32) {
+pub(crate) fn record_device_limit(limit: u32) {
     DEVICE_LIMIT.store(limit, Ordering::Relaxed);
 }
 
@@ -47,7 +47,7 @@ impl CellPages {
         })
     }
 
-    pub fn cells_per_page(&self) -> u32 {
+    pub(crate) fn cells_per_page(&self) -> u32 {
         self.columns * self.rows
     }
 

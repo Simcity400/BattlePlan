@@ -1,67 +1,12 @@
 
-use crate::catalogue::Refusals;
 use replay_data::rows::{
-    AirWingRow, RaidRow, RaidTooltipOperandRow, Recorded, TableId, mask, tables,
+    RaidRow, RaidTooltipOperandRow, TableId, mask, tables,
 };
 use replay_frame::frame::Tables;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
 };
-
-pub fn recorded_names<F: Tables + ?Sized>(
-    frame: &F,
-    requested: &HashSet<u64>,
-    refusals: &mut Refusals,
-) -> HashMap<u64, Vec<u8>> {
-    let mut names = HashMap::new();
-    if requested.is_empty() {
-        return names;
-    }
-    let wings = match frame.complete_rows::<tables::AirWings>(mask::<AirWingRow>(&["name"])) {
-        Ok(rows) => rows,
-        Err(why) => {
-            for reference in requested {
-                refusals.note(why.to_string(), reference.to_string());
-            }
-            return names;
-        }
-    };
-    let mut legacy = HashSet::new();
-    for &reference in requested {
-        let wing = wings.get(u128::from(reference));
-        let reason = match wing {
-            Err(why) => Some(why.to_string()),
-            Ok(None) => Some(format!("air wings lacks WING {reference:#x}")),
-            Ok(Some(wing)) => match &wing.name {
-                Recorded::Value(Some(bytes)) => {
-                    names.insert(reference, bytes.clone());
-                    None
-                }
-                Recorded::Value(None) => Some(
-                    "Air wing stored name capture failed: guarded read or name arena refusal"
-                        .into(),
-                ),
-                Recorded::NotRecorded => {
-                    legacy.insert(reference);
-                    None
-                }
-            },
-        };
-        if let Some(reason) = reason {
-            refusals.note(reason, reference.to_string());
-        }
-    }
-    for (reference, result) in raid_names(frame, &legacy) {
-        match result {
-            Ok(bytes) => {
-                names.insert(reference, bytes);
-            }
-            Err(why) => refusals.note(why, reference.to_string()),
-        }
-    }
-    names
-}
 
 pub(crate) fn raid_name<F: Tables + ?Sized>(
     frame: &F,

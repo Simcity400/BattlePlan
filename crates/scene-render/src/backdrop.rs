@@ -9,7 +9,7 @@ pub struct PassStats {
 }
 
 #[derive(Default)]
-pub(crate) struct Counters {
+pub struct Counters {
     pub writes: QueueWrites,
     pub passes: PassStats,
 }
@@ -145,7 +145,7 @@ impl BlurShape {
 }
 
 #[derive(Clone)]
-pub(crate) struct Chain {
+pub struct Chain {
     layout: wgpu::BindGroupLayout,
     generate: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
@@ -405,7 +405,7 @@ impl Blur {
     }
 }
 
-pub(crate) struct Backdrop {
+pub struct Backdrop {
     chain: Chain,
     spec: Option<BackdropSpec>,
     size: (u32, u32),
@@ -566,7 +566,7 @@ impl Backdrop {
         picture.view()
     }
 
-    pub fn draw_sharp(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn draw_sharp(&self, pass: &mut wgpu::RenderPass<'_>) {
         if let Some(bind) = &self.sharp_bind {
             pass.set_pipeline(&self.chain.blit);
             pass.set_bind_group(0, bind, &[]);
@@ -574,7 +574,7 @@ impl Backdrop {
         }
     }
 
-    pub fn draw_sharp_rects(&self, pass: &mut wgpu::RenderPass<'_>, rects: &[[u32; 4]]) {
+    pub(crate) fn draw_sharp_rects(&self, pass: &mut wgpu::RenderPass<'_>, rects: &[[u32; 4]]) {
         if let Some(bind) = &self.sharp_bind {
             pass.set_pipeline(&self.chain.blit);
             pass.set_bind_group(0, bind, &[]);
@@ -585,13 +585,13 @@ impl Backdrop {
         }
     }
 
-    pub fn bind_copy(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::TextureView) -> wgpu::BindGroup {
+    pub(crate) fn bind_copy(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::TextureView) -> wgpu::BindGroup {
         let mut scratch = Counters::default();
         let pb = Chain::pass_buffer(device, queue, &mut scratch, PassGpu::default());
         self.chain.bind(device, &mut scratch, &pb, src)
     }
 
-    pub fn draw_copy(&self, pass: &mut wgpu::RenderPass<'_>, bind: &wgpu::BindGroup) {
+    pub(crate) fn draw_copy(&self, pass: &mut wgpu::RenderPass<'_>, bind: &wgpu::BindGroup) {
         pass.set_pipeline(&self.chain.copy);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
@@ -602,7 +602,7 @@ impl Backdrop {
     }
 }
 
-pub(crate) struct Capture {
+pub struct Capture {
     pub region: [u32; 4],
     src: wgpu::Texture,
     blur: Blur,

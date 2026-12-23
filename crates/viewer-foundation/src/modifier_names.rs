@@ -1,11 +1,11 @@
 
-pub const BM_LEADER_BONUS: &str = "BM_LEADER_BONUS";
-pub const BM_COUNTRY_BONUS: &str = "BM_COUNTRY_BONUS";
+pub(crate) const BM_LEADER_BONUS: &str = "BM_LEADER_BONUS";
+pub(crate) const BM_COUNTRY_BONUS: &str = "BM_COUNTRY_BONUS";
 pub const BM_ENCIRCLEMENT_PENALTY: &str = "BM_ENCIRCLEMENT_PENALTY";
-pub const BM_EXPERIENCE: &str = "BM_EXPERIENCE";
-pub const BM_PLANNING: &str = "BM_PLANNING";
+pub(crate) const BM_EXPERIENCE: &str = "BM_EXPERIENCE";
+pub(crate) const BM_PLANNING: &str = "BM_PLANNING";
 pub const BM_STACKING: &str = "BM_STACKING";
-pub const BM_WIDTH: &str = "BM_WIDTH";
+pub(crate) const BM_WIDTH: &str = "BM_WIDTH";
 pub const BM_DUGIN_MODIFIER: &str = "BM_DUGIN_MODIFIER";
 pub const BM_AMPH_PENALTY: &str = "BM_AMPH_PENALTY";
 pub const BM_FORT_MODIFIER: &str = "BM_FORT_MODIFIER";
@@ -18,17 +18,17 @@ pub const BM_AIR_SUPPORT: &str = "BM_AIR_SUPPORT";
 pub const BM_PARADROP: &str = "BM_PARADROP";
 pub const BM_SUPPLY: &str = "BM_SUPPLY";
 pub const BM_DECRYPTION: &str = "BM_DECRYPTION";
-pub const BM_HATES_COUNTRY: &str = "BM_HATES_COUNTRY";
-pub const BM_HATES_COUNTRY_ON_CORE: &str = "BM_HATES_COUNTRY_ON_CORE";
-pub const BM_BORDER_WAR_MODIFIER: &str = "BM_BORDER_WAR_MODIFIER";
-pub const BM_EXILE_LEADER_DIVISION: &str = "BM_EXILE_LEADER_DIVISION";
+pub(crate) const BM_HATES_COUNTRY: &str = "BM_HATES_COUNTRY";
+pub(crate) const BM_HATES_COUNTRY_ON_CORE: &str = "BM_HATES_COUNTRY_ON_CORE";
+pub(crate) const BM_BORDER_WAR_MODIFIER: &str = "BM_BORDER_WAR_MODIFIER";
+pub(crate) const BM_EXILE_LEADER_DIVISION: &str = "BM_EXILE_LEADER_DIVISION";
 pub const BM_ACTIVE_CODE_CRACKING_BONUSES: &str = "BM_ACTIVE_CODE_CRACKING_BONUSES";
-pub const BM_LOCAL_BONUS: &str = "BM_LOCAL_BONUS";
-pub const BM_BASE_PROXIMITY: &str = "BM_BASE_PROXIMITY";
-pub const BM_POOR_SCREEN_PENALTY: &str = "BM_POOR_SCREEN_PENALTY";
+pub(crate) const BM_LOCAL_BONUS: &str = "BM_LOCAL_BONUS";
+pub(crate) const BM_BASE_PROXIMITY: &str = "BM_BASE_PROXIMITY";
+pub(crate) const BM_POOR_SCREEN_PENALTY: &str = "BM_POOR_SCREEN_PENALTY";
 pub const BM_TERRAIN: &str = "BM_TERRAIN";
-pub const BM_WEATHER: &str = "BM_WEATHER";
-pub const BM_NIGHT_MODIFIER: &str = "BM_NIGHT_MODIFIER";
+pub(crate) const BM_WEATHER: &str = "BM_WEATHER";
+pub(crate) const BM_NIGHT_MODIFIER: &str = "BM_NIGHT_MODIFIER";
 
 const MODIFIER_NAMES: [&str; 30] = [
     BM_LEADER_BONUS,

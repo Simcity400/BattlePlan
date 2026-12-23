@@ -1,9 +1,10 @@
 
+use crate::territory::cell;
 use recorder_derive_framework::framework::{Columns, Definition, Hour, Output, Read, Rows, Uses, Value, Watch, Writer};
 use replay_columnar::{
     leaf::Writer as Bytes,
-    state::Kind,
-    store::{TableView, Value as Held},
+
+    store::{TableView},
 };
 use replay_data::rows::{TableId, TerritoryRegionTotalRow};
 use std::{
@@ -108,13 +109,6 @@ fn states_sum(parts: &[(u32, i64)]) -> Option<(i64, i64)> {
         (numerator, denominator) = (numerator / shared, denominator / shared);
     }
     Some((i64::try_from(numerator).ok()?, i64::try_from(denominator).ok()?))
-}
-
-fn cell(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
-    match (table.kinds().get(column)?, table.value(column, slot)) {
-        (Kind::U32 | Kind::I32, Held::Number(bits)) => Some(bits as i64),
-        _ => None,
-    }
 }
 
 #[derive(Default)]

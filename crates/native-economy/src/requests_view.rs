@@ -29,7 +29,7 @@ fn requests_table(options: &Options, state: &State, population: &Population, bes
     table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own, Party::Partner { name: "seller", art: "seller-art" }]), population, beside, hour)
 }
 
-pub static REQUESTS_VIEW: View = View {
+pub(crate) static REQUESTS_VIEW: View = View {
     kind: "international-market",
     view: "requests",
     title: "International Market",

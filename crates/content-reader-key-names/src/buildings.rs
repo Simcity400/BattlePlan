@@ -11,7 +11,7 @@ use content_reader_parser::{crt::{Scanned, scan_i32}, fields::{invalid, key_str}
 use content_reader_script::{modifiers, native::{self, Shape}};
 
 pub const ENTITY_PREFIX: &str = "building_";
-pub const DESTROYED_SUFFIX: &str = "_destroyed";
+pub(crate) const DESTROYED_SUFFIX: &str = "_destroyed";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingType {
@@ -787,7 +787,7 @@ pub fn read_factory_flags(layers: &ResolvedLayers) -> io::Result<Option<Vec<(Str
         hasher.update_str("key-names");
         hasher.update_str("building_factory_flags");
         hasher.update_u32(2);
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
         layers.cached_serde_lazy("key-names", "building_factory_flags", 2, hasher.finish(), |layers| {
             if !layers.paths()?.any(is_building_file) {
@@ -940,7 +940,7 @@ pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Buildin
         hasher.update_str("key-names");
         hasher.update_str("buildings_direct");
         hasher.update_u32(1);
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
         hasher.update_bytes(&content_reader_script::availability());
         layers.cached_serde_lazy("key-names", "buildings_direct", 1, hasher.finish(), |layers| {

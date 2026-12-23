@@ -89,7 +89,7 @@ impl Host {
         self.0.cancel_updates.store(true, Ordering::Release);
     }
 
-    pub fn open_recorded(&self, path: &Path) -> io::Result<Recorded> {
+    pub(crate) fn open_recorded(&self, path: &Path) -> io::Result<Recorded> {
         let _ = &self.0.cancel_updates;
         Recorded::open_path_immediate(path, replay::campaign::recorded::Threads::bounded())
     }

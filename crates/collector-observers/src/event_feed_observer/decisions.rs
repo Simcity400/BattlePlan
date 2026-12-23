@@ -106,7 +106,7 @@ std::thread_local! {
     static HOURLY_QUIET_STATUS: Cell<Option<HourlyQuietStatus>> = const { Cell::new(None) };
 }
 
-pub struct HourlyQuietScope {
+pub(crate) struct HourlyQuietScope {
     nested: bool,
     prev: Option<HourlyQuietStatus>,
 }
@@ -117,7 +117,7 @@ pub(crate) fn in_hourly() -> bool {
 }
 
 #[inline]
-pub fn enter_hourly_quiet() -> HourlyQuietScope {
+pub(crate) fn enter_hourly_quiet() -> HourlyQuietScope {
     HourlyQuietScope {
         nested: IN_HOURLY.replace(true),
         prev: HOURLY_QUIET_STATUS.replace(None),
@@ -295,13 +295,13 @@ pub(super) fn flush_pending_passes(owner: &Owner, store: &mut Store) {
     }
 }
 
-pub enum PassGuard {
+pub(crate) enum PassGuard {
     Deferred(usize),
     Immediate(Option<PassAnchor>),
 }
 
 #[inline]
-pub fn pass_begin_deferred(status: usize, container: u8, ordinal: u32) -> PassGuard {
+pub(crate) fn pass_begin_deferred(status: usize, container: u8, ordinal: u32) -> PassGuard {
     let pushed = PENDING_PASSES.with_borrow_mut(|stack| {
         let idx = stack.len;
         *stack.items.get_mut(idx)? = PendingPass { status, container, ordinal };
@@ -315,7 +315,7 @@ pub fn pass_begin_deferred(status: usize, container: u8, ordinal: u32) -> PassGu
 }
 
 #[inline]
-pub fn pass_end_deferred(status: usize, container: u8, ordinal: u32, guard: PassGuard) {
+pub(crate) fn pass_end_deferred(status: usize, container: u8, ordinal: u32, guard: PassGuard) {
     let anchor = match guard {
         PassGuard::Deferred(idx) => PENDING_PASSES.with_borrow_mut(|stack| stack.pop(idx)),
         PassGuard::Immediate(anchor) => Some(anchor),
@@ -327,7 +327,7 @@ pub fn pass_end_deferred(status: usize, container: u8, ordinal: u32, guard: Pass
     }
 }
 
-pub fn pass_cancel_deferred(guard: PassGuard) {
+pub(crate) fn pass_cancel_deferred(guard: PassGuard) {
     if let PassGuard::Deferred(idx) = guard {
         PENDING_PASSES.with_borrow_mut(|stack| {
             if stack.len == idx + 1 {
@@ -1180,7 +1180,7 @@ pub fn retire(pointer: usize, swap: bool, visited: bool) {
         Ok(true)
     });
 }
-pub fn finalize_candidates(status: usize) {
+pub(crate) fn finalize_candidates(status: usize) {
     access_raw(false, |store, memory, base, sites, generation| {
         let sw = prefetch_status_world(memory, base, sites, generation, status, true)?;
         store.decision_marker_resolved(
@@ -1220,13 +1220,13 @@ pub fn finalize_candidates(status: usize) {
     });
 }
 #[derive(Clone, Copy)]
-pub struct PassAnchor {
+pub(crate) struct PassAnchor {
     country: usize,
     owner: native::CountryIdentity,
     hour: i32,
     generation: u64,
 }
-pub fn pass_begin(status: usize, container: u8, ordinal: u32) -> Option<PassAnchor> {
+pub(crate) fn pass_begin(status: usize, container: u8, ordinal: u32) -> Option<PassAnchor> {
     let mut resolved = None;
     access_raw(false, |store, memory, base, sites, generation| {
         let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
@@ -1256,7 +1256,7 @@ pub fn pass_begin(status: usize, container: u8, ordinal: u32) -> Option<PassAnch
     });
     resolved
 }
-pub fn pass_end(status: usize, container: u8, anchor: Option<PassAnchor>) {
+pub(crate) fn pass_end(status: usize, container: u8, anchor: Option<PassAnchor>) {
     access_raw(false, |store, memory, base, sites, generation| {
         let (country, owner, hour) = if let Some(anchor) = anchor
             && anchor.generation == generation
@@ -1327,7 +1327,7 @@ pub fn random(status: usize, definition: usize, target: u32) {
     });
 }
 
-pub fn taken_erase(status: usize, definition: usize, ordinal: Option<u32>, swap: bool) {
+pub(crate) fn taken_erase(status: usize, definition: usize, ordinal: Option<u32>, swap: bool) {
     access_raw(false, |store, memory, base, sites, generation| {
         let sw = prefetch_status_world(memory, base, sites, generation, status, false)?;
         let mut flags = if swap {
@@ -1465,7 +1465,7 @@ pub(crate) fn committed_flags(
     }
     Some((ignored.map(|(_, now)| now), removed.is_some()))
 }
-pub fn flags_committed(pointer: usize, ignored: Option<(bool, bool)>, removed: Option<bool>) {
+pub(crate) fn flags_committed(pointer: usize, ignored: Option<(bool, bool)>, removed: Option<bool>) {
     let Some((ignored, removed)) = committed_flags(ignored, removed) else {
         return;
     };

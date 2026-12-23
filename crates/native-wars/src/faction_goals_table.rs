@@ -14,7 +14,7 @@ pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
 const NO_GOALS: &str = "No Faction Goals";
 pub const NO_FACTION: &str = "Not in a faction at this date";
 
-pub fn no_faction() -> Why {
+pub(crate) fn no_faction() -> Why {
     Why::sentence(NO_FACTION)
 }
 
@@ -48,7 +48,7 @@ fn no_goals(hour: i32, said: &str, _: Option<&str>) -> Result<Valid<TableModel>,
     b.build().map_err(views::not_built)
 }
 
-pub static FACTION_CHOICES: Choices = Choices {
+pub(crate) static FACTION_CHOICES: Choices = Choices {
     dataset: &FACTIONS,
     key: FACTION.key,
     label: FACTION_NAME.key,
@@ -60,11 +60,11 @@ pub static FACTION_CHOICES: Choices = Choices {
     unset: Unset::Follow(faction_of),
 };
 
-pub const FACTION_OPTION: OptionSpec = OptionSpec { name: "faction", label: "Faction", kind: OptionKind::Row(&FACTION_CHOICES) };
+pub(crate) const FACTION_OPTION: OptionSpec = OptionSpec { name: "faction", label: "Faction", kind: OptionKind::Row(&FACTION_CHOICES) };
 
-pub const NO_MATCHING_GOALS: &str = "No Matching Faction Goals";
+pub(crate) const NO_MATCHING_GOALS: &str = "No Matching Faction Goals";
 
-pub const GOALS_FILTER: OptionSpec = OptionSpec {
+pub(crate) const GOALS_FILTER: OptionSpec = OptionSpec {
     name: "status",
     label: "Status",
     kind: OptionKind::Choice {
@@ -116,7 +116,7 @@ fn matches_filter(filter: &str, state: Option<&str>, key: &str) -> bool {
     }
 }
 
-pub const HELD_IN: &str = "Held in";
+pub(crate) const HELD_IN: &str = "Held in";
 
 fn held_in(key: &str) -> Option<&'static str> {
     if key.contains("/completed#") {

@@ -174,16 +174,16 @@ impl Content {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct SelectedPair<'a> {
+pub(crate) struct SelectedPair<'a> {
     pub variant: &'a VariantDefinitionRow,
     pub subunit: &'a SubUnit,
     pub identity: Definition,
 }
-pub fn model_country(pair: SelectedPair<'_>, roster_owner: u32) -> u32 {
+pub(crate) fn model_country(pair: SelectedPair<'_>, roster_owner: u32) -> u32 {
     variant_country(pair.variant, pair.subunit, roster_owner)
 }
 
-pub fn variant_country(variant: &VariantDefinitionRow, subunit: &SubUnit, fallback: u32) -> u32 {
+pub(crate) fn variant_country(variant: &VariantDefinitionRow, subunit: &SubUnit, fallback: u32) -> u32 {
     let category = variant.classifier_flags;
     let source = if (variant.origin_link as i32) > 0 {
         variant.origin_link

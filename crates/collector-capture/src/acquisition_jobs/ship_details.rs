@@ -4,7 +4,7 @@ use std::sync::{MutexGuard, Weak};
 
 type Parts = [Option<RangeTicket>; ship_models::MAX_PARTS];
 
-pub(crate) struct ShipDetailsDispatch {
+pub struct ShipDetailsDispatch {
     executor: Weak<collector_workers::acquisition::Pool<Job, Report>>,
     calibration: Arc<SharedCalibration>,
     state: Mutex<State>,

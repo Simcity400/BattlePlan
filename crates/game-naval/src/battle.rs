@@ -13,7 +13,7 @@ use crate::targeting::{self, Activity, Aim, Candidate, Caution, Line, Present, R
 use crate::{Weapon, ratio, rounded, scaled};
 use game_base::fixed5::SCALE;
 
-pub const LONGEST_BATTLE: i32 = 24 * 60;
+pub(crate) const LONGEST_BATTLE: i32 = 24 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Support {
@@ -719,7 +719,7 @@ impl<'a> Battle<'a> {
         retreat::decides(self.rules, withdrawal, self.hours, &mut self.dice)
     }
 
-    pub fn escape_speed(&self, side: usize, at: usize) -> i64 {
+    pub(crate) fn escape_speed(&self, side: usize, at: usize) -> i64 {
         let (rules, ship, member) = (self.rules, self.ship(side, at), &self.members[side][at]);
         let lasted = ratio(scaled(i64::from(self.hours) * SCALE, rules.escape_per_day), 24 * SCALE);
         let mut speed = rules.base_escape_speed + lasted.min(rules.escape_from_duration);

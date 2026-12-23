@@ -114,7 +114,7 @@ fn mark(frame: usize, apply: impl FnOnce(&mut Trace)) {
     });
 }
 
-pub fn player_restriction(
+pub(crate) fn player_restriction(
     memory: &impl Memory,
     event: usize,
 ) -> Result<Option<WindowVerdict>, &'static str> {

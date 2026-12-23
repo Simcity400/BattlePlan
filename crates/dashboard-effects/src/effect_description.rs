@@ -78,7 +78,6 @@ mod empty;
 mod entity_links;
 pub use entity_links::{EntityKind, Span, spans};
 mod events;
-pub use events::{DecisionNameKeys, decision_name_key_at};
 mod lists;
 mod modifiers;
 mod numeric;

@@ -115,7 +115,7 @@ pub struct RowFacts {
     pub equal: bool,
 }
 
-pub fn row_facts(values: &[Value], higher: Option<bool>) -> RowFacts {
+pub(crate) fn row_facts(values: &[Value], higher: Option<bool>) -> RowFacts {
     let known: Vec<Fixed> = values.iter().filter_map(Value::exact).collect();
     let equal = known.len() == values.len() && known.windows(2).all(|pair| pair[0] == pair[1]);
     let target = match higher {

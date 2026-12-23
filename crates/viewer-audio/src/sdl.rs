@@ -8,7 +8,7 @@
 use content_reader_sound::wav::{DIVBY32768, Format, Pcm};
 use std::{collections::VecDeque, sync::OnceLock};
 
-pub const MIXER_RATE: i32 = 44_100;
+pub(crate) const MIXER_RATE: i32 = 44_100;
 const ZERO_CROSSINGS: usize = 5;
 const SAMPLES_PER_ZERO_CROSSING: usize = 1 << (16 / 2 + 1);
 const FILTER_SIZE: usize = SAMPLES_PER_ZERO_CROSSING * ZERO_CROSSINGS + 1;
@@ -167,7 +167,7 @@ fn s16_sse2(samples: &[f32], offset: usize) -> Vec<i16> {
     out
 }
 
-pub fn to_mixer(pcm: &Pcm) -> Vec<i16> {
+pub(crate) fn to_mixer(pcm: &Pcm) -> Vec<i16> {
     let rate = pcm.rate as i32;
     let channels = usize::from(pcm.channels.clamp(1, 2));
     if rate == MIXER_RATE && channels == 2 && pcm.format == Format::S16 {
@@ -251,7 +251,7 @@ pub struct Stream {
     queue: VecDeque<f32>,
 }
 
-pub const MIXER_FRAMES: usize = 1024;
+pub(crate) const MIXER_FRAMES: usize = 1024;
 
 impl Stream {
     pub fn new(rate: u32, channels: usize, format: DeviceFormat) -> Option<Self> {

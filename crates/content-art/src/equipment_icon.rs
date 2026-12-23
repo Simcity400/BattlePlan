@@ -241,7 +241,7 @@ fn reads_as_path(name: &str) -> bool {
     name.contains('/') || name.contains('.')
 }
 
-pub fn resolve_image(
+pub(crate) fn resolve_image(
     catalogue: &Catalogue,
     icon: &Icon,
     max_edge: u32,
@@ -494,7 +494,7 @@ fn load_enablers(
     let layers = &content.layers;
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers_bin/v1");
-    hasher.update_fixed(&layers.recorded_cache_digest());
+    hasher.update_recorded(layers);
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers
@@ -571,7 +571,7 @@ fn settled<T>(read: std::thread::Result<T>) -> T {
     read.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-pub fn inputs_stamped(layers: &content_reader_layers::ResolvedLayers) -> io::Result<bool> {
+pub(crate) fn inputs_stamped(layers: &content_reader_layers::ResolvedLayers) -> io::Result<bool> {
     if !layers.stamped("map/default.map")? {
         return Ok(false);
     }
@@ -645,7 +645,7 @@ impl IconContent {
         })
     }
 
-    pub fn native_for_definitions(
+    pub(crate) fn native_for_definitions(
         content: Arc<content_reader_layers::content::ResolvedContent>,
         language: String,
         units: Arc<Database>,
@@ -707,7 +707,7 @@ impl IconContent {
         Self::with_equipment(catalogue, None)
     }
 
-    pub fn with_equipment(
+    pub(crate) fn with_equipment(
         catalogue: Arc<Catalogue>,
         units: Option<Arc<Database>>,
     ) -> io::Result<Self> {
@@ -1236,7 +1236,7 @@ pub fn variant_icon(
     query_icon(content, &hour.query(variant, spelling))
 }
 
-pub fn query_icon(content: &IconContent, query: &VariantIconQuery) -> Result<Option<Icon>, String> {
+pub(crate) fn query_icon(content: &IconContent, query: &VariantIconQuery) -> Result<Option<Icon>, String> {
     match query_icon_fast(content, query) {
         FastOutcome::Decided(res) => res,
         FastOutcome::Ambiguous => query_choice(content, query).walk(|probe| content.answer(probe)),
@@ -1511,7 +1511,7 @@ pub fn icon_choice(
     query_choice(content, &hour.query(variant, spelling))
 }
 
-pub fn query_choice(content: &IconContent, query: &VariantIconQuery) -> IconChoice {
+pub(crate) fn query_choice(content: &IconContent, query: &VariantIconQuery) -> IconChoice {
     let mut unknowns = Vec::new();
     let mut probes = Vec::new();
     let otherwise = rule(

@@ -22,9 +22,9 @@ use crate::trade::{COL_DELIVERED, COL_IC, IC_PART, PART, TRADE, TRADE_TOTALS, TR
 pub const NO_COUNTRY: &str = "Choose a country to see its trade by partner and resource";
 pub const UNITS: &str = "units";
 pub const IC: &str = "ic";
-pub const UNITS_PER_DAY: &str = "Units/Day";
-pub const IC_PER_DAY: &str = "IC/Day";
-pub const IC_TOTAL: &str = "IC";
+pub(crate) const UNITS_PER_DAY: &str = "Units/Day";
+pub(crate) const IC_PER_DAY: &str = "IC/Day";
+pub(crate) const IC_TOTAL: &str = "IC";
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[(UNITS, "Resources"), (IC, "IC")], default: UNITS } };
 
@@ -272,7 +272,7 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
     b.build().map_err(views::not_built)
 }
 
-pub static FLOW_VIEW: View = View {
+pub(crate) static FLOW_VIEW: View = View {
     kind: "trade-flows",
     view: "flow",
     title: "Trade Flows",
@@ -288,7 +288,7 @@ fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Besid
     matrix::matrix(&measure(options).matrix, Ranking::Traffic, options, state, beside, hour)
 }
 
-pub static TABLE_VIEW: View = View {
+pub(crate) static TABLE_VIEW: View = View {
     kind: "trade-flows",
     view: "table",
     title: "Trade Flows",

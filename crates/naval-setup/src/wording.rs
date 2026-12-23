@@ -111,7 +111,7 @@ pub fn signed_percent(share: f64) -> String {
     if share > 0.0 { format!("+{text}") } else { text }
 }
 
-pub fn typed_percent(value: f64) -> String {
+pub(crate) fn typed_percent(value: f64) -> String {
     format!("{}%", number(value, 1))
 }
 

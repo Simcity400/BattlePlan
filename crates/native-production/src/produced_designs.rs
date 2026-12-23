@@ -8,7 +8,7 @@ use replay_data::rows::{OutputPurpose, ProducedValueRow as Row, ProductionCovera
 pub const DESIGN: u32 = 1 << 31;
 const BAND: u32 = 0b11 << 30;
 
-pub const fn design_part(variant: u64) -> Option<u32> {
+pub(crate) const fn design_part(variant: u64) -> Option<u32> {
     let handle = (variant >> 32) as u32;
     if handle & BAND == 0 { Some(DESIGN | handle) } else { None }
 }

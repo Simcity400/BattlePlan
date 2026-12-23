@@ -18,7 +18,7 @@ pub const CHOOSE: &str = "Choose a country to see its diplomatic agreements.";
 pub const EXPIRES: &str = "Expires";
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Agreements", kind: OptionKind::Toggle { default: true } };
 
-pub static KIND_CHOICES: Choices = Choices {
+pub(crate) static KIND_CHOICES: Choices = Choices {
     dataset: &PACT_KINDS,
     key: "",
     label: dataset::NAME.key,

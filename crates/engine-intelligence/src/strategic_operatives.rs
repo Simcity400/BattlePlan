@@ -14,15 +14,15 @@ use crate::{
     operation_token_map,
 };
 
-pub const ENTRY_HASH: usize = 0x00;
-pub const ENTRY_PROBE: usize = 0x04;
-pub const ENTRY_COUNTRY: usize = 0x08;
-pub const TRADE_STRIDE: usize = 0x18;
-pub const TRADE_VALUE: usize = 0x10;
-pub const PRESSURE_STRIDE: usize = 0x28;
-pub const PRESSURE_ACCEPTANCE: usize = 0x10;
-pub const PRESSURE_TENSION: usize = 0x18;
-pub const MISSION_ROSTERS: [(u32, usize); 5] =
+pub(crate) const ENTRY_HASH: usize = 0x00;
+pub(crate) const ENTRY_PROBE: usize = 0x04;
+pub(crate) const ENTRY_COUNTRY: usize = 0x08;
+pub(crate) const TRADE_STRIDE: usize = 0x18;
+pub(crate) const TRADE_VALUE: usize = 0x10;
+pub(crate) const PRESSURE_STRIDE: usize = 0x28;
+pub(crate) const PRESSURE_ACCEPTANCE: usize = 0x10;
+pub(crate) const PRESSURE_TENSION: usize = 0x18;
+pub(crate) const MISSION_ROSTERS: [(u32, usize); 5] =
     [(3, 0x28), (5, 0x58), (8, 0x70), (6, 0x88), (7, 0xa0)];
 const _: () = assert!(TRADE_VALUE == PRESSURE_ACCEPTANCE);
 

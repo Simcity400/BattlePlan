@@ -122,14 +122,6 @@ impl OverlaySource {
         Self { primary, overlays, runs, routes, lex_offsets, form_decls }
     }
 
-    pub fn primary(&self) -> &Arc<File> {
-        &self.primary
-    }
-
-    pub fn overlays(&self) -> &[Arc<File>] {
-        &self.overlays
-    }
-
     fn route(&self, table: TableId) -> Option<(usize, TableId)> {
         match table {
             TableId::Form(id) => self.routes.get(&id).map(|&(idx, local)| (idx, TableId::Form(local))),

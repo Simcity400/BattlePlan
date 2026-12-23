@@ -52,16 +52,16 @@ const STATUS_UNLOCKS_ID: u128 = (1u128 << 127) | 4;
 const STATUS_DOCTRINE_ID: u128 = (1u128 << 127) | 5;
 
 pub const MANPOWER_POOL: &str = "manpower";
-pub const RESEARCH_POOL: &str = "research";
-pub const DOCTRINE_POOL: &str = "doctrine";
-pub const MANPOWER_STATUS_KEY: &str = "pool/manpower";
-pub const RESOURCES_STATUS_KEY: &str = "pool/resources";
-pub const UNLOCKS_STATUS_KEY: &str = "pool/unlocks";
-pub const RESEARCH_STATUS_KEY: &str = "pool/research";
-pub const DOCTRINE_STATUS_KEY: &str = "pool/doctrine";
+pub(crate) const RESEARCH_POOL: &str = "research";
+pub(crate) const DOCTRINE_POOL: &str = "doctrine";
+pub(crate) const MANPOWER_STATUS_KEY: &str = "pool/manpower";
+pub(crate) const RESOURCES_STATUS_KEY: &str = "pool/resources";
+pub(crate) const UNLOCKS_STATUS_KEY: &str = "pool/unlocks";
+pub(crate) const RESEARCH_STATUS_KEY: &str = "pool/research";
+pub(crate) const DOCTRINE_STATUS_KEY: &str = "pool/doctrine";
 pub const LOCKED: &str = "This faction has not unlocked its manpower pool at this hour";
-pub const RESEARCH_LOCKED: &str = "This faction has not unlocked its research sharing pool at this hour";
-pub const NO_RESEARCH_ROW: &str = "Faction research sharing was not recorded at this hour";
+pub(crate) const RESEARCH_LOCKED: &str = "This faction has not unlocked its research sharing pool at this hour";
+pub(crate) const NO_RESEARCH_ROW: &str = "Faction research sharing was not recorded at this hour";
 const NO_RESERVED: &str = "Country zero has no unique reserved name";
 const RESERVED_NOT_UTF8: &str = "The reserved country's name could not be read from the recording";
 const NO_DEFINITION: &str = "This resource's definition was not recorded at this hour";
@@ -83,11 +83,11 @@ pub fn total_key(faction: &str) -> String {
     format!("{faction}/{MANPOWER_POOL}")
 }
 
-pub fn research_key(faction: &str) -> String {
+pub(crate) fn research_key(faction: &str) -> String {
     format!("{faction}/{RESEARCH_POOL}")
 }
 
-pub fn manpower_total(locked: bool, contributions: &[i64]) -> Value {
+pub(crate) fn manpower_total(locked: bool, contributions: &[i64]) -> Value {
     if locked {
         return Value::NotApplicable(reason(LOCKED));
     }
@@ -127,7 +127,7 @@ struct Fields {
     reserved_tag: usize,
 }
 
-pub struct FactionPools {
+pub(crate) struct FactionPools {
     shown: Shown<u128>,
     fields: Fields,
     names: Arc<Names>,

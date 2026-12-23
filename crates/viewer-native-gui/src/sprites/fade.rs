@@ -29,7 +29,7 @@ impl Placement {
         }
     }
 
-    pub fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.scale == 1.0 && self.shift == [0.0; 2] && self.size == self.out
     }
 

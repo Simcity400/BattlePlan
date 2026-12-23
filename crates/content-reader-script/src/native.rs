@@ -520,7 +520,7 @@ pub struct Field<'a> {
     pub effect_scope: Option<u32>,
 }
 
-pub fn fold_ascii<R>(bytes: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
+pub(crate) fn fold_ascii<R>(bytes: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
     if bytes.len() <= 64 {
         let mut stack = [0_u8; 64];
         for (dst, &src) in stack.iter_mut().zip(bytes) {
@@ -745,11 +745,11 @@ impl<'n> Reader<'n> {
             .map_or(0, |token| token.line)
     }
 
-    pub fn note_native_error(&mut self, line: u32, what: String) {
+    pub(crate) fn note_native_error(&mut self, line: u32, what: String) {
         self.misread(line, what);
     }
 
-    pub fn refuse_native(&mut self, line: u32, what: String) {
+    pub(crate) fn refuse_native(&mut self, line: u32, what: String) {
         self.unsettled = Some(Misread {
             kind: content_reader_parser::DiagnosticKind::Unsettled,
             count: None,
@@ -758,7 +758,7 @@ impl<'n> Reader<'n> {
         });
     }
 
-    pub fn is_unsettled(&self) -> bool {
+    pub(crate) fn is_unsettled(&self) -> bool {
         self.unsettled.is_some()
     }
 
@@ -2176,7 +2176,7 @@ impl<'n> Reader<'n> {
         items
     }
 
-    pub fn skip_block(&mut self) {
+    pub(crate) fn skip_block(&mut self) {
         let mut depth = 0_u32;
         loop {
             if !self.advance() {

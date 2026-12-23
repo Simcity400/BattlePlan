@@ -123,7 +123,7 @@ struct Edge {
 }
 
 #[derive(Default)]
-pub struct Checker {
+pub(crate) struct Checker {
     content: Option<Result<Content, String>>,
     previous: Option<(replay_data::BranchId, i32, BTreeMap<u64, Edge>)>,
     pub matched: u64,

@@ -238,12 +238,10 @@ fn parts_kept_across_hours_carry_and_join_whatever_the_split() {
     ] {
         let joined = jobs.hour(&world, config, starts);
         assert_same(joined, reference);
-        if cfg!(feature = "wing_changes") {
-            let certified = certified(joined);
-            match expected {
-                Some(expected) => assert_eq!(certified, expected, "{starts:?}"),
-                None => assert!(some(certified), "{starts:?} {certified}"),
-            }
+        let certified = certified(joined);
+        match expected {
+            Some(expected) => assert_eq!(certified, expected, "{starts:?}"),
+            None => assert!(some(certified), "{starts:?} {certified}"),
         }
     }
 }

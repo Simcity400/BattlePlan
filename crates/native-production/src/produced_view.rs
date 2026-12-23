@@ -25,8 +25,8 @@ pub const UNITS: &str = "units";
 pub const TOTAL: &str = "total";
 
 pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[(IC, "IC"), (UNITS, "Units")], default: IC } };
-pub const SHIPS_COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[(IC, "IC"), (UNITS, "Ships")], default: IC } };
-pub const CONVERSIONS: OptionSpec = OptionSpec { name: "conversions", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
+pub(crate) const SHIPS_COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[(IC, "IC"), (UNITS, "Ships")], default: IC } };
+pub(crate) const CONVERSIONS: OptionSpec = OptionSpec { name: "conversions", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
 pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
 pub const PERIOD: OptionSpec = OptionSpec {
     name: "period",
@@ -35,20 +35,20 @@ pub const PERIOD: OptionSpec = OptionSpec {
 };
 pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars", kind: OptionKind::Toggle { default: true } };
 
-pub const ONE_TYPE: &str = "One Equipment Type At A Time";
-pub const ONE_SHIP_TYPE: &str = "One Ship Type At A Time";
-pub const UNITS_APART: &str = "Units of different types aren’t added together.";
-pub const SHIPS_APART: &str = "Ships of different types aren’t added together.";
-pub const COUNT_IC: &str = "Count IC";
-pub const NEW_ONLY: &str = "New Production Only";
-pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
-pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
+pub(crate) const ONE_TYPE: &str = "One Equipment Type At A Time";
+pub(crate) const ONE_SHIP_TYPE: &str = "One Ship Type At A Time";
+pub(crate) const UNITS_APART: &str = "Units of different types aren’t added together.";
+pub(crate) const SHIPS_APART: &str = "Ships of different types aren’t added together.";
+pub(crate) const COUNT_IC: &str = "Count IC";
+pub(crate) const NEW_ONLY: &str = "New Production Only";
+pub(crate) const NEW_SHIPS_ONLY: &str = "New Ships Only";
+pub(crate) const ALWAYS_BY_DESIGN: &str = "Always By Design";
 pub use views::common::DRILL_PATH;
-pub const NOTHING_CONVERTS: &str = "Nothing Here Can Be Converted";
-pub const NOTHING_REFITS: &str = "Nothing Here Can Be Refit";
-pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
-pub const IC_WITH_REFITS: &str = "IC With Refits Only";
-pub const SPLIT_CATEGORY: &str = "Not By Category For This Type";
+pub(crate) const NOTHING_CONVERTS: &str = "Nothing Here Can Be Converted";
+pub(crate) const NOTHING_REFITS: &str = "Nothing Here Can Be Refit";
+pub(crate) const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
+pub(crate) const IC_WITH_REFITS: &str = "IC With Refits Only";
+pub(crate) const SPLIT_CATEGORY: &str = "Not By Category For This Type";
 
 const IC_UNIT: &str = "IC";
 
@@ -122,10 +122,10 @@ const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COU
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LEGEND, views::chart::HIDDEN];
-pub static TYPE_CHOICES: Choices = Choices { dataset: &TYPES, key: crate::produced_types::TOKEN.key, label: dataset::NAME.key, art: Some(dataset::ART.key), group: Some(dataset::categories::CATEGORY.key), choose: "Choose An Equipment Type", find: "Find An Equipment Type", every: None, unset: Unset::Choose };
-pub static SHIP_TYPE_CHOICES: Choices = Choices { choose: "Choose A Ship Type", find: "Find A Ship Type", ..TYPE_CHOICES };
-pub const TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Equipment Type", kind: OptionKind::Row(&TYPE_CHOICES) };
-pub const SHIP_TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Ship Type", kind: OptionKind::Row(&SHIP_TYPE_CHOICES) };
+pub(crate) static TYPE_CHOICES: Choices = Choices { dataset: &TYPES, key: crate::produced_types::TOKEN.key, label: dataset::NAME.key, art: Some(dataset::ART.key), group: Some(dataset::categories::CATEGORY.key), choose: "Choose An Equipment Type", find: "Find An Equipment Type", every: None, unset: Unset::Choose };
+pub(crate) static SHIP_TYPE_CHOICES: Choices = Choices { choose: "Choose A Ship Type", find: "Find A Ship Type", ..TYPE_CHOICES };
+pub(crate) const TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Equipment Type", kind: OptionKind::Row(&TYPE_CHOICES) };
+pub(crate) const SHIP_TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Ship Type", kind: OptionKind::Row(&SHIP_TYPE_CHOICES) };
 const LINES_OPTIONS_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 const LINES_OPTIONS_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, SHIP_TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 
@@ -574,7 +574,7 @@ fn lines_look(options: &Options, unit: &'static str) -> Look {
     }
 }
 
-pub const TOTALS_UNKEPT: &str = "This recording was made before factory totals were kept for each country";
+pub(crate) const TOTALS_UNKEPT: &str = "This recording was made before factory totals were kept for each country";
 
 fn root_total(w: &Widget, options: &Options) -> Option<u32> {
     let root = options.drill().is_none_or(|d| d.path.is_empty());
@@ -642,7 +642,7 @@ fn lines_of(w: &Widget, options: &Options, beside: &Beside<'_>, hour: i32) -> Re
     token.map(|token| Lines::part(options, beside, token).broken_down(designs_of(beside, token, hour))).ok_or_else(|| views::common::drill_gone(&label))
 }
 
-pub const UNNAMED_DESIGN: &str = "Unnamed Design";
+pub(crate) const UNNAMED_DESIGN: &str = "Unnamed Design";
 
 fn designs_of(beside: &Beside<'_>, token: u32, hour: i32) -> Breakdown {
     let mut breakdown = Breakdown { from: crate::produced_designs::DESIGN, format: Format::Integer, decimals: AMOUNT.decimals, names: BTreeMap::new() };
@@ -731,8 +731,8 @@ pub static LINES: View = View {
 pub static MIX: View = View { kind: "equipment-produced", view: "mix", title: "Equipment Produced", label: "Mix", family: Family::Bars, reads: READS_EQ, options: MIX_EQ, choose: None, program: Program::BarsAt(mix_eq) };
 pub static TABLE: View = View { kind: "equipment-produced", view: "table", title: "Equipment Produced", label: "Table", family: Family::Table, reads: READS_EQ, options: TABLE_EQ, choose: None, program: Program::Table(table_eq) };
 
-pub static SHIPS_RACE: View = View { kind: "ships-produced", view: "race", title: "Ships Produced", label: "Race", family: Family::Bars, reads: READS_SHIPS, options: RACE_SHIPS, choose: None, program: Program::BarsAt(race_ships) };
-pub static SHIPS_LINES: View = View {
+pub(crate) static SHIPS_RACE: View = View { kind: "ships-produced", view: "race", title: "Ships Produced", label: "Race", family: Family::Bars, reads: READS_SHIPS, options: RACE_SHIPS, choose: None, program: Program::BarsAt(race_ships) };
+pub(crate) static SHIPS_LINES: View = View {
     kind: "ships-produced",
     view: "lines",
     title: "Ships Produced",
@@ -743,5 +743,5 @@ pub static SHIPS_LINES: View = View {
     choose: None,
     program: Program::TimeChart(Stepping { project: lines_ships, step: step_ships, trailing: views::chart::trailing }),
 };
-pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
-pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };
+pub(crate) static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
+pub(crate) static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };

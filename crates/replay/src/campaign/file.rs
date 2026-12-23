@@ -305,7 +305,7 @@ pub fn holds_no_revision(path: &Path) -> bool {
     reading(path).is_ok_and(|file| matches!(RecordingFile::open(Arc::new(file)), Err(recording_format::Refused::NoRevision)))
 }
 
-pub fn open_pooled(file: File) -> io::Result<Arc<dyn ReadAt + Send + Sync>> {
+pub(crate) fn open_pooled(file: File) -> io::Result<Arc<dyn ReadAt + Send + Sync>> {
     Ok(Arc::new(PooledFile::from_file(file)?))
 }
 
@@ -332,7 +332,7 @@ impl ReadAt for Prefix {
     }
 }
 
-pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
+pub(crate) fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
     Ok(prefix(reading(path)?, revision)?.is_some())
 }
 

@@ -138,17 +138,17 @@ const LANE_COLUMNS: &[&str] = &[col::NAME, col::ART, col::SECTION];
 
 pub const WINDOW: &str = "the displayed hour lies outside the lanes' time window, or the window is reversed";
 pub const GAPS: &str = "the recording gaps are not held once each, in order, inside the window";
-pub const WRONG_COLUMNS: &str = "the lane tables do not hold the columns heat lanes need";
-pub const WRONG_CELL: &str = "a lane cell holds the wrong kind of content for its column";
+pub(crate) const WRONG_COLUMNS: &str = "the lane tables do not hold the columns heat lanes need";
+pub(crate) const WRONG_CELL: &str = "a lane cell holds the wrong kind of content for its column";
 pub const DUPLICATE_KEY: &str = "two lanes share one key";
-pub const UNKNOWN_LANE: &str = "a run names a lane the view does not hold, or a heading";
+pub(crate) const UNKNOWN_LANE: &str = "a run names a lane the view does not hold, or a heading";
 pub const RUN_KEY: &str = "a run's key is not its lane and start";
-pub const RUN_ORDER: &str = "runs are not held in the order they start";
-pub const RUN_SPAN: &str = "a run starts before the window, after the displayed hour, or ends before it starts or after the displayed hour";
+pub(crate) const RUN_ORDER: &str = "runs are not held in the order they start";
+pub(crate) const RUN_SPAN: &str = "a run starts before the window, after the displayed hour, or ends before it starts or after the displayed hour";
 pub const OVERLAP: &str = "a run starts before the lane's previous run has ended";
 pub const UNKNOWN_CATEGORY: &str = "a tile names a category the view does not declare";
-pub const PARTS_OVER: &str = "a tile's parts are negative, repeated, or add up to more than the whole";
-pub const UNSCORED: &str = "a score names no unit, or the lanes hold scores without one";
+pub(crate) const PARTS_OVER: &str = "a tile's parts are negative, repeated, or add up to more than the whole";
+pub(crate) const UNSCORED: &str = "a score names no unit, or the lanes hold scores without one";
 
 fn check_window(s: &LanesSpec, hour: i32) -> Result<(), Refusal> {
     if s.start > s.end || hour < s.start || hour > s.end {

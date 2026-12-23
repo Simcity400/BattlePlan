@@ -106,7 +106,7 @@ pub(crate) fn dispatch(args: &[OsString], open: crate::OpenCampaign) -> Option<i
     )
 }
 
-pub(crate) enum Window {
+pub enum Window {
     None,
     Own(crate::host::Window, crate::host::Inputs),
 }

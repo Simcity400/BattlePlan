@@ -10,9 +10,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-pub const STDERR_TAIL_BYTES: usize = 4096;
+pub(crate) const STDERR_TAIL_BYTES: usize = 4096;
 
-pub fn hidden_command(path: &Path) -> Command {
+pub(crate) fn hidden_command(path: &Path) -> Command {
     let mut cmd = Command::new(path);
     #[cfg(windows)]
     {
@@ -220,7 +220,7 @@ pub fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
 
-pub fn terminate_when<T>(flag: &AtomicBool, control: &EncoderControl, work: impl FnOnce() -> T) -> T {
+pub(crate) fn terminate_when<T>(flag: &AtomicBool, control: &EncoderControl, work: impl FnOnce() -> T) -> T {
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
         let watcher = scope.spawn(|| {
@@ -331,7 +331,7 @@ impl OwnedChild {
         Arc::clone(&self.killer)
     }
 
-    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.stdout.take()
     }
 
@@ -351,7 +351,7 @@ impl OwnedChild {
     }
 
 
-    pub fn close_input(&mut self) {
+    pub(crate) fn close_input(&mut self) {
         self.input.take();
     }
 
@@ -363,7 +363,7 @@ impl OwnedChild {
         self.collect()
     }
 
-    pub fn kill_and_wait(mut self) -> ChildExit {
+    pub(crate) fn kill_and_wait(mut self) -> ChildExit {
         self.killer.kill();
         self.collect()
     }

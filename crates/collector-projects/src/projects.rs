@@ -73,29 +73,6 @@ pub fn raid_completion_data() -> impl serde::Serialize {
     })
 }
 
-pub fn scientist_active_data() -> impl serde::Serialize {
-    let refused = SCIENTIST_ACTIVE_REFUSALS.load(Relaxed);
-    let injury = SCIENTIST_INJURY_REFUSALS.load(Relaxed);
-    let visibility = SCIENTIST_VISIBILITY_REFUSALS.load(Relaxed);
-    let assignment = PROGRAM_ASSIGNMENT_REFUSALS.load(Relaxed);
-    let facility = PROGRAM_FACILITY_REFUSALS.load(Relaxed);
-    let variables = PROJECT_VARIABLE_REFUSALS.load(Relaxed);
-    let rewards = PROJECT_REWARD_REFUSALS.load(Relaxed);
-    crate::status::status!({
-        "refused": refused + injury + assignment + variables + rewards + facility + visibility,
-        "refusals": crate::status::map([
-            ("scientist active byte unreadable or address overflow", refused),
-            ("scientist injury timer unreadable or address overflow", injury),
-            ("scientist retained visibility template unreadable", visibility),
-            ("program scientist assignments unreadable or capacity insufficient", assignment),
-            ("facility speed and specialization operands unavailable", facility),
-            ("project variable store unavailable", variables),
-            ("pending project reward unavailable", rewards),
-        ].into_iter().filter(|(_, count)| *count != 0)),
-        "scope": "cumulative unavailable scientist/project detail observations; membership and skills remain available",
-    })
-}
-
 fn freeze_project_variables(
     entries: &[engine_scripts::cvariables::Row],
     names: &[u8],
@@ -112,13 +89,6 @@ fn freeze_project_variables(
         seed,
         entries,
     }))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn deferred_variable_allocation_fixture() -> Captured {
-    let mut captured = Captured::vacant();
-    captured.project_runtime = runtime::Runtime::allocation_failure_fixture();
-    captured
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -426,10 +396,6 @@ impl Captured {
         self.profile_acquisition = enabled;
     }
 
-    pub fn projects_certified(&self) -> bool {
-        self.project_changed.certified
-    }
-
     pub fn acquisition_phases(&self) -> Option<[u64; 5]> {
         self.profile_acquisition.then_some(self.acquisition_phases)
     }
@@ -635,26 +601,6 @@ impl Captured {
     ) -> [u64; N] {
         self.capture_selected_impl(
             memory, roster, base, game_state, hour, force_full, projects, changes, false, None, None,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the hourly capture operands (memory, base, game state, hour, full flag) travel beside the roster, fingerprints and change source"
-    )]
-    pub fn acquire_selected(
-        &mut self,
-        memory: &impl Memory,
-        roster: &impl Memory,
-        base: usize,
-        game_state: usize,
-        hour: i32,
-        force_full: bool,
-        projects: &mut SliceFingerprints,
-        changes: &dyn crate::country_input_changes::Changes,
-    ) -> [u64; N] {
-        self.capture_selected_impl(
-            memory, roster, base, game_state, hour, force_full, projects, changes, true, None, None,
         )
     }
 
@@ -2759,10 +2705,4 @@ impl Captured {
         }
     }
 
-    pub fn fail_rest(&mut self, reason: &'static str) {
-        self.rest_lent = false;
-        self.fail_rest_primary(reason);
-        self.fail_rest_aux(reason);
-        self.fail_rest_paths(reason);
-    }
 }

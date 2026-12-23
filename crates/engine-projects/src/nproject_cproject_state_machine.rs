@@ -39,7 +39,7 @@ const SIMPLE_2_ENUM: usize = SIMPLE_1_ENUM + SIMPLE_1_TAIL;
 const SIMPLE_3_VTABLE: usize =
     SIMPLE_2_ENUM + SIMPLE_STATE_3 - (SIMPLE_STATE_2 + simple::STATE_ENUM);
 const SIMPLE_3_ENUM: usize = SIMPLE_2_ENUM + SIMPLE_2_TAIL;
-pub const FIELDS_SIZE: usize = SIMPLE_3_ENUM + 4;
+pub(crate) const FIELDS_SIZE: usize = SIMPLE_3_ENUM + 4;
 
 pub const FIELDS: [RecordField; 6] = [
     RecordField {
@@ -76,13 +76,13 @@ pub const FIELDS: [RecordField; 6] = [
 pub const LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&FIELDS, FIELDS_SIZE).expect("valid record layout");
 
-pub const PHASE_FIELDS: [RecordField; 1] = [RecordField {
+pub(crate) const PHASE_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: simple::PHASE_PROGRESS,
     destination_offset: 0,
     len: simple::PHASE_TARGET + 4 - simple::PHASE_PROGRESS,
 }];
-pub const PHASE_SIZE: usize = PHASE_FIELDS[0].len;
-pub const PHASE_LAYOUT: RecordLayout<'static> =
+pub(crate) const PHASE_SIZE: usize = PHASE_FIELDS[0].len;
+pub(crate) const PHASE_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&PHASE_FIELDS, PHASE_SIZE).expect("valid record layout");
 
 const _: () = assert!(
@@ -115,7 +115,7 @@ fn half(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-pub fn phase_source(pointer: usize, fields: &[u8; FIELDS_SIZE]) -> usize {
+pub(crate) fn phase_source(pointer: usize, fields: &[u8; FIELDS_SIZE]) -> usize {
     let current = word(fields, CURRENT_STATE) as usize;
     match current.checked_sub(pointer) {
         Some(offset) if STATES.contains(&offset) => current,

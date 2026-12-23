@@ -1,4 +1,5 @@
 
+use crate::raid_air_scores::field;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
@@ -90,13 +91,6 @@ pub fn demand(
     Ok(demand)
 }
 
-const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
-    RecordField {
-        source_offset,
-        destination_offset,
-        len,
-    }
-}
 const TARGET_FIELDS: [RecordField; 3] = [
     field(SCOPE, 0, 0x28),
     field(VALID, 0x28, 1),

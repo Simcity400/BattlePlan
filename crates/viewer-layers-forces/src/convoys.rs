@@ -539,7 +539,7 @@ impl Convoys {
         self
     }
 
-    pub fn product_seq(&self) -> u64 {
+    pub(crate) fn product_seq(&self) -> u64 {
         self.product_seq
     }
 

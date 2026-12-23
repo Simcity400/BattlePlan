@@ -538,7 +538,7 @@ pub fn walk_shared(
 }
 
 #[cfg(test)]
-pub fn walk_with_names(
+pub(crate) fn walk_with_names(
     memory: &impl Memory,
     base: usize,
     state: usize,
@@ -2187,7 +2187,7 @@ impl<M: Memory> Reader<'_, M> {
     }
 }
 
-pub fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, &'static str> {
+pub(crate) fn strategic_bombing_stat(memory: &impl Memory, wing: usize) -> Result<i64, &'static str> {
     let collection = wing
         .checked_add(after_strength(MISSION_STATS))
         .ok_or("strategic bombing stat address overflow")?;

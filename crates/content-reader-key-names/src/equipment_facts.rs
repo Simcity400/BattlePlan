@@ -6,10 +6,6 @@ use content_reader_layers::content::facts::{self, Input, put_bytes, put_u32};
 
 pub const AWAITING_VERDICT: &str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived";
 
-pub fn gather_awaiting_verdict(_: &ResolvedLayers) -> Result<Vec<u8>, String> {
-    Err(AWAITING_VERDICT.to_owned())
-}
-
 pub fn gather(layers: &ResolvedLayers, defines: crate::key_name_products::DefinesRead) -> Result<Vec<u8>, String> {
     let database = Database::load_complete(layers, defines)
         .map_err(|error| format!("the equipment database cannot be read: {error}"))?;
@@ -18,7 +14,7 @@ pub fn gather(layers: &ResolvedLayers, defines: crate::key_name_products::Define
     encode_needs(&needs)
 }
 
-pub fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
+pub(crate) fn unproven_unit_definitions(layers: &ResolvedLayers) -> Option<String> {
     const UNITS: [&[u8]; 2] = [b"common/units/", b"common/unit_tags/"];
     let touches = |path: &[u8]| {
         let mut lower = path.to_ascii_lowercase();
@@ -56,7 +52,7 @@ pub fn sub_unit_needs(pack: &facts::Pack, layers: &ResolvedLayers, defines: crat
     decode_needs(&section).map_err(|error| format!("the recording's sub-unit needs cannot be read: {error}"))
 }
 
-pub fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut write = || -> io::Result<()> {
         put_u32(&mut out, facts::count(needs.needs.len())?);
@@ -78,7 +74,7 @@ pub fn encode_needs(needs: &SubUnitNeeds) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn decode_needs(bytes: &[u8]) -> io::Result<SubUnitNeeds> {
+pub(crate) fn decode_needs(bytes: &[u8]) -> io::Result<SubUnitNeeds> {
     let mut input = Input(bytes);
     let mut out = SubUnitNeeds::default();
     for _ in 0..counted(&mut input)? {

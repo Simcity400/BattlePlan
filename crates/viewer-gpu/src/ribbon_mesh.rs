@@ -33,7 +33,7 @@ pub fn append_into(mut out: OrderField, more: &OrderField) -> OrderField {
     out
 }
 
-pub fn append_kept(
+pub(crate) fn append_kept(
     field: &OrderField,
     keep: impl Fn(&OrderDraw) -> bool,
     more: &OrderField,

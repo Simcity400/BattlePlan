@@ -1,16 +1,16 @@
 
 pub const KIND: usize = 0x00;
-pub const KIND_PRESENT: usize = 0x04;
+pub(crate) const KIND_PRESENT: usize = 0x04;
 pub const PROVINCE: usize = 0x08;
 #[cfg(test)]
-pub const SHIP_REFERENCE_TYPE: usize = 0x10;
+pub(crate) const SHIP_REFERENCE_TYPE: usize = 0x10;
 #[cfg(test)]
-pub const SHIP_REFERENCE_ID: usize = 0x14;
+pub(crate) const SHIP_REFERENCE_ID: usize = 0x14;
 pub const COUNTRY: usize = 0x18;
 pub const BUILDING: usize = 0x20;
-pub const BUILDING_LOCATION: usize = 0x28;
+pub(crate) const BUILDING_LOCATION: usize = 0x28;
 pub const BUILDING_TYPE: usize = 0x2c;
-pub const BUILDING_COUNTRY: usize = 0x30;
+pub(crate) const BUILDING_COUNTRY: usize = 0x30;
 pub use game_base::raids::source::{KIND_BUILDING, KIND_CARRIER, KIND_NAVAL_BASE, KIND_SUBMARINE};
 
 use engine_native_memory::{Memory, read};

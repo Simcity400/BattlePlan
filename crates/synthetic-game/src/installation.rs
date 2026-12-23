@@ -93,16 +93,6 @@ impl Installation {
         self
     }
 
-    pub fn with_mod(mut self, layer: Mod) -> Self {
-        self.mods.push(layer);
-        self
-    }
-
-    pub fn user_file(mut self, path: &str, contents: impl AsRef<[u8]>) -> Self {
-        self.user.push((path.to_owned(), contents.as_ref().to_vec()));
-        self
-    }
-
     pub fn build(self) -> Built {
         static BUILT: AtomicU32 = AtomicU32::new(0);
         assert!(
@@ -260,11 +250,6 @@ impl Mod {
             files: Vec::new(),
             enabled: true,
         }
-    }
-
-    pub fn remote_id(mut self, id: u64) -> Self {
-        self.remote_id = Some(id);
-        self
     }
 
     pub fn depends_on(mut self, name: &str) -> Self {

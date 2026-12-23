@@ -54,7 +54,7 @@ impl ProvinceCheck {
         }
     }
 
-    pub const fn is_null_province(self) -> bool {
+    pub(crate) const fn is_null_province(self) -> bool {
         matches!(self, Self::OutsideCensus | Self::SlotEmpty)
     }
 }

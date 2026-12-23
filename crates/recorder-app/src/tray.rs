@@ -444,7 +444,7 @@ fn line(snapshot: &Snapshot, saving_to_quit: bool) -> Line {
     }
 }
 
-pub fn tooltip_for(snapshot: &Snapshot, saving_to_quit: bool) -> String {
+pub(crate) fn tooltip_for(snapshot: &Snapshot, saving_to_quit: bool) -> String {
     let head = app_update::recorder_name();
     let units = |text: &str| text.encode_utf16().count();
     let text = match line(snapshot, saving_to_quit) {
@@ -544,7 +544,7 @@ fn base(light: Light, ink: [u8; 3], x: f64, y: f64) -> Option<([u8; 3], f64)> {
     found
 }
 
-pub fn icon_pixels(light: Light, size: u32, light_taskbar: bool) -> Vec<u8> {
+pub(crate) fn icon_pixels(light: Light, size: u32, light_taskbar: bool) -> Vec<u8> {
     const SAMPLES: u32 = 6;
     let ink: [u8; 3] = if light_taskbar { [0x1b, 0x1b, 0x1b] } else { [0xff, 0xff, 0xff] };
     let marked = badge(light);

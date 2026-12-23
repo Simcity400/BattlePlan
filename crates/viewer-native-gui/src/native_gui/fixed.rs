@@ -218,7 +218,7 @@ fn size(window: &Element, viewport: Option<[i32; 2]>) -> Result<[i32; 2], Refusa
     Ok(out)
 }
 
-pub fn fixed_window_origin(window: &Element, extent: [i32; 2]) -> Result<[i32; 2], Refusal> {
+pub(crate) fn fixed_window_origin(window: &Element, extent: [i32; 2]) -> Result<[i32; 2], Refusal> {
     let own = fields(window)?;
     let anchor = control_anchor(own.orientation, extent);
     Ok([
@@ -326,7 +326,7 @@ fn construction_failure(refusal: &Refusal) -> bool {
     )
 }
 
-pub fn fixed_window_layout(
+pub(crate) fn fixed_window_layout(
     window: &Element,
     resources: &dyn Resources,
     bindings: &Bindings,

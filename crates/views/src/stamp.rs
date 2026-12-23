@@ -11,7 +11,7 @@ use widget_models::upgrades::{UpgradesDelta, UpgradesModel};
 
 use crate::{Beside, Options, PerHour, Population};
 
-pub const UNSTAMPED: i32 = i32::MAX;
+pub(crate) const UNSTAMPED: i32 = i32::MAX;
 
 pub trait Stamp: Model + Sized {
     fn at(hour: i32) -> Self::Delta;

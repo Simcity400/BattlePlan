@@ -26,7 +26,7 @@ pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "U
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Value, "One-based queue priority (ProductionLines.priority + 1)").label("Priority");
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "Industrial capacity cost per unit in hundred-thousandths (ProductionLines.cost_raw)").label("IC Per Unit").decimals(5).unit("IC");
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "Assigned military industrial organisation name, or not applicable when none is assigned").label("MIO");
-pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO Icon");
+pub(crate) const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO Icon");
 
 const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
 

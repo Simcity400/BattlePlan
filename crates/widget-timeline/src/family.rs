@@ -218,7 +218,7 @@ fn panned(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, by: 
     Some(Zoom { span: w.hours(), end: (end < all.end).then_some(end) })
 }
 
-pub const ONGOING_SINCE: &str = "Ongoing since";
+pub(crate) const ONGOING_SINCE: &str = "Ongoing since";
 
 fn lane_seen(p: &layout::Placed) -> widget_core::tooltip::Seen {
     let (titled, sub) = drawn_whole(p);

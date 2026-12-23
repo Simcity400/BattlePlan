@@ -66,7 +66,7 @@ pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u6
 }
 
 impl Interceptions {
-    pub fn stands_down(&self, wing: u64) -> Option<i32> {
+    pub(crate) fn stands_down(&self, wing: u64) -> Option<i32> {
         let last = self.striking.get(&wing).copied()?;
         (Some(last) != self.hours.last().copied()).then_some(last + 1)
     }

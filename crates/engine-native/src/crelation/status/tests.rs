@@ -1624,7 +1624,7 @@ mod world {
             (owner * 131 + target * 7).is_multiple_of(211)
         }
 
-        pub fn next_day(&self) {
+        pub(crate) fn next_day(&self) {
             self.day.set(self.day.get() + 1);
         }
 

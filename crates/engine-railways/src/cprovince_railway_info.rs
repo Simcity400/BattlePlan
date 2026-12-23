@@ -7,10 +7,8 @@ pub use engine_native_parts::cprovince_railway_info_layout::{CONSTRUCTOR_RVA, DE
 pub const BUILDING_STATUS: usize = 0x10;
 pub const BUILDING: usize = 0x18;
 pub const LEVELS_BY_NEIGHBOR_INDEX: usize = 0x20;
-pub const LEVEL_COUNT: usize = 0x2c;
 pub const NEIGHBOR_PAIRS: usize = 0x38;
-pub const NEIGHBOR_PAIR_COUNT: usize = 0x44;
-pub const PENDING_CONSTRUCTION: usize = 0x50;
+pub(crate) const NEIGHBOR_PAIR_COUNT: usize = 0x44;
 pub const COOLDOWN_TICKS: usize = 0x68;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

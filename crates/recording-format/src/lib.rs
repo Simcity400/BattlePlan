@@ -35,18 +35,18 @@ pub use close::{Class, CloseRule, CloseRules};
 pub use codec::{Codec, Compression};
 pub use compact::{CompactMap, CompactVals, RawCompactEpoch};
 pub use directory::{
-    AmendEntry, Candidate, Capture, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, Evidence, FactRef, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
+    AmendEntry, Candidate, Capture, ColumnSpec, EpochEntry, EpochPart, EpochParts, Evidence, Join, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
-pub use envelope::{Extent, ReadExtent, SectionKind};
-pub use epoch::{ALL_CHUNKS, ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, decode_parts_into, number_cell};
+pub use envelope::{Extent, SectionKind};
+pub use epoch::{ALL_CHUNKS, ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, number_cell};
 pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};
 pub use ids::{ColumnId, Field, FormId, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId};
 pub use keys::KeyMap;
 pub use lexicon::{Lexicon, LexiconWriter};
 pub use log::{Amendments, LogRows};
-pub use read_at::{FileSink, ReadAt, Sink, SinkRead};
+pub use read_at::{FileSink, ReadAt, Sink};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
 pub use header::FORMAT;

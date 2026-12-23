@@ -15,7 +15,7 @@ pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed whol
     .label("Net")
     .unit("Units Per Day");
 
-pub static RESOURCE_SERIES: Descriptor = Descriptor {
+pub(crate) static RESOURCE_SERIES: Descriptor = Descriptor {
     name: "economy.resource-series",
     version: 2,
     title: "Resource balance over time",

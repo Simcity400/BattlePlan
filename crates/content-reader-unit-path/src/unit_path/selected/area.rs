@@ -10,7 +10,7 @@ pub struct AreaNode {
     pub neighbors: Fact<Vec<u32>>,
 }
 
-pub fn area_cost(
+pub(crate) fn area_cost(
     land_count: Fact<i32>,
     owner_raw: i32,
     mut first_land_state_owner: impl FnMut() -> Fact<i32>,
@@ -107,7 +107,7 @@ impl AreaQueue {
         Some(result)
     }
 }
-pub fn areas_connect(
+pub(crate) fn areas_connect(
     start: u32,
     target: u32,
     nonsea_count: u32,

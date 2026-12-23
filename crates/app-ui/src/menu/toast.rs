@@ -82,7 +82,7 @@ fn lane_id() -> Id {
     Id::new("toast lane")
 }
 
-pub fn hold_lane(ctx: &egui::Context, height: f32) {
+pub(crate) fn hold_lane(ctx: &egui::Context, height: f32) {
     ctx.data_mut(|data| data.insert_temp(lane_id(), height));
 }
 

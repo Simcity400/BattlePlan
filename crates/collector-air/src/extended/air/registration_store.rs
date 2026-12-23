@@ -169,7 +169,7 @@ impl RegistrationStore {
         self.counts
     }
 
-    pub fn census_counts(&self) -> super::census_store::Counts {
+    pub(crate) fn census_counts(&self) -> super::census_store::Counts {
         self.census.counts()
     }
 
@@ -220,7 +220,7 @@ impl RegistrationStore {
             .map(|held| held.segment)
     }
 
-    pub fn segment_with_raw(&self, handle: u64) -> Option<(u64, Arc<CarriedRaw>)> {
+    pub(crate) fn segment_with_raw(&self, handle: u64) -> Option<(u64, Arc<CarriedRaw>)> {
         self.held
             .get(&handle)
             .filter(|held| held.pass == self.pass)
@@ -231,7 +231,7 @@ impl RegistrationStore {
         self.counts.carried += 1;
     }
 
-    pub fn build_carried_raw(
+    pub(crate) fn build_carried_raw(
         pointer: usize,
         certificate: Option<(u64, u64)>,
         fresh: &Fresh<'_>,

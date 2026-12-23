@@ -14,7 +14,7 @@ pub enum Alignment {
 }
 
 impl Alignment {
-    pub fn is_calendar(&self) -> bool {
+    pub(crate) fn is_calendar(&self) -> bool {
         *self == Alignment::Calendar
     }
 }

@@ -342,14 +342,6 @@ pub struct Work {
     applied: AtomicU64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LaneWork {
-    pub moves: u64,
-    pub rebuilt: u64,
-    pub copied: u64,
-    pub applied: u64,
-}
-
 impl Work {
     fn count(&self, rebuilt: bool, applied: usize, plane: &Plane) {
         self.moves.fetch_add(1, Relaxed);
@@ -360,9 +352,6 @@ impl Work {
         }
     }
 
-    pub fn load(&self) -> LaneWork {
-        LaneWork { moves: self.moves.load(Relaxed), rebuilt: self.rebuilt.load(Relaxed), copied: self.copied.load(Relaxed), applied: self.applied.load(Relaxed) }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -472,7 +461,7 @@ impl Lane {
         moved.map(|()| Arc::clone(&buffer.plane))
     }
 
-    pub fn can_bundle_seek(&self, first: Hour, entry_changes: u32, hour: Hour, follow: Option<Follow>) -> bool {
+    pub(crate) fn can_bundle_seek(&self, first: Hour, entry_changes: u32, hour: Hour, follow: Option<Follow>) -> bool {
         if entry_changes == 0 {
             return false;
         }
@@ -511,7 +500,7 @@ impl Lane {
         !sequential_forward
     }
 
-    pub fn begin_bundle_seek(&mut self, kind: Kind, first: Hour, hour: Hour, follow: Option<Follow>) -> usize {
+    pub(crate) fn begin_bundle_seek(&mut self, kind: Kind, first: Hour, hour: Hour, follow: Option<Follow>) -> usize {
         let moves = self.moves;
         if let Some(follow) = follow
             && self.followed[follow.at()] != moves
@@ -541,15 +530,15 @@ impl Lane {
         at
     }
 
-    pub fn bundle_plane_mut(&mut self, idx: usize) -> &mut Plane {
+    pub(crate) fn bundle_plane_mut(&mut self, idx: usize) -> &mut Plane {
         Arc::get_mut(&mut self.buffers[idx].plane).expect("a buffer is moved only while no answer holds it")
     }
 
-    pub fn cancel_bundle_seek(&mut self, idx: usize) {
+    pub(crate) fn cancel_bundle_seek(&mut self, idx: usize) {
         self.buffers[idx].used = 0;
     }
 
-    pub fn finish_bundle_seek(&mut self, idx: usize, first: Hour, last: Hour, entry_changes: u32, hour: Hour, work: &Work) {
+    pub(crate) fn finish_bundle_seek(&mut self, idx: usize, first: Hour, last: Hour, entry_changes: u32, hour: Hour, work: &Work) {
         let buffer = &mut self.buffers[idx];
         buffer.finished = entry_changes == 0;
         buffer.decoder = None;
@@ -588,7 +577,7 @@ impl Lane {
         self.served.push(Ok(Arc::clone(&buffer.plane)));
     }
 
-    pub fn finish_bundle_compact(&mut self, idx: usize, ce: Arc<CompactEpoch>, first: Hour, last: Hour, hour: Hour, work: &Work) {
+    pub(crate) fn finish_bundle_compact(&mut self, idx: usize, ce: Arc<CompactEpoch>, first: Hour, last: Hour, hour: Hour, work: &Work) {
         let target = ce.through(hour);
         let buffer = &mut self.buffers[idx];
         let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
@@ -620,7 +609,7 @@ impl Lane {
         self.served.push(Ok(Arc::clone(&buffer.plane)));
     }
 
-    pub fn fail_bundle_seek(&mut self, idx: usize, refusal: Refusal) {
+    pub(crate) fn fail_bundle_seek(&mut self, idx: usize, refusal: Refusal) {
         let buffer = &mut self.buffers[idx];
         buffer.epoch = None;
         buffer.epoch_last = Hour::MIN;
@@ -761,7 +750,7 @@ impl Lanes {
         self.interest.union()
     }
 
-    pub fn take_for(&mut self, key: LaneKey, follow: Option<Follow>) -> Lane {
+    pub(crate) fn take_for(&mut self, key: LaneKey, follow: Option<Follow>) -> Lane {
         let kept_when_taken = self.interest.kept(&key.1);
         let Some((slot, _)) = self.held.get_mut(&key) else {
             return Lane { moves: 1, kept_when_taken, taken_follow: follow, ..Lane::default() };
@@ -893,7 +882,7 @@ impl Lanes {
         self.own + self.kept_own
     }
 
-    pub fn decoders(&self) -> u64 {
+    pub(crate) fn decoders(&self) -> u64 {
         self.decoders
     }
 
@@ -931,7 +920,7 @@ impl Lanes {
         }
     }
 
-    pub fn clear_unkept(&mut self) {
+    pub(crate) fn clear_unkept(&mut self) {
         let keys: Vec<LaneKey> = self.held.keys().copied().filter(|key| !self.interest.kept(&key.1)).collect();
         for key in keys {
             if let Some((lane, _)) = self.held.remove(&key) {

@@ -76,7 +76,7 @@ pub struct GunGround<'a> {
 }
 
 impl<'a> GunGround<'a> {
-    pub fn anchor_of(content: &CounterMap) -> impl Fn(u32, u32) -> Option<[f32; 3]> + '_ {
+    pub(crate) fn anchor_of(content: &CounterMap) -> impl Fn(u32, u32) -> Option<[f32; 3]> + '_ {
         |id, slot| content.anchor(id, slot)
     }
 
@@ -269,7 +269,7 @@ impl GunMember {
     }
 }
 
-pub struct TodayGunJoins<'a, 'b> {
+pub(crate) struct TodayGunJoins<'a, 'b> {
     pub land: &'a CounterTables<'b>,
     pub owner: &'a dyn Fn(u32) -> Option<u32>,
 }

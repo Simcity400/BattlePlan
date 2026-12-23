@@ -16,7 +16,7 @@ use app_state::notice::{About, Dismissal};
 use crate::io::Reader;
 
 pub const NO_FOLDERS: &str = "Choose your game folder and Paradox user folder in Settings to use the simulator.";
-pub const COPIED: &str = "Copied. Anyone can paste this code into their simulator.";
+pub(crate) const COPIED: &str = "Copied. Anyone can paste this code into their simulator.";
 pub const NOT_LOADED: &str = "The game’s ships are not loaded.";
 
 pub struct Bench {
@@ -73,7 +73,7 @@ pub fn open(folders: &Folders, reader: Option<&Reader>) -> Result<Bench, String>
     Ok(Bench { lab, art, pictures: Mutex::default(), catalogue: Held::new(catalogue) })
 }
 
-pub const NO_RECORDING: &str = "Open a campaign to use its fleets and battles.";
+pub(crate) const NO_RECORDING: &str = "Open a campaign to use its fleets and battles.";
 
 pub fn from_recording<T>(reader: Option<&Reader>, branch: u64, read: impl FnOnce(&Source<'_>) -> T) -> Result<T, String> {
     let reader = reader.ok_or(NO_RECORDING)?;

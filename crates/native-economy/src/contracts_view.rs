@@ -36,7 +36,7 @@ fn contracts_table(options: &Options, state: &State, population: &Population, be
     table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own, Party::Partner { name: "buyer", art: "buyer-art" }]), population, beside, hour)
 }
 
-pub static CONTRACTS_VIEW: View = View {
+pub(crate) static CONTRACTS_VIEW: View = View {
     kind: "international-market",
     view: "contracts",
     title: "International Market",

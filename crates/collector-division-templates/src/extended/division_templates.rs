@@ -23,7 +23,7 @@ pub const TABLES: [TableId; N] = [
     TableId::CountryTemplateState,
 ];
 
-pub const MODEL_REASONS: usize = 8;
+pub(crate) const MODEL_REASONS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelFailures {
@@ -2032,7 +2032,7 @@ impl Captured {
         [dictionary, icons, country]
     }
 
-    pub fn country_state(&self) -> TableView {
+    pub(crate) fn country_state(&self) -> TableView {
         if let Some(fast) = &self.fast_clean {
             return match fast.clean.country.try_clone() {
                 Ok(rows) => TableView::Complete(rows),

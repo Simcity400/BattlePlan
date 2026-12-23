@@ -1,7 +1,5 @@
 
 use collector_memory::read_accounting;
-#[cfg(any(test, feature = "test-support"))]
-use collector_memory::terminal as allocation;
 use collector_primitives::clock;
 use collector_primitives::raw_memory;
 use collector_primitives::table_capture;

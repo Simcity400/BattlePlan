@@ -13,7 +13,7 @@ use std::{
 };
 
 pub const WORKER_ARG: &str = "--video-encoder-worker";
-pub const PROTOCOL_VERSION: u32 = 2;
+pub(crate) const PROTOCOL_VERSION: u32 = 2;
 const MAGIC: &[u8; 8] = b"BPVENC\x01\n";
 const MAGIC_SCAN_LIMIT: usize = 1 << 20;
 const MAX_TEXT: u32 = 64 * 1024;
@@ -276,7 +276,7 @@ fn read_replies(stdout: impl Read + Send + 'static, replies: mpsc::Sender<Reply>
     })
 }
 
-pub struct WorkerSink {
+pub(crate) struct WorkerSink {
     child: Option<OwnedChild>,
     control: EncoderControl,
     replies: mpsc::Receiver<Reply>,

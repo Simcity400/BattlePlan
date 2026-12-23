@@ -1,7 +1,9 @@
 use super::air_bases_test_kit as kit;
+#[cfg(test)]
 use super::bases::CarryRun;
 use super::*;
 use crate::extended::fog;
+#[cfg(test)]
 use collector_observers::air_base_carry_changes::Watches;
 use engine_native_parts::cair_wing_pool;
 use std::cell::RefCell;
@@ -30,6 +32,7 @@ impl Memory for Reads<'_> {
     }
 }
 
+#[cfg(test)]
 fn job(watches: &'static Watches) -> AirBasesJob {
     let mut job = AirBasesJob::fixture();
     job.registration_store = Some(Box::new(RegistrationStore::new()));
@@ -124,93 +127,6 @@ fn an_untouched_state_base_carries_its_subtree_and_a_touched_one_is_read() {
     assert_eq!(removed.wings, [kit::WING_HANDLE_0]);
 }
 
-
-
-type BasePacket = rows::Recorded<Option<rows::AirBaseCarrierInputs>>;
-
-pub fn carried_state_orders(authenticated: bool) -> (BasePacket, BasePacket) {
-    const DENSE: usize = 0x68000;
-    let mut bytes = fixture();
-    kit::put64(
-        &mut bytes,
-        kit::B0 + cair_base::REGISTERED_CONTAINERS,
-        DENSE as u64,
-    );
-    kit::put32(
-        &mut bytes,
-        kit::B0 + cair_base::REGISTERED_CONTAINERS + 8,
-        2,
-    );
-    kit::put32(
-        &mut bytes,
-        kit::B0 + cair_base::REGISTERED_CONTAINERS + 12,
-        2,
-    );
-    kit::put64(&mut bytes, DENSE, kit::CONT1 as u64);
-    kit::put64(&mut bytes, DENSE + 8, kit::CONT1 as u64);
-    let watches: &'static Watches = Box::leak(Box::new(Watches::enabled(16)));
-    let mut job = job(watches);
-    job.slot_run.dense = false;
-    let source = kit::direct(&kit::memory(&bytes)).bases;
-    let decode = |job: &AirBasesJob| {
-        let mut output = carrier::Bases::new(8);
-        output.prepare_states(job).unwrap();
-        output
-            .decode_states(job, kit::BASE, &source, &mut [None; 16])
-            .unwrap();
-        output.packet(B0_HANDLE)
-    };
-    let acquire = |job: &mut AirBasesJob| {
-        let memory = Reads {
-            inner: kit::memory(&bytes),
-            reads: RefCell::default(),
-        };
-        let reader = ccountry::Reader::new(&memory.inner, kit::BASE, kit::GAME_STATE).unwrap();
-        let slots: Vec<_> = std::iter::once(None)
-            .chain((1..reader.count()).map(|slot| reader.read_physical_at(slot).unwrap()))
-            .collect();
-        let roster = engine_native_memory::country_identity::AuthenticatedRoster::new(
-            &slots,
-            reader.arrays(),
-        );
-        let world = crate::extended::roster_replay::RosterReplay {
-            inner: &memory,
-            roster: authenticated.then_some((kit::BASE, kit::GAME_STATE, roster)),
-            reserved: None,
-        };
-        let report = copy_air_bases_fixture(
-            &world,
-            AirBasesCopyContext {
-                hour: 0,
-                force_full: false,
-                base: kit::BASE,
-                game_state: kit::GAME_STATE,
-            },
-            job,
-        );
-        assert!(report.raw_ok);
-        memory.reads.into_inner()
-    };
-    acquire(&mut job);
-    let first = decode(&job);
-    assert_eq!(
-        first
-            .require("summary")
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .registered_countries
-            .as_ref()
-            .unwrap()
-            .len(),
-        2
-    );
-    let reads = acquire(&mut job);
-    assert_eq!(job.registration_store.as_ref().unwrap().counts().carried, 2);
-    assert!(!reads.contains(&DENSE));
-    assert!(!reads.contains(&(kit::B0 + cair_base::REGISTERED_CONTAINERS)));
-    (first, decode(&job))
-}
 
 #[test]
 fn failed_optional_state_order_stays_unknown_under_the_registration_certificate() {

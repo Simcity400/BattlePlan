@@ -14,7 +14,7 @@ pub const ABSENT: &str = "Air force figures were not recorded for this country a
 pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says").label("Aircraft").unit("Aircraft");
 
 pub const MEASURE_PARAM: ParamSpec = ParamSpec { name: "measure", choices: &["planes", "wings"], default: "planes", meaning: "Whether the count is of aircraft in air wings or of air wings" };
-pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
+pub(crate) const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
     name: "ownership",
     choices: &["roster", "effective"],
     default: "roster",
@@ -34,7 +34,7 @@ pub const OWNERSHIP: OptionSpec = OptionSpec {
 pub const WITH_PARTS: &[&str] = views::AIR_WITH_PARTS;
 pub const HAS_PARTS: When = When::one_of(MEASURE.name, WITH_PARTS);
 pub const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Aircraft Type", kind: OptionKind::Toggle { default: false }.shown_when(HAS_PARTS) };
-pub const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
+pub(crate) const PARAMS: &[(&str, Param)] = &[("measure", Param::Option("measure")), ("ownership", Param::Option("ownership"))];
 pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES];
 pub const MIX_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 pub const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
@@ -61,13 +61,13 @@ pub fn counted(measure: &str, ownership: &str) -> Counted {
     }
 }
 
-pub fn counted_by(options: &Options) -> Counted {
+pub(crate) fn counted_by(options: &Options) -> Counted {
     counted(options.choice(MEASURE.name), options.choice(OWNERSHIP.name))
 }
 
 pub const TOTAL_COLUMNS: [&str; 4] = ["roster_planes", "roster_wings", "effective_planes", "effective_wings"];
 
-pub static AIR_FORCE: Descriptor = Descriptor {
+pub(crate) static AIR_FORCE: Descriptor = Descriptor {
     name: "air.force-size",
     version: 1,
     title: "Air force size by country",
@@ -89,7 +89,7 @@ static TOTAL_PARTS: [[Part; 1]; 4] = [
     [Part::new("effective_wings", "The air wing count was not recorded")],
 ];
 
-pub fn series_for(instance: &Instance) -> CountrySeries {
+pub(crate) fn series_for(instance: &Instance) -> CountrySeries {
     let field = counted(instance.params.get(MEASURE_PARAM.name).unwrap_or("planes"), instance.params.get(OWNERSHIP_PARAM.name).unwrap_or("roster")).field;
     CountrySeries { parts: TOTAL_PARTS.iter().find(|parts| parts[0].value == field).unwrap_or(&TOTAL_PARTS[0]), ..SERIES }
 }

@@ -5,7 +5,7 @@ use replay_data::rows::TableId;
 
 type Subject = (u32, u32, i32, i32, u8);
 #[derive(Clone)]
-pub(crate) struct Relations {
+pub struct Relations {
     hour: i32,
     subjects: RowFold<Subject>,
     autonomy: RowFold<Retained<Vec<u8>>>,

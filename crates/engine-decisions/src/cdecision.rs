@@ -8,7 +8,7 @@ pub const FIXED_RANDOM_SEED: usize = 0x962;
 pub const TARGETED_TIMED: usize = 0xb00;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Token {
+pub struct Token {
     pub address: usize,
     pub len: usize,
 }

@@ -9,9 +9,9 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const ARMY_PART: u32 = 0;
-pub const NAVY_PART: u32 = 1;
-pub const AIR_PART: u32 = 2;
+pub(crate) const ARMY_PART: u32 = 0;
+pub(crate) const NAVY_PART: u32 = 1;
+pub(crate) const AIR_PART: u32 = 2;
 
 const Q15_DENOMINATOR: i128 = 32_768;
 const FIXED5_SCALE: i128 = 100_000;
@@ -19,7 +19,7 @@ const FIXED5_SCALE: i128 = 100_000;
 pub const ABSENT: &str = "Experience was not recorded for this country at this hour";
 const EXPERIENCE_OVERFLOW: &str = "Recorded experience exceeds the representable range";
 
-pub const ARMY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const ARMY_COL: ColumnSpec = ColumnSpec::new(
     "army",
     CellKind::Value,
     "The country's banked army experience in points, converted from recorded Q15 (1/32,768) to hundred-thousandths of a point",
@@ -27,7 +27,7 @@ pub const ARMY_COL: ColumnSpec = ColumnSpec::new(
 .label("Army")
 .decimals(5);
 
-pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const NAVY_COL: ColumnSpec = ColumnSpec::new(
     "navy",
     CellKind::Value,
     "The country's banked navy experience in points, converted from recorded Q15 (1/32,768) to hundred-thousandths of a point",
@@ -35,7 +35,7 @@ pub const NAVY_COL: ColumnSpec = ColumnSpec::new(
 .label("Navy")
 .decimals(5);
 
-pub const AIR_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const AIR_COL: ColumnSpec = ColumnSpec::new(
     "air",
     CellKind::Value,
     "The country's banked air experience in points, converted from recorded Q15 (1/32,768) to hundred-thousandths of a point",
@@ -83,7 +83,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     stored: dataset::Stored::Rows(|_| SERIES),
 };
 
-pub fn q15_to_points(raw: i64) -> Option<i64> {
+pub(crate) fn q15_to_points(raw: i64) -> Option<i64> {
     let scaled = i128::from(raw) * FIXED5_SCALE / Q15_DENOMINATOR;
     i64::try_from(scaled).ok()
 }

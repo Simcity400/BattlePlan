@@ -131,7 +131,7 @@ impl Tables {
         visibility: false,
         weather: false,
     };
-    pub const INTEL_NETWORKS: Self = Self {
+    pub(crate) const INTEL_NETWORKS: Self = Self {
         stability: false,
         stability_lines: false,
         research: false,
@@ -183,7 +183,7 @@ impl Tables {
         visibility: false,
         weather: false,
     };
-    pub const VISIBILITY: Self = Self {
+    pub(crate) const VISIBILITY: Self = Self {
         stability: false,
         stability_lines: false,
         research: false,
@@ -288,10 +288,10 @@ impl Receiver {
     }
 }
 
-pub const INTERCEPTION_COLUMN: u32 = 1;
-pub const SCIENTIST_CHARACTER: usize = 0x08;
+pub(crate) const INTERCEPTION_COLUMN: u32 = 1;
+pub(crate) const SCIENTIST_CHARACTER: usize = 0x08;
 pub const SHARING_ROSTER: usize = 0x118;
-pub const SLOT_ROSTER: usize = ctechnology_status::RESEARCH_SLOTS_DATA;
+pub(crate) const SLOT_ROSTER: usize = ctechnology_status::RESEARCH_SLOTS_DATA;
 const GROUP_MEMBERS: usize = ctechnology_sharing_group::MEMBERS;
 const FACTION_SHARING_VTABLE_RVA: Rva = Rva(0x02ac_66b8);
 
@@ -1087,9 +1087,6 @@ pub const MUTATIONS: [(MutationSite, Receiver, Tables); 98] = [
     ),
 ];
 
-pub const APPEARANCE_SITES: std::ops::Range<usize> = 58..64;
-pub const COUNTER_SITES: std::ops::Range<usize> = 64..70;
-
 pub const REMOVE_UNIT_LEADER: usize = 67;
 pub const REBUILD_LOCALIZED_NAME: usize = 62;
 const _: () = assert!(matches!(
@@ -1432,7 +1429,7 @@ fn sharing_partners(
 const TECHNOLOGY_DEPENDENTS: usize = 0xb0;
 const TECHNOLOGY_PREDECESSORS: usize = 0xc8;
 
-pub fn sharing_affected(
+pub(crate) fn sharing_affected(
     memory: &impl Memory,
     base: usize,
     status: usize,

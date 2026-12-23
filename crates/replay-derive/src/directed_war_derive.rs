@@ -7,7 +7,7 @@ use crate::{
 type Fact<T> = Result<T, String>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ReceiverWars {
+pub(crate) struct ReceiverWars {
     receiver_slot: u32,
     targets: Vec<u32>,
 }
@@ -84,7 +84,7 @@ impl ReceiverWars {
         })
     }
 
-    pub fn from_sorted_targets(receiver_slot: u32, targets: Vec<u32>) -> Self {
+    pub(crate) fn from_sorted_targets(receiver_slot: u32, targets: Vec<u32>) -> Self {
         Self {
             receiver_slot,
             targets,

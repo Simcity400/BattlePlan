@@ -165,7 +165,7 @@ pub(super) enum AppendedRole {
 
 impl CharactersJob {
     pub fn has_storage(&self) -> bool {
-        if self.part == 2 && cfg!(feature = "advisor_changes") {
+        if self.part == 2 {
             return self.advisor_cache.is_some();
         }
         self.source_bindings.is_some()
@@ -176,7 +176,7 @@ impl CharactersJob {
             part,
             ..Self::default()
         };
-        if part == 1 && cfg!(feature = "character_changes") {
+        if part == 1 {
             job.leader_cache = Some(leaders::LeaderCache::default());
         }
         job
@@ -280,7 +280,7 @@ impl CharactersJob {
     }
 
     pub fn new_part(part: usize) -> Self {
-        if part == 2 && cfg!(feature = "advisor_changes") {
+        if part == 2 {
             return Self {
                 part,
                 advisor_cache: Some(advisors::Cache::new()),
@@ -290,7 +290,7 @@ impl CharactersJob {
         assert!(part < PARTS, "invalid character part");
         let mask = PART_MASKS[part];
         let mut job = Self::with_storage(part, 0, 0, mask[4]);
-        if part == 1 && cfg!(feature = "character_changes") {
+        if part == 1 {
             job.leader_cache = Some(leaders::LeaderCache::default());
         }
         if part == 2 {
@@ -2212,7 +2212,7 @@ pub(super) fn copy_pass_with_roles(
     }
     if job.part == 0 && section.is_none() && !std::mem::take(&mut job.roster.carry_begun) {
         job.carry.begin_hour(
-            context.active[0] && !context.force_full && cfg!(feature = "character_changes"),
+            context.active[0] && !context.force_full,
         );
     }
     let key = section.map_or(

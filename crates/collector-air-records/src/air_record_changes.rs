@@ -503,7 +503,7 @@ pub fn capture(
         (_, None) => Some(0),
         _ if force_full => Some(1),
         (Ok(false) | Err(_), _) => Some(2),
-        _ if POISONED.load(Ordering::SeqCst) || !cfg!(feature = "air_record_changes") => Some(3),
+        _ if POISONED.load(Ordering::SeqCst) => Some(3),
         _ => None,
     };
     let result = match (full_cause, store.hour) {
@@ -557,7 +557,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "air_record_changes") {
+        {
             let code = engine_sites::hook(base, MUTATIONS[0].rva)
                 .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
                 .inspect_err(|cause| {

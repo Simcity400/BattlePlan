@@ -205,7 +205,7 @@ use replay_data::event_feed_rows::{
     decisions::{DecisionChange, Operation},
 };
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Slot {
+pub struct Slot {
     pub pointer: usize,
     pub id: u32,
     pub owner: usize,
@@ -226,7 +226,7 @@ struct Owner {
     power_epoch: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Recovery {
+pub enum Recovery {
     Certified,
     Baseline,
 }
@@ -267,7 +267,7 @@ impl Index {
     pub fn owner_capacity(&self) -> usize {
         self.owners.len() / 2
     }
-    pub fn owner_demand_for(&self, pointer: usize) -> usize {
+    pub(crate) fn owner_demand_for(&self, pointer: usize) -> usize {
         let extra = usize::from(Self::locate(&self.owners, pointer, |s| s.pointer).is_err());
         self.owner_count.saturating_add(extra)
     }
@@ -283,7 +283,7 @@ impl Index {
     pub fn prepare(&mut self, capacity: usize) -> io::Result<()> {
         self.prepare_sized(capacity, capacity)
     }
-    pub fn prepare_sized(&mut self, slot_capacity: usize, owner_capacity: usize) -> io::Result<()> {
+    pub(crate) fn prepare_sized(&mut self, slot_capacity: usize, owner_capacity: usize) -> io::Result<()> {
         let slot_size = slot_capacity
             .checked_mul(2)
             .and_then(|n| n.max(2).checked_next_power_of_two())
@@ -585,7 +585,7 @@ impl Index {
         }
         Ok(())
     }
-    pub fn drain_power_updates(&mut self) {
+    pub(crate) fn drain_power_updates(&mut self) {
         POWER_RING.drain(|item| {
             if self.matches(item.generation) {
                 self.power_update(
@@ -599,7 +599,7 @@ impl Index {
             }
         });
     }
-    pub fn power_update(
+    pub(crate) fn power_update(
         &mut self,
         pointer: usize,
         reference: u32,
@@ -678,7 +678,7 @@ impl Store {
         self.decisions.generation = Some(generation);
         self.decisions.next = 1;
     }
-    pub fn prepare_decisions(&mut self, capacity: usize) -> io::Result<()> {
+    pub(crate) fn prepare_decisions(&mut self, capacity: usize) -> io::Result<()> {
         self.decisions.prepare(capacity)?;
         self.prepare_staged(capacity)?;
         self.charge_storage();

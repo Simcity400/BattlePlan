@@ -143,7 +143,7 @@ impl ShipInputs<'_> {
             })
     }
 
-    pub fn carries_air_wings(&self, force: u64) -> Option<bool> {
+    pub(crate) fn carries_air_wings(&self, force: u64) -> Option<bool> {
         let ships: Vec<_> = self.hulls(force).map(|hull| hull.model).collect();
         counter_order::first_carrier_has_air_base(&ships)
     }
@@ -575,7 +575,7 @@ fn port_flag_owner(units: &[&NavalUnit<'_>], ships_complete: bool) -> Option<u32
         .map(|(slot, _)| slot)
 }
 
-pub fn mean_bars(ratios: impl Iterator<Item = Option<(i64, i64)>>) -> NavalBars {
+pub(crate) fn mean_bars(ratios: impl Iterator<Item = Option<(i64, i64)>>) -> NavalBars {
     let Some(ratios) = ratios.collect::<Option<Vec<_>>>() else {
         return NavalBars::Unknown(BARS_UNRECORDED.to_owned());
     };
@@ -591,7 +591,7 @@ pub fn mean_bars(ratios: impl Iterator<Item = Option<(i64, i64)>>) -> NavalBars 
 }
 
 
-pub fn naval_can_join(
+pub(crate) fn naval_can_join(
     rep: &NavalUnit<'_>,
     candidate: &NavalUnit<'_>,
     rules: JoinRules,
@@ -611,9 +611,9 @@ pub fn naval_can_join(
     a != 0 && b != 0 && context.reserve(a) == Some(true) && context.reserve(b) == Some(true)
 }
 
-pub const CARRIER_TEST_UNRECORDED: &str = "the air map mode keeps only fleets carrying air wings, and this hour's ship models cannot tell";
+pub(crate) const CARRIER_TEST_UNRECORDED: &str = "the air map mode keeps only fleets carrying air wings, and this hour's ship models cannot tell";
 
-pub fn mode_keeps_task_force(
+pub(crate) fn mode_keeps_task_force(
     kinds: UnitKinds,
     carries: impl FnOnce() -> Option<bool>,
 ) -> Option<bool> {
@@ -706,13 +706,13 @@ pub fn add_task_forces<'a>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PortGrouping {
+pub(crate) struct PortGrouping {
     cleared: bool,
     coarse: bool,
     allegiance: bool,
 }
 
-pub fn port_grouping(
+pub(crate) fn port_grouping(
     defines: &CounterDefines,
     visibility: Visibility,
     height: f32,
@@ -983,18 +983,18 @@ pub fn port_counters_with(
     Ok(())
 }
 
-pub const PORT_ORDER_UNRECORDED: &str = "port items are not reproduced: the recorded \
+pub(crate) const PORT_ORDER_UNRECORDED: &str = "port items are not reproduced: the recorded \
      naval occupant arrays (ProvinceUnitOrder) are not whole this hour";
 
-pub const PORT_SHIPS_UNRECORDED: &str = "task-force ship census incomplete";
+pub(crate) const PORT_SHIPS_UNRECORDED: &str = "task-force ship census incomplete";
 
-pub const PORT_OWNER_UNLINKED: &str = "task-force roster owner not a linked country";
+pub(crate) const PORT_OWNER_UNLINKED: &str = "task-force roster owner not a linked country";
 
-pub const PORT_FORCE_UNRECORDED: &str = "task-force row absent from an incomplete census";
+pub(crate) const PORT_FORCE_UNRECORDED: &str = "task-force row absent from an incomplete census";
 
-pub const PORT_FORCE_GONE: &str = "a task force the port roster admitted has no row at the hour drawn";
+pub(crate) const PORT_FORCE_GONE: &str = "a task force the port roster admitted has no row at the hour drawn";
 
-pub fn port_undecided(reason: &str) -> Cow<'static, str> {
+pub(crate) fn port_undecided(reason: &str) -> Cow<'static, str> {
     format!("port items are not reproduced: {reason}").into()
 }
 
@@ -1338,10 +1338,10 @@ fn port_items(
     Ok(ports)
 }
 
-pub const PORT_GRID_FULL: &str =
+pub(crate) const PORT_GRID_FULL: &str =
     "a port item is past box_ships's slot limits, which do not add it; not drawn";
 
-pub fn home_bases(frame: &DecodedFrame, viewer: u32, selected: &[u64]) -> io::Result<Vec<u32>> {
+pub(crate) fn home_bases(frame: &DecodedFrame, viewer: u32, selected: &[u64]) -> io::Result<Vec<u32>> {
     if selected.is_empty() {
         return Ok(Vec::new());
     }

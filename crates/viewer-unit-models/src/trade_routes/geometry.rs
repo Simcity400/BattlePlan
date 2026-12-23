@@ -31,7 +31,7 @@ pub struct Stops {
     pub regions: Vec<u32>,
 }
 
-pub fn border_province(from: u32, to: u32, content: &RouteContent<'_>) -> Result<u32, String> {
+pub(crate) fn border_province(from: u32, to: u32, content: &RouteContent<'_>) -> Result<u32, String> {
     let members = content
         .region_provinces
         .get(&from)
@@ -203,7 +203,7 @@ pub fn directed_stops(
     Ok(None)
 }
 
-pub fn province_uses(stops: &Stops, uses: &mut BTreeMap<u32, u8>) -> Vec<u8> {
+pub(crate) fn province_uses(stops: &Stops, uses: &mut BTreeMap<u32, u8>) -> Vec<u8> {
     stops
         .provinces
         .iter()
@@ -215,7 +215,7 @@ pub fn province_uses(stops: &Stops, uses: &mut BTreeMap<u32, u8>) -> Vec<u8> {
         })
         .collect()
 }
-pub fn overlap_offset(index: u32, max_lines: u32, line_offset: f32) -> f32 {
+pub(crate) fn overlap_offset(index: u32, max_lines: u32, line_offset: f32) -> f32 {
     let slot = index % max_lines.max(1);
     (if slot.is_multiple_of(2) {
         slot as f32

@@ -18,7 +18,7 @@ pub use counter::{CounterClass, CounterRequest};
 pub use selected::transport as selected_transport;
 pub use selected::cursor as order_cursor;
 pub use selected::{
-    AreaNode, CommonClass, CommonCombat, CommonMoveText, CommonMoveWorld, CommonUnit, MoveOptions,
+    AreaNode, CommonClass, CommonCombat, CommonMoveText, CommonMoveWorld, CommonUnit,
     NativeArmyOccupant, Silent,
 };
 
@@ -662,7 +662,7 @@ impl<'a, W: MoveWorld + ?Sized> Mover<'a, W> {
         Ok(None)
     }
 
-    pub fn check_move_admission(&self, army: &Army, to: u32, avoid_enemy: bool) -> Fact<bool> {
+    pub(crate) fn check_move_admission(&self, army: &Army, to: u32, avoid_enemy: bool) -> Fact<bool> {
         let world = self.world;
         if !self.can_move_to_province(army, to)? {
             return Ok(false);

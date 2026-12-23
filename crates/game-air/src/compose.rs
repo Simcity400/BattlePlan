@@ -368,21 +368,6 @@ impl<'a, Tag: Borrow<str> + Eq + Hash> Compose<'a, Tag> {
         }
     }
 
-    pub fn view_activity(&self, region: &[Pair]) -> u128 {
-        let value = match self.state {
-            State::Country => self.pair(self.country, Some(region)),
-            State::Side(position) => {
-                let roster = self.roster.expect("a side view has a roster");
-                self.side_pair(roster.side(position), Some(region)).1
-            }
-            _ => return 0,
-        };
-        match value {
-            Score::Known(Some(pair)) => pair.friendly as u128 + pair.enemy as u128,
-            _ => 0,
-        }
-    }
-
     pub fn uses<'r>(&self, regions: impl IntoIterator<Item = &'r [Pair]>) -> Vec<u32> {
         let mut seen = HashSet::new();
         let mut order = Vec::new();

@@ -19,6 +19,25 @@ pub enum WheelUnit {
     Page,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MapParts {
+    Reached,
+    Stopped,
+    Awaited,
+}
+
+impl MapParts {
+    pub fn seen(self) -> bool {
+        let seen = viewer::embed::late_parts_seen();
+        match self {
+            Self::Reached => seen.reached,
+            Self::Stopped => seen.stopped,
+            Self::Awaited => seen.awaited,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
@@ -48,6 +67,7 @@ pub enum Step {
     HoldPreviews,
     HoldMapParts,
     ReleaseMapParts,
+    UntilMapParts { seen: MapParts, seconds: f64 },
     Scratch(PathBuf),
     OsClick(String),
     Rename([PathBuf; 2]),
@@ -242,7 +262,7 @@ pub fn say(text: &str) -> Result<(), String> {
     writeln!(out, "{text}").and_then(|()| out.flush()).map_err(|error| error.to_string())
 }
 
-pub fn wait_input() -> Result<(), String> {
+pub(crate) fn wait_input() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map(drop).map_err(|error| error.to_string())
 }

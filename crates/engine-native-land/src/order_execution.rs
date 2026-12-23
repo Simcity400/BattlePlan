@@ -37,7 +37,7 @@ pub use demand::{Demand, demand};
 const NAVAL_WEIGHT: usize = csub_unit_definition::TRANSPORT_WEIGHT;
 const PARADROP_ELIGIBLE: usize = 0x5b5;
 
-pub const STAT_REFUSALS: [&str; 5] = [
+pub(crate) const STAT_REFUSALS: [&str; 5] = [
     "execution stat source unavailable",
     "execution stat identity unreadable",
     "execution stat identity mismatch",

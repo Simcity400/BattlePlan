@@ -563,7 +563,7 @@ pub struct FixtureSchedule(Option<Arc<std::sync::atomic::AtomicBool>>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl FixtureSchedule {
-    pub(crate) fn new(lockstep: bool) -> Self {
+    pub fn new(lockstep: bool) -> Self {
         Self(lockstep.then(|| Arc::new(std::sync::atomic::AtomicBool::new(false))))
     }
 }
@@ -594,7 +594,7 @@ impl Writer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn start_with<B: SegmentBackend + 'static>(
+    pub fn start_with<B: SegmentBackend + 'static>(
         create: impl FnMut(&CampaignId) -> io::Result<B> + Send + 'static,
     ) -> io::Result<Self> {
         Self::start_backend(create, Unrestricted)
@@ -876,7 +876,7 @@ impl<B: SegmentBackend, S: Schedule> Output<B, S> {
         }
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn committed_watermark(&self) -> Option<(u32, u64)> {
+    pub fn committed_watermark(&self) -> Option<(u32, u64)> {
         match self {
             Self::Direct(spool) => spool.committed_watermark(),
             Self::Queued {

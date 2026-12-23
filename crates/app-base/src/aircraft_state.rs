@@ -9,7 +9,7 @@ use aircraft_catalogue::{AircraftEntry, CatalogueCache, CatalogueIndex, Catalogu
 
 use crate::ui_types::{AircraftAction as Action, AircraftView as View};
 
-pub const FIRST_FLAGS: u32 = 24;
+pub(crate) const FIRST_FLAGS: u32 = 24;
 
 pub const NO_GAME_FOLDERS: &str = "Choose the game and user folders in Settings to list aircraft from your current game installation.";
 

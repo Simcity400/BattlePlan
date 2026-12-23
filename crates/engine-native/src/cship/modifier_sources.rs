@@ -100,7 +100,7 @@ pub fn terrain(
     terrain_with_policy::<true>(memory, base, definition)
 }
 
-pub fn terrain_with_policy<const TERMINAL: bool>(
+pub(crate) fn terrain_with_policy<const TERMINAL: bool>(
     memory: &impl Memory,
     base: usize,
     definition: usize,
@@ -108,7 +108,7 @@ pub fn terrain_with_policy<const TERMINAL: bool>(
     terrain_from_template_with_policy::<TERMINAL>(memory, base, ptr(memory, definition, 0x30)?)
 }
 
-pub fn terrain_kept(
+pub(crate) fn terrain_kept(
     memory: &impl Memory,
     base: usize,
     definition: usize,
@@ -117,7 +117,7 @@ pub fn terrain_kept(
     terrain_from_template_kept(memory, base, ptr(memory, definition, 0x30)?, ocean)
 }
 
-pub fn terrain_from_template_kept(
+pub(crate) fn terrain_from_template_kept(
     memory: &impl Memory,
     base: usize,
     template: usize,
@@ -134,7 +134,7 @@ pub fn terrain_from_template_kept(
     Ok(terrain)
 }
 
-pub fn terrain_from_template_with_policy<const TERMINAL: bool>(
+pub(crate) fn terrain_from_template_with_policy<const TERMINAL: bool>(
     memory: &impl Memory,
     base: usize,
     template: usize,
@@ -184,7 +184,7 @@ fn ocean_terrain<const TERMINAL: bool>(
     found.ok_or("naval terrain fallback absent")
 }
 
-pub fn selected_class(
+pub(crate) fn selected_class(
     memory: &impl Memory,
     leader: usize,
     subunit: u32,
@@ -214,7 +214,7 @@ pub fn selected_class(
 
 pub type DoctrineKeys = engine_native_memory::recent::Recent<u32, [u32; 2], 64>;
 
-pub fn doctrine_keys_kept<const TERMINAL: bool>(
+pub(crate) fn doctrine_keys_kept<const TERMINAL: bool>(
     memory: &impl Memory,
     base: usize,
     selector: u32,

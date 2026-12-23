@@ -30,7 +30,8 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryColours, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryColours, CountryScope, Drilled, Follow, Followed, Is, Lead, Look, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub(crate) use options::OptionError;
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -72,7 +73,7 @@ pub enum Param {
     Owned(&'static str),
 }
 
-pub fn rows_param(keys: &[Arc<str>]) -> String {
+pub(crate) fn rows_param(keys: &[Arc<str>]) -> String {
     let mut keys: Vec<&str> = keys.iter().map(|key| &**key).collect();
     keys.sort_unstable_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
     keys.dedup();
@@ -87,9 +88,9 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions"), ("designs", "Designs"), ("templates", "Templates")];
-pub const COUNTRY_FOLLOWING_ROWS: &[&str] = &["faction"];
-pub const LANE_ROWS: &str = "Regions";
+pub(crate) const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions"), ("designs", "Designs"), ("templates", "Templates")];
+pub(crate) const COUNTRY_FOLLOWING_ROWS: &[&str] = &["faction"];
+pub(crate) const LANE_ROWS: &str = "Regions";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {

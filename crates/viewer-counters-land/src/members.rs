@@ -296,7 +296,7 @@ impl LandUnit<'_> {
     }
 }
 
-pub struct TableJoins<'a, 't, O> {
+pub(crate) struct TableJoins<'a, 't, O> {
     pub land: &'a CounterTables<'t>,
     pub owner: &'a O,
     pub leaders: &'a BTreeMap<u64, u64>,

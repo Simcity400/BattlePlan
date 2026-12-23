@@ -15,15 +15,15 @@ use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};
 
 pub const COL_DATE: usize = 0;
-pub const COL_SHIP: usize = 1;
-pub const COL_CLASS: usize = 2;
+pub(crate) const COL_SHIP: usize = 1;
+pub(crate) const COL_CLASS: usize = 2;
 pub const COL_ART: usize = 3;
-pub const COL_VICTIM: usize = 4;
-pub const COL_ATTACKER: usize = 5;
-pub const COL_SEA_ZONE: usize = 6;
-pub const COL_CAUSE: usize = 7;
+pub(crate) const COL_VICTIM: usize = 4;
+pub(crate) const COL_ATTACKER: usize = 5;
+pub(crate) const COL_SEA_ZONE: usize = 6;
+pub(crate) const COL_CAUSE: usize = 7;
 pub const COL_COUNTRY: usize = 8;
-pub const COL_BATTLE: usize = 9;
+pub(crate) const COL_BATTLE: usize = 9;
 
 pub fn combat_ref(occurrence: &Occurrence) -> Result<NavalCombatRef, String> {
     match occurrence.cells.get(COL_BATTLE) {
@@ -40,14 +40,14 @@ pub fn sink_hour(occurrence: &Occurrence) -> Option<i32> {
     }
 }
 
-pub const KEY_COUNTRY: &str = "country";
-pub const SHIP_NAME_MISSING: &str = "Ship name was not recorded";
-pub const CLASS_MISSING: &str = "Ship class was not recorded";
-pub const VICTIM_MISSING: &str = "Victim country was not recorded";
-pub const ATTACKER_MISSING: &str = "Killer country was not recorded";
-pub const SEA_ZONE_MISSING: &str = "Sea zone was not recorded";
-pub const CAUSE_MISSING: &str = "Sinking cause was not recorded";
-pub const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit canonicalisation yet; showing recorded class name";
+pub(crate) const KEY_COUNTRY: &str = "country";
+pub(crate) const SHIP_NAME_MISSING: &str = "Ship name was not recorded";
+pub(crate) const CLASS_MISSING: &str = "Ship class was not recorded";
+pub(crate) const VICTIM_MISSING: &str = "Victim country was not recorded";
+pub(crate) const ATTACKER_MISSING: &str = "Killer country was not recorded";
+pub(crate) const SEA_ZONE_MISSING: &str = "Sea zone was not recorded";
+pub(crate) const CAUSE_MISSING: &str = "Sinking cause was not recorded";
+pub(crate) const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit canonicalisation yet; showing recorded class name";
 
 pub static SINKINGS_LOG: Descriptor = Descriptor {
     name: "naval.sinkings-log",

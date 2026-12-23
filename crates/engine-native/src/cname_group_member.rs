@@ -833,7 +833,7 @@ pub fn cached_name_from_member(
     result
 }
 
-pub fn raw_override_from_member(
+pub(crate) fn raw_override_from_member(
     memory: &impl Memory,
     member: &[u8; INPUT_SPAN],
     bytes: &mut Vec<u8>,

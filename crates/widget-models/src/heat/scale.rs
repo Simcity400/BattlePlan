@@ -27,13 +27,13 @@ pub struct Scale {
     pub reversed: bool,
 }
 
-pub const OUTSIDE_RANGE: &str = "a cell lies outside the range the view declares, so its colour would not show its figure";
-pub const NEGATIVE_SEQUENTIAL: &str = "a sequential ramp drawn from the data starts at zero, so a figure below zero cannot be coloured";
-pub const EMPTY_RANGE: &str = "the declared range is empty: its low end is not below its high end";
-pub const MIDPOINT_OUTSIDE: &str = "the diverging ramp's midpoint lies outside its declared range";
-pub const ROLE_PAINT: &str = "a model holds data colours only; a colour role is chosen by the presentation";
-pub const DUPLICATE_CATEGORY: &str = "two categories share one key";
-pub const BLANK_CATEGORY: &str = "a category has a blank key or label";
+pub(crate) const OUTSIDE_RANGE: &str = "a cell lies outside the range the view declares, so its colour would not show its figure";
+pub(crate) const NEGATIVE_SEQUENTIAL: &str = "a sequential ramp drawn from the data starts at zero, so a figure below zero cannot be coloured";
+pub(crate) const EMPTY_RANGE: &str = "the declared range is empty: its low end is not below its high end";
+pub(crate) const MIDPOINT_OUTSIDE: &str = "the diverging ramp's midpoint lies outside its declared range";
+pub(crate) const ROLE_PAINT: &str = "a model holds data colours only; a colour role is chosen by the presentation";
+pub(crate) const DUPLICATE_CATEGORY: &str = "two categories share one key";
+pub(crate) const BLANK_CATEGORY: &str = "a category has a blank key or label";
 
 impl Scale {
     pub fn sequential(format: Format) -> Self {
@@ -114,14 +114,14 @@ impl Category {
     }
 }
 
-pub fn check_paint(paint: Option<Paint>) -> Result<(), &'static str> {
+pub(crate) fn check_paint(paint: Option<Paint>) -> Result<(), &'static str> {
     match paint {
         Some(Paint::Role(_)) => Err(ROLE_PAINT),
         _ => Ok(()),
     }
 }
 
-pub fn check_categories(all: &[Category]) -> Result<(), Refusal> {
+pub(crate) fn check_categories(all: &[Category]) -> Result<(), Refusal> {
     let mut seen = HashSet::with_capacity(all.len());
     for c in all {
         if c.key.trim().is_empty() || c.label.trim().is_empty() {

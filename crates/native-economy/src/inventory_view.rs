@@ -29,7 +29,7 @@ fn inventory_table(options: &Options, state: &State, population: &Population, be
     table(&LOOK, options, &crate::parties::kept(state, options, beside, &[Party::Own]), population, beside, hour)
 }
 
-pub static INVENTORY_VIEW: View = View {
+pub(crate) static INVENTORY_VIEW: View = View {
     kind: "international-market",
     view: "inventory",
     title: "International Market",

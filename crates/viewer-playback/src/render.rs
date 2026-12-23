@@ -201,7 +201,7 @@ fn warn(path: &Path, warning: Option<String>) {
     }
 }
 
-pub fn write_png_under(
+pub(crate) fn write_png_under(
     receipt: &replay_settings::exit::Receipt<'_>,
     scene: &Scene,
     device: &wgpu::Device,

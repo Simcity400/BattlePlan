@@ -23,13 +23,13 @@ pub const NAME_NOT_RECORDED: &str = "The ship's own name is not recorded, and th
 pub const NAME_NOT_TEXT: &str = "The ship's recorded name is not text";
 pub const NO_MAXIMUM: &str = "Maximum ship strength not recorded";
 pub const NO_DESIGN: &str = "The ship's design is not recorded";
-pub const NO_HULL: &str = "Ship strength not recorded";
-pub const NO_CLASS: &str = "Ship class not recorded";
-pub const NO_TASK_FORCE: &str = "Task force not recorded";
+pub(crate) const NO_HULL: &str = "Ship strength not recorded";
+pub(crate) const NO_CLASS: &str = "Ship class not recorded";
+pub(crate) const NO_TASK_FORCE: &str = "Task force not recorded";
 pub const NO_POLICY: &str = "Repair policy not recorded";
-pub const OWN_NAME: &str = "As the game held it";
+pub(crate) const OWN_NAME: &str = "As the game held it";
 pub const DESIGN_NAME: &str = "Its design's name";
-pub const STRENGTH_DECIMALS: u8 = 5;
+pub(crate) const STRENGTH_DECIMALS: u8 = 5;
 
 pub const SOURCE: ColumnSpec = ColumnSpec::new("name_source", CellKind::Text, "On a ship's row, where its name comes from: the game's own name for it, or its design's name").label("Name");
 pub const HULL: ColumnSpec = ColumnSpec::new("hull", CellKind::Value, "On a ship's row, its current hull strength as the game holds it").label("Hull Strength").decimals(STRENGTH_DECIMALS);
@@ -120,7 +120,7 @@ fn localised(names: &Names, key: &str, why: &str) -> TextValue {
     }
 }
 
-pub fn port_policy(names: &Names, priority: Option<i64>, why: &str) -> TextValue {
+pub(crate) fn port_policy(names: &Names, priority: Option<i64>, why: &str) -> TextValue {
     priority.map_or_else(|| not_recorded(why), |priority| localised(names, &format!("{PORT_POLICY}{priority}"), NO_POLICY))
 }
 

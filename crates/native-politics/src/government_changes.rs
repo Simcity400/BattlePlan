@@ -13,12 +13,12 @@ use widget_data::{Text, TextValue};
 
 pub const COL_DATE: usize = 0;
 pub const COL_COUNTRY: usize = 1;
-pub const COL_IDEOLOGY: usize = 2;
+pub(crate) const COL_IDEOLOGY: usize = 2;
 
 pub const NO_COUNTRY: &str = "The government change names no country the recording links to a holder slot";
-pub const NO_IDEOLOGY: &str = "The new ruling ideology was not recorded";
+pub(crate) const NO_IDEOLOGY: &str = "The new ruling ideology was not recorded";
 
-pub static GOVERNMENT_CHANGES: Descriptor = Descriptor {
+pub(crate) static GOVERNMENT_CHANGES: Descriptor = Descriptor {
     name: "politics.government-changes",
     version: 3,
     title: "Government changes",

@@ -10,7 +10,7 @@ use viewer_combat::{
 };
 
 #[derive(Default)]
-pub struct MapKeys {
+pub(crate) struct MapKeys {
     pub focus: Focus,
     pub stops: Vec<Stop>,
     pub ring: bool,
@@ -21,12 +21,12 @@ pub struct MapKeys {
 }
 
 impl MapKeys {
-    pub fn to_points(&self, rect: [f32; 4]) -> Option<egui::Rect> {
+    pub(crate) fn to_points(&self, rect: [f32; 4]) -> Option<egui::Rect> {
         let (origin, per) = self.points?;
         Some(egui::Rect::from_min_size(origin + egui::vec2(rect[0], rect[1]) * per, egui::vec2(rect[2], rect[3]) * per))
     }
 
-    pub fn ring_rect(&self) -> Option<egui::Rect> {
+    pub(crate) fn ring_rect(&self) -> Option<egui::Rect> {
         self.ring.then(|| self.focus.stop(&self.stops)).flatten().and_then(|stop| self.to_points(stop.rect))
     }
 

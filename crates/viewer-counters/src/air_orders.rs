@@ -1,9 +1,9 @@
 use replay_data::rows::{AirWingRow, tables};
 use replay_frame::frame::DecodedFrame;
 
-pub const TRANSFER_SOUND: &str = "order_airwing_effect";
-pub const ACCEPTED_SOUND: &str = "select_aircraft";
-pub const INVALID_SOUND: &str = "order_invalid_effect";
+pub(crate) const TRANSFER_SOUND: &str = "order_airwing_effect";
+pub(crate) const ACCEPTED_SOUND: &str = "select_aircraft";
+pub(crate) const INVALID_SOUND: &str = "order_invalid_effect";
 pub const CONFIRMATION_TITLE: &str = "AIRWING_ATTACHED_MANUAL_ORDER_TITLE";
 pub const CONFIRMATION_DESCRIPTION: &str = "AIRWING_ATTACHED_MANUAL_ORDER_DESC";
 

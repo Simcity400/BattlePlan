@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) struct Toggle {
+pub struct Toggle {
     pub sets: [Vec<Choice>; 2],
     pub toggles: u32,
     pub refresh_hz: f64,

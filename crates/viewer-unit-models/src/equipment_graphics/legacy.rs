@@ -56,7 +56,7 @@ pub enum Source {
     Subunit,
 }
 
-pub fn append_candidates_with_sources(
+pub(crate) fn append_candidates_with_sources(
     context: &Context<'_>,
     candidates: &mut Vec<Candidate>,
     base_priority: i32,

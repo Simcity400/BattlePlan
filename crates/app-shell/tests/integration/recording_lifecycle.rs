@@ -253,10 +253,23 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     let (of_an_ended_program, of_a_running_program) = (content.join(format!(".tmp.{}.3", other.id())), content.join(format!(".tmp.{}.999999", std::process::id())));
     std::fs::write(&of_an_ended_program, b"cut off").unwrap();
     std::fs::write(&of_a_running_program, b"being written").unwrap();
+    let look_alikes = [format!(".tmp.{}", other.id()), format!(".tmp.{}.3.txt", other.id()), format!(".tmp.0{}.3", other.id()), format!(".tmp.{}.03", other.id()), format!(".tmp.+{}.3", other.id())].map(|name| content.join(name));
+    for file in &look_alikes {
+        std::fs::write(file, b"not ours").unwrap();
+    }
     content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
-    content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest([7; 32]), b"whole").unwrap();
+    content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest::of([7; 32]), b"whole").unwrap();
     assert!(!of_an_ended_program.exists(), "the map's cache clears away what an ended program left half-written");
     assert!(of_a_running_program.exists(), "and leaves what another program may still be writing");
+    assert!(look_alikes.iter().all(|file| file.exists()), "only a name exactly as we write it is ours");
+
+    let lists = root.0.join("lists");
+    std::fs::create_dir_all(&lists).unwrap();
+    let cut_off_list = lists.join(format!(".tmp.{}.3", other.id()));
+    std::fs::write(&cut_off_list, b"cut off").unwrap();
+    assert_eq!(app_shell::io::list_cached(&root.recordings(), false, &lists).unwrap().len(), 1);
+    assert!(!cut_off_list.exists(), "and so does the saved library list");
+    assert_eq!(within(&lists).len(), 1, "which leaves nothing beside itself");
 }
 
 #[test]

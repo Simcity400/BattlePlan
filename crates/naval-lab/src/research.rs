@@ -180,7 +180,7 @@ impl Tree {
         self.sources.contains_key(gear)
     }
 
-    pub fn researchable(&self, technology: &str) -> bool {
+    pub(crate) fn researchable(&self, technology: &str) -> bool {
         self.technologies.get(technology).is_some_and(|research| research.open)
     }
 

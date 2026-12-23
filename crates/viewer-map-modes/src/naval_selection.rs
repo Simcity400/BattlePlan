@@ -30,7 +30,7 @@ impl Colors {
         })
     }
 }
-pub fn naval_fraction(
+pub(crate) fn naval_fraction(
     members: &[u32],
     geometry: &content_reader_map::province_geometry::ProvinceGeometry,
 ) -> i64 {

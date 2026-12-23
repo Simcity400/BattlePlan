@@ -51,7 +51,7 @@ impl Family {
         }
     }
 
-    pub fn wing_grid(self) -> Option<(usize, &'static str)> {
+    pub(crate) fn wing_grid(self) -> Option<(usize, &'static str)> {
         match self {
             Self::AirBase => Some((0, "wings_box")),
             Self::RocketSite => Some((1, "rockets_box")),
@@ -136,7 +136,7 @@ impl View {
     }
 }
 
-pub const RADAR_PRIORITY: i8 = 0;
+pub(crate) const RADAR_PRIORITY: i8 = 0;
 
 #[derive(Clone)]
 struct Placed {
@@ -191,18 +191,18 @@ impl PreparedBases {
         }
     }
 
-    pub fn forget_placed(&mut self) {
+    pub(crate) fn forget_placed(&mut self) {
         self.placed = Default::default();
     }
 
 
-    pub fn remove_site(&mut self, family: Family, id: u32) {
+    pub(crate) fn remove_site(&mut self, family: Family, id: u32) {
         if let Some(at) = family.site() {
             self.sites[at].remove(&id);
         }
     }
 
-    pub fn take_others(&mut self, laid: Self) {
+    pub(crate) fn take_others(&mut self, laid: Self) {
         self.others = laid.others;
         for (placed, laid) in self.placed.iter_mut().zip(laid.placed) {
             placed.extend(laid);
@@ -641,7 +641,7 @@ impl PreparedBases {
     }
 }
 
-pub fn record_hit(
+pub(crate) fn record_hit(
     root: &native::Element,
     layout: &native_gui::Layout,
     origin: [i32; 2],

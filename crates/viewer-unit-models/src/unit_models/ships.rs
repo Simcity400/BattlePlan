@@ -8,7 +8,7 @@ use viewer_unit_history::unit_history::naval::{Candidate, Formation, FormationPl
 use viewer_unit_reads::task_force_visual::{MissionSkips, TaskForceMotions};
 use viewer_foundation::unit_rules::SHIP_IN_PORT;
 
-pub const NAVAL_COMBAT_FILE: &str = "gfx/naval_combat.txt";
+pub(crate) const NAVAL_COMBAT_FILE: &str = "gfx/naval_combat.txt";
 
 const CAPITAL_NODE: &str = "root";
 

@@ -9,26 +9,26 @@ use crate::menu::{self, build};
 
 pub const BARS: &str = "Bars Behind Figures";
 pub const ROW_HEIGHT: &str = "Row Height";
-pub const RESET_WIDTHS: &str = "Reset Widths";
+pub(crate) const RESET_WIDTHS: &str = "Reset Widths";
 pub const COLUMNS: &str = "Columns";
-pub const DRAG: &str = "Drag To Reorder";
-pub const RESET_ORDER: &str = "Reset Order";
+pub(crate) const DRAG: &str = "Drag To Reorder";
+pub(crate) const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
-pub const ALWAYS: &str = "Always Shown";
+pub(crate) const ALWAYS: &str = "Always Shown";
 pub const NAMES: &str = "Names";
 
-pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
-pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
+pub(crate) const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
+pub(crate) const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
 
-pub fn column_switch(label: &str, shown: bool) -> String {
+pub(crate) fn column_switch(label: &str, shown: bool) -> String {
     if shown { format!("Hide {label}") } else { format!("Show {label}") }
 }
 
-pub fn names_switch(label: &str) -> String {
+pub(crate) fn names_switch(label: &str) -> String {
     format!("Show Names For {label}")
 }
 
-pub fn drag_handle(label: &str) -> String {
+pub(crate) fn drag_handle(label: &str) -> String {
     format!("Move {label}")
 }
 

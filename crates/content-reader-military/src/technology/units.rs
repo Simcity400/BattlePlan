@@ -7,7 +7,7 @@ use content_reader_parser::{fields::invalid, parser::{self, Item}};
 use content_reader_script::{modifiers, native::{self, Field, Shape}};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Registry {
+pub struct Registry {
     pub units: BTreeSet<Vec<u8>>,
     pub categories: BTreeSet<Vec<u8>>,
     pub terrains: BTreeSet<Vec<u8>>,
@@ -15,7 +15,7 @@ pub(crate) struct Registry {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     File,
     Units,
     Unit,
@@ -215,7 +215,7 @@ impl Registry {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("unit_registry_bin/v1");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         let key = hasher.finish();
         layers.cached_bytes_lazy("military", "unit_registry_bin", 1, key, |layers| {
             let (equipment, terrains, listed) = std::thread::scope(|scope| {

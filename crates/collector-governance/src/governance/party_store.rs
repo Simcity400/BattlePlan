@@ -320,7 +320,7 @@ impl PartyStore {
     }
 }
 
-pub struct PoliticsReuse<'a> {
+pub(crate) struct PoliticsReuse<'a> {
     store: &'a mut PartyStore,
     changes: &'a dyn Changes,
 }

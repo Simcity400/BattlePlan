@@ -15,10 +15,10 @@ use crate::civil_wars::{CIVIL_WARS, READS_ANNEXATIONS, annexation_of, civil_war_
 use views::history::{darkness, data_paint};
 
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended Civil Wars", kind: OptionKind::Toggle { default: true } };
-pub const OUTCOME_UNSEEN: &str = "This civil war ended in hours the recording did not read in full, so who won is not known";
-pub const OUTCOME_UNREAD: &str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again";
-pub const ENDED_WITHOUT_ANNEXATION: &str = "Ended without annexation";
-pub const ENDED_UNWON: &str = "Ended";
+pub(crate) const OUTCOME_UNSEEN: &str = "This civil war ended in hours the recording did not read in full, so who won is not known";
+pub(crate) const OUTCOME_UNREAD: &str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again";
+pub(crate) const ENDED_WITHOUT_ANNEXATION: &str = "Ended without annexation";
+pub(crate) const ENDED_UNWON: &str = "Ended";
 const NOW: &str = "Now";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];

@@ -9,7 +9,7 @@ pub const RECENT: f64 = 0.4;
 
 pub const FLEET: &str = "select_fleet";
 
-pub const COMBAT_VOICE_WITHHELD: &str = "selection voice-over: the in-combat voice choice is withheld, as the side value the game compares is not resolved";
+pub(crate) const COMBAT_VOICE_WITHHELD: &str = "selection voice-over: the in-combat voice choice is withheld, as the side value the game compares is not resolved";
 
 pub fn division_effects(mask: u64, separate_counter: bool) -> impl Iterator<Item = &'static str> {
     let unit = if mask & TANK != 0 {

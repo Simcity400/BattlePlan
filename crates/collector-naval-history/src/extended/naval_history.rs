@@ -2111,20 +2111,21 @@ pub use theatres::{
     copy_naval_refresh, decode_naval_payload,
 };
 #[cfg(test)]
-pub use theatres::{copy_naval_oob, copy_naval_theatres, dedup_first_seen};
+pub(crate) use theatres::dedup_first_seen;
 
-pub const SUPREMACY_N: usize = 1;
+pub(crate) const SUPREMACY_N: usize = 1;
 
 mod supremacy;
 pub use supremacy::{
     SupremacyCopyContext, SupremacyCopyReport, SupremacyJob, copy_supremacy_refresh,
 };
 
-pub const SUNK_N: usize = 1;
+pub(crate) const SUNK_N: usize = 1;
 
 mod rail_store;
 mod sunk;
-pub use rail_store::{RailReuse, RailStore};
+pub use rail_store::RailStore;
+pub use rail_store::RailReuse;
 #[cfg(test)]
 mod rail_store_tests;
 pub use sunk::{SunkCopyContext, SunkCopyReport, SunkJob, copy_sunk_refresh};

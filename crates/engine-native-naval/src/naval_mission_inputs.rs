@@ -38,10 +38,11 @@ use engine_sites::Rva;
 
 mod convoy_targets;
 pub use convoy_targets::{
-    ConvoyDesign, ConvoyDesigns, SourceSpeed, TargetOperands, read_source_speed,
+    ConvoyDesigns, read_source_speed,
 };
+pub(crate) use convoy_targets::{ConvoyDesign, SourceSpeed, TargetOperands};
 
-pub const TASK_FORCE_KEYS: [u32; 9] = [
+pub(crate) const TASK_FORCE_KEYS: [u32; 9] = [
     keys::NAVAL_COORDINATION,
     keys::NAVAL_SPEED_FACTOR,
     keys::NAVAL_DETECTION,
@@ -55,9 +56,6 @@ pub const TASK_FORCE_KEYS: [u32; 9] = [
 pub use engine_executable::native_values::naval_missions::{COUNTRY_KEYS, ESCORT, RAIDING};
 
 pub const MISSION_KINDS: [u32; 4] = [2, RAIDING, ESCORT, 9];
-
-#[cfg(any(test, feature = "test-support"))]
-pub const FLEET_LEADER: usize = cfleet::LEADER;
 
 const PRESENCE_MASK: usize = PRESENCE + 0x14;
 const PRESENCE_PROBE: usize = PRESENCE + 0x18;
@@ -234,7 +232,7 @@ const TASK_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&TASK_FIELDS, 144).expect("task force operand layout");
 
 #[cfg(test)]
-pub fn read_task_force(
+pub(crate) fn read_task_force(
     memory: &impl Memory,
     base: usize,
     visit: cfleet::TaskForceVisit,
@@ -244,7 +242,7 @@ pub fn read_task_force(
 }
 
 #[cfg(test)]
-pub fn read_task_force_observed(
+pub(crate) fn read_task_force_observed(
     memory: &impl Memory,
     base: usize,
     visit: cfleet::TaskForceVisit,

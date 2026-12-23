@@ -185,7 +185,7 @@ impl Picking<'_> {
         Some(RoleText { allowed: icons.allowed(design), forbidden: icons.forbidden(design, fitted) })
     }
 
-    pub fn module_sprite(&self, module: &str, has: impl Fn(&str) -> bool) -> String {
+    pub(crate) fn module_sprite(&self, module: &str, has: impl Fn(&str) -> bool) -> String {
         let gfx = self.database.module_design(module).and_then(|design| std::str::from_utf8(&design.gfx).ok()).unwrap_or("");
         resolve_fitted_module_sprite(module, gfx, has)
     }
@@ -295,7 +295,7 @@ impl Picking<'_> {
         GameWindowTooltip { title: tip.title, body: (!tip.body.is_empty()).then(|| tip.body.join("\n")), detail: None, missing: Vec::new() }
     }
 
-    pub fn slot_tooltip(&self, localisation: &Localisation, slot: &str, module: Option<&str>) -> GameWindowTooltip {
+    pub(crate) fn slot_tooltip(&self, localisation: &Localisation, slot: &str, module: Option<&str>) -> GameWindowTooltip {
         let text = |key: &str, args: &[(&str, content_reader_localisation::localisation::Argument<'_>)]| {
             let (text, _) = localisation.localise_with_fallbacks(key.as_bytes(), args);
             text.ok().filter(|text| !text.is_empty())

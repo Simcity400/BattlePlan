@@ -16,7 +16,7 @@ use viewer_playback::cursors::MapCursor;
 const PING_DLC: u32 = 0x8;
 
 #[derive(Default)]
-pub struct MinimapState {
+pub(crate) struct MinimapState {
     pub view: minimap::Minimap,
     pub slide: Slide,
     armed: Armed,
@@ -100,7 +100,7 @@ impl Viewer {
     ) -> bool {
         let map = [document.map.width as i32, document.map.height as i32];
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
-        if let Some(Some(mask)) = self.head_rows.map(head, None, |frame| {
+        if let Some(Some(mask)) = self.head_rows.map(head, |frame| {
             frame
                 .complete::<replay_data::rows::tables::SimulationFeatures>()
                 .ok()

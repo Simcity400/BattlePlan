@@ -163,7 +163,7 @@ pub fn compare_war_relations(
     Ok(())
 }
 
-pub fn current_relation_owners<'a>(
+pub(crate) fn current_relation_owners<'a>(
     frame: &DecodedFrame,
     table: TableId,
     links: &BTreeMap<u32, &'a CountryRow>,
@@ -199,7 +199,7 @@ pub fn current_relation_owners<'a>(
     Ok(Some(current))
 }
 
-pub fn slice_limitation(
+pub(crate) fn slice_limitation(
     frame: &DecodedFrame,
     report: &mut Report,
     table: TableId,
@@ -771,7 +771,7 @@ fn compare_faction_presentation(
     }
 }
 
-pub fn saved_colour(components: [u32; 4]) -> Vec<i64> {
+pub(crate) fn saved_colour(components: [u32; 4]) -> Vec<i64> {
     let scale = |bits: u32| {
         let product = f32::from_bits(bits) * 255.0_f32;
         if product.is_nan() || product <= i32::MIN as f32 - 1.0 || product >= 2_147_483_648.0 {

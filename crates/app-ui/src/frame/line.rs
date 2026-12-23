@@ -64,15 +64,9 @@ impl View {
         View { from, to: from + span }
     }
 
-    pub fn zoomed_at(self, hour: f64, fraction: f64, factor: f64, extent: Extent, least: f64) -> View {
+    pub(crate) fn zoomed_at(self, hour: f64, fraction: f64, factor: f64, extent: Extent, least: f64) -> View {
         let span = (self.span() * factor).clamp(least.min(extent.span()), extent.span());
         let from = hour - fraction.clamp(0.0, 1.0) * span;
-        View { from, to: from + span }.within(extent, least)
-    }
-
-    pub fn spanning(self, span: f64, around: f64, anchor: f64, extent: Extent, least: f64) -> View {
-        let span = span.clamp(least.min(extent.span()), extent.span());
-        let from = if around >= self.from && around <= self.to { around - (around - self.from) / self.span() * span } else { around - anchor * span };
         View { from, to: from + span }.within(extent, least)
     }
 
@@ -118,7 +112,7 @@ impl Scale {
         widget_core::date_axis::label_step(self.per_hour(), Unit::Hour, |s| measure(widest(s)), ladder, gap)
     }
 
-    pub fn minor_step(&self, label: Step, ladder: &[Step], spacing: f32) -> Option<Step> {
+    pub(crate) fn minor_step(&self, label: Step, ladder: &[Step], spacing: f32) -> Option<Step> {
         widget_core::date_axis::mark_step(label, self.per_hour(), ladder, spacing)
     }
 }

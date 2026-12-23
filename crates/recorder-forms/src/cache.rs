@@ -172,7 +172,7 @@ pub fn stale_forms(file: &RecordingFile) -> StaleForms {
     stale_forms_with(file, &BTreeSet::new())
 }
 
-pub fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) -> StaleForms {
+pub(crate) fn stale_forms_with(file: &RecordingFile, force_stale: &BTreeSet<String>) -> StaleForms {
     let expected = expected_groups();
     let total_groups = expected.len();
     if file.runs().is_empty() {

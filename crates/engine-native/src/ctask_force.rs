@@ -8,9 +8,9 @@ use engine_sites::Rva;
 mod fresh_eta;
 pub use fresh_eta::TaskForceStats;
 pub use fresh_eta::{
-    CENSUS_KEYS, CensusIdentity, Censuses, Certificate, FreshEtaInputs, HeldCensus,
-    MissionRiskInputs, OriginalRiskShips,
+    CensusIdentity, Censuses, Certificate, FreshEtaInputs, HeldCensus,
 };
+pub(crate) use fresh_eta::{MissionRiskInputs, OriginalRiskShips};
 mod cached_name;
 pub use cached_name::{cached_name, cached_name_demand};
 pub mod port_mission;
@@ -27,10 +27,10 @@ pub const SHIP_COUNT: usize = 0x354;
 pub const MISSION: usize = 0x374;
 pub const NAVAL_MISSION: usize = 0x360;
 pub const REPAIR_PARENT: usize = 0x4b0;
-pub const REPAIR_LAST_MISSION: usize = 0x4f0;
-pub const DETACHED_ACTIVITY: usize = 0x4b8;
+pub(crate) const REPAIR_LAST_MISSION: usize = 0x4f0;
+pub(crate) const DETACHED_ACTIVITY: usize = 0x4b8;
 pub const REPAIR_TARGET: usize = 0x4c0;
-pub const CURRENT_FUEL_USAGE: usize = 0x500;
+pub(crate) const CURRENT_FUEL_USAGE: usize = 0x500;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00dc_96e0);
 pub const DESTRUCTOR_RVA: Rva = Rva(0x00dc_99e0);
 
@@ -47,7 +47,7 @@ pub struct Row {
     pub combat_references: i32,
 }
 
-pub(crate) struct Reader<'a, M: Memory> {
+pub struct Reader<'a, M: Memory> {
     pub memory: &'a M,
     pub base: usize,
     pub provinces: Array,
@@ -553,7 +553,7 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
     }
 
     #[cfg(test)]
-    pub fn visit_with_mission_risk(
+    pub(crate) fn visit_with_mission_risk(
         &mut self,
         pointer: usize,
         id: u64,
@@ -596,7 +596,7 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
     }
 
     #[cfg(test)]
-    pub fn visit_with_original_counter_risk_observed(
+    pub(crate) fn visit_with_original_counter_risk_observed(
         &mut self,
         pointer: usize,
         id: u64,
@@ -782,7 +782,7 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
 }
 
 pub const MISSION_OWNER: usize = 0x10;
-pub const MISSION_CURRENT_REGION: usize = 0x70;
+pub(crate) const MISSION_CURRENT_REGION: usize = 0x70;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MissionRow {

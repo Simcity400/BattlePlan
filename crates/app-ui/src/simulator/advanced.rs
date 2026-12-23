@@ -11,10 +11,10 @@ use crate::icons::Icon;
 use crate::menu::build::{FieldExtras, Segments};
 use crate::menu::{Menu, build};
 
-pub const RESET_ALL: &str = "Reset All";
+pub(crate) const RESET_ALL: &str = "Reset All";
 pub const RESET: &str = "Reset";
-pub const NO_MATCH: &str = "No matching numbers.";
-pub const NOT_FOUGHT: &str = "Run a battle first. Every number it used appears here.";
+pub(crate) const NO_MATCH: &str = "No matching numbers.";
+pub(crate) const NOT_FOUGHT: &str = "Run a battle first. Every number it used appears here.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {

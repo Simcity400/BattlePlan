@@ -8,7 +8,8 @@ use std::io;
 
 mod paged;
 
-pub use paged::{Bools, Lists, PAGE, Paged, PagedBits};
+pub use paged::{Lists, PAGE, Paged};
+pub(crate) use paged::{Bools, PagedBits};
 pub(crate) use paged::{ListPage, PageRef, SHIFT};
 use paged::{WeakLists, WeakPaged};
 
@@ -581,37 +582,6 @@ impl Column {
             (Self::U32List(mine), Self::U32List(theirs)) => mine.shared_bytes(theirs),
             (Self::U64List(mine), Self::U64List(theirs)) => mine.shared_bytes(theirs),
             (Self::Opaque(mine), Self::Opaque(theirs)) => mine.shared_bytes(theirs),
-            _ => 0,
-        }
-    }
-
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        match (self, other) {
-            (Self::U8(mine), Self::U8(theirs)) => mine.common_bytes(theirs),
-            (Self::I8(mine), Self::I8(theirs)) => mine.common_bytes(theirs),
-            (Self::U16(mine), Self::U16(theirs)) => mine.common_bytes(theirs),
-            (Self::I16(mine), Self::I16(theirs)) => mine.common_bytes(theirs),
-            (Self::U32(mine), Self::U32(theirs)) => mine.common_bytes(theirs),
-            (Self::I32(mine), Self::I32(theirs)) => mine.common_bytes(theirs),
-            (Self::U64(mine), Self::U64(theirs)) => mine.common_bytes(theirs),
-            (Self::I64(mine), Self::I64(theirs)) => mine.common_bytes(theirs),
-            (Self::Bytes(mine), Self::Bytes(theirs)) => mine.common_bytes(theirs),
-            (Self::Bool(mine), Self::Bool(theirs)) => mine.common_bytes(theirs),
-            (Self::OptionalI32(mine, held), Self::OptionalI32(theirs, present)) => {
-                mine.common_bytes(theirs) + held.common_bytes(present)
-            }
-            (Self::OptionalU32(mine, held), Self::OptionalU32(theirs, present)) => {
-                mine.common_bytes(theirs) + held.common_bytes(present)
-            }
-            (Self::OptionalI64(mine, held), Self::OptionalI64(theirs, present)) => {
-                mine.common_bytes(theirs) + held.common_bytes(present)
-            }
-            (Self::OptionalU64(mine, held), Self::OptionalU64(theirs, present)) => {
-                mine.common_bytes(theirs) + held.common_bytes(present)
-            }
-            (Self::U32List(mine), Self::U32List(theirs)) => mine.common_bytes(theirs),
-            (Self::U64List(mine), Self::U64List(theirs)) => mine.common_bytes(theirs),
-            (Self::Opaque(mine), Self::Opaque(theirs)) => mine.common_bytes(theirs),
             _ => 0,
         }
     }
@@ -1201,13 +1171,6 @@ impl Keys {
         }
     }
 
-    fn common_bytes(&self, other: &Self) -> usize {
-        match (self, other) {
-            (Self::U64(mine), Self::U64(theirs)) => mine.common_bytes(theirs),
-            (Self::U128(mine), Self::U128(theirs)) => mine.common_bytes(theirs),
-            _ => 0,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1238,10 +1201,6 @@ impl Slots {
 
     fn shared_bytes(&self, other: &Self) -> usize {
         self.buckets.shared_bytes(&other.buckets)
-    }
-
-    fn common_bytes(&self, other: &Self) -> usize {
-        self.buckets.common_bytes(&other.buckets)
     }
 
     fn share(&self) -> io::Result<Self> {
@@ -1749,17 +1708,6 @@ impl Table {
             + self.by_key.shared_bytes(&other.by_key)
     }
 
-    pub fn common_bytes(&self, other: &Self) -> usize {
-        self.keys.common_bytes(&other.keys)
-            + self
-                .columns
-                .iter()
-                .zip(&other.columns)
-                .map(|(mine, theirs)| mine.common_bytes(theirs))
-                .sum::<usize>()
-            + self.by_key.common_bytes(&other.by_key)
-    }
-
     pub fn live(&self) -> &Bits {
         &self.live
     }
@@ -1886,7 +1834,7 @@ impl Table {
         Ok(())
     }
 
-    pub fn insert_keys(&mut self, slots: &[u32], keys: &[u128]) -> io::Result<()> {
+    pub(crate) fn insert_keys(&mut self, slots: &[u32], keys: &[u128]) -> io::Result<()> {
         ascending(slots)?;
         if keys.len() != slots.len() {
             return Err(invalid("Insert carries other than one key per slot"));

@@ -22,20 +22,20 @@ pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
 pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
 pub const SIZE: (f32, f32) = (1080.0, 709.0);
-pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
-pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
-pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
+pub(crate) const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
 
 pub const DAY: i32 = 24;
-pub const PLAY_SECONDS: f64 = 12.0;
+pub(crate) const PLAY_SECONDS: f64 = 12.0;
 
 pub const LAND_TITLE: &str = "Land Battle";
 pub const NAVAL_TITLE: &str = "Naval Battle";
 pub const SINKING_TITLE: &str = "Ship Sunk";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
-pub const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
-pub const MAP_WAITS: &str = "Campaign Map Loading";
-pub const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
+pub(crate) const MAP_OTHER_WINDOW: &str = "Showing In Another Battle Window";
+pub(crate) const MAP_WAITS: &str = "Campaign Map Loading";
+pub(crate) const MAP_PLACE: &str = crate::missing::BLANK_VALUE;
 pub const BATTLE_TIME: &str = "Battle Time";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -47,10 +47,10 @@ pub const SHOW_PANEL: &str = "Show Panel";
 pub const BATTLE_WINDOW: &str = "Battle Window";
 pub const ATTACKER_WON: &str = "Attacker Won";
 pub const DEFENDER_WON: &str = "Defender Won";
-pub const WITHIN_HOUR: &str = "Fought Within The Hour";
-pub const NOT_A_LOG: &str = "The battle links were not read as a log";
-pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
-pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
+pub(crate) const WITHIN_HOUR: &str = "Fought Within The Hour";
+pub(crate) const NOT_A_LOG: &str = "The battle links were not read as a log";
+pub(crate) const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
+pub(crate) const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
 pub const ROWS_UNREAD: &str = "The battle's hours couldn't be read";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,7 +190,7 @@ pub fn kind(endpoint: &str) -> Option<BattleKind> {
     }
 }
 
-pub fn is_sinking(endpoint: &str) -> bool {
+pub(crate) fn is_sinking(endpoint: &str) -> bool {
     endpoint == SINKING
 }
 
@@ -310,7 +310,7 @@ pub fn resolve_sinking(
 
 pub type Logs = std::sync::Arc<dashboard_live::Live>;
 
-pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
+pub(crate) const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
 
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
@@ -331,7 +331,7 @@ pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32
     }
 }
 
-pub fn play_rate(span: HourSpan) -> f64 {
+pub(crate) fn play_rate(span: HourSpan) -> f64 {
     (f64::from(span.last - span.first) / PLAY_SECONDS).clamp(1.0, 24.0)
 }
 
@@ -621,7 +621,7 @@ pub struct WantedBackdrop {
 }
 
 pub const BACKDROP_HEIGHT: f32 = 80.0;
-pub const BACKDROP_TILE: u32 = 1024;
+pub(crate) const BACKDROP_TILE: u32 = 1024;
 
 pub fn backdrop_tiles(size: [u32; 2]) -> Vec<(u32, u32, u32, u32)> {
     let mut out = Vec::new();
@@ -930,7 +930,7 @@ impl Held {
         !self.showing_unlinked_sinking() && self.selection().zip(self.shown_hour()).is_some_and(|(selection, hour)| selection.battle_tab_refusal(hour).is_none())
     }
 
-    pub fn wants_rows(&self) -> bool {
+    pub(crate) fn wants_rows(&self) -> bool {
         self.rows == RowsState::Wanted && self.selection().is_some_and(|selection| selection.combat.is_some() && selection.playback_span.is_some())
     }
 

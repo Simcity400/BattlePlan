@@ -60,11 +60,9 @@ struct DecompressedCache {
 }
 
 static DECOMPRESSED_CACHE: Mutex<DecompressedCache> = Mutex::new(DecompressedCache { tick: 0, bytes: 0, entries: Vec::new() });
-static CLOSED_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("closed-series");
-
 fn compress_with(compressor: &mut Option<engine_allocation::zstd::Compressor>, src: &[u8]) -> Option<Vec<u8>> {
     if compressor.is_none() {
-        let mut made = engine_allocation::zstd::Compressor::new(&CLOSED_ZSTD, 1).ok()?;
+        let mut made = engine_allocation::zstd::Compressor::new(1).ok()?;
         let _ = made.cap_window(1, 17);
         *compressor = Some(made);
     }
@@ -77,7 +75,7 @@ fn compress_with(compressor: &mut Option<engine_allocation::zstd::Compressor>, s
 }
 
 fn decompress_bytes(src: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    let mut decompressor = engine_allocation::zstd::Decompressor::new(&CLOSED_ZSTD).ok()?;
+    let mut decompressor = engine_allocation::zstd::Decompressor::new().ok()?;
     let mut out = vec![0u8; raw_len];
     let len = decompressor.decompress(&mut out, src).ok()?;
     out.truncate(len);
@@ -878,7 +876,7 @@ impl ClosedChunk {
         }
     }
 
-    pub fn from_maps(maps: &[BTreeMap<u64, Bucket>]) -> Self {
+    pub(crate) fn from_maps(maps: &[BTreeMap<u64, Bucket>]) -> Self {
         debug_assert!(maps.len() <= CHUNK_BUCKETS);
         let len = u8::try_from(maps.len()).expect("chunk fits in u8");
         let mut recorded = Vec::new();
@@ -991,7 +989,7 @@ impl ClosedChunk {
         }
     }
 
-    pub fn keys_in_range(&self, skip: u8, end: u8, out: &mut BTreeSet<u64>) {
+    pub(crate) fn keys_in_range(&self, skip: u8, end: u8, out: &mut BTreeSet<u64>) {
         if skip == 0 && end >= self.len {
             match &self.storage {
                 ChunkStorage::Inline(data) => out.extend(data.keys.iter().copied()),
@@ -1017,7 +1015,7 @@ impl ClosedChunk {
         }
     }
 
-    pub fn count_entries_in_range(&self, skip: u8, end: u8) -> u64 {
+    pub(crate) fn count_entries_in_range(&self, skip: u8, end: u8) -> u64 {
         let mut total = 0u64;
         for (s, e, _) in &self.recorded {
             let lo = (*s).max(skip);
@@ -1058,7 +1056,7 @@ impl ClosedChunk {
         out
     }
 
-    pub fn from_changes(branch: Span, from: i32, changes: &Changes, shift: u32, buckets: Range<i64>, shown_only: bool) -> Result<Vec<(i64, Arc<ClosedChunk>)>, String> {
+    pub(crate) fn from_changes(branch: Span, from: i32, changes: &Changes, shift: u32, buckets: Range<i64>, shown_only: bool) -> Result<Vec<(i64, Arc<ClosedChunk>)>, String> {
         if buckets.is_empty() {
             return Ok(Vec::new());
         }
@@ -1447,7 +1445,7 @@ impl ClosedBuckets {
         Self { len, slices: kept }
     }
 
-    pub fn from_maps(maps: Vec<BTreeMap<u64, Bucket>>) -> Self {
+    pub(crate) fn from_maps(maps: Vec<BTreeMap<u64, Bucket>>) -> Self {
         let mut slices = Vec::new();
         for piece in maps.chunks(CHUNK_BUCKETS) {
             let chunk = Arc::new(ClosedChunk::from_maps(piece));

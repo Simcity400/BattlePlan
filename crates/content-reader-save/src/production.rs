@@ -963,7 +963,7 @@ fn parse_army_upgrades(items: &[Item]) -> io::Result<ArmyUpgrades> {
     })
 }
 
-pub fn parse_pool(items: &[Item]) -> io::Result<Pool> {
+pub(crate) fn parse_pool(items: &[Item]) -> io::Result<Pool> {
     let mut equipment = Vec::new();
     for item in keyed(items, b"equipment") {
         let fields = block(&item.value)?;
@@ -984,7 +984,7 @@ pub fn parse_pool(items: &[Item]) -> io::Result<Pool> {
     })
 }
 
-pub fn parse_line(kind: u8, fields: &[Item]) -> io::Result<Line> {
+pub(crate) fn parse_line(kind: u8, fields: &[Item]) -> io::Result<Line> {
     Ok(Line {
         base: parse_line_base(fields)?,
         kind,
@@ -1018,7 +1018,7 @@ pub fn parse_line(kind: u8, fields: &[Item]) -> io::Result<Line> {
     })
 }
 
-pub fn parse_line_base(items: &[Item]) -> io::Result<LineBase> {
+pub(crate) fn parse_line_base(items: &[Item]) -> io::Result<LineBase> {
     Ok(LineBase {
         id: object_id(items)?,
         cost: Decimal::parse(&required_bytes(items, b"cost")?)?,
@@ -1032,7 +1032,7 @@ pub fn parse_line_base(items: &[Item]) -> io::Result<LineBase> {
     })
 }
 
-pub fn parse_delivery(items: &[Item]) -> io::Result<Delivery> {
+pub(crate) fn parse_delivery(items: &[Item]) -> io::Result<Delivery> {
     let status = field(items, b"status")?
         .map(|value| integer::<i32>(scalar(value)?).map(|value| value as u32))
         .transpose()?;

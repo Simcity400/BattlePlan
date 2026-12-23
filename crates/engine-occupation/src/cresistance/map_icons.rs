@@ -5,11 +5,11 @@ use engine_native_memory::{msvc_string, read};
 use engine_allocation as allocation;
 use engine_sites::Rva;
 
-pub const STORED_TARGET: usize = 0x28;
+pub(crate) const STORED_TARGET: usize = 0x28;
 pub const STATE_RESISTANCE_DEFINITIONS: usize = 0x210;
-pub const STATE_COMPLIANCE_DEFINITIONS: usize = 0x228;
+pub(crate) const STATE_COMPLIANCE_DEFINITIONS: usize = 0x228;
 pub const CORE_RESISTANCE_DEFINITIONS: usize = 0x58;
-pub const CORE_COMPLIANCE_DEFINITIONS: usize = 0x70;
+pub(crate) const CORE_COMPLIANCE_DEFINITIONS: usize = 0x70;
 pub const DEFINITION_VTABLE_RVA: Rva = Rva(0x02a3_5550);
 pub const DEFINITION_NAME: usize = 0x10;
 

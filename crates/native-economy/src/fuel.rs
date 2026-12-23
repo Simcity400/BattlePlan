@@ -9,16 +9,16 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Scale, Shape};
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const FUEL_PART: u32 = 0;
-pub const CAPACITY_PART: u32 = 1;
-pub const FUEL_SCALE_BITS: u8 = 15;
-pub const FUEL_SCALE: Scale = Scale::Binary(FUEL_SCALE_BITS);
+pub(crate) const FUEL_PART: u32 = 0;
+pub(crate) const CAPACITY_PART: u32 = 1;
+pub(crate) const FUEL_SCALE_BITS: u8 = 15;
+pub(crate) const FUEL_SCALE: Scale = Scale::Binary(FUEL_SCALE_BITS);
 
 const _: () = assert!(1_i64 << FUEL_SCALE_BITS == 32_768);
 
 pub const ABSENT: &str = "Fuel was not recorded for this country at this hour";
 
-pub const FUEL_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const FUEL_COL: ColumnSpec = ColumnSpec::new(
     "fuel",
     CellKind::Value,
     "The country's fuel stockpile in fuel units; the recording holds 1/32,768ths of a fuel unit",
@@ -27,7 +27,7 @@ pub const FUEL_COL: ColumnSpec = ColumnSpec::new(
 .unit("Fuel")
 .binary(FUEL_SCALE_BITS);
 
-pub const CAPACITY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const CAPACITY_COL: ColumnSpec = ColumnSpec::new(
     "capacity",
     CellKind::Value,
     "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit",

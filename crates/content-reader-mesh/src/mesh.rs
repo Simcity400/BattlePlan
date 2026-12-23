@@ -6,14 +6,16 @@ mod animation;
 mod container;
 mod descriptors;
 
-pub use animation::{Animation, AnimationJoint, FIRST_FRAME, JointPose, read_animation};
+pub use animation::{Animation, FIRST_FRAME, JointPose};
+pub(crate) use animation::read_animation;
 pub use container::{Node, Value, parse};
 pub use descriptors::{
-    AnimationDefinition, Attachment, DEFAULT_CULL_DISTANCE_SQUARED, DEFAULT_STATE, DescriptorJob, DescriptorView, Descriptors, EntityDefinition, EntityEvent,
-    EntityGameData, EntityState, InheritedEntity, Locator, MeshDefinition, MeshSetting,
-    NavalHitMissEffect, ResolvedEntity, ResolvedMesh, Roster, RosterDescriptors, TextureIndex, balanced_blocks,
+    AnimationDefinition, Attachment, DEFAULT_CULL_DISTANCE_SQUARED, DEFAULT_STATE, DescriptorJob, DescriptorView, Descriptors, EntityEvent,
+    EntityGameData, EntityState, InheritedEntity, Locator, MeshDefinition,
+    NavalHitMissEffect, ResolvedMesh, Roster,
     lexical_names, 
 };
+pub(crate) use descriptors::TextureIndex;
 
 pub const MAGIC: [u8; 4] = *b"@@b@";
 
@@ -198,7 +200,7 @@ pub struct Bounds {
     pub max: [f32; 3],
 }
 
-pub const INFLUENCES: usize = 4;
+pub(crate) const INFLUENCES: usize = 4;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skin {

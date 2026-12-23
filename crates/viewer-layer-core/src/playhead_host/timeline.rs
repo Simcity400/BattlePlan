@@ -90,7 +90,7 @@ pub fn settling() {
     step_mark(1);
 }
 
-pub fn views_settled() {
+pub(crate) fn views_settled() {
     step_mark(3);
 }
 

@@ -9,37 +9,37 @@ use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Show
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-pub const ROW_TRAIT: &str = "trait";
-pub const ROW_VALUE: &str = "value";
+pub(crate) const ROW_TRAIT: &str = "trait";
+pub(crate) const ROW_VALUE: &str = "value";
 
-pub const GROUP_MODIFIER: &str = "modifier";
-pub const GROUP_NON_SHARED: &str = "non-shared-modifier";
-pub const GROUP_FIELD_MARSHAL: &str = "field-marshal-modifier";
-pub const GROUP_CORPS_COMMANDER: &str = "corps-commander-modifier";
-pub const GROUP_TERRAIN: &str = "terrain";
-pub const GROUP_SUB_UNIT: &str = "sub-unit";
-pub const GROUP_SKILL: &str = "skill";
-pub const GROUP_PROXIMITY: &str = "proximity";
-pub const GROUP_EXPERIENCE: &str = "experience";
-pub const GROUP_TOOLTIP: &str = "tooltip";
+pub(crate) const GROUP_MODIFIER: &str = "modifier";
+pub(crate) const GROUP_NON_SHARED: &str = "non-shared-modifier";
+pub(crate) const GROUP_FIELD_MARSHAL: &str = "field-marshal-modifier";
+pub(crate) const GROUP_CORPS_COMMANDER: &str = "corps-commander-modifier";
+pub(crate) const GROUP_TERRAIN: &str = "terrain";
+pub(crate) const GROUP_SUB_UNIT: &str = "sub-unit";
+pub(crate) const GROUP_SKILL: &str = "skill";
+pub(crate) const GROUP_PROXIMITY: &str = "proximity";
+pub(crate) const GROUP_EXPERIENCE: &str = "experience";
+pub(crate) const GROUP_TOOLTIP: &str = "tooltip";
 
 const BLOCK_GROUPS: [&str; 4] = [GROUP_MODIFIER, GROUP_NON_SHARED, GROUP_FIELD_MARSHAL, GROUP_CORPS_COMMANDER];
 
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a trait row; the trait's token on its value rows");
-pub const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "trait, or value");
+pub(crate) const ROW_KIND: ColumnSpec = ColumnSpec::new("row-kind", CellKind::Text, "trait, or value");
 pub const TRAIT: ColumnSpec = ColumnSpec::new("trait", CellKind::Text, "The trait's token, as UnitLeaderTraits.token and the trait rows of land.leader-career spell it");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The trait's name on a trait row; on a value row, the modifier's name or the game's whole line where the game writes the value into it").label("Name");
 pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "The trait's sprite on a trait row");
-pub const TRAIT_TYPE: ColumnSpec = ColumnSpec::new("trait-type", CellKind::Text, "On a trait row, the trait_type its definition gives (personality_trait, status_trait, basic_terrain_trait, assignable_trait and the rest), not applicable where it gives none").label("Type");
+pub(crate) const TRAIT_TYPE: ColumnSpec = ColumnSpec::new("trait-type", CellKind::Text, "On a trait row, the trait_type its definition gives (personality_trait, status_trait, basic_terrain_trait, assignable_trait and the rest), not applicable where it gives none").label("Type");
 pub const GROUP: ColumnSpec = ColumnSpec::new("group", CellKind::Text, "On a value row, where the trait's definition gives it: modifier, non-shared-modifier, field-marshal-modifier, corps-commander-modifier, terrain, sub-unit, skill, proximity, experience or tooltip");
 pub const SCOPE: ColumnSpec = ColumnSpec::new("scope", CellKind::Text, "On a terrain or sub-unit value row, the terrain, combat condition or sub-unit it applies to").label("Applies To");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Empty on a trait row whose values are all known; otherwise why they are not");
 
 pub const ORDER: ColumnSpec = ColumnSpec::new("order", CellKind::Value, "The value row's place in the game's tooltip, from 0");
 
-pub const TRAIT_COLUMNS: [ColumnSpec; 13] = [PARENT, ROW_KIND, TRAIT, NAME, ART, TRAIT_TYPE, GROUP, SCOPE, modifier_values::VALUE, modifier_values::TEXT, modifier_values::TONE, STATUS, ORDER];
+pub(crate) const TRAIT_COLUMNS: [ColumnSpec; 13] = [PARENT, ROW_KIND, TRAIT, NAME, ART, TRAIT_TYPE, GROUP, SCOPE, modifier_values::VALUE, modifier_values::TEXT, modifier_values::TONE, STATUS, ORDER];
 
-pub static TRAIT_VALUES: Descriptor = Descriptor {
+pub(crate) static TRAIT_VALUES: Descriptor = Descriptor {
     name: "land.leader-trait-values",
     version: 1,
     title: "Commander trait values",
@@ -52,7 +52,7 @@ pub static TRAIT_VALUES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while the recording's leader trait definitions cannot be read; a trait whose definition the reader cannot follow is a trait row naming why with no value rows; a modifier without a recorded definition, or one whose listing depends on game features that were not recorded, is not recorded, naming why",
 };
 
-pub static TRAIT_DATASET: Dataset = Dataset {
+pub(crate) static TRAIT_DATASET: Dataset = Dataset {
     descriptor: &TRAIT_VALUES,
     inputs: &[modifier_values::DEFINITIONS, definitions::LEXICON, modifier_values::FEATURES],
     stored: Stored::Nothing,
@@ -65,9 +65,9 @@ pub const CATEGORY: ColumnSpec = ColumnSpec::new("category", CellKind::Value, "T
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Text, "attack, defense, planning, logistics, maneuvering or coordination").label("Skill");
 pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "The skill level").label("Level");
 
-pub const SKILL_COLUMNS: [ColumnSpec; 8] = [CATEGORY, SKILL, LEVEL, modifier_values::NAME, modifier_values::VALUE, modifier_values::TEXT, modifier_values::TONE, ORDER];
+pub(crate) const SKILL_COLUMNS: [ColumnSpec; 8] = [CATEGORY, SKILL, LEVEL, modifier_values::NAME, modifier_values::VALUE, modifier_values::TEXT, modifier_values::TONE, ORDER];
 
-pub static SKILL_VALUES: Descriptor = Descriptor {
+pub(crate) static SKILL_VALUES: Descriptor = Descriptor {
     name: "land.leader-skill-values",
     version: 1,
     title: "Commander skill values",
@@ -80,7 +80,7 @@ pub static SKILL_VALUES: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while the recording's leader skill tables cannot be read or the game's modifier definitions are not known; a modifier without a recorded definition is not recorded, naming why",
 };
 
-pub static SKILL_DATASET: Dataset = Dataset {
+pub(crate) static SKILL_DATASET: Dataset = Dataset {
     descriptor: &SKILL_VALUES,
     inputs: &[modifier_values::DEFINITIONS, definitions::LEXICON, modifier_values::FEATURES],
     stored: Stored::Nothing,
@@ -102,7 +102,7 @@ enum Content {
     Refused(String),
 }
 
-pub struct ValuesFold {
+pub(crate) struct ValuesFold {
     kind: Kind,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

@@ -90,7 +90,7 @@ pub fn frame_priority() {
     enter(Class::Frame);
 }
 
-pub fn current_priority() -> Option<i32> {
+pub(crate) fn current_priority() -> Option<i32> {
     #[cfg(windows)]
     {
         const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
@@ -144,7 +144,7 @@ pub fn lowest_priority() {
     enter(Class::Refining);
 }
 
-pub fn normal_priority() {
+pub(crate) fn normal_priority() {
     enter(Class::Normal);
 }
 

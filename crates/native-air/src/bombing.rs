@@ -71,10 +71,10 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const MISSED_HOURS: &str = "Bombing in hours not recorded or only partly recorded is not counted";
-pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known";
-pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
-pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
-pub const BUILDING_UNSPELLED: &str = "Building type is not spelled by the recorded lexical dictionary";
+pub(crate) const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known";
+pub(crate) const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
+pub(crate) const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
+pub(crate) const BUILDING_UNSPELLED: &str = "Building type is not spelled by the recorded lexical dictionary";
 const DAMAGE_OUT_OF_RANGE: &str = "Bombing damage could not be represented as a fixed-point number";
 
 fn state_columns() -> Vec<Column> {

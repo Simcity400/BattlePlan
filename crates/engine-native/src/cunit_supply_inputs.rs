@@ -14,13 +14,13 @@ pub const ORIGINS: usize = 0x60;
 pub const FROM_STATE: usize = 0x78;
 #[cfg(test)]
 pub const DIVISION_COUNT: usize = 0x80;
-pub const DIVISION_DEMAND: usize = 0x88;
+pub(crate) const DIVISION_DEMAND: usize = 0x88;
 #[cfg(test)]
-pub const AIRPLANE_COUNT: usize = 0x90;
-pub const AIRPLANE_DEMAND: usize = 0x98;
+pub(crate) const AIRPLANE_COUNT: usize = 0x90;
+pub(crate) const AIRPLANE_DEMAND: usize = 0x98;
 #[cfg(any(test, feature = "test-support"))]
 pub const SHIP_COUNT: usize = 0xa0;
-pub const SHIP_DEMAND: usize = 0xa8;
+pub(crate) const SHIP_DEMAND: usize = 0xa8;
 pub const DISRUPTION: usize = 0xb0;
 
 pub const ORIGIN_STRIDE: usize = 0x30;
@@ -274,7 +274,7 @@ pub fn capture_units(
     capture_selected_units(memory, pointer, |_| true, units, origins)
 }
 
-pub fn capture_selected_units(
+pub(crate) fn capture_selected_units(
     memory: &impl Memory,
     pointer: impl Fn(usize) -> usize,
     selected: impl Fn(usize) -> bool,

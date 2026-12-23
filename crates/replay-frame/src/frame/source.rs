@@ -6,8 +6,7 @@ mod leaders;
 mod lexical;
 mod provinces;
 mod rows;
-pub use characters::SharedCharacters;
-pub use commands::{CommandAllocation, CommandAllocations};
+pub use commands::CommandAllocations;
 pub use divisions::{Division, DivisionName, DivisionNames, Divisions};
 pub use leaders::{Leader, Leaders};
 pub use lexical::{OperandStatus, SharedLexical};
@@ -103,9 +102,6 @@ impl dyn DecodedSource + '_ {
     pub fn characters(&self) -> io::Result<Rows<'_, replay_data::rows::CharacterRow>> {
         self.complete::<replay_data::rows::tables::Characters>()
             .map(Into::into)
-    }
-    pub fn shared_characters(&self) -> SharedCharacters {
-        self.shared(TableId::Characters.index()).into()
     }
 }
 

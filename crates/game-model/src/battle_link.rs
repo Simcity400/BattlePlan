@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 
 pub const NO_BATTLE_FOR_SINKING: &str = "The recording names no battle for this sinking";
-pub const AMBIGUOUS_BATTLE: &str = "More than one battle with this reference was live then";
+pub(crate) const AMBIGUOUS_BATTLE: &str = "More than one battle with this reference was live then";
 pub const BATTLE_NOT_RECORDED_AT_HOUR: &str = "The battle wasn't recorded at this hour";
 pub const PLACE_NOT_RECORDED: &str = "Place not recorded";
 pub const LEAD_ATTACKER_NOT_RECORDED: &str = "The recording does not name the battle's primary attacker";
 pub const LEAD_TAG_NOT_RECORDED: &str = "The recording does not name the attacker's country";
-pub const NO_PLAYABLE_HOURS: &str = "The recording has no hours of this battle to play";
-pub const SCOPE_MISMATCH: &str = "This battle belongs to a different recording or branch";
+pub(crate) const NO_PLAYABLE_HOURS: &str = "The recording has no hours of this battle to play";
 pub const OCCURRENCE_KEY_MISSING: &str = "The log row carries no recorded battle key";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,7 +52,7 @@ impl HourSpan {
         self.first <= hour && hour <= self.last
     }
 
-    pub fn clamped_through(self, as_of_hour: i32) -> Option<Self> {
+    pub(crate) fn clamped_through(self, as_of_hour: i32) -> Option<Self> {
         Self::new(self.first, self.last.min(as_of_hour))
     }
 }
@@ -483,13 +482,6 @@ pub enum LinkResolution {
 }
 
 impl BattleLink {
-    pub fn for_scope(&self, scope: &Scope) -> Result<&Self, &'static str> {
-        if self.scope == *scope {
-            Ok(self)
-        } else {
-            Err(SCOPE_MISMATCH)
-        }
-    }
 
     pub fn observer(&self) -> Result<Observer, &str> {
         match (self.lead_slot, self.lead_tag.as_deref()) {
@@ -595,13 +587,6 @@ impl BattleLink {
 }
 
 impl BattleSelection {
-    pub fn for_scope(&self, scope: &Scope) -> Result<&Self, &'static str> {
-        if self.scope == *scope {
-            Ok(self)
-        } else {
-            Err(SCOPE_MISMATCH)
-        }
-    }
 
     pub fn observer(&self) -> Result<Observer, &str> {
         match (self.lead_slot, self.lead_tag.as_deref()) {
@@ -637,10 +622,6 @@ impl BattleSelection {
                 }
             }
         }
-    }
-
-    pub fn map_tab_refusal(&self) -> Option<&'static str> {
-        self.province.is_none().then_some(PLACE_NOT_RECORDED)
     }
 
     pub fn battle_tab_refusal(&self, local_hour: i32) -> Option<&str> {

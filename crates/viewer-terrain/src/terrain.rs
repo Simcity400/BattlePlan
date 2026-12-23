@@ -8,7 +8,7 @@ use super::terrain_shader::{Block, Cover};
 
 const LOD_DISTANCES: [f32; 4] = [150.0, 350.0, 750.0, 1600.0];
 
-pub const UNTILED_MAP: &str =
+pub(crate) const UNTILED_MAP: &str =
     "the terrain needs the map's width and height in whole 64-pixel terrain blocks";
 
 pub fn cover_for(camera: Camera, viewport: [u32; 2]) -> Cover {

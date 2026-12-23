@@ -510,21 +510,21 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
     (s, intents)
 }
 
-pub const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
-pub const PART_ABSENT: &str = "Absent at some of these hours.";
-pub const NONE_RECORDED: &str = "Not recorded at any of these hours.";
-pub const NONE_HELD: &str = "Absent at all of these hours.";
-pub const PART_PARTIAL: &str = "Some readings in these hours are partial.";
-pub const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
-pub const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
-pub const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
-pub const COMPOSED_DARK: &str = "The recording is dark for part of these hours.";
-pub const COMPOSED_PARTIAL: &str = "A contributor's reading in these hours is partial.";
-pub const COMPOSED_MISSING: &str = "A contributor has no recorded value at some of these hours.";
-pub const COMPOSED_NEGATIVE: &str = "A contributor is negative, so no share can be drawn.";
-pub const COMPOSED_ZERO: &str = "The total is zero, so no share can be drawn.";
-pub const LEFT_WITHIN: &str = "It left the listing at some hour in";
-pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
+pub(crate) const PART_UNRECORDED: &str = "Not recorded at some of these hours.";
+pub(crate) const PART_ABSENT: &str = "Absent at some of these hours.";
+pub(crate) const NONE_RECORDED: &str = "Not recorded at any of these hours.";
+pub(crate) const NONE_HELD: &str = "Absent at all of these hours.";
+pub(crate) const PART_PARTIAL: &str = "Some readings in these hours are partial.";
+pub(crate) const PLOTTED: &str = "The chart holds only the plotted position of these hours, not their recorded values.";
+pub(crate) const PARTLY_ABSENT: &str = "Absent where recorded; not recorded at some of these hours.";
+pub(crate) const PARTLY_MISSING: &str = "Listed without a recorded value at some of these hours; not recorded at some of these hours.";
+pub(crate) const COMPOSED_DARK: &str = "The recording is dark for part of these hours.";
+pub(crate) const COMPOSED_PARTIAL: &str = "A contributor's reading in these hours is partial.";
+pub(crate) const COMPOSED_MISSING: &str = "A contributor has no recorded value at some of these hours.";
+pub(crate) const COMPOSED_NEGATIVE: &str = "A contributor is negative, so no share can be drawn.";
+pub(crate) const COMPOSED_ZERO: &str = "The total is zero, so no share can be drawn.";
+pub(crate) const LEFT_WITHIN: &str = "It left the listing at some hour in";
+pub(crate) const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
 fn composed(c: Composition) -> Option<&'static str> {
     match c {
@@ -589,11 +589,11 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
     model.fact_at(line, hour).into_iter().map(move |(spec, value)| TipRow { indent, ..TipRow::of(&*spec.label, &widget_core::fact::printed(&value, &spec.format)) })
 }
 
-pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
-pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
+pub(crate) const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
+pub(crate) const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const MARKERS: &str = "Events";
 
-pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
+pub(crate) const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
     Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))

@@ -30,15 +30,15 @@ pub mod war_goals;
 pub mod war_participation;
 pub mod weather;
 
-pub use control::{ProvinceControl, StateControl, StateControlEmission};
+pub use control::StateControlEmission;
 use countries::CountriesView;
 pub use countries::{
-    ActualCountry, CountryEmissionIdentity, CountryProjection, SaveDocument, SavedCountryEmission,
+    ActualCountry, CountryEmissionIdentity, SaveDocument, SavedCountryEmission,
 };
 
 pub use units::{
-    Acclimatization, AirWing, ArmyOrder, Division, DivisionHistory, DivisionHistoryEntry,
-    DivisionName, DivisionPresentation, DivisionTemplate, DivisionTemplateSettings, Fleet,
+    Acclimatization, AirWing, ArmyOrder, Division, DivisionHistory,
+    DivisionName, DivisionTemplate, Fleet,
     IntelEntry, LandCombat, NavalCombat, NavalCombatParticipant, RailwayGun, Ship, ShipName,
     TaskForce,
 };
@@ -672,7 +672,7 @@ fn parse_war_relation(
     })
 }
 
-pub const OWN_TABLE_RELATION_KINDS: [&[u8]; 2] = [b"war_relation", b"puppet"];
+pub(crate) const OWN_TABLE_RELATION_KINDS: [&[u8]; 2] = [b"war_relation", b"puppet"];
 
 fn parse_allocation_counters(items: &[Item]) -> io::Result<AllocationCounters> {
     let value = |key: &[u8]| -> io::Result<i32> { integer(&required_bytes(items, key)?) };
@@ -1360,21 +1360,11 @@ fn parse_items(items: &[Item], country_view: CountriesView<'_>) -> io::Result<Sa
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MapMembership {
+pub(crate) struct MapMembership {
     pub provinces: BTreeMap<u32, Option<u32>>,
 }
 
 impl MapMembership {
-    pub fn from_definition(bytes: &[u8]) -> io::Result<Self> {
-        let mut provinces = BTreeMap::new();
-        for row in content_reader_map::map::definition_rows(bytes)? {
-            insert_unique(&mut provinces, u32::from(row.id), None, "duplicate province id in definition.csv")?;
-        }
-        if provinces.is_empty() {
-            return Err(invalid("definition.csv contains no provinces"));
-        }
-        Ok(Self { provinces })
-    }
 
     pub fn from_definitions(
         definitions: &BTreeMap<u32, content_reader_map::map::ProvinceDefinition>,
@@ -1387,7 +1377,7 @@ impl MapMembership {
         })
     }
 
-    pub fn add_state_history(
+    pub(crate) fn add_state_history(
         &mut self,
         state: &content_reader_states::states::StateDefinition,
     ) -> io::Result<()> {

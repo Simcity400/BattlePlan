@@ -420,7 +420,7 @@ fn copy_naval_air_theatres(
     }
 }
 
-pub fn copy_naval_theatres(
+pub(crate) fn copy_naval_theatres(
     log: &mut RawLog<NAVAL_PACK_N>,
     roster_snapshot: &mut engine_native::ccountry::RosterSnapshot,
     memory: &impl engine_native_memory::Memory,
@@ -1402,7 +1402,7 @@ fn copy_oob_registry(job: &mut NavalJob, memory: &impl engine_native_memory::Mem
     true
 }
 
-pub fn copy_naval_oob(job: &mut NavalJob, memory: &impl engine_native_memory::Memory, base: usize) {
+pub(crate) fn copy_naval_oob(job: &mut NavalJob, memory: &impl engine_native_memory::Memory, base: usize) {
     job.oob_theatres.clear();
     job.oob_theatre_positions.clear();
     job.oob_theatres_required = 0;
@@ -1451,7 +1451,7 @@ pub fn copy_naval_oob(job: &mut NavalJob, memory: &impl engine_native_memory::Me
     }
 }
 
-pub fn dedup_first_seen(values: &mut Vec<usize>, positions: &mut Vec<usize>) {
+pub(crate) fn dedup_first_seen(values: &mut Vec<usize>, positions: &mut Vec<usize>) {
     positions.clear();
     positions.extend(0..values.len());
     positions.sort_unstable_by_key(|&position| (values[position], position));

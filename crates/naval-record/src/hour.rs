@@ -76,7 +76,7 @@ pub const BATTLE: &[Table] = &[
 const DESIGNS: &[Table] =
     &[Table::VariantDefinitions, Table::VariantModules, Table::VariantUpgrades, Table::VariantStats, Table::LexicalTokens];
 
-pub const JOINING: &[Table] = &[
+pub(crate) const JOINING: &[Table] = &[
     Table::CountryLinks,
     Table::Countries,
     Table::CountryAppearance,

@@ -3,8 +3,6 @@
 static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
     engine_allocation::test_support::DeniedAllocator;
 
-#[cfg(feature = "acquisition_profile")]
-pub mod acquisition_profile;
 pub mod batch_fallback;
 pub mod capture_text;
 pub mod certified_read;

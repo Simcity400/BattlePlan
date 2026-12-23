@@ -42,7 +42,7 @@ pub fn column_kind(kind: Held) -> ColumnKind {
     ColumnKind::of(row_kind(kind))
 }
 
-pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape, refresh: Refresh, mode: CaptureMode) -> TableSpec {
+pub(crate) fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape, refresh: Refresh, mode: CaptureMode) -> TableSpec {
     if shape == Shape::Log {
         let fields: Vec<ColumnKind> = kinds.iter().map(|&kind| column_kind(kind)).collect();
         return TableSpec::log(table, &fields).captured(capture(mode));

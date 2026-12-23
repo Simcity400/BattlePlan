@@ -29,7 +29,7 @@ pub mod kind {
     pub const GLYPH: u8 = 1;
     pub const ART: u8 = 2;
     pub const CAPSULE: u8 = 3;
-    pub const TRAPEZOID: u8 = 4;
+    pub(crate) const TRAPEZOID: u8 = 4;
     pub const SECTOR: u8 = 5;
     pub const HATCH: u8 = 6;
     pub const SHADOW: u8 = 7;
@@ -38,9 +38,9 @@ pub mod kind {
 }
 
 pub mod glass {
-    pub const MATERIAL: u32 = 1 << 31;
+    pub(crate) const MATERIAL: u32 = 1 << 31;
     pub const SOLID: u32 = 1 << 23;
-    pub const GRAIN_STEPS: f32 = 16.0;
+    pub(crate) const GRAIN_STEPS: f32 = 16.0;
 
     pub fn pack(window: [f32; 2], rim: f32, solid: bool, grain: f32) -> u32 {
         let unit = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -51,13 +51,13 @@ pub mod glass {
 
 
     pub const LENS: u32 = 1 << 30;
-    pub const REFRACTS: u32 = 1 << 8;
+    pub(crate) const REFRACTS: u32 = 1 << 8;
 
-    pub fn pack_lens(lens: u8, refracts: bool) -> u32 {
+    pub(crate) fn pack_lens(lens: u8, refracts: bool) -> u32 {
         MATERIAL | LENS | u32::from(lens) | if refracts { REFRACTS } else { 0 }
     }
 
-    pub fn pack_halves(low: f32, high: f32) -> u32 {
+    pub(crate) fn pack_halves(low: f32, high: f32) -> u32 {
         u32::from(half(low)) | u32::from(half(high)) << 16
     }
 
@@ -82,17 +82,17 @@ pub mod glass {
 }
 
 pub mod flag {
-    pub const TWO_STATE: u8 = 1;
-    pub const GRADIENT: u8 = 2;
-    pub const GRADIENT_HORIZONTAL: u8 = 4;
+    pub(crate) const TWO_STATE: u8 = 1;
+    pub(crate) const GRADIENT: u8 = 2;
+    pub(crate) const GRADIENT_HORIZONTAL: u8 = 4;
     pub const RAMP: u8 = 8;
-    pub const SQUARE_TOP_LEFT: u8 = 16;
-    pub const SQUARE_TOP_RIGHT: u8 = 32;
-    pub const SQUARE_BOTTOM_RIGHT: u8 = 64;
-    pub const SQUARE_BOTTOM_LEFT: u8 = 128;
-    pub const TILED: u8 = SQUARE_TOP_LEFT;
-    pub const HATCHED: u8 = GRADIENT;
-    pub const HORIZONTAL_SUBPIXEL: u8 = GRADIENT;
+    pub(crate) const SQUARE_TOP_LEFT: u8 = 16;
+    pub(crate) const SQUARE_TOP_RIGHT: u8 = 32;
+    pub(crate) const SQUARE_BOTTOM_RIGHT: u8 = 64;
+    pub(crate) const SQUARE_BOTTOM_LEFT: u8 = 128;
+    pub(crate) const TILED: u8 = SQUARE_TOP_LEFT;
+    pub(crate) const HATCHED: u8 = GRADIENT;
+    pub(crate) const HORIZONTAL_SUBPIXEL: u8 = GRADIENT;
 }
 
 #[repr(C)]

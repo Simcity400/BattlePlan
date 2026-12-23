@@ -29,7 +29,7 @@ pub const RANDOM_ITEM_VTABLE_RVA: Rva = Rva(0x0286_8710);
 pub const RANDOM_ITEM_DEFINITION: usize = 0x08;
 pub const RANDOM_ITEM_SEED: usize = 0x10;
 pub const RANDOM_ITEM_TARGET: usize = 0x14;
-pub const RECORD_POINTER_STRIDE: usize = 8;
+pub(crate) const RECORD_POINTER_STRIDE: usize = 8;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -90,7 +90,7 @@ pub struct RandomItemWalk {
     pub required_bytes: usize,
 }
 
-pub fn count_random_items(memory: &impl Memory, base: usize, state: usize) -> RandomItemWalk {
+pub(crate) fn count_random_items(memory: &impl Memory, base: usize, state: usize) -> RandomItemWalk {
     walk_random_items_with(memory, base, state, Buffer::Count, Buffer::Count)
 }
 

@@ -487,7 +487,7 @@ impl Names {
         Some(self.text_in(text, scripted, scope.scope(), hour))
     }
 
-    pub fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
+    pub(crate) fn text_with_in(&self, key: &str, args: &[(&str, Arg<'_>)], scripted: &Scripted, scope: Scope<'_>, hour: i32) -> TextValue {
         if let Some(withheld) = self.withheld_text(key, args) {
             return withheld;
         }

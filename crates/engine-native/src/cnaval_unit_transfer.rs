@@ -6,7 +6,7 @@ pub const ACTION_STATUS: usize = 0x24;
 pub const UNITS: usize = 0x38;
 pub const TARGET_PROVINCE: usize = 0x50;
 #[cfg(test)]
-pub const SOURCE_PROVINCE: usize = 0x54;
+pub(crate) const SOURCE_PROVINCE: usize = 0x54;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00e9_3e70);
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
@@ -430,7 +430,7 @@ impl SpeedInputs {
     }
 }
 
-pub fn movement_speed_inputs(
+pub(crate) fn movement_speed_inputs(
     memory: &impl Memory,
     base: usize,
     state: usize,

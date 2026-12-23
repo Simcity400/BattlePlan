@@ -73,7 +73,7 @@ const SCALARS: u8 = handover::OWN;
 const BANK: u8 = handover::OWN + 1;
 const UNCOUNTED: u8 = BANK + Banked::<(u32, u32), COUNTS>::PARTS;
 
-pub struct ProducedTypes {
+pub(crate) struct ProducedTypes {
     names: Arc<Names>,
     definitions: Arc<dataset::definitions::Definitions>,
     shown: Shown<u32>,

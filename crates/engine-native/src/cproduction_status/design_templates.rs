@@ -2,7 +2,7 @@ use super::*;
 use engine_sites::Rva;
 
 pub const RECORDS: usize = 0x4e8;
-pub const RECORD_STRIDE: usize = 40;
+pub(crate) const RECORD_STRIDE: usize = 40;
 pub const USES: usize = 0;
 pub const FACTOR: usize = 8;
 pub const EQUIPMENT: usize = 16;

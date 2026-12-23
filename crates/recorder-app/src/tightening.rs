@@ -31,7 +31,7 @@ pub fn leave() {
 }
 
 #[derive(Default)]
-pub struct Tightening {
+pub(crate) struct Tightening {
     closed: Option<Instant>,
 }
 
@@ -43,7 +43,7 @@ impl Tightening {
         }
     }
 
-    pub fn game_closed(&mut self, host: &Host, root: &Path) {
+    pub(crate) fn game_closed(&mut self, host: &Host, root: &Path) {
         let mut running = running();
         if running.is_some() || self.closed.get_or_insert_with(Instant::now).elapsed() < SETTLE {
             return;

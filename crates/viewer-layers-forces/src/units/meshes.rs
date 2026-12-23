@@ -322,7 +322,7 @@ impl Meshes {
         counts
     }
 
-    pub fn record_view(&self) {
+    pub(crate) fn record_view(&self) {
         use viewer_runtime::view_record::set;
         let held = self.shared.lock();
         set("units", "choices_waiting", held.waiting);

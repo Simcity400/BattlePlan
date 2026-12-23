@@ -29,7 +29,7 @@ const SOURCE_OVER: wgpu::BlendComponent = wgpu::BlendComponent {
     operation: wgpu::BlendOperation::Add,
 };
 
-pub const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 struct Renderer {
     device: wgpu::Device,
@@ -239,7 +239,7 @@ fn variant(
     ))
 }
 
-pub fn render_batch(
+pub(crate) fn render_batch(
     layers: &ResolvedLayers,
     draws: Vec<Draw>,
     decode: Decode,
@@ -759,7 +759,7 @@ impl Readback {
     }
 }
 
-pub fn layer_pixels(texels: &[u8]) -> Vec<u8> {
+pub(crate) fn layer_pixels(texels: &[u8]) -> Vec<u8> {
     texels.chunks_exact(8).flat_map(straight).collect()
 }
 

@@ -18,12 +18,12 @@ pub const LAND_ICON: usize = 0;
 pub const NAVAL_ICON: usize = 1;
 pub const ICON_KINDS: usize = 2;
 
-pub const SIDE_TABLES: [&[TableId]; KINDS] = [
+pub(crate) const SIDE_TABLES: [&[TableId]; KINDS] = [
     &[TableId::LandCombats, TableId::LandCombatSides],
     &[TableId::NavalCombats, TableId::NavalCombatDetails, TableId::NavalCombatParticipants, TableId::TaskForces],
 ];
 
-pub const ICON_TABLES: [TableId; 5] = [
+pub(crate) const ICON_TABLES: [TableId; 5] = [
     TableId::LandCombats,
     TableId::LandCombatSides,
     TableId::NavalCombats,
@@ -31,7 +31,7 @@ pub const ICON_TABLES: [TableId; 5] = [
     TableId::NavalCombatDetails,
 ];
 
-pub const VIEWER_TABLES: [TableId; 12] = [
+pub(crate) const VIEWER_TABLES: [TableId; 12] = [
     TableId::Campaign,
     TableId::CountryLinks,
     TableId::Countries,

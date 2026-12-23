@@ -16,10 +16,10 @@ use crate::licences::{COL_ART, COL_DESIGN, COL_LICENCES, COL_PAID, COL_PAID_IC, 
 pub const PRODUCTION: &str = "production";
 pub const PAYMENTS: &str = "payments";
 pub const COUNT: &str = "licences";
-pub const IC_PER_DAY: &str = "IC Per Day";
+pub(crate) const IC_PER_DAY: &str = "IC Per Day";
 pub const IC: &str = "IC";
 pub const FACTORIES: &str = "Civilian Factories";
-pub const LICENCES_UNIT: &str = "Licences";
+pub(crate) const LICENCES_UNIT: &str = "Licences";
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
@@ -126,7 +126,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     views::flow::project(&LOOK, &chosen, flows, beside, hour, unit)
 }
 
-pub static LICENCES_VIEW: View = View {
+pub(crate) static LICENCES_VIEW: View = View {
     kind: "production-licences",
     view: "default",
     title: "Production Licences",

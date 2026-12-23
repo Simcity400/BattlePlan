@@ -598,7 +598,7 @@ impl Store {
         self.reordered = false;
     }
 
-    pub fn patch_dirty(
+    pub(crate) fn patch_dirty(
         &mut self,
         row: &native::IconRow,
         counts: &[native::SubunitCount],
@@ -634,7 +634,7 @@ impl Store {
         entry.valid && entry.settings.is_some()
     }
 
-    pub fn settings_available(&self, row: &native::IconRow) -> bool {
+    pub(crate) fn settings_available(&self, row: &native::IconRow) -> bool {
         self.lookup(row.template).is_some_and(|at| {
             let entry = &self.entries[at];
             entry.valid

@@ -3,8 +3,8 @@ use engine_sites::Rva;
 use engine_native_memory::{Memory, memory::Raw, read};
 
 pub const HISTORY: usize = 0xb8;
-pub const WEEKLY_DRIFT: usize = 0x130;
-pub const EFFORT_STRIDE: usize = 0x28;
+pub(crate) const WEEKLY_DRIFT: usize = 0x130;
+pub(crate) const EFFORT_STRIDE: usize = 0x28;
 pub const DAILY_UPDATE_RVA: Rva = Rva(0x0128_ece0);
 pub const RESET_RVA: Rva = Rva(0x0128_cf40);
 

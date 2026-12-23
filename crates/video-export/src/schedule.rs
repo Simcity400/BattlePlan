@@ -203,7 +203,7 @@ impl FrameSchedule {
         self.preview_frame_with_history(target_hour, false)
     }
 
-    pub fn preview_frame_with_history(
+    pub(crate) fn preview_frame_with_history(
         &self,
         target_hour: i32,
         include_rank_markers: bool,
@@ -894,7 +894,7 @@ pub fn audio_frames_for_index(frame_index: u64, fps: u32) -> usize {
     (next - prev) as usize
 }
 
-pub fn cadence_info(hours_per_second: f64, fps: u32) -> CadenceInfo {
+pub(crate) fn cadence_info(hours_per_second: f64, fps: u32) -> CadenceInfo {
     let fps_f = f64::from(fps.max(1));
     let hpf = hours_per_second / fps_f;
     if hpf >= 1.0 {

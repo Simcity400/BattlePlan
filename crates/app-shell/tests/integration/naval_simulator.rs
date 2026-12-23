@@ -32,7 +32,7 @@ impl Bench {
         app_shell::install();
         let session = Session::new(name);
         let world = navy::world(&session.folder, name, layers);
-        let profile = session.profile(&world.game);
+        let profile = session.profile(&world.game).to_string_lossy().into_owned();
         Self { session, world, profile }
     }
 

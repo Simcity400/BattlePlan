@@ -12,7 +12,7 @@ pub const LEVELS: [u32; 3] = [4, 8, 12];
 
 pub const RECORDED: u64 = u64::MAX;
 
-pub const VARIED: u8 = 0x80;
+pub(crate) const VARIED: u8 = 0x80;
 
 pub fn differs(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
@@ -37,7 +37,7 @@ pub fn bucket_start(bucket: i64, shift: u32) -> i64 {
     bucket << shift
 }
 
-pub fn level_span(chunk: Span, shift: u32) -> Span {
+pub(crate) fn level_span(chunk: Span, shift: u32) -> Span {
     let at = |hour: i32| i32::try_from(bucket_of(hour, shift)).unwrap_or(i32::MAX);
     Span::new(at(chunk.first()), at(chunk.last())).unwrap_or(chunk)
 }
@@ -100,7 +100,7 @@ impl Sum {
         self.flags & VARIED != 0
     }
 
-    pub fn vary(self, varied: bool) -> Sum {
+    pub(crate) fn vary(self, varied: bool) -> Sum {
         if varied { Sum { flags: self.flags | VARIED, ..self } } else { self }
     }
 
@@ -225,7 +225,7 @@ impl Held {
         self.scaled_by(widget_data::Scale::Decimal(decimals))
     }
 
-    pub fn scaled_by(&self, scale: widget_data::Scale) -> Option<widget_data::Fixed> {
+    pub(crate) fn scaled_by(&self, scale: widget_data::Scale) -> Option<widget_data::Fixed> {
         match self {
             Held::Value(v) => scale.fixed(*v).ok(),
             Held::AtLeast(..) | Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
@@ -393,7 +393,7 @@ struct KeyAcc {
     varied: [bool; LEVELS.len()],
 }
 
-pub struct LevelBuilder {
+pub(crate) struct LevelBuilder {
     chunk: Span,
     decoder: Decoder,
     population: Population,
@@ -533,13 +533,6 @@ impl LevelBuilder {
         std::mem::take(&mut self.out[level])
     }
 
-    pub fn ready(&mut self, level: usize, hour: i32) -> Vec<(i32, Vec<u8>)> {
-        let shift = LEVELS[level];
-        let closed = (i64::from(hour) + 1) & ((1 << shift) - 1) == 0 || hour == self.chunk.last();
-        let keep = usize::from(!closed && !self.out[level].is_empty());
-        let n = self.out[level].len() - keep;
-        self.out[level].drain(..n).collect()
-    }
 }
 
 impl LevelBuilder {
@@ -570,7 +563,7 @@ pub fn build(chunk: Span, hours: &[(i32, Vec<u8>)]) -> Result<[Vec<(i32, Vec<u8>
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct LevelReader {
+pub(crate) struct LevelReader {
     decoder: Decoder,
     pub absent: Option<Arc<str>>,
     pub carried: BTreeMap<u64, Held>,

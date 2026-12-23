@@ -242,7 +242,7 @@ impl RoleCensus {
         self.complete
     }
 
-    pub fn begin_fused(&mut self, scope: (usize, usize), expected: usize, historical: usize) -> bool {
+    pub(crate) fn begin_fused(&mut self, scope: (usize, usize), expected: usize, historical: usize) -> bool {
         LIVE_LEN.store(expected, std::sync::atomic::Ordering::Relaxed);
         self.scope = scope;
         self.complete = false;
@@ -258,7 +258,7 @@ impl RoleCensus {
     }
 
     #[inline]
-    pub fn push_fused(&mut self, pointer: usize, id: u32, country: [u8; 4], roles: &[u8; ROLE_SPAN]) {
+    pub(crate) fn push_fused(&mut self, pointer: usize, id: u32, country: [u8; 4], roles: &[u8; ROLE_SPAN]) {
         let index = self.pointers.len();
         debug_assert!(index * ROW + ROW <= self.rows.len());
         self.pointers.push(pointer);
@@ -268,7 +268,7 @@ impl RoleCensus {
         row[8..ROW].copy_from_slice(roles);
     }
 
-    pub fn finish_fused(&mut self, expected: usize) -> bool {
+    pub(crate) fn finish_fused(&mut self, expected: usize) -> bool {
         if self.pointers.len() != expected || self.historical > expected {
             self.complete = false;
             return false;
@@ -287,7 +287,7 @@ impl RoleCensus {
         self.historical
     }
 
-    pub fn gather_parallel(
+    pub(crate) fn gather_parallel(
         &mut self,
         memory: &impl Memory,
         scope: (usize, usize),
@@ -581,7 +581,7 @@ impl CensusEntry for Visited {
     }
 }
 
-pub fn map_head(header: [u8; 16]) -> Option<(usize, u32)> {
+pub(crate) fn map_head(header: [u8; 16]) -> Option<(usize, u32)> {
     let head = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
         .ok()
         .filter(|&head| head != 0)?;
@@ -589,11 +589,11 @@ pub fn map_head(header: [u8; 16]) -> Option<(usize, u32)> {
     Some((head, count))
 }
 
-pub fn inside_view(pointer: usize, head: usize, len: usize) -> bool {
+pub(crate) fn inside_view(pointer: usize, head: usize, len: usize) -> bool {
     head < pointer.saturating_add(ccharacter::VIEW_EXTENT) && head.saturating_add(len) > pointer
 }
 
-pub const SENTINEL_BATCH: usize = 128;
+pub(crate) const SENTINEL_BATCH: usize = 128;
 pub const SENTINEL: usize = 26;
 const SENTINEL_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: 0,
@@ -606,7 +606,7 @@ pub const SENTINEL_LAYOUT: RecordLayout<'static> =
         None => panic!("sentinel layout"),
     };
 
-pub fn gather_sentinels(
+pub(crate) fn gather_sentinels(
     memory: &impl Memory,
     heads: &[usize],
     output: &mut [u8; SENTINEL_BATCH * SENTINEL],
@@ -642,7 +642,7 @@ impl RoleCensusShard {
     }
 }
 
-pub struct CensusCarry {
+pub(crate) struct CensusCarry {
     changes: &'static dyn collector_observers::census_changes::Changes,
     token: Option<(u64, u64)>,
     stamp: Option<u64>,
@@ -676,11 +676,11 @@ impl CensusCarry {
         self.changes.quiet()
     }
 
-    pub fn matches_token(&self, token: Option<(u64, u64)>, roles: &RoleCensus, scope: (usize, usize)) -> bool {
+    pub(crate) fn matches_token(&self, token: Option<(u64, u64)>, roles: &RoleCensus, scope: (usize, usize)) -> bool {
         token.is_some() && token == self.token && roles.complete && roles.scope == scope
     }
 
-    pub fn accept_fused(
+    pub(crate) fn accept_fused(
         &mut self,
         token: Option<(u64, u64)>,
         stamp: u64,

@@ -22,13 +22,13 @@ pub const C1: usize = 0x3000;
 const C2: usize = 0x3100;
 pub const S1: usize = 0x4000;
 const PARR: usize = 0x5000;
-pub const PROG1: usize = 0x5100;
+pub(crate) const PROG1: usize = 0x5100;
 const POOL1: usize = 0x6000;
-pub const PROJ1: usize = 0x6200;
-pub const MACH1: usize = 0x7000;
-pub const HIST1: usize = 0x8000;
+pub(crate) const PROJ1: usize = 0x6200;
+pub(crate) const MACH1: usize = 0x7000;
+pub(crate) const HIST1: usize = 0x8000;
 const BT_HEAD: usize = 0x9100;
-pub const BT_NODE: usize = 0x9200;
+pub(crate) const BT_NODE: usize = 0x9200;
 pub const HEAP: usize = 0xA000;
 
 pub fn memory(bytes: &[u8]) -> engine_native_memory::memory::SliceMemory<'_> {

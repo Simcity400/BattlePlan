@@ -8,7 +8,7 @@ pub const PENDING_DEFINITION: usize = 8;
 pub const PENDING_SCOPE: usize = 0x10;
 pub const PENDING_ORIGINATOR: usize = 0x18;
 pub const PENDING_DUE: usize = 0x28;
-pub const SET_COUNT: usize = 0;
+pub(crate) const SET_COUNT: usize = 0;
 const SET_BUCKET_COUNT: usize = 4;
 const SET_BUCKETS: usize = 8;
 const NODE_DEFINITION: usize = 0;
@@ -79,7 +79,7 @@ fn word<T: engine_native_memory::memory::Raw>(
 ) -> Result<T, &'static str> {
     read(memory, at(object, offset)?).ok_or("script registry operand unreadable")
 }
-pub fn pending_array(memory: &impl Memory, state: usize) -> Result<Array, &'static str> {
+pub(crate) fn pending_array(memory: &impl Memory, state: usize) -> Result<Array, &'static str> {
     Array::read(
         memory,
         at(state, cgame_state::PENDING_EVENTS)?,
@@ -87,7 +87,7 @@ pub fn pending_array(memory: &impl Memory, state: usize) -> Result<Array, &'stat
     )
     .ok_or("pending event array unreadable or invalid")
 }
-pub fn pending_at(
+pub(crate) fn pending_at(
     memory: &impl Memory,
     array: Array,
     ordinal: u32,

@@ -16,12 +16,12 @@ const UNPLACED: &str = "Convoy health cannot be placed on a country at this hour
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
-pub const COL_EFFICIENCY: &str = "efficiency";
+pub(crate) const COL_EFFICIENCY: &str = "efficiency";
 
 pub const SCALE: i64 = 100_000;
-pub const PERCENT_DECIMALS: u8 = 3;
-pub const TRAFFIC_UNKNOWN_REGION: u32 = u32::MAX;
-pub const WORLD_TRAFFIC_UNKNOWN_KEY: u64 = (u32::MAX as u64) << 32;
+pub(crate) const PERCENT_DECIMALS: u8 = 3;
+pub(crate) const TRAFFIC_UNKNOWN_REGION: u32 = u32::MAX;
+pub(crate) const WORLD_TRAFFIC_UNKNOWN_KEY: u64 = (u32::MAX as u64) << 32;
 
 const SUPPLY_TRANSFER: u8 = 1;
 const IMPORT: u8 = 2;
@@ -30,11 +30,11 @@ const MARKET: u8 = 6;
 const NAVAL_ROUTE: u8 = 2;
 
 pub const ABSENT: &str = "No convoy traffic crossed this sea region for this country at this hour";
-pub const NEGATIVE_EFFICIENCY: &str = "Recorded regional convoy efficiency is negative";
+pub(crate) const NEGATIVE_EFFICIENCY: &str = "Recorded regional convoy efficiency is negative";
 pub const UNSCALED: &str = "This convoy efficiency is too large to show";
-pub const ROUTE_NOT_RECORDED: &str = "A convoy route was not recorded at this hour";
-pub const PORTS_NOT_RECORDED: &str = "A naval convoy route's ports were not recorded at this hour";
-pub const PATH_UNREADABLE: &str = "A convoy route's sea-region path could not be decoded at this hour";
+pub(crate) const ROUTE_NOT_RECORDED: &str = "A convoy route was not recorded at this hour";
+pub(crate) const PORTS_NOT_RECORDED: &str = "A naval convoy route's ports were not recorded at this hour";
+pub(crate) const PATH_UNREADABLE: &str = "A convoy route's sea-region path could not be decoded at this hour";
 const EFFICIENCY_MISSING: &str = "Convoy efficiency in this region was not recorded";
 
 pub static CONVOYS: Descriptor = Descriptor {
@@ -225,7 +225,7 @@ fn eff_reading(value: &Result<i64, String>) -> Reading {
     }
 }
 
-pub struct ConvoyFold {
+pub(crate) struct ConvoyFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     region_names: HashMap<u32, TextValue>,

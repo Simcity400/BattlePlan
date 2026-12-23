@@ -100,7 +100,7 @@ impl Vtables {
     }
 }
 
-pub struct DivisionIndex {
+pub(crate) struct DivisionIndex {
     pub baseline: u64,
     pub divisions: Vec<u64>,
     pub sorted: Vec<(u64, u32)>,
@@ -109,7 +109,7 @@ pub struct DivisionIndex {
 }
 
 impl DivisionIndex {
-    pub fn for_seeds(
+    pub(crate) fn for_seeds(
         prev: Option<&SharedBox<Self>>,
         seeds: &[DivisionSeed],
     ) -> Option<SharedBox<Self>> {
@@ -239,7 +239,7 @@ impl<T: Clone> Store<T> {
             + self.sorted.capacity() * std::mem::size_of::<(u64, usize)>()
     }
     #[cfg(test)]
-    pub fn observe_with(
+    pub(crate) fn observe_with(
         &mut self,
         base: usize,
         seed: &DivisionSeed,
@@ -248,7 +248,7 @@ impl<T: Clone> Store<T> {
     ) -> Result<T, &'static str> {
         self.observe_with_vtables(Vtables::resolve(base), seed, certificate, read)
     }
-    pub fn observe_with_vtables(
+    pub(crate) fn observe_with_vtables(
         &mut self,
         vtables: Vtables,
         seed: &DivisionSeed,
@@ -357,7 +357,7 @@ impl<T: Clone> Store<T> {
         quiet.then_some((at, held.certificate))
     }
 
-    pub fn keep_with_vtables(
+    pub(crate) fn keep_with_vtables(
         &mut self,
         vtables: Vtables,
         seed: &DivisionSeed,
@@ -580,7 +580,7 @@ impl<T: Clone> Store<T> {
         self.finish_with_index(complete, None);
     }
 
-    pub fn finish_with_index(&mut self, complete: bool, shared: Option<&SharedBox<DivisionIndex>>) {
+    pub(crate) fn finish_with_index(&mut self, complete: bool, shared: Option<&SharedBox<DivisionIndex>>) {
         if !complete {
             self.forget();
             return;

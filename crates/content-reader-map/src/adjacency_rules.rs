@@ -488,7 +488,7 @@ pub fn parse(input: &[u8]) -> io::Result<Vec<AdjacencyRule>> {
 }
 
 
-pub fn map_file(map: &DefaultMap, key: &str) -> io::Result<String> {
+pub(crate) fn map_file(map: &DefaultMap, key: &str) -> io::Result<String> {
     map.file(key).map_err(|_| {
         invalid(format!(
             "map/default.map names no {key}; the game would load none, which is not supported"

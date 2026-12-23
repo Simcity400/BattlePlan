@@ -5,7 +5,7 @@ use crate::modifier_definition as definition;
 
 pub use engine_executable::build::FIXED_MODIFIER_GAP as GAP;
 
-pub const FIXED_MODIFIERS_WITHHELD: &str = "fixed modifier names are withheld on this build";
+pub(crate) const FIXED_MODIFIERS_WITHHELD: &str = "fixed modifier names are withheld on this build";
 
 pub const TOKENS: &[FixedToken] = &[
     FixedToken::StateInfrastructureBuilding,

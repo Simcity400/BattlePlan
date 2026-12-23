@@ -368,7 +368,7 @@ pub fn raw_variant_in(
     raw_variant_spelled(definition, hour, tags, literal)
 }
 
-pub fn raw_variant_spelled(
+pub(crate) fn raw_variant_spelled(
     definition: &VariantDefinitionRow,
     hour: i32,
     tags: &Tags,
@@ -447,7 +447,7 @@ pub fn raw_variant_spelled(
     }
 }
 
-pub fn design_fingerprint(raw: &RawVariant, modules: &[(String, String, bool)], upgrades: &[(String, u8)]) -> Option<String> {
+pub(crate) fn design_fingerprint(raw: &RawVariant, modules: &[(String, String, bool)], upgrades: &[(String, u8)]) -> Option<String> {
     if ["token", "display name", "suffix", "design"].iter().any(|field| raw.check(field).is_err()) {
         return None;
     }
@@ -555,7 +555,7 @@ impl Texts for Catalogue {
     }
 }
 
-pub fn withheld_inside(localisation: &content_reader_localisation::localisation::Localisation, key: &str) -> Option<String> {
+pub(crate) fn withheld_inside(localisation: &content_reader_localisation::localisation::Localisation, key: &str) -> Option<String> {
     localisation
         .reaches_withheld(key)
         .then(|| content_reader_localisation::localisation::WITHHELD_TEXT.to_owned())

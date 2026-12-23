@@ -133,7 +133,7 @@ pub struct RosterDemand {
 
 pub(super) type Spans = ([RosterSpan; 3], [RosterSpan; 2], Option<RosterSpan>);
 
-pub const SENT_EXPEDITIONARIES: usize = 0x2f8;
+pub(crate) const SENT_EXPEDITIONARIES: usize = 0x2f8;
 
 pub struct CounterRosters<'a> {
     pub capture_sent_expeditionaries: bool,

@@ -77,11 +77,7 @@ impl Part {
             rows: CaptureRows::new(c.rows),
             arena: Arena::new(c.arena),
             cache: engine_native_politics::portrait_cache::Cache::new(
-                if cfg!(feature = "portrait_changes") {
-                    c.rows
-                } else {
-                    0
-                },
+                c.rows,
             )
             .map_err(collector_memory::terminal::io)
             .unwrap_or_else(|_| engine_native_politics::portrait_cache::Cache::empty()),
@@ -122,8 +118,7 @@ impl Part {
     fn grow(&mut self, c: &mut Capacities) {
         self.rows.grow(&mut c.rows);
         self.arena.grow(&mut c.arena);
-        if cfg!(feature = "portrait_changes")
-            && self
+        if self
                 .cache
                 .grow(c.rows)
                 .map_err(collector_memory::terminal::io)
@@ -226,7 +221,7 @@ impl Part {
             self.invalidate();
             self.plan.begin(memory, false);
         }
-        let observation = cfg!(feature = "portrait_changes").then_some((&mut self.cache, observer));
+        let observation = true.then_some((&mut self.cache, observer));
         let mut acquired = engine_native_politics::character_portraits::walk_portraits(
             &self.plan.view(memory),
             context.base,
@@ -238,11 +233,10 @@ impl Part {
                 parts: PARTS,
                 observation,
                 census,
-                quiet_unchanged: cfg!(feature = "portrait_changes") && quiet_unchanged,
+                quiet_unchanged: quiet_unchanged,
             },
         );
-        if cfg!(feature = "portrait_changes")
-            && quiet_unchanged
+        if quiet_unchanged
             && before != observer.quiet_revision()
         {
             acquired.outcome = Outcome::Unavailable {
@@ -250,15 +244,12 @@ impl Part {
             };
             self.cache.invalidate();
         }
-        if cfg!(feature = "portrait_changes") {
-            crate::portrait_changes::record(self.cache.counts);
-        }
+        crate::portrait_changes::record(self.cache.counts);
         self.rows.outcome = acquired.outcome;
         self.arena.len = acquired.len;
         self.arena.required = acquired.required;
         let complete = matches!(acquired.outcome, Outcome::Rows { .. });
         let reusable_trace = complete
-            && cfg!(feature = "portrait_changes")
             && self.cache.counts.read_characters == 0;
         if !self.plan.finish(reusable_trace) {
             self.rows.outcome = Outcome::Unavailable {
@@ -266,7 +257,7 @@ impl Part {
             };
             self.cache.invalidate();
         }
-        let watched = cfg!(feature = "portrait_changes") && self.cache.all_watched();
+        let watched = self.cache.all_watched();
         self.certified = before
             .filter(|_| {
                 complete
@@ -529,7 +520,6 @@ mod owned_tests {
     use super::*;
     use crate::extended::characters::characters_test_kit as kit;
     use engine_native::ccharacter::manager::{PortraitCensus, PortraitIdentity, Roster};
-    #[cfg(feature = "portrait_changes")]
     use std::cell::{Cell, RefCell};
 
     fn share_fixture() -> (Vec<u8>, PortraitCensus, usize, usize) {
@@ -558,7 +548,6 @@ mod owned_tests {
         (bytes, census, header, entry)
     }
 
-    #[cfg(feature = "portrait_changes")]
     #[test]
     fn unwatched_writers_keep_shares_quiet_and_void_a_walk_they_overlap() {
         struct Observer {
@@ -625,7 +614,6 @@ mod owned_tests {
         }
     }
 
-    #[cfg(feature = "portrait_changes")]
     #[test]
     fn quiet_shares_read_nothing_warm_plans_read_only_headers_and_mutation_reacquires() {
         struct Observer {

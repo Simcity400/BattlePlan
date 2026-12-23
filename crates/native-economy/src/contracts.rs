@@ -8,7 +8,7 @@ use widget_data::model::{Cell, Column};
 use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 use crate::requests::{kind_of, seller_of};
 
-pub static CONTRACTS: Descriptor = Descriptor {
+pub(crate) static CONTRACTS: Descriptor = Descriptor {
     name: "economy.market-contracts",
     version: 1,
     title: "Market contracts",
@@ -67,11 +67,11 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const CONTRACT: u8 = 1;
-pub const NO_PRICE: &str = "Agreed price not recorded";
-pub const PRICES_NOT_RECORDED: &str = "The contract's agreed prices were not recorded at this hour";
-pub const NO_PURCHASE: &str = "No purchase between this contract's seller and buyer stands at this hour";
+pub(crate) const NO_PRICE: &str = "Agreed price not recorded";
+pub(crate) const PRICES_NOT_RECORDED: &str = "The contract's agreed prices were not recorded at this hour";
+pub(crate) const NO_PURCHASE: &str = "No purchase between this contract's seller and buyer stands at this hour";
 
-pub fn handle_of(key: u128) -> u64 {
+pub(crate) fn handle_of(key: u128) -> u64 {
     (key >> 8) as u64
 }
 

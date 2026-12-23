@@ -8,7 +8,7 @@ pub use frame_cpu::{
 };
 pub use viewer_runtime::thread_clock::cpu_clock_hz;
 
-pub const SWEEP_START: u32 = 121;
+pub(crate) const SWEEP_START: u32 = 121;
 
 pub fn hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();
@@ -22,7 +22,7 @@ pub fn sweep() -> Range<u32> {
     sweep_range(frames)
 }
 
-pub fn parse_hz(value: Option<&str>) -> f64 {
+pub(crate) fn parse_hz(value: Option<&str>) -> f64 {
     value
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|hz| hz.is_finite() && (1.0..=1000.0).contains(hz))
@@ -31,14 +31,14 @@ pub fn parse_hz(value: Option<&str>) -> f64 {
 
 const MAX_SWEEP: u32 = 1_296_000;
 
-pub fn parse_sweep(value: Option<&str>) -> u32 {
+pub(crate) fn parse_sweep(value: Option<&str>) -> u32 {
     value
         .and_then(|value| value.trim().parse::<u32>().ok())
         .filter(|frames| (1..=MAX_SWEEP).contains(frames))
         .unwrap_or(120)
 }
 
-pub fn sweep_range(frames: u32) -> Range<u32> {
+pub(crate) fn sweep_range(frames: u32) -> Range<u32> {
     SWEEP_START..SWEEP_START.saturating_add(frames)
 }
 

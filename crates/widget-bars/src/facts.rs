@@ -14,7 +14,7 @@ use crate::ratio::{self, Ratio};
 
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
-pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
+pub(crate) const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split into its parts.";
 const CAPTION: &str = "Caption";
 const RANK_LABEL: &str = "Rank";
 pub const OTHER: &str = "Other";
@@ -43,18 +43,18 @@ fn spoken_as(f: &Fact<'_>) -> String {
 pub const RANK: &str = "rank";
 pub const VALUE: &str = "value";
 pub const TARGET: &str = "target";
-pub const SHORTFALL_FACT: &str = "shortfall";
+pub(crate) const SHORTFALL_FACT: &str = "shortfall";
 pub const WHOLE: &str = "whole";
 pub const PART: &str = "part";
 pub const SHARE: &str = "share";
 pub const LEFT: &str = "left";
 pub const RIGHT: &str = "right";
 pub const RATIO: &str = "ratio";
-pub const OURS: &str = "ours";
-pub const THEIRS: &str = "theirs";
-pub const INFLOW: &str = "inflow";
-pub const OUTFLOW: &str = "outflow";
-pub const CAPTION_FACT: &str = "caption";
+pub(crate) const OURS: &str = "ours";
+pub(crate) const THEIRS: &str = "theirs";
+pub(crate) const INFLOW: &str = "inflow";
+pub(crate) const OUTFLOW: &str = "outflow";
+pub(crate) const CAPTION_FACT: &str = "caption";
 pub const READOUT: &str = "readout";
 
 pub fn fact(field: &'static str) -> widget_core::tooltip::Of {
@@ -90,7 +90,7 @@ fn tip_text(f: Formatted, printed: String) -> TipValue {
     if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed, ..f }) }
 }
 
-pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
+pub(crate) fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
     next.filter(|n| n.spec.0.form == model.spec.0.form)
 }
 
@@ -312,7 +312,7 @@ impl Facts<'_> {
         }
     }
 
-    pub fn leading_part(&self) -> Option<&Arc<str>> {
+    pub(crate) fn leading_part(&self) -> Option<&Arc<str>> {
         if !self.splits() {
             return None;
         }
@@ -332,7 +332,7 @@ impl Facts<'_> {
             .map(|(key, _)| key)
     }
 
-    pub fn same_opponent(&self, next: &Facts<'_>) -> bool {
+    pub(crate) fn same_opponent(&self, next: &Facts<'_>) -> bool {
         match (&self.shape, &next.shape) {
             (Shape::Split { opponent: a, .. }, Shape::Split { opponent: b, .. }) => a == b,
             _ => false,

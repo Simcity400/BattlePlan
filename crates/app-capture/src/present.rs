@@ -47,11 +47,12 @@ pub struct SurfaceState {
 }
 
 impl SurfaceState {
-    pub fn after(&mut self, a: Acquired) -> SurfaceAction {
+    pub fn after(&mut self, a: Acquired, device_lost: bool) -> SurfaceAction {
         let lost = self.lost;
         match a {
             Acquired::Frame | Acquired::Suboptimal => self.lost = false,
             Acquired::Lost => self.lost = true,
+            Acquired::Validation if device_lost => self.lost = true,
             _ => {}
         }
         match a {
@@ -61,6 +62,8 @@ impl SurfaceState {
             Acquired::Outdated => SurfaceAction::Reconfigure,
             Acquired::Lost if lost => SurfaceAction::End("surface lost"),
             Acquired::Lost => SurfaceAction::Recreate,
+            Acquired::Validation if device_lost && lost => SurfaceAction::End("the graphics driver failed again as soon as it was started anew"),
+            Acquired::Validation if device_lost => SurfaceAction::Skip,
             Acquired::Validation => SurfaceAction::End("surface validation error"),
         }
     }

@@ -15,8 +15,8 @@ use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const ARMY: u8 = game_model::leader_career::KIND_ARMY;
 pub const NAVY: u8 = game_model::leader_career::KIND_NAVY;
-pub const SKILL_PARENT: &str = "__skill";
-pub const SKILL_KEYS: [&str; 5] = ["skill", "attack", "defense", "third", "fourth"];
+pub(crate) const SKILL_PARENT: &str = "__skill";
+pub(crate) const SKILL_KEYS: [&str; 5] = ["skill", "attack", "defense", "third", "fourth"];
 
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander's row; on a trait row, the key of the commander holding the trait; __skill on a skill-sprite row");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The commander's name, the trait's name, or the skill column key on a skill-sprite row, from the recording's own localisation; the key with the reason when the recording names neither").label("Commander");
@@ -34,10 +34,10 @@ pub const SKILL: ColumnSpec = figure("skill", "Skill", "The commander's skill le
 pub const ATTACK: ColumnSpec = figure("attack", "Attack", "The commander's attack skill");
 pub const DEFENSE: ColumnSpec = figure("defense", "Defense", "The commander's defense skill");
 pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: planning for an army commander, maneuvering for a navy commander");
-pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
+pub(crate) const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
 
-pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait Date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from the recorded trait dates; empty when the recording dates it nowhere");
-pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait Gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
+pub(crate) const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait Date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from the recorded trait dates; empty when the recording dates it nowhere");
+pub(crate) const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait Gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
 
 pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, TRAIT_DATE, TRAIT_GAIN];
 
@@ -78,8 +78,8 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const HIDDEN_VISIBILITY: &str = "Some commanders are not shown because whether the game shows them depends on a scripted condition";
-pub const UNPLACED_OWNER: &str = "Some commanders are not shown because their country is not known at this hour";
+pub(crate) const HIDDEN_VISIBILITY: &str = "Some commanders are not shown because whether the game shows them depends on a scripted condition";
+pub(crate) const UNPLACED_OWNER: &str = "Some commanders are not shown because their country is not known at this hour";
 const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
 const NO_CHARACTER: &str = "The commander's character is not recorded at this hour";
 const AUTHORED_NAME: &str = "The commander's name comes from its character's definition, which the recording's names do not hold";
@@ -225,11 +225,11 @@ pub struct Person<'a> {
     pub token: &'a [u8],
 }
 
-pub fn character_columns() -> [usize; 2] {
+pub(crate) fn character_columns() -> [usize; 2] {
     CHARACTER_FIELDS.map(|field| fold::column(TableId::Characters, field))
 }
 
-pub fn person_of<'a>(characters: &In<'a>, columns: [usize; 2], character: u32) -> Option<Person<'a>> {
+pub(crate) fn person_of<'a>(characters: &In<'a>, columns: [usize; 2], character: u32) -> Option<Person<'a>> {
     let slot = characters.find(u128::from(character))?;
     Some(Person { name: characters.text(columns[0], slot).unwrap_or_default(), token: characters.text(columns[1], slot).unwrap_or_default() })
 }
@@ -249,7 +249,7 @@ pub fn person(names: &Names, character: Option<Person<'_>>) -> TextValue {
     }
 }
 
-pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option<(i32, u8)>) -> Vec<Cell> {
+pub(crate) fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option<(i32, u8)>) -> Vec<Cell> {
     let mut cells = trait_cells(names, token, parent);
     if let Some((hour, class)) = date {
         cells[12] = Cell::Value(integer(i64::from(hour)));
@@ -258,7 +258,7 @@ pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option
     cells
 }
 
-pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
+pub(crate) fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
     let (name, art) = match std::str::from_utf8(token) {
         Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::leader_trait(key))),
@@ -293,7 +293,7 @@ pub fn portrait_of(key: &NameKey, short: &str) -> Cell {
     }
 }
 
-pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
+pub(crate) fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
     portrait_key(portraits, col, character, kind).map_or(Cell::Empty, |key| portrait_of(&key, short))
 }
 

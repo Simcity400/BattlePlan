@@ -17,7 +17,7 @@ use viewer_foundation::tables::rows;
 
 pub type Action = Result<u8, &'static str>;
 
-pub const CURRENT_RAIL_MODIFIERS: &str = "current strategic-redeployment modifier operands";
+pub(crate) const CURRENT_RAIL_MODIFIERS: &str = "current strategic-redeployment modifier operands";
 const STRATEGIC_NOT_RECORDED: &str = "DivisionMovement.strategic_action not recorded";
 pub const STRATEGIC_LAYOUT: &str = "division strategic action fixed layout";
 
@@ -65,7 +65,7 @@ pub fn action_code(
     )
 }
 
-pub fn route_tail(enemy: Result<bool, &'static str>, transfer: bool, combats: u32) -> Action {
+pub(crate) fn route_tail(enemy: Result<bool, &'static str>, transfer: bool, combats: u32) -> Action {
     Ok(match (enemy?, transfer) {
         (true, true) => 8,
         (true, false) => 5,

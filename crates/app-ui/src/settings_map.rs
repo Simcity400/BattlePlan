@@ -15,20 +15,20 @@ use crate::settings_page::{self as page, FPS, FRAME_LIMIT, Height, MATCH_GAME, M
 pub const DETAILS: &str = "Details";
 pub const DISPLAY: &str = "Display";
 pub const SCALE: &str = "Scale";
-pub const QUALITY: &str = "Quality";
-pub const MAP_VIEW: &str = "Map View";
+pub(crate) const QUALITY: &str = "Quality";
+pub(crate) const MAP_VIEW: &str = "Map View";
 pub const MUTE: &str = "Mute Map Audio";
-pub const TECHNICAL_OVERLAY: &str = "Technical Overlay";
-pub const VERTICAL_SYNC: &str = "Vertical Sync";
+pub(crate) const TECHNICAL_OVERLAY: &str = "Technical Overlay";
+pub(crate) const VERTICAL_SYNC: &str = "Vertical Sync";
 pub const MAP_SCALE: &str = "Map Interface Scale";
-pub const MAP_SCALE_FOLLOWS: &str = "Follows the game’s own interface scale. Turn off Match The Game’s Map Scale to set it here.";
+pub(crate) const MAP_SCALE_FOLLOWS: &str = "Follows the game’s own interface scale. Turn off Match The Game’s Map Scale to set it here.";
 pub const PARTS: &str = "Parts";
 
-pub fn on_count(on: usize, all: usize) -> String {
+pub(crate) fn on_count(on: usize, all: usize) -> String {
     format!("{on} Of {all} On")
 }
 
-pub fn parts_count(on: usize, all: usize) -> String {
+pub(crate) fn parts_count(on: usize, all: usize) -> String {
     format!("{on} Of {all}")
 }
 

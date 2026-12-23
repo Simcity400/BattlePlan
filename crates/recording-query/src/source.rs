@@ -5,7 +5,7 @@ use std::sync::Arc;
 use replay_data::scope::CaptureMode;
 
 pub use crate::plane::{ABSENT, Changes, CompactEpoch, MISSING, Plane, Span, UNRECORDED, Undo, VALUE, Width, Words, width};
-pub use crate::reads::{Mark, Marks, TableMarks};
+pub use crate::reads::{Mark, Marks};
 pub use recording_index::{EpochEntry, EpochPart, EpochParts, Refresh};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Refused, Revision, RunId, Standing, TableId};
 
@@ -258,7 +258,7 @@ impl TableInfo {
         at.checked_sub(1).map_or(Standing::Complete, |at| self.standing[at].1.clone())
     }
 
-    pub fn standing_changes(&self, from: Hour, to: Hour) -> bool {
+    pub(crate) fn standing_changes(&self, from: Hour, to: Hour) -> bool {
         let (low, high) = if from <= to { (from, to) } else { (to, from) };
         let first = self.standing.partition_point(|&(at, _)| at <= low);
         self.standing.get(first).is_some_and(|&(at, _)| at <= high)
@@ -272,15 +272,6 @@ impl TableInfo {
             Field::Slot => self.fields.contains(&Field::Slot).then_some(Kind::I64),
         }
     }
-}
-
-pub fn state_fields(truncatable: bool, values: usize) -> Vec<Field> {
-    let mut fields = vec![Field::Alive];
-    if truncatable {
-        fields.push(Field::Read);
-    }
-    fields.extend((0..values as u16).map(Field::Value));
-    fields
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

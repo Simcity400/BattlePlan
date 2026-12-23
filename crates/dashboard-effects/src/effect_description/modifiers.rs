@@ -1,3 +1,4 @@
+use crate::effect_description::ability::newline;
 use super::*;
 use crate::{
     idea_names::{self, CountryLook, IdeaCountry, IdeaName},
@@ -71,12 +72,6 @@ fn idea_tokens(item: &Item) -> Result<Vec<&str>, String> {
                 .map_err(|_| "idea token is not UTF-8".to_owned())
         })
         .collect()
-}
-
-fn newline(text: &mut String) {
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
 }
 
 fn clean_modifiers(text: &str, remove_spaced_colon: bool) -> String {

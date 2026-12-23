@@ -479,7 +479,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     model.apply(&delta).map_err(views::not_built)
 }
 
-pub static SIDES_TIMELINE: View = View {
+pub(crate) static SIDES_TIMELINE: View = View {
     kind: "air-superiority",
     view: "timeline-sides",
     title: "Air Superiority",

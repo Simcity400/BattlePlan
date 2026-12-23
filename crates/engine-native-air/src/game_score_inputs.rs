@@ -520,7 +520,7 @@ fn read_fleet_batch(
     }
 }
 
-pub fn read_fleet_count(
+pub(crate) fn read_fleet_count(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
@@ -789,7 +789,7 @@ fn read_site_batch(
     }
 }
 
-pub fn read_air_site(
+pub(crate) fn read_air_site(
     memory: &impl Memory,
     base: usize,
     canonical_slot: u32,

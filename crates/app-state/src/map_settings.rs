@@ -91,9 +91,9 @@ pub enum MapChange {
     Inherit,
 }
 
-pub const BAD_SAMPLES: &str = "Anti-aliasing is off, 2×, 4× or 8×.";
-pub const BAD_VOLUME: &str = "A volume runs from 0 to 100.";
-pub const BAD_VISUAL_MODS: &str = "A visual mod is chosen twice or has no id.";
+pub(crate) const BAD_SAMPLES: &str = "Anti-aliasing is off, 2×, 4× or 8×.";
+pub(crate) const BAD_VOLUME: &str = "A volume runs from 0 to 100.";
+pub(crate) const BAD_VISUAL_MODS: &str = "A visual mod is chosen twice or has no id.";
 
 impl MapChoices {
     pub fn changed(&self, change: &MapChange) -> MapChoices {

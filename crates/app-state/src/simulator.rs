@@ -13,10 +13,10 @@ use crate::document::{Document, Persisted, SaveEffect, SaveEvent, Stored};
 use crate::machine::{Event, Ignored, Machine, Mint, Outcome, Refusal, Token};
 use crate::session::RecordingId;
 
-pub const NAME_IT: &str = "Give the battle a name first.";
-pub const NO_SHIPS: &str = "Add ships to both sides first.";
+pub(crate) const NAME_IT: &str = "Give the battle a name first.";
+pub(crate) const NO_SHIPS: &str = "Add ships to both sides first.";
 pub const NOT_READ: &str = "The game’s ships are still being read.";
-pub const FULL_COMPARE: &str = "Compare holds four battles. Remove one first.";
+pub(crate) const FULL_COMPARE: &str = "Compare holds four battles. Remove one first.";
 pub const NOTHING_FOUND: &str = "That fleet is no longer in the results.";
 const MOST_COMPARED: usize = 4;
 const MOST_UNDONE: usize = 200;

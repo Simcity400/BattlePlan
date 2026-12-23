@@ -21,8 +21,6 @@ use std::{
 type Hasher = foldhash::fast::RandomState;
 
 static WRITERS: AtomicU64 = AtomicU64::new(1);
-static COLD_TABLE_ZSTD: engine_allocation::zstd::Holder =
-    engine_allocation::zstd::Holder::new("cold columnar table");
 const COLD_TABLE_MIN_BYTES: usize = 256 * 1024;
 
 const FILL_MINIMUM: usize = 16;
@@ -2382,7 +2380,7 @@ impl TableWriter {
             return Ok(false);
         }
         let raw = restart::write_table_bytes(&self.table)?;
-        let mut compressor = engine_allocation::zstd::Compressor::new(&COLD_TABLE_ZSTD, -3)?;
+        let mut compressor = engine_allocation::zstd::Compressor::new(-3)?;
         let mut compressed = Vec::new();
         compressor
             .compress_stream(&raw, &mut compressed)
@@ -2411,7 +2409,7 @@ impl TableWriter {
             let raw_len = engine_allocation::zstd::content_size(&compressed)
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| invalid_static("Cold columnar table has no content size"))?;
-            let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_TABLE_ZSTD)?;
+            let mut decompressor = engine_allocation::zstd::Decompressor::new()?;
             let mut raw = engine_allocation::vec(raw_len)?;
             decompressor
                 .decompress_append(&compressed, &mut raw)
@@ -2438,7 +2436,7 @@ impl TableWriter {
                 let raw_len = engine_allocation::zstd::content_size(compressed)
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(|| invalid_static("Cold columnar table has no content size"))?;
-                let mut decompressor = engine_allocation::zstd::Decompressor::new(&COLD_TABLE_ZSTD)?;
+                let mut decompressor = engine_allocation::zstd::Decompressor::new()?;
                 let mut raw = engine_allocation::vec(raw_len)?;
                 decompressor
                     .decompress_append(compressed, &mut raw)

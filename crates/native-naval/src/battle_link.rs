@@ -29,12 +29,12 @@ pub const COL_PROVINCE: usize = 6;
 pub const COL_LEAD_SLOT: usize = 7;
 pub const COL_LEAD_TAG: usize = 8;
 pub const COL_LIVE_SPANS: usize = 9;
-pub const COL_OPEN_LIVE: usize = 10;
-pub const COL_BATTLE_LAST: usize = 11;
-pub const COL_BATTLE_OPEN: usize = 12;
-pub const COL_DELETION_HOUR: usize = 13;
-pub const COL_RESULT_REF: usize = 14;
-pub const COL_SOURCE_SPANS: usize = 15;
+pub(crate) const COL_OPEN_LIVE: usize = 10;
+pub(crate) const COL_BATTLE_LAST: usize = 11;
+pub(crate) const COL_BATTLE_OPEN: usize = 12;
+pub(crate) const COL_DELETION_HOUR: usize = 13;
+pub(crate) const COL_RESULT_REF: usize = 14;
+pub(crate) const COL_SOURCE_SPANS: usize = 15;
 
 const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's place at this hour, so which one attacked is not known";
 

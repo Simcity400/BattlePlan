@@ -48,7 +48,7 @@ pub mod constructed {
     pub const ZOOM_SPEED: f32 = 50.0;
     pub const SCROLL_SPEED: f32 = 50.0;
     pub const CORNER_SCROLLING: bool = true;
-    pub const GUI_SCALE: f32 = 1.0;
+    pub(crate) const GUI_SCALE: f32 = 1.0;
 }
 
 fn settings_case(keyword: &str) -> Option<Case> {
@@ -199,7 +199,7 @@ impl SettingsKeys {
             .filter(move |key| key.keyword == Some(keyword))
     }
 
-    pub fn assignments_at(&self, path: &[&str]) -> Vec<&PersistentKey> {
+    pub(crate) fn assignments_at(&self, path: &[&str]) -> Vec<&PersistentKey> {
         let mut level: Vec<&PersistentKey> = self.0.iter().collect();
         let mut found = Vec::new();
         for (depth, keyword) in path.iter().enumerate() {
@@ -229,7 +229,7 @@ impl SettingsKeys {
         self.stored(path, |text| crate::crt::scan_i32(text).stored())
     }
 
-    pub fn f32_at(&self, path: &[&str]) -> Option<f32> {
+    pub(crate) fn f32_at(&self, path: &[&str]) -> Option<f32> {
         self.stored(path, crate::crt::scan_f32)
     }
 
@@ -414,14 +414,14 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    pub fn virtualised_result(&self) -> Result<[u32; 2], String> {
+    pub(crate) fn virtualised_result(&self) -> Result<[u32; 2], String> {
         let dpi = u64::from((*self.dpi.as_ref().map_err(Clone::clone)?).max(1));
         Ok(self
             .physical
             .map(|pixels| ((u64::from(pixels) * 96 + dpi / 2) / dpi) as u32))
     }
 
-    pub fn dpi_scale_result(&self) -> Result<f32, String> {
+    pub(crate) fn dpi_scale_result(&self) -> Result<f32, String> {
         Ok((*self.dpi.as_ref().map_err(Clone::clone)?).max(1) as f32 / 96.0)
     }
 
@@ -580,7 +580,7 @@ impl Display {
             .unwrap_or(CONSTRUCTED_GUI_SCALE)
     }
 
-    pub fn effective_gui_scale_result(
+    pub(crate) fn effective_gui_scale_result(
         &self,
         desktops: &[Result<Desktop, String>],
     ) -> Result<f32, String> {
@@ -607,7 +607,7 @@ impl Display {
         Ok(scale)
     }
 
-    pub fn window_result(
+    pub(crate) fn window_result(
         &self,
         desktops: &[Result<Desktop, String>],
     ) -> Result<(Desktop, Window), String> {
@@ -631,7 +631,7 @@ impl Display {
         self.window_result(desktops).ok()
     }
 
-    pub fn frame_result(&self, desktops: &[Result<Desktop, String>]) -> Result<[u32; 2], String> {
+    pub(crate) fn frame_result(&self, desktops: &[Result<Desktop, String>]) -> Result<[u32; 2], String> {
         let (shown_on, window) = self.window_result(desktops)?;
         match (window, self.size) {
             (Window::Borderless, _) => shown_on.virtualised_result(),
@@ -661,7 +661,7 @@ impl Display {
         width as f32 / logical.max(1) as f32
     }
 
-    pub fn stretch_result(&self, desktops: &[Result<Desktop, String>]) -> Result<f32, String> {
+    pub(crate) fn stretch_result(&self, desktops: &[Result<Desktop, String>]) -> Result<f32, String> {
         let (shown_on, window) = self.window_result(desktops)?;
         match window {
             Window::Plain | Window::Borderless => shown_on.dpi_scale_result(),
@@ -715,7 +715,7 @@ pub struct Monitor {
     pub desktop: Result<Desktop, String>,
 }
 
-pub fn sdl_order(monitors: &[Monitor]) -> Vec<Result<Desktop, String>> {
+pub(crate) fn sdl_order(monitors: &[Monitor]) -> Vec<Result<Desktop, String>> {
     let mut devices: Vec<&[u16]> = Vec::new();
     let mut ordered: Vec<Result<Desktop, String>> = Vec::new();
     for want_primary in [true, false] {

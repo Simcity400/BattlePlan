@@ -215,7 +215,7 @@ impl Window {
         Some(values)
     }
 
-    pub fn values_after(&self, base: i32, gains: &[(i32, Gain)], hour: i32) -> Option<Values> {
+    pub(crate) fn values_after(&self, base: i32, gains: &[(i32, Gain)], hour: i32) -> Option<Values> {
         let mut memo = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         let values = memo.iter().find(|(at, _)| *at == base).map(|(_, values)| Arc::clone(values))?;
         let values = advanced(values, gains.iter().filter(|(h, _)| *h > base && *h <= hour));

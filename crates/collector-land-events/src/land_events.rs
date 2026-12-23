@@ -629,7 +629,7 @@ pub fn with_edges_withheld<T>(f: impl FnOnce(Option<&str>) -> T) -> T {
     f(Some(guard.as_deref().unwrap_or(EDGES_UNARMED)))
 }
 
-pub fn edges_withheld() -> Option<String> {
+pub(crate) fn edges_withheld() -> Option<String> {
     with_edges_withheld(|reason| reason.map(str::to_owned))
 }
 
@@ -647,7 +647,7 @@ pub fn with_damage_withheld<T>(f: impl FnOnce(Option<&str>) -> T) -> T {
     f(Some(guard.as_deref().unwrap_or(DAMAGE_UNARMED)))
 }
 
-pub fn damage_withheld() -> Option<String> {
+pub(crate) fn damage_withheld() -> Option<String> {
     with_damage_withheld(|reason| reason.map(str::to_owned))
 }
 #[derive(Clone, Copy)]
@@ -1636,7 +1636,7 @@ pub mod test_support {
     /// # Safety
     /// Caller holds exclusive fixture ownership (`_owned`) with no live native land-event hooks
     /// installed or active.
-    pub unsafe fn reset_with_words(_owned: &mut Owned, words: usize) {
+    pub(crate) unsafe fn reset_with_words(_owned: &mut Owned, words: usize) {
         let mut swap = LIVE.log_swap.lock().unwrap();
         swap.next = None;
         swap.retired = None;
@@ -1665,7 +1665,7 @@ pub mod test_support {
         LAST_DISPATCHED.set((0, 0, 0));
         LIVE.enabled.store(true, Ordering::SeqCst);
     }
-    pub fn free_spill() {
+    pub(crate) fn free_spill() {
         drop(LIVE.spill.take());
         drop(std::mem::take(&mut *LIVE.spilled()));
     }

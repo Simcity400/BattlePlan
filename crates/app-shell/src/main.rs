@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+use dashboard_widgets;
 use std::process::ExitCode;
 
 #[cfg(feature = "link")]
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
             return dev::main(args.skip(1).collect());
         }
         startup::install();
-        return app_runtime::entry::cli();
+        return app_runtime::entry::cli(args.collect());
     }
     dashboard_base::stamps::start();
     dashboard_base::stamps::span("startup: install", startup::install);

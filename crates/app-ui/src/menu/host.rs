@@ -303,7 +303,7 @@ pub fn spotted(ctx: &egui::Context) -> crate::spotlight::Overlay {
     ctx.data(|data| data.get_temp::<(u64, crate::spotlight::Overlay)>(spot_id())).filter(|(at, _)| at.saturating_add(1) >= pass).map(|(_, overlay)| overlay).unwrap_or_default()
 }
 
-pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
+pub(crate) fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
     ctx.data(|data| data.get_temp::<Arc<Laid>>(laid_id(id)))
 }
 

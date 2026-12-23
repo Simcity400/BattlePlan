@@ -181,7 +181,7 @@ pub fn scanned_bits(mask: u32) -> u32 {
     }
 }
 
-pub fn target_admission(
+pub(crate) fn target_admission(
     mask: u32,
     reached_count: i32,
     fractions: Option<RegionFractions>,
@@ -895,7 +895,7 @@ impl<'a> NavalCombatTargetSources<'a> {
         })
     }
 
-    pub fn admit_combat(&self, country: MissionCountry, reached: &[u32]) -> Option<bool> {
+    pub(crate) fn admit_combat(&self, country: MissionCountry, reached: &[u32]) -> Option<bool> {
         let combats = self.combats.as_ref()?;
         let details = self.details?;
         let detected = self.detected.as_ref()?;

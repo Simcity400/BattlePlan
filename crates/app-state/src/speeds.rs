@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::playback::{Speed, FASTEST, SLOWEST};
 
 pub const LEVELS: usize = 5;
-pub const PAGE_LEVELS: [f64; LEVELS] = [24.0, 60.0, 168.0, 720.0, 1440.0];
+pub(crate) const PAGE_LEVELS: [f64; LEVELS] = [24.0, 60.0, 168.0, 720.0, 1440.0];
 pub const GAME_SPEEDS: (&str, &str) = ("NGame", "GAME_SPEED_SECONDS");
 pub const NO_LEVELS: &str = "This recording doesn’t carry the game’s speed levels, so the map plays at page speeds.";
-pub const NOT_FIVE: &str = "NDefines.NGame.GAME_SPEED_SECONDS must hold exactly five non-negative numbers";
+pub(crate) const NOT_FIVE: &str = "NDefines.NGame.GAME_SPEED_SECONDS must hold exactly five non-negative numbers";
 pub const NOT_READ: &str = "The recording's speed levels are not read yet";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,7 +68,7 @@ impl MapLevels {
     }
 }
 
-pub fn map_level(seconds: f64) -> Level {
+pub(crate) fn map_level(seconds: f64) -> Level {
     let at = |hours: f64, fit| Level { speed: Speed::custom(hours).unwrap_or(Speed::DEFAULT), fit };
     if seconds <= 0.0 {
         return at(FASTEST, Fit::Unbound);
@@ -175,7 +175,7 @@ pub enum Chosen {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SurfaceSpeeds {
+pub(crate) struct SurfaceSpeeds {
     pub map: Chosen,
     pub pages: Chosen,
 }

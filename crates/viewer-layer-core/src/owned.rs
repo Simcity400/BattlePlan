@@ -185,7 +185,7 @@ impl Default for Backing {
 }
 
 #[derive(Clone, Copy)]
-pub enum ResolvedNumber<'a, T> {
+pub(crate) enum ResolvedNumber<'a, T> {
     Mirror(crate::playhead_host::mirror::Resolved<'a>, std::marker::PhantomData<T>),
     Owned(&'a [u64], &'a [u8], std::marker::PhantomData<T>),
     Empty(std::marker::PhantomData<T>),
@@ -496,7 +496,7 @@ impl Table {
         owned
     }
 
-    pub fn has_column(&self, column: usize) -> bool {
+    pub(crate) fn has_column(&self, column: usize) -> bool {
         match &self.backing {
             Backing::Mirror { shape, .. } => {
                 shape.numbers.contains(&column)
@@ -530,10 +530,6 @@ impl Table {
 
     pub fn from_arc(mirror: Arc<Mirror>, shape: Shape) -> Self {
         Self { backing: Backing::Mirror { mirror, shape, gap: false } }
-    }
-
-    pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
-        Self { backing: Backing::Owned(Box::new(OwnedData::from_mirror(mirror, shape, false))) }
     }
 
     pub fn step(&mut self, changes: &Changes) -> Option<Delta> {
@@ -604,7 +600,7 @@ impl Table {
         }
     }
 
-    pub fn resolve_number<T: Number>(&self, column: Num<T>) -> ResolvedNumber<'_, T> {
+    pub(crate) fn resolve_number<T: Number>(&self, column: Num<T>) -> ResolvedNumber<'_, T> {
         match &self.backing {
             Backing::Mirror { mirror, shape, .. } => {
                 if !shape.numbers.contains(&column.column) {

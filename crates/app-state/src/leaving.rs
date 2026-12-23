@@ -26,6 +26,12 @@ pub enum Item {
     Export { failed: bool },
 }
 
+impl Item {
+    fn in_flight(&self) -> bool {
+        matches!(self, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsaved {
     pub items: BTreeSet<Item>,
@@ -57,7 +63,7 @@ impl Unsaved {
     }
 
     fn in_flight(&self) -> bool {
-        self.items.iter().any(|item| matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
+        self.items.iter().any(Item::in_flight)
     }
 
     fn within(&self, accepted: &Unsaved) -> bool {
@@ -65,10 +71,10 @@ impl Unsaved {
     }
 
     fn settled_within(&self, accepted: &Unsaved) -> bool {
-        self.items.iter().all(|item| accepted.items.contains(item) || matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
+        self.items.iter().all(|item| accepted.items.contains(item) || item.in_flight())
     }
 
-    pub fn savable(&self) -> bool {
+    pub(crate) fn savable(&self) -> bool {
         self.items.iter().any(|item| matches!(item, Item::Page { .. } | Item::Theme { .. } | Item::Write { state: Pending::Failed, .. }))
     }
 
@@ -112,7 +118,7 @@ impl Unsaved {
     pub fn prompt(&self, kind: Leave) -> Prompt {
         let detail = self.detail();
         let export_only = self.items.iter().all(|item| *item == Item::Export { failed: false }) && self.exporting();
-        if kind == Leave::Restart && self.is_empty() {
+        if kind == Leave::Restart && self.items.iter().all(Item::in_flight) {
             return Prompt { title: RESTART_QUESTION, detail: RESTART_DETAIL.into(), discard: RESTART, keep: "Cancel", save: false, loses: false };
         }
         match (kind, export_only) {
@@ -172,6 +178,7 @@ pub enum LeavingEvent {
 pub enum LeavingEffect {
     Exit,
     Restart,
+    NotRestarted(Unsaved),
     CancelExport,
     SaveAll,
 }
@@ -181,9 +188,11 @@ impl Event for LeavingEvent {}
 pub const LEAVING_NOW: &str = "The app is closing. Finish or cancel closing first.";
 pub const CLOSING: &str = "Closing BattlePlan…";
 pub const FINISH_SECONDS: f64 = 10.0;
-pub const RESTART_QUESTION: &str = "Restart to update?";
-pub const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
+pub(crate) const RESTART_QUESTION: &str = "Restart to update?";
+pub(crate) const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
 pub const RESTART: &str = "Restart";
+pub const NOT_RESTARTED: &str = "BattlePlan didn’t restart, because it is still busy with";
+pub(crate) const RESTART_LATER: &str = "Restart again once that’s done.";
 
 impl Leaving {
     fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {
@@ -238,7 +247,7 @@ impl Machine for Leaving {
     fn step(&mut self, event: LeavingEvent) -> Outcome<LeavingEffect> {
         match (self.clone(), event) {
             (Leaving::Going { .. }, LeavingEvent::Request { .. }) => Outcome::Ignored(Ignored::Unchanged),
-            (Leaving::Staying, LeavingEvent::Request { kind: Leave::Restart, unsaved }) if unsaved.is_empty() => {
+            (Leaving::Staying | Leaving::Finishing { kind: Leave::Close, .. }, LeavingEvent::Request { kind: Leave::Restart, unsaved }) => {
                 *self = Leaving::Asking { kind: Leave::Restart, unsaved };
                 Outcome::none()
             }
@@ -277,6 +286,10 @@ impl Machine for Leaving {
                 if waited < FINISH_SECONDS {
                     *self = Leaving::Finishing { kind, accepted, now, waited };
                     return Outcome::none();
+                }
+                if kind == Leave::Restart {
+                    *self = Leaving::Staying;
+                    return Outcome::one(LeavingEffect::NotRestarted(now));
                 }
                 *self = Leaving::Going { kind, unfinished: now };
                 Outcome::one(Self::going(kind))

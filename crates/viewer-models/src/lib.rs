@@ -82,7 +82,7 @@ pub struct PaletteJoint {
 
 impl PaletteJoint {
 
-    pub fn from_transform(transform: &mesh::Transform) -> Self {
+    pub(crate) fn from_transform(transform: &mesh::Transform) -> Self {
         let [a, b, c] = transform.basis;
         let t = transform.translation;
         Self {
@@ -385,7 +385,7 @@ impl DeviceTextures {
 }
 
 #[derive(Default)]
-pub struct DeviceTextures(std::sync::Mutex<Vec<Option<Arc<Bound>>>>);
+pub(crate) struct DeviceTextures(std::sync::Mutex<Vec<Option<Arc<Bound>>>>);
 
 debug_fields!(ModelLibrary(this) {
     decode, palette, meshes, materials, textures, spaces, index, paths, animations, rigs, attachment_refusals, failed
@@ -1746,7 +1746,7 @@ impl ModelField {
         Self::build_meshes(&library.meshes, placed, tile)
     }
 
-    pub fn build_meshes(
+    pub(crate) fn build_meshes(
         meshes: &[ModelMesh],
         mut placed: Vec<(usize, ModelInstance)>,
         tile: f32,
@@ -1767,7 +1767,7 @@ impl ModelField {
         self.rebuild_meshes(&library.meshes, placed, keyed, tile);
     }
 
-    pub fn rebuild_meshes(
+    pub(crate) fn rebuild_meshes(
         &mut self,
         meshes: &[ModelMesh],
         placed: &mut Vec<(usize, ModelInstance)>,
@@ -1945,7 +1945,7 @@ fn reach_bounds<'a>(radius: f32, instances: impl Iterator<Item = &'a ModelInstan
     bounds
 }
 
-pub fn hash01(index: u32) -> f32 {
+pub(crate) fn hash01(index: u32) -> f32 {
     let mut x = index.wrapping_mul(0x9E37_79B1);
     x ^= x >> 16;
     x = x.wrapping_mul(0x85EB_CA6B);
@@ -2014,7 +2014,7 @@ impl GameCull {
     }
 }
 
-pub fn view_cone(camera: &Camera, viewport: [u32; 2]) -> [[f32; 4]; 6] {
+pub(crate) fn view_cone(camera: &Camera, viewport: [u32; 2]) -> [[f32; 4]; 6] {
     camera.frustum_planes(viewport).map(|[a, b, c, d]| {
         let length = (a * a + b * b + c * c).sqrt().max(f32::MIN_POSITIVE);
         [a / length, b / length, c / length, d / length]
@@ -2250,7 +2250,7 @@ impl ModelPass {
         (self.drawn_slot(mesh), seed, identity)
     }
 
-    pub fn pose_pass(&self) -> crate::poses::Pass {
+    pub(crate) fn pose_pass(&self) -> crate::poses::Pass {
         (self.id, self.history)
     }
 
@@ -3089,7 +3089,7 @@ impl ModelPass {
         self.native_walk.set_hidden(&self.hidden);
     }
 
-    pub fn actor_address(&self, key: (usize, u32, u32)) -> ActorAddress {
+    pub(crate) fn actor_address(&self, key: (usize, u32, u32)) -> ActorAddress {
         let asset = self.meshes[self.drawn_slot(key.0)].asset.clone();
         (self.event_namespace, asset, key.1, key.2)
     }

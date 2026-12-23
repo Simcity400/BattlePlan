@@ -116,10 +116,8 @@ impl Mutation {
         let begin = collector_primitives::clock::qpc();
         increment(&REVISION);
         let address = address();
-        let character = cfg!(feature = "character_changes")
-            .then(|| collector_observers::character_changes::advisor_map(address));
-        let identity = (cfg!(feature = "character_changes")
-            && matches!(
+        let character = Some(collector_observers::character_changes::advisor_map(address));
+        let identity = (matches!(
                 MUTATIONS[site].name,
                 "merge_character" | "read_character" | "destroy_character"
             ))
@@ -197,7 +195,7 @@ impl Hooks {
     /// exclusively and restores the hooks and quiesces native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "advisor_changes") {
+        {
             let callbacks = [
                 construct as *const () as usize,
                 destroy as *const () as usize,
@@ -220,8 +218,7 @@ impl Hooks {
             }
             let roles = engine_mutations::character_role_mutations::MUTATIONS;
             let mut located = [(0, [0; 16]); ROLE_SITES];
-            if cfg!(feature = "character_changes")
-                && roles.iter().zip(&mut located).all(|(site, slot)| {
+            if roles.iter().zip(&mut located).all(|(site, slot)| {
                     collector_hooks::located_hook(base, site.rva)
                         .map(|code| *slot = code)
                         .is_ok()

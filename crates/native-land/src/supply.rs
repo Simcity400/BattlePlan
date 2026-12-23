@@ -4,14 +4,14 @@ use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
 
-pub const NO_SUPPLY_PART: u32 = 0;
-pub const STRAINED_PART: u32 = 1;
-pub const IN_SUPPLY_PART: u32 = 2;
+pub(crate) const NO_SUPPLY_PART: u32 = 0;
+pub(crate) const STRAINED_PART: u32 = 1;
+pub(crate) const IN_SUPPLY_PART: u32 = 2;
 
 pub const ABSENT: &str = "Supply was not recorded for this country at this hour";
 const NEGATIVE_COUNT: &str = "Recorded supply division count is negative at this hour";
 
-pub const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
     "no-supply",
     CellKind::Value,
     "Divisions without supply counted for the country at this hour",
@@ -19,7 +19,7 @@ pub const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
 .label("No Supply")
 .unit("Divisions");
 
-pub const STRAINED_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const STRAINED_COL: ColumnSpec = ColumnSpec::new(
     "strained",
     CellKind::Value,
     "Divisions with strained supply counted for the country at this hour",
@@ -27,7 +27,7 @@ pub const STRAINED_COL: ColumnSpec = ColumnSpec::new(
 .label("Strained")
 .unit("Divisions");
 
-pub const IN_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const IN_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
     "in-supply",
     CellKind::Value,
     "Divisions in supply counted for the country at this hour",

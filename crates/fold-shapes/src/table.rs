@@ -145,7 +145,7 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
         Self { mode, first: None, last: 0, attrs: Points::default(), index: BTreeMap::new(), rows: Vec::new(), present: Vec::new(), edges: BTreeSet::new(), gathers: None, spans: None }
     }
 
-    pub fn slice_start(&self, hour: Hour) -> bool {
+    pub(crate) fn slice_start(&self, hour: Hour) -> bool {
         match (self.mode, self.first) {
             (Mode::Totals { slice }, Some(first)) => (hour - first).rem_euclid(slice.max(1)) == 0,
             _ => false,
@@ -332,10 +332,6 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableForm<K, C, A> {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Table { attrs, rows })
-    }
-
-    pub fn order_fixed(&self) -> bool {
-        matches!(self.order, Order::Fixed(_))
     }
 
     pub fn gathers(&self) -> Result<(), &Breach<K>> {

@@ -52,7 +52,7 @@ fn safe_flag_key(key: &str) -> bool {
     })
 }
 
-pub struct FlagContent {
+pub(crate) struct FlagContent {
     layers: ResolvedLayers,
     cell: [u32; 2],
 }

@@ -298,7 +298,7 @@ impl<'a> Sources<'a> {
         Ok(text)
     }
 
-    pub fn damage_tooltip(
+    pub(crate) fn damage_tooltip(
         &self,
         mut text: String,
         retained: Retained<'_>,

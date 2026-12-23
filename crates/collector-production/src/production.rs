@@ -507,7 +507,7 @@ impl Variants {
         )
     }
 
-    pub fn capture_deferred_partitioned(
+    pub(crate) fn capture_deferred_partitioned(
         &mut self,
         memory: &impl Memory,
         base: usize,

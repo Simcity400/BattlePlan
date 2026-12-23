@@ -13,7 +13,7 @@ pub struct SlotRun {
 impl SlotRun {
     pub fn current() -> Self {
         Self {
-            dense: cfg!(feature = "air_base_changes"),
+            dense: true,
         }
     }
 }

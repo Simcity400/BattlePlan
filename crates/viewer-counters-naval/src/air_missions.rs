@@ -45,11 +45,11 @@ pub fn counts_withheld(reason: &str) -> String {
     format!("{WINDOW} counts withheld: {reason}")
 }
 
-pub fn fragment_withheld(reason: &str) -> String {
+pub(crate) fn fragment_withheld(reason: &str) -> String {
     format!("{ENTRY} fragment withheld: {reason}")
 }
 
-pub fn ground_withheld(reason: &str) -> String {
+pub(crate) fn ground_withheld(reason: &str) -> String {
     format!("{WINDOW} Ground Crews withheld: {reason}")
 }
 

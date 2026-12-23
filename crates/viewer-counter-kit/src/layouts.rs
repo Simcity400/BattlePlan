@@ -127,7 +127,7 @@ pub fn child(
     })
 }
 
-pub fn text_child(
+pub(crate) fn text_child(
     root: &native::Element,
     name: &str,
     owner: &str,
@@ -177,7 +177,7 @@ pub fn text_child(
     })
 }
 
-pub fn gun_counter(
+pub(crate) fn gun_counter(
     guis: &native::Guis,
     missing: &mut Vec<String>,
 ) -> io::Result<Option<GunCounter>> {
@@ -206,7 +206,7 @@ pub fn gun_counter(
     }))
 }
 
-pub fn ability_grid(
+pub(crate) fn ability_grid(
     guis: &native::Guis,
     land: &native::Element,
     missing: &mut Vec<String>,
@@ -264,7 +264,7 @@ pub fn ability_grid(
     }))
 }
 
-pub fn land_counter(
+pub(crate) fn land_counter(
     guis: &native::Guis,
     missing: &mut Vec<String>,
 ) -> io::Result<LandCounter> {
@@ -307,7 +307,7 @@ pub fn land_counter(
     })
 }
 
-pub fn column_layout(guis: &native::Guis) -> io::Result<ColumnLayout> {
+pub(crate) fn column_layout(guis: &native::Guis) -> io::Result<ColumnLayout> {
     let stack = window(guis, STACK_WINDOW)?;
     stack
         .find(native::Kind::Grid, "units_box")

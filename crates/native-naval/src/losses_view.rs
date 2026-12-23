@@ -18,7 +18,7 @@ pub const KIND: OptionSpec = OptionSpec {
     kind: OptionKind::Measure { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships And Convoys")], default: "both" },
 };
 
-pub const ATTRIBUTION: OptionSpec = OptionSpec {
+pub(crate) const ATTRIBUTION: OptionSpec = OptionSpec {
     name: "attribution",
     label: "Count For",
     kind: OptionKind::Choice { choices: &[("lost", "Lost"), ("sunkBy", "Sunk By")], default: "lost" },

@@ -19,7 +19,7 @@ use viewer_gpu::{
     textures::{ColorSpace, DeferredTexture},
 };
 
-pub const STRAIT_WIDTH: f32 = 4.0;
+pub(crate) const STRAIT_WIDTH: f32 = 4.0;
 
 use super::strait_shader::StraitVertex;
 
@@ -196,7 +196,7 @@ impl Topology {
         flagged(a) != flagged(b) || self.impassable_pairs.contains(&pair(a, b))
     }
 
-    pub fn static_class(&self, a: u32, b: u32) -> Option<BorderClass> {
+    pub(crate) fn static_class(&self, a: u32, b: u32) -> Option<BorderClass> {
         if a == b || self.hidden(a) || self.hidden(b) {
             return None;
         }
@@ -268,7 +268,7 @@ fn hidden_provinces(map: &MapData, count: usize) -> Vec<bool> {
     hidden
 }
 
-pub fn land_class(regions: &Regions, a: u32, b: u32) -> BorderClass {
+pub(crate) fn land_class(regions: &Regions, a: u32, b: u32) -> BorderClass {
     let key = |province: u32| {
         regions
             .owner_of
@@ -818,16 +818,6 @@ fn index_buffer(device: &wgpu::Device, indices: &[u16]) -> io::Result<wgpu::Buff
     )
 }
 
-pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<wgpu::Buffer>>> {
-    let mut buffers = Vec::new();
-    for runs in &plan.runs {
-        for run in runs {
-            buffers.push(planned_buffer(device, &run.indices)?);
-        }
-    }
-    Ok(buffers)
-}
-
 fn planned_buffer(device: &wgpu::Device, indices: &Planned) -> io::Result<Arc<wgpu::Buffer>> {
     let key = Arc::as_ptr(indices) as usize;
     let lookup = |planned: &PlannedBuffers| {
@@ -870,7 +860,7 @@ pub struct BorderVertices {
     pub(super) coarse: Vec<Vec<wgpu::Buffer>>,
 }
 
-pub const HIDDEN_SOURCE: usize = BorderClass::ALL.len();
+pub(crate) const HIDDEN_SOURCE: usize = BorderClass::ALL.len();
 
 struct Run {
     source: usize,

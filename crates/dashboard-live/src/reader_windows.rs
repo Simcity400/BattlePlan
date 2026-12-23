@@ -20,8 +20,8 @@ use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf, UNREADABLE};
 use crate::on_reader::{OnReader, refusal};
 use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, ShutChunks, pieces_of};
 
-pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
-pub const NOT_OVER_TIME: &str = "not held over time";
+pub(crate) const OUTPUT_NOT_STORED: &str = "stream output not stored";
+pub(crate) const NOT_OVER_TIME: &str = "not held over time";
 
 fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
@@ -125,7 +125,7 @@ pub fn series_form(on: &OnReader, registration: Registration, instance: &Instanc
     })
 }
 
-pub struct FromForm<'a> {
+pub(crate) struct FromForm<'a> {
     pub on: &'a OnReader,
     pub name: String,
     pub form: FormId,
@@ -236,7 +236,7 @@ impl Buckets for FromForm<'_> {
     }
 }
 
-pub struct FromWalk<'a> {
+pub(crate) struct FromWalk<'a> {
     pub on: &'a OnReader,
     pub dataset: &'static dataset::Dataset,
     pub instance: &'a Instance,
@@ -310,7 +310,7 @@ impl ReaderCursor {
     }
 }
 
-pub struct FromReader<'a> {
+pub(crate) struct FromReader<'a> {
     pub on: &'a OnReader,
     pub cells: Cells,
     pub generation: &'a Generation,
@@ -1044,7 +1044,7 @@ fn position_of(lit: &[(recording::Stretch, Range<u64>)], stretch: recording::Str
     None
 }
 
-pub struct RawLogCursor {
+pub(crate) struct RawLogCursor {
     pub hour: i32,
     pub page: dataset::log_read::Page,
     pub gaps: Vec<dataset::log::Run>,
@@ -1489,7 +1489,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     Ok(RawLogCursor { hour, page, gaps: all_gaps, head })
 }
 
-pub fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&RawLogCursor>) -> Result<(Charted, RawLogCursor), Refusal> {
+pub(crate) fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&RawLogCursor>) -> Result<(Charted, RawLogCursor), Refusal> {
     let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
@@ -1499,7 +1499,7 @@ pub fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, s
     Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
 }
 
-pub struct FromSeriesRows<'a> {
+pub(crate) struct FromSeriesRows<'a> {
     pub on: &'a OnReader,
     pub registration: Registration,
     pub instance: &'a Instance,
@@ -1586,7 +1586,7 @@ impl Buckets for FromSeriesRows<'_> {
     }
 }
 
-pub fn battle_details_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
+pub(crate) fn battle_details_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
     let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };

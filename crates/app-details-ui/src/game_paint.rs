@@ -6,7 +6,7 @@ use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
 
 use crate::parts::{half, twice};
 
-pub const MISSING_TOOLTIP_ART: &str = "Tooltip art missing";
+pub(crate) const MISSING_TOOLTIP_ART: &str = "Tooltip art missing";
 
 enum Tipped {
     Game(String, Rect),

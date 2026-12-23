@@ -45,7 +45,7 @@ pub fn compare(
     }
 }
 
-pub fn compare_links(
+pub(crate) fn compare_links(
     frame: &DecodedFrame,
     save: &Save,
     countries: &CountryContext<'_>,
@@ -201,7 +201,7 @@ fn compare_transport_subject_access(
     }
 }
 
-pub fn saved_access_modes(pairs: &[(u32, u8)]) -> io::Result<BTreeMap<u32, u8>> {
+pub(crate) fn saved_access_modes(pairs: &[(u32, u8)]) -> io::Result<BTreeMap<u32, u8>> {
     let mut expected = BTreeMap::new();
     for &(region, mode) in pairs {
         if (mode as i8) <= 0 {
@@ -218,7 +218,7 @@ pub fn saved_access_modes(pairs: &[(u32, u8)]) -> io::Result<BTreeMap<u32, u8>> 
     Ok(expected)
 }
 
-pub fn compare_naval_access(
+pub(crate) fn compare_naval_access(
     frame: &DecodedFrame,
     save: &Save,
     countries: &CountryContext<'_>,
@@ -270,7 +270,7 @@ pub fn compare_naval_access(
     Ok(())
 }
 
-pub fn compare_ace_inputs(
+pub(crate) fn compare_ace_inputs(
     frame: &DecodedFrame,
     save: &Save,
     countries: &CountryContext<'_>,
@@ -413,7 +413,7 @@ impl LoadedVariants {
     }
 }
 
-pub fn compare_stockpile_archetypes(
+pub(crate) fn compare_stockpile_archetypes(
     frame: &DecodedFrame,
     save: &Save,
     countries: &CountryContext<'_>,

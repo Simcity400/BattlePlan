@@ -3,7 +3,7 @@ use super::{Drawn, Values, binding::Bindings, gui, gui_resources};
 use std::io;
 use viewer_native_gui::native_gui::{self, lifecycle, pointer::Input};
 
-pub const CONFIRMATION_WINDOW: &str = "default_confirmation_popup";
+pub(crate) const CONFIRMATION_WINDOW: &str = "default_confirmation_popup";
 pub const TEMPLATES: &[&[u8]] = &[b"default_confirmation_popup"];
 
 const POPUP_LAYERS: u32 = 1 << 30;

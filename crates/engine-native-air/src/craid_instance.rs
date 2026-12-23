@@ -5,9 +5,9 @@ pub use engine_executable::native_values::raid::REFERENCE_TYPE as REFERENCE_TYPE
 pub const ID: usize = 0x0c;
 pub const PHASE: usize = 0x38;
 pub const OUTCOME: usize = 0x3c;
-pub const PREPARATION_HOURS: usize = 0x44;
+pub(crate) const PREPARATION_HOURS: usize = 0x44;
 pub const DISTANCE: usize = 0x50;
-pub const OWNER_OBJECT: usize = 0x58;
+pub(crate) const OWNER_OBJECT: usize = 0x58;
 pub const VARIABLES: usize = 0x60;
 pub const RAID_TYPE: usize = 0x98;
 pub const TARGET: usize = 0xa0;
@@ -16,12 +16,12 @@ pub const SOURCE: usize = 0xd8;
 pub const EQUIPMENT: usize = 0x110;
 pub const NUKES: usize = 0x150;
 pub const DETECTED: usize = 0x190;
-pub const END_DATE: usize = 0x198;
+pub(crate) const END_DATE: usize = 0x198;
 pub const END_HOUR: usize = 0x1a0;
-pub const END_PERSISTENT_VTABLE: usize = 0x1a8;
-pub const END_PRESENT: usize = 0x1b0;
-pub const SHOW_FOR_COUNTRIES: usize = 0x1b8;
-pub const SHOW_FOR_COUNTRY_STRIDE: usize = 4;
+pub(crate) const END_PERSISTENT_VTABLE: usize = 0x1a8;
+pub(crate) const END_PRESENT: usize = 0x1b0;
+pub(crate) const SHOW_FOR_COUNTRIES: usize = 0x1b8;
+pub(crate) const SHOW_FOR_COUNTRY_STRIDE: usize = 4;
 pub const COMPLETION_COUNTRY: usize = 0x1d0;
 pub use game_base::raids::instance::{
     OUTCOME_CANCELED, OUTCOME_CRITICAL_SUCCESS, OUTCOME_FAILURE, OUTCOME_KEYS, OUTCOME_LIMITED_SUCCESS,

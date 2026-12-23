@@ -1,4 +1,5 @@
 
+use crate::air_kamikaze::field;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
@@ -6,7 +7,7 @@ use engine_native_memory::{
 };
 use engine_native::ccountry;
 
-pub const RECIPROCAL_DONORS: usize = 0x1410;
+pub(crate) const RECIPROCAL_DONORS: usize = 0x1410;
 
 pub use game_values::air_participants::{DONOR, ALLY, ENEMY};
 
@@ -33,14 +34,6 @@ pub struct Staged {
 impl Staged {
     pub fn bytes(&self) -> usize {
         self.counts.iter().map(|&count| count as usize * 4).sum()
-    }
-}
-
-const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
-    RecordField {
-        source_offset,
-        destination_offset,
-        len,
     }
 }
 

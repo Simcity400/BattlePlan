@@ -15,7 +15,7 @@ use crate::slots::{
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
 
-pub static FOLDER_CHOICES: Choices = Choices {
+pub(crate) static FOLDER_CHOICES: Choices = Choices {
     dataset: &FOLDERS,
     key: "",
     label: NAME.key,
@@ -27,7 +27,7 @@ pub static FOLDER_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const FOLDERS_OPTION: OptionSpec = OptionSpec {
+pub(crate) const FOLDERS_OPTION: OptionSpec = OptionSpec {
     name: "folders",
     label: "Folders",
     kind: OptionKind::Rows(&FOLDER_CHOICES),

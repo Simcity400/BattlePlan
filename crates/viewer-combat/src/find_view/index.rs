@@ -21,7 +21,7 @@ pub struct Fold<'a> {
     table: Option<&'a BTreeMap<u32, u8>>,
 }
 
-pub const UNFOLDED_QUERY: &str = "the query holds a letter outside ASCII, and the \
+pub(crate) const UNFOLDED_QUERY: &str = "the query holds a letter outside ASCII, and the \
      game's accent folding table is withheld";
 pub const UNFOLDED_NAMES: &str = "names holding letters outside ASCII are left out of \
      the results, as the game's accent folding table is withheld";

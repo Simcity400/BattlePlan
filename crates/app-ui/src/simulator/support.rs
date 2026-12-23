@@ -9,8 +9,8 @@ use crate::components::Availability;
 use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
-pub const ADD_PLANES: &str = "Add Planes";
-pub const NO_PLANES: &str = "No planes. Carrier planes fly from this country’s carriers; land-based planes join from outside.";
+pub(crate) const ADD_PLANES: &str = "Add Planes";
+pub(crate) const NO_PLANES: &str = "No planes. Carrier planes fly from this country’s carriers; land-based planes join from outside.";
 
 fn changed(desk: &mut Desk<'_>, (side, at): (usize, usize), step: Option<Id>, change: impl FnOnce(&mut Nation)) {
     desk.change(step, |setup| {

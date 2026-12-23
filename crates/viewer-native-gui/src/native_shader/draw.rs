@@ -37,7 +37,7 @@ const QUAD_LIST: Order = Order::List([3, 0, 2, 1, 2, 0]);
 const CORNERED_LIST: Order = Order::List([3, 0, 1, 1, 2, 3]);
 
 pub const SPRITE_TIME: u32 = 96;
-pub const SPRITE_ANIMATION_TIME: u32 = 100;
+pub(crate) const SPRITE_ANIMATION_TIME: u32 = 100;
 
 pub fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [u32; 2] {
     let inverse = 1.0 / ui_scale;
@@ -91,7 +91,7 @@ pub struct Bake {
 }
 
 impl Quad {
-    pub fn projected_constants(&self, viewport: [u32; 2]) -> Vec<f32> {
+    pub(crate) fn projected_constants(&self, viewport: [u32; 2]) -> Vec<f32> {
         let mut constants = self.constants.clone();
         let matrix = Matrix::from_cols_array(constants[..16].try_into().unwrap());
         let viewport = self
@@ -838,7 +838,7 @@ impl Allocation {
     }
 }
 
-pub const ANIMATION_RECORDS: Allocation = Allocation::pooled(0xA0);
+pub(crate) const ANIMATION_RECORDS: Allocation = Allocation::pooled(0xA0);
 
 fn constant_allocation(kind: &native_gui::PartKind, clocked: bool) -> Allocation {
     use native_gui::PartKind;

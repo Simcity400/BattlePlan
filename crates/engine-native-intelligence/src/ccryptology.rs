@@ -19,9 +19,9 @@ use crate::{ccountry_decryption_state as state, cintelligence_agency as agency};
 use engine_sites::Rva;
 
 #[cfg(test)]
-pub const DECRYPTION_STATE_COUNT: usize = 0x34;
+pub(crate) const DECRYPTION_STATE_COUNT: usize = 0x34;
 #[cfg(test)]
-pub const DECRYPTION_STATE_CAPACITY: usize = 0x30;
+pub(crate) const DECRYPTION_STATE_CAPACITY: usize = 0x30;
 #[cfg(test)]
 pub const SAVE_RVA: usize = 0x0149_4e50;
 

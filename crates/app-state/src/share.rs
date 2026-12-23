@@ -49,7 +49,7 @@ impl Share {
         span * self.n as f32 / self.d as f32
     }
 
-    pub fn to_f32(self) -> f32 {
+    pub(crate) fn to_f32(self) -> f32 {
         self.n as f32 / self.d as f32
     }
 
@@ -70,7 +70,7 @@ impl Share {
         Share::reduced(u128::from(self.n) * u128::from(k), u128::from(self.d))
     }
 
-    pub fn ceil_times(self, k: u32) -> u32 {
+    pub(crate) fn ceil_times(self, k: u32) -> u32 {
         (u64::from(self.n) * u64::from(k)).div_ceil(u64::from(self.d)).try_into().unwrap_or(u32::MAX)
     }
 }

@@ -33,7 +33,7 @@ impl PartialEq for Hovered {
     }
 }
 
-pub(crate) struct Hover<T> {
+pub struct Hover<T> {
     name: &'static str,
     at: AtHead,
     reads: Option<Reads<Hovered, T>>,

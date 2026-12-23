@@ -4,7 +4,7 @@ use app_capture::capture::{
 };
 use video_export::{ColorSignal, Nv12Frame};
 
-pub const LEDGER_LABEL: &str = "export NV12 conversion";
+pub(crate) const LEDGER_LABEL: &str = "export NV12 conversion";
 const PARAMS_BYTES: u64 = 32;
 const WORKGROUP: u32 = 8;
 
@@ -139,7 +139,7 @@ impl Nv12Converter {
         Ok(())
     }
 
-    pub fn encode_with_readback(
+    pub(crate) fn encode_with_readback(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,

@@ -69,7 +69,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Defines> {
     from_numbers(&crate::defines::read(layers)?)
 }
 
-pub fn from_numbers(numbers: &NumericDefines) -> io::Result<Defines> {
+pub(crate) fn from_numbers(numbers: &NumericDefines) -> io::Result<Defines> {
     let piercing = (|| -> io::Result<Piercing> {
         Ok(Piercing {
             thresholds: numbers.fixed5_array("NNavy", "NAVY_PIERCING_THRESHOLDS")?,

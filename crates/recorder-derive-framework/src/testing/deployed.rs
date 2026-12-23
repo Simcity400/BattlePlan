@@ -84,10 +84,6 @@ impl Edits {
         self
     }
 
-    pub fn unstamped(&mut self, table: TableId) -> &mut Self {
-        self.unstamped.push(table);
-        self
-    }
 }
 
 pub struct Run {

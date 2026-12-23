@@ -16,7 +16,7 @@ pub fn pick(
     )
 }
 
-pub fn ground_point(
+pub(crate) fn ground_point(
     camera: &Camera,
     screen: [f32; 2],
     viewport: [u32; 2],
@@ -112,7 +112,7 @@ fn ground(
     })))
 }
 
-pub fn free_ground(
+pub(crate) fn free_ground(
     camera: &Camera,
     screen: [f32; 2],
     viewport: [u32; 2],

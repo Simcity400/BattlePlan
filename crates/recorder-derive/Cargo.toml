@@ -11,9 +11,6 @@ doctest = false
 test = false
 bench = false
 
-[features]
-memory-labels = ["recorder-derive-equipment/memory-labels", "recorder-derive-framework/memory-labels"]
-
 [dependencies]
 content-reader-province-area.workspace = true
 content-reader-weather.workspace = true

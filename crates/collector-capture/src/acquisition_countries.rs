@@ -3,7 +3,7 @@ use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::ccountry;
 use engine_native_intelligence::country_memory::Cache;
 
-pub(crate) struct Request {
+pub struct Request {
     countries: engine_allocation::SharedBox<Cache>,
     rows: Vec<ccountry::Row>,
     links: GatherRequest<Vec<ccountry::LinkRow>>,
@@ -16,7 +16,7 @@ struct Naming {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Report {
+pub struct Report {
     pub countries: Outcome,
     pub links: GatherReport,
     pub(crate) countries_ticks: i64,
@@ -202,7 +202,7 @@ impl Request {
     }
 }
 
-pub(crate) struct TemplatesRequest {
+pub struct TemplatesRequest {
     pub(crate) workers: crate::acquisition_jobs::variant_workers::Dispatch,
     countries: engine_allocation::SharedBox<Cache>,
     templates: collector_division_templates::extended::division_templates::Captured,
@@ -213,7 +213,7 @@ pub(crate) struct TemplatesRequest {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct TemplatesReport;
+pub struct TemplatesReport;
 
 impl TemplatesRequest {
     pub(crate) fn take(

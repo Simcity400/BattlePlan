@@ -196,7 +196,7 @@ pub fn is_country(t: &Table, i: usize) -> bool {
     text_of(t, i, col::COUNTRY).is_some()
 }
 
-pub fn has_detail(m: &BreakdownModel, i: usize) -> bool {
+pub(crate) fn has_detail(m: &BreakdownModel, i: usize) -> bool {
     m.spec.0.detail(Some(&m.rows.rows()[i].key)).is_some()
 }
 
@@ -220,7 +220,7 @@ pub fn lone(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
     sole(m, tree, i).filter(|_| !has_detail(m, i))
 }
 
-pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
+pub(crate) fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
     while let Some(k) = lone(m, tree, i) {
         i = k;
     }
@@ -289,7 +289,7 @@ pub fn spread(named: usize, steps: usize) -> Vec<u8> {
     (0..named).map_while(|i| pick(i).and_then(|s| u8::try_from(s).ok())).collect()
 }
 
-pub fn named_past_other(t: &Table, rows: &[usize], keep: usize) -> usize {
+pub(crate) fn named_past_other(t: &Table, rows: &[usize], keep: usize) -> usize {
     let sizes: Vec<Option<f64>> = ranked(t, rows).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).map(|i| positive(&value_of(t, i))).collect();
     let mut tail: f64 = sizes.iter().skip(keep).flatten().sum();
     let mut smallest = sizes.iter().take(keep).rev().find_map(|s| *s);
@@ -792,6 +792,6 @@ pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Op
     out
 }
 
-pub fn plain_name(t: &Table, i: usize) -> String {
+pub(crate) fn plain_name(t: &Table, i: usize) -> String {
     name_of(t, i).map(|n| crate::breakdown::facts::name_of(n).drawn).unwrap_or_default()
 }

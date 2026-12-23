@@ -3,7 +3,7 @@ pub(super) mod bulk;
 mod logs;
 mod numbers;
 
-pub use logs::{LogCursor, LogEvent, class_of, log_rows, log_rows_at, log_span, log_state, log_state_named};
+pub use logs::{LogCursor, class_of, log_rows, log_state};
 
 use super::{
     BLOCK, FrameEntry, LIFETIMES, MISSING, PartEntry, RAW, READ, RUNS, SECOND, STRINGS, TOUCHED, TableEntry, UNRECORDED, column_stream, get_status,
@@ -13,9 +13,9 @@ use crate::{
     invalid,
     manifest::Status,
     state::Kind,
-    store::{Lists, Strings, TableState, Value},
+    store::{Lists, TableState, Value},
 };
-use engine_allocation::zstd::{Decompressor, Holder};
+use engine_allocation::zstd::Decompressor;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -26,10 +26,8 @@ use std::{
     },
 };
 
-static READER_ZSTD: Holder = Holder::new("unit reader");
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DecodeCounts {
+pub(crate) struct DecodeCounts {
     pub log_span_rows: u64,
     pub log_rows_at_rows: u64,
     pub column_cells: u64,
@@ -38,35 +36,6 @@ pub struct DecodeCounts {
 
 thread_local! {
     static DECODE_COUNTS: RefCell<Option<DecodeCounts>> = const { RefCell::new(None) };
-}
-
-pub fn counting_decodes() -> bool {
-    DECODE_COUNTS.with(|cell| cell.borrow().is_some())
-}
-
-pub fn count_decodes<T>(run: impl FnOnce() -> T) -> (T, DecodeCounts) {
-    let previous = DECODE_COUNTS.with(|cell| cell.borrow_mut().replace(DecodeCounts::default()));
-    struct Reset(Option<DecodeCounts>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            DECODE_COUNTS.with(|cell| {
-                *cell.borrow_mut() = self.0;
-            });
-        }
-    }
-    let _reset = Reset(previous);
-    let out = run();
-    let counts = DECODE_COUNTS.with(|cell| cell.borrow().unwrap_or_default());
-    (out, counts)
-}
-
-pub(super) fn record_log_span_row(columns: usize) {
-    DECODE_COUNTS.with(|cell| {
-        if let Some(counts) = cell.borrow_mut().as_mut() {
-            counts.log_span_rows += 1;
-            counts.column_cells += columns as u64;
-        }
-    });
 }
 
 pub(super) fn record_log_rows_at(rows: usize, columns: usize) {
@@ -88,7 +57,7 @@ fn record_status_block() {
 
 const PAD: usize = 16;
 
-pub const SPARE_BYTES: usize = 32 << 20;
+pub(crate) const SPARE_BYTES: usize = 32 << 20;
 
 static SPARE_CAP: AtomicUsize = AtomicUsize::new(SPARE_BYTES);
 
@@ -208,7 +177,7 @@ impl Reading {
 
     fn decompressor(&mut self) -> io::Result<&mut Decompressor> {
         if self.decompressor.is_none() {
-            self.decompressor = Some(Decompressor::new(&READER_ZSTD)?);
+            self.decompressor = Some(Decompressor::new()?);
         }
         Ok(self.decompressor.as_mut().expect("made"))
     }
@@ -840,17 +809,8 @@ impl Cursor {
         self.hour
     }
 
-
-    pub fn list_forms(&self) -> [u64; 8] {
-        self.forms
-    }
-
     pub fn advance(&mut self, to: u16, step: u16, cells: &mut TableState, written: &mut [Vec<u32>], lives: &mut Lives) -> io::Result<Advanced> {
         self.advance_by(to, step, cells, written, lives, None)
-    }
-
-    pub fn advance_seeing(&mut self, to: u16, step: u16, cells: &mut TableState, written: &mut [Vec<u32>], lives: &mut Lives, gone: Gone<'_>) -> io::Result<Advanced> {
-        self.advance_by(to, step, cells, written, lives, Some(gone))
     }
 
     fn advance_by(&mut self, to: u16, step: u16, cells: &mut TableState, written: &mut [Vec<u32>], lives: &mut Lives, mut gone: Option<Seeing<'_, '_>>) -> io::Result<Advanced> {
@@ -1444,22 +1404,6 @@ pub fn reads(entry: &TableEntry, hours: u16, first_hour: i32, each: &mut dyn FnM
     Ok(())
 }
 
-pub fn samples_held(entry: &TableEntry) -> io::Result<bool> {
-    let bytes = &entry.status;
-    let mut at = 0;
-    let runs = get_varint(bytes, &mut at)? as usize;
-    for _ in 0..runs {
-        get_varint(bytes, &mut at)?;
-        get_status(bytes, &mut at)?;
-        bytes.get(at).ok_or_else(|| invalid("A status run ends inside it"))?;
-        at += 1;
-        if get_varint(bytes, &mut at)? != 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub fn statuses(entry: &TableEntry, hours: u16, first_hour: i32, each: &mut dyn FnMut(i32, i32, Status)) -> io::Result<()> {
     record_status_block();
     let mut emit = |from: u16, until: u16, status: Status| {
@@ -1601,32 +1545,7 @@ pub fn restore(source: &dyn Extents, entry: &super::restore::RestoreEntry, kinds
     restore_into(source, entry, kinds, columns, false, false, None).map(|(table, meta, _)| (table, meta))
 }
 
-pub fn restore_keyed(source: &dyn Extents, entry: &super::restore::RestoreEntry, kinds: &[Kind], columns: &[usize]) -> io::Result<(TableState, super::restore::Meta)> {
-    restore_into(source, entry, kinds, columns, true, false, None).map(|(table, meta, _)| (table, meta))
-}
-
-pub fn restore_with_string_tables(source: &dyn Extents, entry: &super::restore::RestoreEntry, kinds: &[Kind], columns: &[usize], keyed: bool) -> io::Result<(TableState, super::restore::Meta, Vec<super::restore::StringTable>)> {
-    restore_into(source, entry, kinds, columns, keyed, true, None)
-}
-
 type Restored = (TableState, super::restore::Meta, Vec<super::restore::StringTable>);
-
-pub fn restore_text(source: &dyn Extents, entry: &super::restore::RestoreEntry, id: u32) -> io::Result<Option<Vec<u8>>> {
-    let chunk = entry.streams.iter().find(|(id, _)| *id == super::restore::META)
-        .and_then(|(_, chunks)| chunks.first()).ok_or_else(|| invalid("A restore holds no meta stream"))?;
-    reading(|reading| {
-        let (mut raw, mut prefix) = (Vec::new(), Vec::new());
-        let against = chunk_and_prefix(source, chunk, reading, &mut raw, &mut prefix)?;
-        let own = super::restore::meta_text(&raw[..chunk.frame.raw as usize], id)?;
-        if own.is_some() || !against { return Ok(own); }
-        super::restore::meta_text(&prefix, id)
-    })
-}
-
-pub fn restore_selected(source: &dyn Extents, entry: &super::restore::RestoreEntry, kinds: &[Kind], columns: &[usize], wants: &dyn Fn(u128) -> bool) -> io::Result<(TableState, Strings)> {
-    let (cells, _, strings) = restore_into(source, entry, kinds, columns, true, true, Some(wants))?;
-    Ok((cells, Strings::restored(strings)))
-}
 
 fn restore_into(source: &dyn Extents, entry: &super::restore::RestoreEntry, kinds: &[Kind], columns: &[usize], keyed: bool, lazy: bool, wants: Option<&dyn Fn(u128) -> bool>) -> io::Result<Restored> {
     use super::restore::{self as held, META, ROWS, ROWS_CHUNK};
@@ -1749,7 +1668,7 @@ impl PageEntry for super::BlockPage {
     }
 }
 
-pub fn restored_before<P: PageEntry>(pages: &[P], table: usize, at: usize) -> Option<(usize, &super::restore::RestoreEntry)> {
+pub(crate) fn restored_before<P: PageEntry>(pages: &[P], table: usize, at: usize) -> Option<(usize, &super::restore::RestoreEntry)> {
     for index in (0..=at.min(pages.len().checked_sub(1)?)).rev() {
         let entry = pages[index].table_entry(table)?;
         if let Some(restore) = &entry.restore {

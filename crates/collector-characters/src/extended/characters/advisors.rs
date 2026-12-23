@@ -1,11 +1,7 @@
 use super::*;
 use engine_allocation::{default_vec, owned_vec, reserve, reserve_exact, resize, vec};
-#[cfg(any(test, feature = "advisor_profile"))]
+#[cfg(test)]
 use std::cell::Cell;
-#[cfg(feature = "advisor_profile")]
-const DIAGNOSTIC_SLOTS: usize = 5;
-#[cfg(feature = "advisor_profile")]
-pub mod profile;
 
 pub trait Changes: Sync {
     fn quiet(&self) -> Option<(u64, u64)>;
@@ -88,8 +84,6 @@ pub struct Section {
     plan: collector_snapshots::snapshot_plan::SnapshotPlan,
     geometry: (usize, u32),
     census: bool,
-    #[cfg(feature = "advisor_profile")]
-    diagnostic: [u64; DIAGNOSTIC_SLOTS],
     current: Owned,
     previous: std::sync::Arc<Owned>,
     valid: bool,
@@ -118,8 +112,6 @@ impl Section {
             plan: collector_snapshots::snapshot_plan::SnapshotPlan::default(),
             geometry: (0, 0),
             census: false,
-            #[cfg(feature = "advisor_profile")]
-            diagnostic: [0; DIAGNOSTIC_SLOTS],
             current: Owned::new(rows, bytes, characters),
             previous: empty_owned(),
             valid: false,
@@ -516,10 +508,6 @@ impl Section {
                 }));
         self.counts = Counts::default();
         if self.plan.begin(&counted, certified) {
-            #[cfg(feature = "advisor_profile")]
-            {
-                self.diagnostic = counted.plan.get();
-            }
             if before != observer.quiet() {
                 self.valid = false;
                 self.result = ReadResult::rows(Outcome::Unavailable {
@@ -811,10 +799,6 @@ impl Section {
         }
         if before != observer.quiet() {
             batch.fail("advisor mutated during acquisition");
-        }
-        #[cfg(feature = "advisor_profile")]
-        {
-            self.diagnostic = counted.plan.get();
         }
         self.result = batch.result();
         if !self.plan.finish(
@@ -2013,7 +1997,7 @@ impl Cache {
         value
     }
 
-    pub fn with_modifier_demand(demand: cadvisor::ModifierDemand) -> Self {
+    pub(crate) fn with_modifier_demand(demand: cadvisor::ModifierDemand) -> Self {
         Self {
             sections: [
                 Section::with_capacity(0, 0, 0),
@@ -2164,10 +2148,6 @@ impl Cache {
         self.content = fresh_content();
         self.counts = Counts::default();
         self.result = ReadResult::rows(Outcome::Rows { len: 0 });
-        #[cfg(feature = "advisor_profile")]
-        let mut measurements = [[0; 11]; 2];
-        #[cfg(feature = "advisor_profile")]
-        let mut measurement_iter = measurements.iter_mut();
         let result = (|| {
             let sources = match loaned {
                 Some(roles) => [
@@ -2192,8 +2172,6 @@ impl Cache {
             let mut len = 0;
             let mut unread = 0_u32;
             for (section, source) in self.sections.iter_mut().zip(sources) {
-                #[cfg(feature = "advisor_profile")]
-                let stamp = profile::Stamp::start();
                 if let Some(static_obs) = static_observer
                     && lanes > 1
                 {
@@ -2209,17 +2187,6 @@ impl Cache {
                     );
                 } else {
                     section.capture_section_mode(memory, context, observer, source, unread != 0);
-                }
-                #[cfg(feature = "advisor_profile")]
-                {
-                    let elapsed = stamp.finish();
-                    let sample = measurement_iter.next().unwrap();
-                    sample[..2].copy_from_slice(&elapsed);
-                    sample[2] = section.counts.read;
-                    sample[3] = section.counts.reused;
-                    sample[4] = section.counts.planned;
-                    sample[5..10].copy_from_slice(&section.diagnostic);
-                    sample[10] = section.characters as u64;
                 }
                 self.counts.planned += section.counts.planned;
                 self.counts.reused += section.counts.reused;
@@ -2258,8 +2225,6 @@ impl Cache {
             }
             Ok(())
         })();
-        #[cfg(feature = "advisor_profile")]
-        profile::record(measurements);
         if let Err(reason) = result {
             self.result = ReadResult::rows(Outcome::Unavailable { reason });
             for section in &mut self.sections {
@@ -2468,15 +2433,11 @@ impl<M: Memory> Memory for Prefetched<'_, M> {
 
 struct Counted<'a, M> {
     memory: &'a M,
-    #[cfg(feature = "advisor_profile")]
-    plan: Cell<[u64; DIAGNOSTIC_SLOTS]>,
 }
 impl<'a, M> Counted<'a, M> {
     fn new(memory: &'a M) -> Self {
         Self {
             memory,
-            #[cfg(feature = "advisor_profile")]
-            plan: Cell::new([0; DIAGNOSTIC_SLOTS]),
         }
     }
 }
@@ -2489,35 +2450,7 @@ impl<M: Memory> Memory for Counted<'_, M> {
         plan: &engine_native_memory::read_plan::PreparedPlan,
         destination: &mut [u8],
     ) -> Option<engine_native_memory::read_plan::Outcome> {
-        #[cfg(feature = "advisor_profile")]
-        use engine_native_memory::read_plan::Outcome as PlanOutcome;
-        #[cfg(feature = "advisor_profile")]
-        let stamp = profile::Stamp::start();
         let result = self.memory.execute_read_plan(plan, destination);
-        #[cfg(feature = "advisor_profile")]
-        {
-            let elapsed = stamp.finish();
-            let (kind, read) = match result {
-                Some(PlanOutcome::Complete) => (1, None),
-                Some(PlanOutcome::ControlChanged { completed_reads }) => (
-                    2,
-                    completed_reads
-                        .checked_sub(1)
-                        .and_then(|i| plan.reads().get(i)),
-                ),
-                Some(PlanOutcome::ReadFailed { completed_reads }) => {
-                    (3, plan.reads().get(completed_reads))
-                }
-                None => (4, None),
-            };
-            self.plan.set([
-                elapsed[0],
-                elapsed[1],
-                kind,
-                read.map_or(0, |r| r.address as u64),
-                read.map_or(0, |r| r.len as u64),
-            ]);
-        }
         result
     }
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {

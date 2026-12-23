@@ -1,7 +1,7 @@
 
 use super::Fact;
 
-pub fn organisation_warning_value(threshold: i64, maximum_organisation: i64) -> Fact<i64> {
+pub(crate) fn organisation_warning_value(threshold: i64, maximum_organisation: i64) -> Fact<i64> {
     let adjusted = threshold.wrapping_mul(10_000_000) / 100_000;
     if maximum_organisation == 0
         || (adjusted as u64).wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc

@@ -69,7 +69,7 @@ pub fn fonts() -> egui::FontDefinitions {
     platform::stamps::span("fonts: egui definitions", || fonts_for(&Default::default(), None))
 }
 
-pub const SYMBOL_FALLBACK: &str = "Manrope";
+pub(crate) const SYMBOL_FALLBACK: &str = "Manrope";
 
 pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text::Catalogue>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();

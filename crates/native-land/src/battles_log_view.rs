@@ -58,7 +58,7 @@ fn side_flags(labels: &Labels, cell: &Cell, hour: i32) -> Vec<Who> {
         .collect()
 }
 
-pub const BATTLE_OF: &str = "Battle of";
+pub(crate) const BATTLE_OF: &str = "Battle of";
 
 pub fn ordinal(number: u64) -> String {
     let suffix = match (number % 100, number % 10) {
@@ -71,7 +71,7 @@ pub fn ordinal(number: u64) -> String {
     format!("{number}{suffix}")
 }
 
-pub fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
+pub(crate) fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
     let Some(name) = place.text() else { return place.clone() };
     let Some(number) = number.value().and_then(Value::measured).and_then(|n| u64::try_from(n.trunc()).ok()).filter(|&n| n > 0) else {
         return place.clone();
@@ -88,9 +88,9 @@ pub fn battle_title(place: &TextValue, number: &Cell) -> TextValue {
 }
 
 pub const ATTACKERS: &str = "Attackers";
-pub const DEFENDERS: &str = "Defenders";
+pub(crate) const DEFENDERS: &str = "Defenders";
 pub const DIVISIONS: &str = "Divisions";
-pub const AT_START: &str = "At The Battle's Start";
+pub(crate) const AT_START: &str = "At The Battle's Start";
 
 fn tips(cells: &[Cell]) -> Vec<TipLine> {
     let counted_at_start = cells.get(battles_log::DIVISIONS_AT).and_then(Cell::text).and_then(TextValue::text).is_some();
@@ -129,7 +129,7 @@ fn status(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
     (Status { word, mark, tone }, live)
 }
 
-pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let chosen = filter(options);
     let mut t = TableBuilder::log(hour, None);

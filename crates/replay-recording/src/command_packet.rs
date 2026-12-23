@@ -197,13 +197,11 @@ impl Phase {
     }
 }
 
-static ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("command_packet");
-
 pub struct Unpacker(engine_allocation::zstd::Decompressor);
 
 impl Unpacker {
     pub fn new() -> io::Result<Self> {
-        Ok(Self(engine_allocation::zstd::Decompressor::new(&ZSTD)?))
+        Ok(Self(engine_allocation::zstd::Decompressor::new()?))
     }
 
     pub fn unpack(&mut self, packet: &Packet) -> io::Result<Batch> {
@@ -269,7 +267,7 @@ impl Packet {
             return Err(invalid("command packet exceeds record bound"));
         }
         let compressed = if raw.len() > 1024 {
-            let mut compressor = engine_allocation::zstd::Compressor::new(&ZSTD, 3)?;
+            let mut compressor = engine_allocation::zstd::Compressor::new(3)?;
             let mut out = engine_allocation::vec(engine_allocation::zstd::bound(raw.len()))?;
             compressor.compress_append(raw, &mut out)?;
             Some(out)
@@ -300,7 +298,7 @@ impl Packet {
         let mut raw = engine_allocation::vec(expected)?;
         let written = match decompressor {
             Some(decompressor) => decompressor.decompress_append(&self.data, &mut raw)?,
-            None => engine_allocation::zstd::Decompressor::new(&ZSTD)?
+            None => engine_allocation::zstd::Decompressor::new()?
                 .decompress_append(&self.data, &mut raw)?,
         };
         if written != expected {

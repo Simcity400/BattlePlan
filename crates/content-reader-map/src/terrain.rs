@@ -5,7 +5,7 @@ use content_reader_parser::fields::invalid;
 
 pub use content_reader_script::terrain::*;
 
-pub fn definition_paths(
+pub(crate) fn definition_paths(
     layers: &ResolvedLayers,
 ) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
     layers.directory_files(DEFINITIONS_DIRECTORY, ".txt")

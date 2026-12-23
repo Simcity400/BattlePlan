@@ -221,10 +221,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 effective.user.unwrap_or_default(),
             );
             if content_reader_layers::install_dirs() != next_dirs {
-                let held = content_reader_layers::install_dirs();
-                content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
-                content_reader_layers::release_playback_caches();
-                shell.content_changed(&held);
+                shell.change_content(next_dirs);
             }
             shell.write(Doc::Settings, token, *document, share);
         }

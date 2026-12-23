@@ -8,7 +8,7 @@ use replay_frame::frame::DecodedFrame;
 use viewer_counters::counters::Shown;
 
 
-pub(crate) type Head<'a> = Option<&'a Views>;
+pub type Head<'a> = Option<&'a Views>;
 
 const PACE: Pace = Pace::Step;
 
@@ -127,14 +127,9 @@ impl Default for HeadRows {
     }
 }
 
-fn read_at<T>(at: &mut AtHead, head: Head<'_>, today: Option<&DecodedFrame>, mut read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-    match head {
-        Some(views) => {
-            let rows = at.frame(views)?;
-            at.discover(|| read(&rows))
-        }
-        None => today.map(read),
-    }
+fn read_at<T>(at: &mut AtHead, head: Head<'_>, mut read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+    let rows = at.frame(head?)?;
+    at.discover(|| read(&rows))
 }
 
 impl HeadRows {
@@ -142,24 +137,24 @@ impl HeadRows {
         self.clicks.keep(views);
     }
 
-    pub(crate) fn units<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.units, head, today, read)
+    pub(crate) fn units<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.units, head, read)
     }
 
-    pub(crate) fn arrows<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.arrows, head, today, read)
+    pub(crate) fn arrows<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.arrows, head, read)
     }
 
-    pub(crate) fn air<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.air, head, today, read)
+    pub(crate) fn air<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.air, head, read)
     }
 
-    pub(crate) fn fleets<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.fleets, head, today, read)
+    pub(crate) fn fleets<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.fleets, head, read)
     }
 
-    pub(crate) fn walk<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.walk, head, today, read)
+    pub(crate) fn walk<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.walk, head, read)
     }
 
     pub(crate) fn walk_hour(&mut self, head: Head<'_>) -> Option<Hour> {
@@ -167,11 +162,11 @@ impl HeadRows {
     }
 
     pub(crate) fn find<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.find, Some(head?), None, read)
+        read_at(&mut self.find, head, read)
     }
 
-    pub(crate) fn cursor<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.cursor, head, today, read)
+    pub(crate) fn cursor<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.cursor, head, read)
     }
 
     pub(crate) fn unit_order(&mut self, head: Head<'_>) -> Option<super::selection_input::ClientOrder> {
@@ -186,15 +181,15 @@ impl HeadRows {
         Some(read)
     }
 
-    pub(crate) fn map<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        read_at(&mut self.map, head, today, read)
+    pub(crate) fn map<T>(&mut self, head: Head<'_>, read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        read_at(&mut self.map, head, read)
     }
 
     pub(crate) fn four_buttons(&mut self, head: Head<'_>, document: &Document) -> bool {
         if head.is_none() {
             return super::picker::four_buttons(document);
         }
-        if let Some(four) = self.map(head, None, super::picker::four_buttons_at) {
+        if let Some(four) = self.map(head, super::picker::four_buttons_at) {
             self.four = Some(four);
         }
         self.four.unwrap_or(true)
@@ -223,8 +218,8 @@ impl HeadRows {
         self.clicks.declare(&needs);
     }
 
-    pub(crate) fn clicks<T>(&mut self, head: Head<'_>, today: Option<&DecodedFrame>, mut read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
-        let Some(views) = head else { return today.map(read) };
+    pub(crate) fn clicks<T>(&mut self, head: Head<'_>, mut read: impl FnMut(&DecodedFrame) -> T) -> Option<T> {
+        let views = head?;
         let (branch, hour) = self.click_at?;
         let rows = self.clicks.frame_of(views, hour).filter(|rows| rows.branch == branch)?;
         let (value, missed) = replay_frame::frame::discovering_fields(|| read(&rows));

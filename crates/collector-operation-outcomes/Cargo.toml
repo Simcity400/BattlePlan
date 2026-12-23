@@ -11,7 +11,6 @@ license.workspace = true
 doctest = false
 
 [features]
-default = []
 test-support = ["dep:collector-test-support"]
 
 [dependencies]
@@ -44,7 +43,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-operation-outcomes = { workspace = true, features = ["default", "test-support"] }
+collector-operation-outcomes = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-native-naval = { workspace = true, features = ["test-support"] }
@@ -55,7 +54,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-operation-outcomes = { workspace = true, features = ["default", "test-support"] }
+collector-operation-outcomes = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-native-naval = { workspace = true, features = ["test-support"] }

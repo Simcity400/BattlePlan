@@ -22,7 +22,7 @@ pub enum FlagSearch {
     Absent(Searched),
 }
 
-pub fn flag_cells(layers: &content_reader_layers::ResolvedLayers) -> io::Result<[[u32; 2]; 3]> {
+pub(crate) fn flag_cells(layers: &content_reader_layers::ResolvedLayers) -> io::Result<[[u32; 2]; 3]> {
     let recorded = crate::catalogue::defines_for_layers(layers)?;
     let graphics = content_reader_defines::defines::graphics_for(&recorded, layers);
     layers.graphics_define("flag cells", &graphics, &recorded, |defines| {
@@ -59,7 +59,7 @@ struct Reported {
 }
 
 #[derive(Default)]
-pub struct FlagCache {
+pub(crate) struct FlagCache {
     files: Arc<FlagFiles>,
     reported: Reported,
 }
@@ -170,7 +170,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-pub fn find_flag(
+pub(crate) fn find_flag(
     layers: &content_reader_layers::ResolvedLayers,
     sets: &[FlagSet],
     cells: &[[u32; 2]; 3],

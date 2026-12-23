@@ -41,7 +41,7 @@ impl Step {
         }
     }
 
-    pub fn nests_in(self, coarser: Step) -> bool {
+    pub(crate) fn nests_in(self, coarser: Step) -> bool {
         let per = |unit: Unit| match unit {
             Unit::Year => None,
             Unit::Month => Some(months_per_year()),
@@ -138,7 +138,7 @@ pub fn boundaries(step: Step, from: f64, to: f64) -> Vec<f64> {
     out
 }
 
-pub fn year_start(hour: i32) -> bool {
+pub(crate) fn year_start(hour: i32) -> bool {
     game_date(hour).is_some_and(|d| d.month == 1 && d.day == 1 && d.hour == 1)
 }
 
@@ -224,7 +224,7 @@ fn spanned_years(axis: Axis<'_>) -> usize {
     }
 }
 
-pub fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Step {
+pub(crate) fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Step {
     let per_hour = f64::from(axis.width) / f64::from((axis.to - axis.from).max(1));
     label_step(per_hour, axis.finest, |s| widest(s, axis.short, measure), &ladder(st), st.tick_gap)
 }

@@ -11,7 +11,7 @@ use crate::{
     gui::native::sprites::{self, SpriteFacts, SpriteKind, Sprites},
 };
 
-pub fn content_path(raw: &str) -> String {
+pub(crate) fn content_path(raw: &str) -> String {
     let mut path = String::with_capacity(raw.len());
     for part in raw.split(['/', '\\']).filter(|part| !part.is_empty()) {
         if !path.is_empty() {
@@ -1528,7 +1528,7 @@ impl SpriteSet {
     }
 }
 
-pub const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
+pub(crate) const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
 
 const MISSES: &str = "\0what a replaced file dropped";
 
@@ -1546,7 +1546,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
     let cached = layers.product("sprite set lazy", 1, &[], |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("lazy_sprite_index/v4");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         let key = hasher.finish();
         let cache_path = layers.cache_entry_path_for("gfx", "lazy_sprites", key);
         if let Some(ref path) = cache_path

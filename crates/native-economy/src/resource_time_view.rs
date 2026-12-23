@@ -24,7 +24,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     series::step(&look(), &Lines::parts(options, beside, &PARTS).balance(), slice, model, gains, hour)
 }
 
-pub static TIME_VIEW: View = View {
+pub(crate) static TIME_VIEW: View = View {
     kind: "resource-balance",
     view: "time",
     title: "Resource Balance",

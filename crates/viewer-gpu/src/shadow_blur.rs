@@ -8,7 +8,7 @@ use content_reader_image::native::Decode;
 use shader_pipeline::{binding, gpu, library::Effect};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 fn refuse(reason: impl Into<String>) -> io::Error {
     io::Error::other(format!(
@@ -40,7 +40,7 @@ pub fn constants(extent: u32, height: f32) -> [f32; 8] {
     ]
 }
 
-pub const SOURCE_SLOT: u32 = 0;
+pub(crate) const SOURCE_SLOT: u32 = 0;
 
 pub struct Blur {
     pipelines: [Arc<gpu::Pipeline>; 2],

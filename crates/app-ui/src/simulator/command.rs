@@ -8,10 +8,10 @@ use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Menu, build};
 
-pub const NO_ADMIRAL: &str = "No Admiral";
-pub const ADD_HEADQUARTERS: &str = "Add Headquarters";
-pub const NO_HEADQUARTERS: &str = "An admiral at a headquarters helps every ship of this country in range.";
-pub const NONE_LISTED: &str = "Choose a fleet with its own admirals, or set the skills below.";
+pub(crate) const NO_ADMIRAL: &str = "No Admiral";
+pub(crate) const ADD_HEADQUARTERS: &str = "Add Headquarters";
+pub(crate) const NO_HEADQUARTERS: &str = "An admiral at a headquarters helps every ship of this country in range.";
+pub(crate) const NONE_LISTED: &str = "Choose a fleet with its own admirals, or set the skills below.";
 
 pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
     let c = m.kit.c;

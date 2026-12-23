@@ -77,7 +77,7 @@ impl Patch {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct ReconcileStats {
+pub(crate) struct ReconcileStats {
     pub marks_built: usize,
     pub records_built: usize,
     pub groups: usize,

@@ -5,7 +5,7 @@ use replay_data::{
 };
 use replay_frame::KEYFRAME_INTERVAL;
 
-pub const ANCHOR_HOURS: i32 = 6 * KEYFRAME_INTERVAL as i32;
+pub(crate) const ANCHOR_HOURS: i32 = 6 * KEYFRAME_INTERVAL as i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Words {

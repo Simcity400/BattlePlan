@@ -396,7 +396,7 @@ impl Volumes {
         Ok(())
     }
 
-    pub fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors> {
+    pub(crate) fn snow_factors(&self, snow: &[Option<i64>]) -> io::Result<SnowFactors> {
         SnowFactors::try_from_iter(
             self.boxes.len(),
             self.boxes.iter().map(|volume| {

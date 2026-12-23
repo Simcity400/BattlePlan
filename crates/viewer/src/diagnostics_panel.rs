@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 
-pub fn tooltip_warning_lines(
+pub(crate) fn tooltip_warning_lines(
     refused: &BTreeMap<String, usize>,
 ) -> impl Iterator<Item = String> + '_ {
     refused

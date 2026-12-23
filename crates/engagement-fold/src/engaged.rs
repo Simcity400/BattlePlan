@@ -64,7 +64,7 @@ impl Engaged {
         }
     }
 
-    pub fn of_code(code: u8) -> Option<Self> {
+    pub(crate) fn of_code(code: u8) -> Option<Self> {
         Some(match code {
             0 => Self::No,
             1 => Self::Yes,
@@ -708,7 +708,7 @@ pub struct History {
 }
 
 impl History {
-    pub fn advance_reporting(
+    pub(crate) fn advance_reporting(
         &mut self,
         sample: Sample<'_>,
         continuity: Continuity,
@@ -1214,7 +1214,7 @@ impl History {
         self.previous.as_ref().map(|previous| &previous.snapshot)
     }
 
-    pub fn carries_unavailable(&self) -> bool {
+    pub(crate) fn carries_unavailable(&self) -> bool {
         self.previous.as_ref().is_some_and(|previous| previous.sides.values().any(|kept| matches!(kept.added, Trigger::Unavailable(_))))
     }
 

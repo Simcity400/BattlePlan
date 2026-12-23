@@ -43,7 +43,7 @@ collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-naval-movement = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["default", "test-support"] }
+collector-observers = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 
 [lints]

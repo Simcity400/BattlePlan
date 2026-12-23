@@ -21,7 +21,7 @@ pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The 
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that owns the division").label("Flag");
 pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "On a division's row, the recorded medal total of its history; on an award row, how many times that medal was awarded").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
-pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name from NMilitary.UNIT_EXP_LEVELS and localisation").label("Level");
+pub(crate) const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name from NMilitary.UNIT_EXP_LEVELS and localisation").label("Level");
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties").unit("Casualties");
 
 pub const COLUMNS: [ColumnSpec; 10] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY, FLAG, MEDALS, EXPERIENCE, LEVEL_NAME, CASUALTIES];
@@ -109,9 +109,6 @@ pub struct Decorated {
 }
 
 impl Decorated {
-    pub fn new(names: Arc<Names>) -> Self {
-        Self::with_definitions(names, Arc::new(Definitions::default()))
-    }
 
     pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {

@@ -5,7 +5,7 @@ pub const WIDTH: f64 = 360.0;
 pub fn width(type_factor: f32) -> f64 {
     WIDTH * f64::from(type_factor.max(1.0))
 }
-pub const OPENING_HEIGHT: f64 = 120.0;
+pub(crate) const OPENING_HEIGHT: f64 = 120.0;
 const MARGIN: f64 = 12.0;
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 
@@ -18,7 +18,7 @@ pub struct Prompt {
 }
 
 #[derive(Default)]
-pub struct Prompts {
+pub(crate) struct Prompts {
     asked: Vec<Prompt>,
     next: u64,
 }
@@ -145,7 +145,7 @@ pub struct Alerts {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AlertKey {
+pub(crate) struct AlertKey {
     title: String,
     scope: Option<String>,
 }

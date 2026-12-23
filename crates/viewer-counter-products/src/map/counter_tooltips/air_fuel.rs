@@ -14,7 +14,7 @@ const MAXIMUM_MISSIONS: usize = 18;
 const FUEL_KEY: u32 =
     engine_executable::native_values::country::AIR_MODIFIER_KEYS[air_detection::CountryModifier::Fuel as usize];
 
-pub(crate) struct Defines {
+pub struct Defines {
     costs: Result<Vec<i64>, String>,
     thresholds: Result<Vec<i64>, String>,
     weight: Result<i64, String>,

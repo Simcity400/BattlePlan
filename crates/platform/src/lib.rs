@@ -32,6 +32,16 @@ impl Layout {
         }
     }
 
+    const fn below_home(self, folder: Folder) -> &'static str {
+        match (self, folder) {
+            (Self::Windows, Folder::Config) => "AppData/Roaming",
+            (Self::Windows, Folder::Data | Folder::Cache) => "AppData/Local",
+            (Self::Xdg, Folder::Config) => ".config",
+            (Self::Xdg, Folder::Data) => ".local/share",
+            (Self::Xdg, Folder::Cache) => ".cache",
+        }
+    }
+
     pub fn locate(self, folder: Folder, env: impl Fn(&str) -> Option<OsString>) -> io::Result<PathBuf> {
         let absolute = |name: &str| env(name).map(PathBuf::from).filter(|path| path.is_absolute());
         let base = match (self, folder) {
@@ -40,14 +50,14 @@ impl Layout {
                 absolute("LOCALAPPDATA").ok_or_else(|| unset("LOCALAPPDATA"))?
             }
             (Self::Xdg, _) => {
-                let (variable, fallback) = match folder {
-                    Folder::Config => ("XDG_CONFIG_HOME", ".config"),
-                    Folder::Data => ("XDG_DATA_HOME", ".local/share"),
-                    Folder::Cache => ("XDG_CACHE_HOME", ".cache"),
+                let variable = match folder {
+                    Folder::Config => "XDG_CONFIG_HOME",
+                    Folder::Data => "XDG_DATA_HOME",
+                    Folder::Cache => "XDG_CACHE_HOME",
                 };
                 match absolute(variable) {
                     Some(path) => path,
-                    None => absolute("HOME").ok_or_else(|| unset("HOME"))?.join(fallback),
+                    None => absolute("HOME").ok_or_else(|| unset("HOME"))?.join(self.below_home(folder)),
                 }
             }
         };
@@ -84,7 +94,24 @@ impl Folders {
     }
 
     pub fn from_env() -> Self {
-        Self::locate(Layout::CURRENT, |name| std::env::var_os(name))
+        let folders = Self::locate(Layout::CURRENT, |name| std::env::var_os(name));
+        if cfg!(debug_assertions) {
+            folders.refuse_the_users_own();
+        }
+        folders
+    }
+
+    fn refuse_the_users_own(&self) {
+        let Some(home) = std::env::home_dir() else { return };
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        for folder in [Folder::Config, Folder::Data, Folder::Cache] {
+            let own = home.join(Layout::CURRENT.below_home(folder));
+            if let Ok(found) = self.get(folder)
+                && found.parent().is_some_and(|base| real(base) == real(&own))
+            {
+                panic!("{} is the user's own folder, and this build is only for tests: start it with the folders of platform::redirect", found.display());
+            }
+        }
     }
 
     pub fn under(config: &Path, local: &Path) -> Self {

@@ -21,9 +21,9 @@ fn conditional_marker(token: u32) -> bool {
         .into_iter()
         .any(|marker| fixed(marker) == Ok(token))
 }
-pub static REGISTERED_EFFECTS: RuntimeTable<&'static [(u32, &'static str)]> =
+pub(crate) static REGISTERED_EFFECTS: RuntimeTable<&'static [(u32, &'static str)]> =
     RuntimeTable::new(|| view(|tables| &tables.registries, |table| &table.effects[..]));
-pub static EFFECT_CLASSES: RuntimeTable<&'static [(u32, u64, u64)]> = RuntimeTable::new(|| {
+pub(crate) static EFFECT_CLASSES: RuntimeTable<&'static [(u32, u64, u64)]> = RuntimeTable::new(|| {
     view(
         |tables| &tables.registries,
         |table| &table.effect_classes[..],

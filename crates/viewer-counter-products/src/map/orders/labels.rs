@@ -25,7 +25,7 @@ pub struct LabelInputs<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct OrderName<'a> {
+pub(crate) struct OrderName<'a> {
     pub prefix: &'a [u8],
     pub name: &'a [u8],
     pub first: &'a [u8],
@@ -55,7 +55,7 @@ fn localise(
         .map_err(|refusal| refusal.to_string())
 }
 
-pub fn order_name(localisation: &Localisation, name: &OrderName<'_>) -> Result<String, String> {
+pub(crate) fn order_name(localisation: &Localisation, name: &OrderName<'_>) -> Result<String, String> {
     let mut out = String::new();
     if !name.prefix.is_empty() {
         out.push_str(&localise(localisation, name.prefix, &[])?);
@@ -81,7 +81,7 @@ pub fn order_name(localisation: &Localisation, name: &OrderName<'_>) -> Result<S
 }
 
 #[derive(Clone, Copy)]
-pub struct Composer<'a> {
+pub(crate) struct Composer<'a> {
     pub localisation: &'a Localisation,
     pub order_type: i32,
     pub name: OrderName<'a>,
@@ -157,7 +157,7 @@ impl Composer<'_> {
         drawable(text)
     }
 
-    pub fn drawn_with_transports(
+    pub(crate) fn drawn_with_transports(
         &self,
         variant: Variant,
         controls: usize,

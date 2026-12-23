@@ -16,7 +16,7 @@ const MEMBER2: usize = 0x34000;
 const NAMES: usize = 0x35000;
 const OOB_TABLE: usize = 0x60000;
 const OOB_BUCKETS: usize = 0x61000;
-pub const OOB_GROUP: usize = 0x62000;
+pub(crate) const OOB_GROUP: usize = 0x62000;
 const OOB_MEMBERS: usize = 0x63000;
 const OOB_MEMBER: usize = 0x650b8;
 const OOB_UNIT: usize = 0x65000;
@@ -397,7 +397,7 @@ pub fn assert_captured_matches_direct(captured: &super::Captured, direct: &Split
 }
 
 thread_local! {
-    pub static OOB_PER_FIELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OOB_PER_FIELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -405,7 +405,7 @@ mod staged {
     use super::super::{NavalCopyContext, NavalCopyReport, NavalJob, WingMemberships};
     use super::*;
 
-    pub fn stage_wings(memory: &impl Memory, job: &mut NavalJob) {
+    pub(crate) fn stage_wings(memory: &impl Memory, job: &mut NavalJob) {
         let mut wings = wing_census(memory);
         job.install_wings(WingMemberships {
             theatres_active: wings.theatres_active,
@@ -469,7 +469,7 @@ mod staged {
         split
     }
 
-    pub fn split_registry(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
+    pub(crate) fn split_registry(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
         let ctx = NavalCopyContext {
             hour: 0,
             force_full: true,

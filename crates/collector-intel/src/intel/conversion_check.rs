@@ -216,39 +216,3 @@ where
         }
     }
 }
-
-#[cfg(feature = "conversion_check")]
-static CHECK: std::sync::Mutex<Check> = std::sync::Mutex::new(Check::new());
-
-#[cfg(feature = "conversion_check")]
-pub fn record(
-    baselines: VariableBaselines<'_>,
-    reference: &[TableInput; 3],
-    inputs: &[TableInput; 3],
-) {
-    CHECK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .record(baselines, reference, inputs);
-}
-
-#[cfg(feature = "conversion_check")]
-pub fn status() -> impl serde::Serialize {
-    let check = *CHECK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::status::status!({
-        "table": "ScriptVariables",
-        "hours": check.hours,
-        "hours_differing": check.hours_differing,
-        "differences": check.differences,
-        "first": crate::status::sequence(check.first.into_iter().flatten().map(|difference| {
-            crate::status::status!({
-                "hour": difference.hour,
-                "scope_kind": difference.scope.map(|scope| scope.0),
-                "scope_id": difference.scope.map(|scope| scope.1),
-                "column": difference.column,
-            })
-        })),
-    })
-}

@@ -1,7 +1,7 @@
 
 use super::{ScalarKind, VertexInput};
 mod native;
-pub use native::{NativeBuffer, PackedBuffers, pack_native};
+pub use native::{NativeBuffer, pack_native};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Declaration {

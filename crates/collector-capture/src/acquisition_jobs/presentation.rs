@@ -8,11 +8,11 @@ pub(crate) use final_inputs::FinalInputsDispatch;
 pub(crate) use inputs::PresentationInputs;
 pub(crate) use stitch::PresentationFanIn;
 
-pub(crate) struct RangeTicket {
+pub struct RangeTicket {
     pub ticket: Ticket,
     pub(crate) parked: bool,
 }
-pub(crate) struct PresentationDispatch {
+pub struct PresentationDispatch {
     executor: Weak<collector_workers::acquisition::Pool<Job, Report>>,
     calibration: Option<Arc<SharedCalibration>>,
     parts: [Option<RangeTicket>; division_presentation::MAX_STATUS_PARTS],

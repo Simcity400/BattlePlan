@@ -14,7 +14,7 @@ const FALLBACK: u32 = 0x8000_0000;
 
 pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The autonomy level's id as the game spells it").label("Level ID");
 
-pub static AUTONOMY_TIERS: Descriptor = Descriptor {
+pub(crate) static AUTONOMY_TIERS: Descriptor = Descriptor {
     name: "diplomacy.autonomy-tiers",
     version: 1,
     title: "Autonomy levels by number",
@@ -51,7 +51,7 @@ fn placed(definitions: &Definitions, token: &str) -> Option<u32> {
     u32::try_from(at).ok().and_then(|at| at.checked_add(1)).filter(|&part| part < FALLBACK)
 }
 
-pub fn tier_part(definitions: &Definitions, token: &str) -> u32 {
+pub(crate) fn tier_part(definitions: &Definitions, token: &str) -> u32 {
     placed(definitions, token).unwrap_or_else(|| hashed(token))
 }
 
@@ -71,7 +71,7 @@ pub fn columns() -> Vec<Column> {
     AUTONOMY_TIERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
-pub struct AutonomyTiers {
+pub(crate) struct AutonomyTiers {
     shown: Shown<u64>,
     names: Arc<Names>,
     definitions: Arc<Definitions>,

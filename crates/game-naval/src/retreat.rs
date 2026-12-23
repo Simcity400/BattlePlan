@@ -28,7 +28,7 @@ pub struct Withdrawal {
     pub enemy_factor: i64,
 }
 
-pub fn strength_floor(rules: &Rules, risk: Risk, role: Role) -> i64 {
+pub(crate) fn strength_floor(rules: &Rules, risk: Risk, role: Role) -> i64 {
     let floor = match risk {
         Risk::DoNotEngage | Risk::Low => rules.retreat_strength[0],
         Risk::Medium => rules.retreat_strength[1],

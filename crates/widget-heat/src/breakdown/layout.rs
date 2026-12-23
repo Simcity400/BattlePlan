@@ -126,7 +126,7 @@ pub struct BreakdownLayout {
 }
 
 impl BreakdownLayout {
-    pub fn shows_whole(&self, piece: &Piece) -> bool {
+    pub(crate) fn shows_whole(&self, piece: &Piece) -> bool {
         !self.cut.iter().chain(self.list.iter().flat_map(|l| &l.cut)).any(|p| p == piece)
     }
 
@@ -233,11 +233,11 @@ pub fn ground(cx: &Ctx<'_>) -> Color {
     cx.ink(scene_style::ColourRole::GlassPanelFlat)
 }
 
-pub fn drawn_over(fill: Color, dim: bool, under: Color, cx: &Ctx<'_>) -> Color {
+pub(crate) fn drawn_over(fill: Color, dim: bool, under: Color, cx: &Ctx<'_>) -> Color {
     widget_core::ctx::over(dimmed(fill, dim, cx), under)
 }
 
-pub fn ink_on(fill: Color, dim: bool, cx: &Ctx<'_>) -> Color {
+pub(crate) fn ink_on(fill: Color, dim: bool, cx: &Ctx<'_>) -> Color {
     on_fill(drawn_over(fill, dim, ground(cx), cx), cx)
 }
 
@@ -245,7 +245,7 @@ pub fn dimmed(c: Color, on: bool, cx: &Ctx<'_>) -> Color {
     if on { c.with_alpha(cx.styles.breakdown.dim_opacity) } else { c }
 }
 
-pub fn text_mark(key: Key, x: f32, top: f32, height: f32, text: ShapedText, ink: Color) -> Mark {
+pub(crate) fn text_mark(key: Key, x: f32, top: f32, height: f32, text: ShapedText, ink: Color) -> Mark {
     let y = baseline(top, height, &text);
     Mark::Text { key, origin: Point::new(x.round(), y), text, ink }
 }
@@ -255,7 +255,7 @@ pub(super) fn labelled<'a>(level: &'a Level, id: &str) -> Option<&'a Piece> {
         .find(|p| piece_key(&p.piece) == id).map(|p| &p.piece)
 }
 
-pub fn piece_key(p: &Piece) -> String {
+pub(crate) fn piece_key(p: &Piece) -> String {
     match p {
         Piece::Row(k) => k.as_str().to_owned(),
         Piece::Other { parent, from } => format!("~other:{}:{from}", parent.as_ref().map_or("", |k| k.as_str())),
@@ -275,7 +275,7 @@ pub fn hovered(state: &BreakdownState, form: Form) -> Option<&Piece> {
     if form == Form::Ring { focus.or(hover) } else { hover.or(focus) }
 }
 
-pub fn share_drawn(s: &Shown) -> Option<String> {
+pub(crate) fn share_drawn(s: &Shown) -> Option<String> {
     s.share.map(facts::share_text)
 }
 
@@ -293,11 +293,11 @@ impl Cx<'_, '_> {
         self.size.compact()
     }
 
-    pub fn amount_text(&self, s: &Shown) -> facts::NameFigure {
+    pub(crate) fn amount_text(&self, s: &Shown) -> facts::NameFigure {
         self.amount_in(s, self.compact())
     }
 
-    pub fn amount_in(&self, s: &Shown, compact: bool) -> facts::NameFigure {
+    pub(crate) fn amount_in(&self, s: &Shown, compact: bool) -> facts::NameFigure {
         let f = facts::figure(&s.value, &self.model.spec.0.format, compact);
         if f.look.is_missing() { facts::NameFigure { drawn: facts::MISSING.to_owned(), spoken: facts::MISSING.to_owned() } } else { facts::NameFigure { drawn: f.drawn, spoken: f.spoken } }
     }
@@ -315,7 +315,7 @@ impl Cx<'_, '_> {
     }
 }
 
-pub fn fresh_memory(model: &BreakdownModel, state: &BreakdownState, jump_hours: u32) -> bool {
+pub(crate) fn fresh_memory(model: &BreakdownModel, state: &BreakdownState, jump_hours: u32) -> bool {
     let spec = &model.spec.0;
     match &state.seen {
         None => true,
@@ -323,7 +323,7 @@ pub fn fresh_memory(model: &BreakdownModel, state: &BreakdownState, jump_hours: 
     }
 }
 
-pub fn room_rows(body: Rect, cx: &Ctx<'_>) -> usize {
+pub(crate) fn room_rows(body: Rect, cx: &Ctx<'_>) -> usize {
     let st = &cx.styles.breakdown;
     let h = (body.height() - st.bar_height - st.bar_gap).max(0.0);
     (h / st.row_height).floor().max(0.0) as usize
@@ -413,7 +413,7 @@ fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> 
     state.root > 0 && level::resolve(model, tree, &state.path).depth < state.root
 }
 
-pub fn refused_others(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<Form> {
+pub(crate) fn refused_others(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<Form> {
     let tree = Tree::of(&model.rows);
     if missing_root(model, state, &tree) {
         return Vec::new();
@@ -517,7 +517,7 @@ fn drilled(c: &Cx<'_, '_>) -> Option<Drilled> {
     drilled_of(c.model, c.state)
 }
 
-pub fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Drilled> {
+pub(crate) fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Drilled> {
     if state.path.len() <= state.root {
         return None;
     }
@@ -555,7 +555,7 @@ pub(crate) fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
         .unwrap_or_else(|_| Value::NotRecorded(widget_core::Reason::new(facts::UNSUMMED).expect("a fixed reason")))
 }
 
-pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
+pub(crate) fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
     let tree = Tree::of(&model.rows);
     if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
         return widget_core::frame::Foot::default();
@@ -564,7 +564,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
     foot_from(model, state, &level)
 }
 
-pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
+pub(crate) fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Scope, Total};
     let spec = &model.spec.0;
     let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
@@ -608,7 +608,7 @@ pub fn outside(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     marks.push(text_mark(Key::of(("breakdown", "outside")), rect.x0, rect.y0, rect.height(), t, ink.tertiary));
 }
 
-pub fn split_outside(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect {
+pub(crate) fn split_outside(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect {
     if c.model.spec.0.outside.is_empty() {
         return body;
     }
@@ -659,7 +659,7 @@ pub fn flag_of(c: &Cx<'_, '_>, s: &Shown) -> Option<Art> {
     art_of_row(c.model, s).filter(|_| s.row.is_some_and(|i| level::is_country(&c.model.rows, i)))
 }
 
-pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<Art> {
+pub(crate) fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<Art> {
     let i = s.row?;
     let t = &model.rows;
     t.column(col::ART).and_then(|k| match t.cell(i, k) {
@@ -668,11 +668,11 @@ pub fn art_of_row(model: &BreakdownModel, s: &Shown) -> Option<Art> {
     })
 }
 
-pub fn wide_floor(cx: &Ctx<'_>) -> f32 {
+pub(crate) fn wide_floor(cx: &Ctx<'_>) -> f32 {
     cx.styles.breakdown.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x
 }
 
-pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns, available_height: f32) -> (f32, f32) {
+pub(crate) fn list_natural(c: &Cx<'_, '_>, cols: &Columns, available_height: f32) -> (f32, f32) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let specs = list_rows(c);
@@ -982,7 +982,7 @@ pub fn missing_whole(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     marks.push(text_mark(Key::of(("breakdown", "whole missing text")), line.x0, line.y0, line.height(), t, ink.secondary));
 }
 
-pub fn says_nothing_in(model: &BreakdownModel, l: &BreakdownLayout) -> bool {
+pub(crate) fn says_nothing_in(model: &BreakdownModel, l: &BreakdownLayout) -> bool {
     l.missing_root.is_some() || says_nothing(model)
 }
 
@@ -1014,7 +1014,7 @@ pub fn segments<'a>(c: &'a Cx<'_, '_>) -> Vec<&'a Shown> {
     out
 }
 
-pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
+pub(crate) fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     BreakdownLayout {
         body,
         size: c.size,
@@ -1042,7 +1042,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
 }
 
-pub fn shown_marks(c: &Cx<'_, '_>, marks: &mut Vec<Mark>) {
+pub(crate) fn shown_marks(c: &Cx<'_, '_>, marks: &mut Vec<Mark>) {
     for s in segments(c) {
         let subject: Arc<str> = Arc::from(piece_key(&s.piece).as_str());
         let look = if s.missing() { Seen::Missing } else { Seen::Exact };

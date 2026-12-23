@@ -10,7 +10,7 @@ use widget_data::{Fixed, Reason, Value};
 use crate::fuel::FUEL_SCALE_BITS;
 use crate::fuel_consumers::DECIMALS as GAIN_DECIMALS;
 
-pub const QUANTITY: i128 = 1 << FUEL_SCALE_BITS;
+pub(crate) const QUANTITY: i128 = 1 << FUEL_SCALE_BITS;
 pub const GAIN: i128 = 100_000;
 const _: () = assert!(GAIN == 10_i128.pow(GAIN_DECIMALS as u32));
 
@@ -21,17 +21,17 @@ const OWNERSHIP_NOT_RECORDED: i64 = 3;
 
 pub const READ_HOUR: &str = "read-hour";
 pub const GAINED: &str = "gained";
-pub const BURNED: &str = "burned";
+pub(crate) const BURNED: &str = "burned";
 pub const NET: &str = "net";
 pub const GAINS: [&str; 4] = ["gain-base", "gain-states", "gain-oil", "gain-other"];
 pub const UNIDENTIFIED: &str = "gain-unidentified";
-pub const INCOMING: &str = "incoming";
+pub(crate) const INCOMING: &str = "incoming";
 pub const RECEIVED: [&str; 3] = ["received-army", "received-air", "received-navy"];
 pub const OUTGOING: &str = "outgoing";
 pub const REST: &str = "burned-other";
 
-pub const NO_DAY: &str = "No fuel day read yet";
-pub const DAY_UNREAD: &str = "Fuel day not recorded";
+pub(crate) const NO_DAY: &str = "No fuel day read yet";
+pub(crate) const DAY_UNREAD: &str = "Fuel day not recorded";
 pub const AWARDS_UNREAD: &str = "Sources not recorded";
 pub const NAMED: &str = "Every source is named";
 const COUNTED_ELSEWHERE: &str = "Counted in another day";
@@ -44,7 +44,7 @@ const fn value(key: &'static str, label: &'static str, about: &'static str) -> C
     ColumnSpec::new(key, CellKind::Value, about).label(label).unit("Fuel")
 }
 
-pub static FUEL_DAY: Descriptor = Descriptor {
+pub(crate) static FUEL_DAY: Descriptor = Descriptor {
     name: "economy.fuel-day",
     version: 3,
     title: "A country's fuel day: what it gained and what it burned",

@@ -5,7 +5,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Fact {
+pub struct Fact {
     pub(crate) equipment: usize,
     pub(crate) archetype: usize,
     pub(crate) visual_level: i32,
@@ -17,7 +17,7 @@ pub(crate) struct Fact {
 type Held = HashMap<String, Fact>;
 
 #[derive(Clone, Default)]
-pub(crate) struct Retained(Arc<Mutex<BTreeMap<u64, Arc<Held>>>>);
+pub struct Retained(Arc<Mutex<BTreeMap<u64, Arc<Held>>>>);
 
 impl fmt::Debug for Retained {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -39,7 +39,7 @@ pub fn walk_country<M: Memory>(
     clippy::too_many_arguments,
     reason = "the reference keeps the same inputs as the stability walk it checks"
 )]
-pub fn walk_country_growing<M: Memory>(
+pub(crate) fn walk_country_growing<M: Memory>(
     memory: &M,
     base: usize,
     countries: &ccountry::Reader<'_, M>,

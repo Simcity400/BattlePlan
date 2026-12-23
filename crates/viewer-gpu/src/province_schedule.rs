@@ -471,7 +471,7 @@ impl Schedule {
         self.pending = true;
     }
 
-    pub fn advance_view(
+    pub(crate) fn advance_view(
         &mut self,
         bounds: &BTreeMap<u32, [f32; 4]>,
         provinces: impl IntoIterator<Item = u32>,

@@ -42,7 +42,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Market::new(Inventory::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
-pub const LEVELS_NOT_RECORDED: &str = "The seller's price levels were not recorded at this hour";
+pub(crate) const LEVELS_NOT_RECORDED: &str = "The seller's price levels were not recorded at this hour";
 
 pub struct Inventory {
     inventory: usize,

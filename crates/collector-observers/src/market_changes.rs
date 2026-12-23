@@ -16,36 +16,36 @@ use std::{
 };
 
 pub mod held;
-pub const AMENDMENT: u8 = 0;
-pub const SCHEDULE: u8 = 2;
+pub(crate) const AMENDMENT: u8 = 0;
+pub(crate) const SCHEDULE: u8 = 2;
 pub const DELIVERED: u8 = 3;
 pub const LOST: u8 = 4;
 pub const FUEL: u8 = 5;
 pub const REMOVED: u8 = 6;
 pub const INVENTORY: u8 = 8;
-pub const PRICES: usize = 0;
-pub const SUBSIDIES: usize = 1;
+pub(crate) const PRICES: usize = 0;
+pub(crate) const SUBSIDIES: usize = 1;
 pub const AUTOMATION: usize = 2;
 const COMMAND_COUNTRY: usize = 0x28;
-pub const ONCE_APPLIED: u8 = 9;
-pub const REQUEST_CREATED: u8 = 10;
+pub(crate) const ONCE_APPLIED: u8 = 9;
+pub(crate) const REQUEST_CREATED: u8 = 10;
 pub const CONTRACT_CREATED: u8 = 11;
 pub const CONTRACT_REMOVED: u8 = 12;
-pub const AMENDMENT_COST: u8 = 19;
+pub(crate) const AMENDMENT_COST: u8 = 19;
 pub const CONTRACT_DELIVERED: u8 = 20;
 pub const CONTRACT_PAYMENT: u8 = 21;
-pub const POOL_VALUE: u8 = 22;
-pub const POOL_END: u8 = 23;
-pub const INVENTORY_MODE: u8 = 0;
-pub const ROUTE_MODE: u8 = 4;
-pub const ROUTE_BEGIN: u8 = 24;
-pub const CONTRACT_STATE: u8 = 28;
-pub const ROUTE_OPERAND: u8 = 30;
-pub const FINAL_BEGIN: u8 = 31;
-pub const FINAL_ITEM: u8 = 32;
-pub const FINAL_END: u8 = 33;
+pub(crate) const POOL_VALUE: u8 = 22;
+pub(crate) const POOL_END: u8 = 23;
+pub(crate) const INVENTORY_MODE: u8 = 0;
+pub(crate) const ROUTE_MODE: u8 = 4;
+pub(crate) const ROUTE_BEGIN: u8 = 24;
+pub(crate) const CONTRACT_STATE: u8 = 28;
+pub(crate) const ROUTE_OPERAND: u8 = 30;
+pub(crate) const FINAL_BEGIN: u8 = 31;
+pub(crate) const FINAL_ITEM: u8 = 32;
+pub(crate) const FINAL_END: u8 = 33;
 pub const DELIVERY_UNAVAILABLE: u8 = 34;
-pub const REQUEST_TERMS: u8 = 35;
+pub(crate) const REQUEST_TERMS: u8 = 35;
 const COUNTRY_RESET: u8 = 5;
 const ADMISSION: u8 = 2;
 const HOLDER_MARK: u8 = 3;
@@ -315,11 +315,11 @@ fn refresh_coverage() {
         watch.set_enabled(enabled);
     }
 }
-pub fn observe_resets(enabled: bool) {
+pub(crate) fn observe_resets(enabled: bool) {
     RESET_FORWARDED.store(enabled, Ordering::SeqCst);
     refresh_coverage();
 }
-pub struct CountryReset {
+pub(crate) struct CountryReset {
     _marks: [Option<Notification<'static>>; 4],
     owner: Option<u32>,
 }
@@ -354,7 +354,7 @@ fn country_reset_completed(
         ..event
     })
 }
-pub fn country_reset(country: usize) -> CountryReset {
+pub(crate) fn country_reset(country: usize) -> CountryReset {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let owner = read::<u32>(&memory, country.wrapping_add(engine_native::ccountry::ID));
     if ENABLED.load(Ordering::SeqCst) && owner.is_none() {
@@ -1340,29 +1340,6 @@ pub mod test_support {
         }
         pub fn country_domain(&self, owner: u32, domain: usize) {
             drop(WATCHES[domain].notify(country_receiver(owner)));
-        }
-        pub fn country_domain_running(
-            &self,
-            domain: usize,
-        ) -> crate::watch_registry::Running<'static> {
-            WATCHES[domain].running()
-        }
-        pub fn fill_country_domain(&self, domain: usize) -> u32 {
-            (10_000..=u32::MAX)
-                .find(|&owner| WATCHES[domain].register(country_receiver(owner)).is_none())
-                .unwrap()
-        }
-        pub fn offer_country_domain_growth(&self, domain: usize, countries: usize) {
-            WATCHES.get(domain).unwrap_or(&RESET_WATCH).offer(countries);
-        }
-        pub fn defer_country_domain_retirement(&self, domain: usize) {
-            WATCHES[domain].defer_retirement();
-        }
-        pub fn collect_country_domain(&self, domain: usize) {
-            WATCHES.get(domain).unwrap_or(&RESET_WATCH).collect();
-        }
-        pub fn country_domain_capacity(&self, domain: usize) -> usize {
-            WATCHES[domain].capacity()
         }
         pub fn inventory(&self, memory: &impl Memory, owner: u32) {
             let event = root(

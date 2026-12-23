@@ -10,8 +10,8 @@ use crate::envelope::{Failure, Reply};
 use crate::registry::{self, Command, Effect, Kind};
 use crate::request::{self, Request};
 
-pub const PROTOCOL: &str = "2026-07-28";
-pub const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.
+pub(crate) const PROTOCOL: &str = "2026-07-28";
+pub(crate) const INSTRUCTIONS: &str = "BattlePlan reads campaign recordings, renders and exports them, drives the app (headless sessions or the user's window) and records through the tray app. Every tool replies with one JSON envelope: result, or error with a code, a class and usually a hint.
 Values that weren't recorded are objects naming why, never 0. A time is a game hour or a date YEAR.MONTH.DAY[.HOUR].
 App tools use the user's window when it is open, else a hidden session; session: \"default\" always means the hidden one.
 Start with library_list, recording_info and data_datasets. `schema` gives any tool's full contract: its reply, errors and notes.";

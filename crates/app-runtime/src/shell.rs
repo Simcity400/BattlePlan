@@ -42,12 +42,12 @@ use crate::pool::{InFrame, Pool};
 use shared_folders::SharedKnown;
 
 pub use app_base::notices::{BACKDROP_CLEAR, BACKDROP_IMAGE, DASHBOARD, DETAIL, DETECT, DEVICE, EXPORT, FLAGS, FRAME, REFUSED, THEME, UNCONFIRMED, WATCHER};
-pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
-pub const FILE_JOB: &str = "file job";
-pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
-pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
-pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
-pub const SCRAMBLE_SHIFT: u32 = 33;
+pub(crate) const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
+pub(crate) const FILE_JOB: &str = "file job";
+pub(crate) const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
+pub(crate) const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
+pub(crate) const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
+pub(crate) const SCRAMBLE_SHIFT: u32 = 33;
 pub const NOT_SETTLED: &str = "BattlePlan could not finish saving before it closed";
 pub const NOT_SAVED: &str = "BattlePlan closed, but its last save failed";
 pub const HELD_BY_SCRIPT: &str = "held by the script";
@@ -139,6 +139,7 @@ type RecycledGpu = (Gpu, Option<Vec<u8>>);
 #[derive(Default)]
 struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    recycling: Option<std::thread::JoinHandle<()>>,
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
@@ -159,7 +160,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if std::thread::Builder::new()
+        if let Ok(handle) = std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
@@ -176,9 +177,9 @@ impl GpuRecycle {
                 wake();
                 engine_heap::purge_all();
             })
-            .is_ok()
         {
             self.pending = Some(rx);
+            self.recycling = Some(handle);
         }
     }
 
@@ -232,10 +233,10 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         let windows = std::mem::take(&mut self.windows);
-        let earlier = std::mem::take(&mut self.retiring);
+        let (recycling, earlier) = (self.recycling.take(), std::mem::take(&mut self.retiring));
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
-            for handle in earlier {
+            for handle in recycling.into_iter().chain(earlier) {
                 let _ = handle.join();
             }
             windows.iter().for_each(|service| service.close());
@@ -317,7 +318,7 @@ struct StartupPrewarm {
     want_groups: bool,
 }
 
-pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
+pub type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
@@ -798,7 +799,7 @@ impl crate::export::Watch for Progressing {
     }
 }
 
-pub const NOT_OPEN: &str = "The recording to export is no longer open";
+pub(crate) const NOT_OPEN: &str = "The recording to export is no longer open";
 
 enum Installed {
     Unasked,
@@ -1318,7 +1319,7 @@ fn zoom(app: &App) -> f32 {
 }
 
 
-pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
     (since < interval).then_some(interval - since)
 }
@@ -1386,7 +1387,7 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
 
 const ART_HELD_SECONDS: f64 = 1.5;
 
-pub const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
+pub(crate) const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
 
 pub fn frame_rate(settings: &app_state::settings::Settings, display: Option<f64>) -> f64 {
     match settings.appearance.frame_rate {
@@ -1564,7 +1565,7 @@ impl Shell {
         &self.app
     }
 
-    pub fn enable_trace(&mut self) {
+    pub(crate) fn enable_trace(&mut self) {
         self.trace = true;
     }
 
@@ -1661,7 +1662,7 @@ impl Shell {
         engine_heap::purge_all();
     }
 
-    pub fn release_all_caches(&mut self) {
+    pub(crate) fn release_all_caches(&mut self) {
         self.tab_prewarm.reset(None);
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
@@ -1671,7 +1672,7 @@ impl Shell {
         recording::release_scratch();
     }
 
-    pub fn fail_jobs(&mut self, jobs: u32) {
+    pub(crate) fn fail_jobs(&mut self, jobs: u32) {
         self.pool.fail_next(jobs);
     }
 
@@ -1701,11 +1702,11 @@ impl Shell {
         shutdown::finish(self)
     }
 
-    pub fn finish_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn finish_within(&mut self, budget: std::time::Duration) {
         self.finish_budget = budget;
     }
 
-    pub fn answer_within(&mut self, budget: std::time::Duration) {
+    pub(crate) fn answer_within(&mut self, budget: std::time::Duration) {
         self.answer_wait = Some(budget);
     }
 
@@ -1737,7 +1738,7 @@ impl Shell {
         self.dashboard.offer();
     }
 
-    pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
+    pub(crate) fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
         self.updates.bind_interactive(coordinator);
     }
 
@@ -1779,7 +1780,7 @@ impl Shell {
         (Turn::Drawn, output, Some(texture))
     }
 
-    pub fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_offscreen(&mut self, input: FrameInput, window: &Window, texture: &wgpu::Texture) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1795,7 +1796,7 @@ impl Shell {
         (Turn::Drawn, frame::draw(self, input, Some(texture)))
     }
 
-    pub fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
+    pub(crate) fn turn_without_draw(&mut self, input: FrameInput, window: &Window) -> (Turn, FrameOutput) {
         if let Some(why) = self.gpu.lost() {
             return (Turn::DeviceLost, self.lost_turn(input, why));
         }
@@ -1939,12 +1940,12 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: None }
     }
 
-    pub fn display_rate(&mut self, hz: Option<f64>) {
+    pub(crate) fn display_rate(&mut self, hz: Option<f64>) {
         self.display_rate = hz;
         viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
     }
 
-    pub fn system_theme(&mut self, dark: bool) {
+    pub(crate) fn system_theme(&mut self, dark: bool) {
         let (reduced, glass) = (crate::style::system_reduced_motion(), crate::style::system_transparency());
         if (self.system_dark, self.system_reduced, self.system_glass) != (dark, reduced, glass) {
             (self.system_dark, self.system_reduced, self.system_glass) = (dark, reduced, glass);
@@ -1952,7 +1953,7 @@ impl Shell {
         }
     }
 
-    pub fn take_grab(&mut self) -> Option<bool> {
+    pub(crate) fn take_grab(&mut self) -> Option<bool> {
         self.cursor_grab.take()
     }
 
@@ -1960,7 +1961,7 @@ impl Shell {
         &self.gpu
     }
 
-    pub fn gpu_info(&self) -> wgpu::AdapterInfo {
+    pub(crate) fn gpu_info(&self) -> wgpu::AdapterInfo {
         self.gpu.map.adapter.get_info()
     }
 
@@ -1976,16 +1977,21 @@ impl Shell {
         }
     }
 
-    pub fn mark_device_lost(&self, why: &str) {
+    pub(crate) fn mark_device_lost(&self, why: &str) {
         self.gpu.mark_lost(why);
     }
 
-    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.poll()?;
-        if self.map.holds_scene() {
+    fn still_wanted(&mut self, (gpu, cache): RecycledGpu) -> Option<RecycledGpu> {
+        if self.map.holds_scene() || gpu.instance() != self.gpu.instance() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
+        Some((gpu, cache))
+    }
+
+    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let recycled = self.gpu_recycle.poll()?;
+        let (gpu, cache) = self.still_wanted(recycled)?;
         if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
@@ -1995,15 +2001,11 @@ impl Shell {
     }
 
     pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.wait_open()?;
-        if self.map.holds_scene() {
-            self.gpu_recycle.retire(gpu, None, None);
-            return None;
-        }
-        Some((gpu, cache))
+        let recycled = self.gpu_recycle.wait_open()?;
+        self.still_wanted(recycled)
     }
 
-    pub fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
+    pub(crate) fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
@@ -2038,7 +2040,7 @@ impl Shell {
         }
     }
 
-    pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+    pub(crate) fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
         self.previews.cancel_superseded(&app_state::export::Exporting::Idle, None);
         if let Some(worker) = &self.export_preview_worker {
             worker.clear_sync();
@@ -2532,7 +2534,7 @@ impl Shell {
         self.load_wanted_art();
     }
 
-    pub fn want_installed_art(&mut self) {
+    pub(crate) fn want_installed_art(&mut self) {
         let folders = self.app.folders();
         if self.app.campaigns().shown().is_some() || folders.game.is_none() || folders.user.is_none() {
             return;
@@ -3973,19 +3975,19 @@ impl Shell {
         }
     }
 
-    pub fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
+    pub(crate) fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
         std::mem::take(&mut self.popout_asks)
     }
 
-    pub fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
+    pub(crate) fn ask_window(&mut self, ask: crate::chrome::WindowAsk) {
         self.window_asks.push(ask);
     }
 
-    pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.window_asks)
     }
 
-    pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
+    pub(crate) fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
             self.full_screen = at;
             self.routing.escape = None;
@@ -4056,7 +4058,7 @@ impl Shell {
         }
     }
 
-    pub fn window_maximised(&mut self, maximised: bool) {
+    pub(crate) fn window_maximised(&mut self, maximised: bool) {
         if self.maximised != maximised {
             self.maximised = maximised;
             self.redraw = true;
@@ -4318,15 +4320,15 @@ impl Shell {
         self.frame_wants.extend(wants);
     }
 
-    pub fn popout_awaits(&self, token: Token) -> bool {
+    pub(crate) fn popout_awaits(&self, token: Token) -> bool {
         app_state::Machine::awaiting(self.app.popout()).contains(&token)
     }
 
-    pub fn grab_in_popout(&self) -> bool {
+    pub(crate) fn grab_in_popout(&self) -> bool {
         self.app.input().grab() == Some(Surface::Map(1))
     }
 
-    pub fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
+    pub(crate) fn popout_turn(&mut self, frame: crate::popout::PopOutFrame, texture: Option<&wgpu::Texture>) -> crate::popout::PopOutOutput {
         use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer, PixelClip};
         if self.app.map_place() != Some(MapSurface::PopOut) || frame.size[0] == 0 || frame.size[1] == 0 {
             return crate::popout::PopOutOutput::default();
@@ -4482,7 +4484,7 @@ impl Shell {
         output
     }
 
-    pub fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+    pub(crate) fn take_popout_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
         std::mem::take(&mut self.popout_window_asks)
     }
 
@@ -5092,7 +5094,7 @@ impl Shell {
         }
     }
 
-    pub fn detail_census(&self) -> crate::details::Census {
+    pub(crate) fn detail_census(&self) -> crate::details::Census {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
@@ -6330,11 +6332,11 @@ impl Shell {
         );
     }
 
-    pub fn watched_folder(&self) -> Option<&Path> {
+    pub(crate) fn watched_folder(&self) -> Option<&Path> {
         self.watcher.as_ref().map(|watcher| watcher.folder.as_path())
     }
 
-    pub fn visible_widgets(&self) -> usize {
+    pub(crate) fn visible_widgets(&self) -> usize {
         self.dashboard.visible()
     }
 
@@ -6342,7 +6344,7 @@ impl Shell {
         self.chrome.find(label)
     }
 
-    pub fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
+    pub(crate) fn pressable(&self, label: &str, at: Option<egui::Pos2>) -> Result<egui::Pos2, String> {
         let at = at.ok_or_else(|| format!("Nothing on screen is labelled “{label}”."))?;
         if !self.chrome.context().content_rect().contains(at) {
             return Err(format!("“{label}” is not on screen: it is outside the window, so a press would press nothing."));
@@ -7038,14 +7040,19 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn content_changed(&mut self, held: &(PathBuf, PathBuf)) {
+    fn change_content(&mut self, (game, user): (PathBuf, PathBuf)) {
+        let before = content_reader_layers::install_dirs();
         let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        for (_, reader) in open.iter().filter(|(_, reader)| !reader.native().holds_complete_analytics()) {
+            reader.native().hold_content(&before);
+        }
+        content_reader_layers::set_install_dirs(game, user);
+        content_reader_layers::release_playback_caches();
         self.groups_asked.clear();
         self.countries_failed.clear();
         self.countries_asked.clear();
         for (role, reader) in open {
             if !reader.native().holds_complete_analytics() {
-                reader.native().hold_content(held);
                 self.content_changed.insert(role);
                 self.queue_analytics_refresh(role, &reader, false);
                 continue;
@@ -7290,7 +7297,7 @@ impl Shell {
         }
     }
 
-    pub fn frames_drawn(&self) -> u64 {
+    pub(crate) fn frames_drawn(&self) -> u64 {
         self.counts.frames
     }
 
@@ -7302,11 +7309,11 @@ impl Shell {
         zoom(&self.app)
     }
 
-    pub fn drawn_zoom(&self) -> f32 {
+    pub(crate) fn drawn_zoom(&self) -> f32 {
         self.drawn_zoom
     }
 
-    pub fn explicit_data(&self) -> bool {
+    pub(crate) fn explicit_data(&self) -> bool {
         self.folders.explicit_data
     }
 
@@ -7318,7 +7325,7 @@ impl Shell {
         }
     }
 
-    pub fn set_scratch(&mut self, folder: PathBuf) {
+    pub(crate) fn set_scratch(&mut self, folder: PathBuf) {
         self.scratch = Some(folder);
     }
 
@@ -7348,18 +7355,18 @@ impl Shell {
         std::fs::rename(from, to).map_err(|error| format!("{}: {error}", from.display()))
     }
 
-    pub fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
+    pub(crate) fn replace_on_open(&mut self, from: PathBuf) -> Result<(), String> {
         self.require_explicit_data("replace-on-open")?;
         self.confine(&from, false)?;
         self.replace_on_open = Some(from);
         Ok(())
     }
 
-    pub fn unconfirm_writes(&self, writes: u32) {
+    pub(crate) fn unconfirm_writes(&self, writes: u32) {
         self.published.unconfirm_next(writes);
     }
 
-    pub fn fail_writes(&self, writes: u32) {
+    pub(crate) fn fail_writes(&self, writes: u32) {
         self.published.fail_next(writes);
     }
 
@@ -7381,7 +7388,7 @@ impl Shell {
         self.previews.hold();
     }
 
-    pub fn retry_widget(&mut self, index: usize) -> bool {
+    pub(crate) fn retry_widget(&mut self, index: usize) -> bool {
         self.dashboard.retry(index)
     }
 
@@ -7491,10 +7498,11 @@ impl Shell {
         let sharing = share.is_some();
         let run = move || {
             let shared = share.map(|share| share());
+            let unshared = shared.as_ref().and_then(|shared| shared.as_ref().err().cloned());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
-            });
+            }).and_then(|warning| unshared.map_or(Ok(warning), Err));
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
@@ -7527,7 +7535,7 @@ impl Shell {
         }
     }
 
-    pub fn hold_files(&mut self, held: bool) {
+    pub(crate) fn hold_files(&mut self, held: bool) {
         self.lane.hold(held);
         if !held {
             self.pump();
@@ -7656,7 +7664,7 @@ impl Shell {
         }
     }
 
-    pub fn routed_hover(&self) -> Option<Surface> {
+    pub(crate) fn routed_hover(&self) -> Option<Surface> {
         self.routing.hovered
     }
 
@@ -7664,7 +7672,7 @@ impl Shell {
         self.time
     }
 
-    pub fn frame_cpu_ns(&self) -> u64 {
+    pub(crate) fn frame_cpu_ns(&self) -> u64 {
         self.passes.frame_ns()
     }
 
@@ -7676,7 +7684,7 @@ impl Shell {
         self.pool.cpu_ns() + self.saves.cpu_ns()
     }
 
-    pub fn data_roots(&self) -> &[PathBuf] {
+    pub(crate) fn data_roots(&self) -> &[PathBuf] {
         &self.folders.roots
     }
 
@@ -7684,7 +7692,7 @@ impl Shell {
         self.renderer.tier().blurs()
     }
 
-    pub fn renderer_memory(&self) -> scene_render::MemoryStats {
+    pub(crate) fn renderer_memory(&self) -> scene_render::MemoryStats {
         self.renderer.memory()
     }
 

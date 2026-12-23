@@ -157,7 +157,7 @@ pub struct MissionObservation<'a> {
     pub original: Result<&'a WingIdentity, &'static str>,
 }
 
-pub trait TransportObserver {
+pub(crate) trait TransportObserver {
     fn slot(&mut self, _original: cstrategic_air::SlotObservation) {}
     fn root(&mut self, _slot: u32, _pointer: usize, _outer: Result<Array, &'static str>) {}
     fn region(&mut self, _slot: u32, _region: u32, _original: Result<Array, &'static str>) {}
@@ -191,7 +191,7 @@ impl<F: FnMut()> Drop for TransportRetirement<F> {
 struct NoTransport;
 impl TransportObserver for NoTransport {}
 
-pub fn walk_with_transport(
+pub(crate) fn walk_with_transport(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

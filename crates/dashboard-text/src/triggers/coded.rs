@@ -895,7 +895,7 @@ impl Evaluator<'_, '_> {
         self.decide_leader_visibility(row, self.world().leader_visibility(row), false)
     }
 
-    pub fn decide_leader_visibility<'r>(
+    pub(crate) fn decide_leader_visibility<'r>(
         &self,
         row: impl Into<Leader<'r>>,
         visibility: LeaderVisibility,

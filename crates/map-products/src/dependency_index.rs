@@ -31,7 +31,7 @@ struct Roots<K, V> {
     latest: Option<(K, Arc<V>)>,
     sweep: Option<K>,
 }
-pub struct DependencyIndex<K, V> {
+pub(crate) struct DependencyIndex<K, V> {
     roots: Mutex<Roots<K, V>>,
 }
 impl<K, V> Default for DependencyIndex<K, V> {
@@ -46,7 +46,7 @@ impl<K, V> Default for DependencyIndex<K, V> {
     }
 }
 impl<K: Ord + Clone, V> DependencyIndex<K, V> {
-    pub fn project_fields(
+    pub(crate) fn project_fields(
         &self,
         frame: &DecodedFrame,
         key: K,
@@ -57,7 +57,7 @@ impl<K: Ord + Clone, V> DependencyIndex<K, V> {
         self.project_reusing(frame, key, clock, fields, build, |_, _| false)
     }
 
-    pub fn project_equal_fields(
+    pub(crate) fn project_equal_fields(
         &self,
         frame: &DecodedFrame,
         key: K,

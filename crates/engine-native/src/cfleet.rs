@@ -19,7 +19,7 @@ pub const TASK_FORCES: usize = 0xb8;
 #[cfg(any(test, feature = "test-support"))]
 pub const TASK_FORCE_CAPACITY: usize = 0xc0;
 pub const TASK_FORCE_COUNT: usize = 0xc4;
-pub const HOME_BASE: usize = 0xd8;
+pub(crate) const HOME_BASE: usize = 0xd8;
 pub const MISSION_REGIONS: usize = 0x48;
 pub const MISSION_REGION_COUNT: usize = 0x54;
 pub const COLOR: usize = 0x110;
@@ -163,7 +163,7 @@ pub fn walk_timed(
     clippy::too_many_arguments,
     reason = "the fleet, task force and ship arenas are caller-owned, and the clock and visit callbacks belong to the caller"
 )]
-pub fn walk_timed_with(
+pub(crate) fn walk_timed_with(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

@@ -27,8 +27,8 @@ pub struct Tactic {
     pub unproven: Option<String>,
 }
 
-pub const UNKNOWN_PHASE: i32 = -1;
-pub const NO_PHASE: i32 = -2;
+pub(crate) const UNKNOWN_PHASE: i32 = -1;
+pub(crate) const NO_PHASE: i32 = -2;
 
 fn phase_id(phases: &[Vec<u8>], value: &Value) -> i32 {
     let Some(name) = value.scalar().map(c_string) else {

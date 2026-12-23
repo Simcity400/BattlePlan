@@ -332,7 +332,7 @@ impl<P: Send + Sync + 'static> Rebuilt<P> {
         self.shared.wake.notify_all();
     }
 
-    pub fn set_seen(&self, seen: Seen) -> u64 {
+    pub(crate) fn set_seen(&self, seen: Seen) -> u64 {
         let mut state = self.shared.lock();
         state.seen = Some(seen);
         state.generation += 1;

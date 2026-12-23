@@ -85,7 +85,7 @@ pub struct StateContent {
     pub warnings: Vec<content_reader_states::states::Diagnostic>,
 }
 
-pub fn live_state_warnings(
+pub(crate) fn live_state_warnings(
     notes: &[content_reader_states::states::Diagnostic],
 ) -> impl Iterator<Item = &str> {
     use content_reader_states::states::MisreadCause;
@@ -106,7 +106,7 @@ pub fn live_state_warnings(
     })
 }
 
-pub fn read_state_content(
+pub(crate) fn read_state_content(
     layers: &content_reader_layers::ResolvedLayers,
 ) -> std::io::Result<StateContent> {
     let defines = content_reader_defines::defines::read(layers)?;
@@ -529,7 +529,7 @@ fn state_template_key(content: &ScriptedContent, id: u32) -> Result<&String, Str
 
 impl<'a> ScriptedText<'a> {
 
-    pub fn province_display_name_primary(&self, id: u32) -> Result<Option<String>, String> {
+    pub(crate) fn province_display_name_primary(&self, id: u32) -> Result<Option<String>, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceDisplayNamePrimary(id)),
             || -> Result<Option<String>, String> {
@@ -580,7 +580,7 @@ impl<'a> ScriptedText<'a> {
         )
     }
 
-    pub fn province_victory_point_name(&self, id: u32) -> Result<String, String> {
+    pub(crate) fn province_victory_point_name(&self, id: u32) -> Result<String, String> {
         crate::triggers::inputs::query(
             || crate::triggers::inputs::Key::Text(TextQuery::ProvinceVictoryPointName(id)),
             || -> Result<String, String> {
@@ -624,7 +624,7 @@ impl<'a> ScriptedText<'a> {
 
 }
 
-pub fn province_primary_name(
+pub(crate) fn province_primary_name(
     localisation: &Localisation,
     rename: Result<Option<&[u8]>, String>,
     victory_point: impl FnOnce() -> Result<String, String>,
@@ -639,7 +639,7 @@ pub fn province_primary_name(
     Ok((!text.is_empty()).then_some(text))
 }
 
-pub fn victory_point_name(localisation: &Localisation, id: u32, tag: &str) -> Result<String, String> {
+pub(crate) fn victory_point_name(localisation: &Localisation, id: u32, tag: &str) -> Result<String, String> {
     let keys = game_base::place_names::victory_point_keys(id, Some(tag));
     let generic = keys.len() - 1;
     for (at, key) in keys.iter().enumerate() {

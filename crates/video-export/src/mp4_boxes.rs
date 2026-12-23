@@ -7,7 +7,7 @@ use std::{
 
 const MAX_SPS_BYTES: u64 = 4096;
 const TABLE_CHUNK_ENTRIES: usize = 1024;
-pub const AAC_FRAME_SAMPLES: u64 = 1024;
+pub(crate) const AAC_FRAME_SAMPLES: u64 = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopBox {
@@ -47,7 +47,7 @@ pub struct TrackTable {
 }
 
 impl TrackTable {
-    pub fn presented_duration(&self, movie_timescale: u32) -> u64 {
+    pub(crate) fn presented_duration(&self, movie_timescale: u32) -> u64 {
         match self.edit_duration {
             Some(edit) if movie_timescale > 0 => {
                 u64::try_from(u128::from(edit) * u128::from(self.timescale) / u128::from(movie_timescale)).unwrap_or(u64::MAX)
@@ -173,7 +173,7 @@ fn top_boxes<R: Read + Seek>(walker: &mut Walker<R>, len: u64) -> io::Result<Vec
     Ok(boxes)
 }
 
-pub fn read_sample_tables(path: &Path) -> io::Result<MediaTables> {
+pub(crate) fn read_sample_tables(path: &Path) -> io::Result<MediaTables> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut walker = Walker { inner: BufReader::with_capacity(64 * 1024, file) };
@@ -633,7 +633,7 @@ impl Bits {
     }
 }
 
-pub fn sps_color(nal: &[u8]) -> io::Result<Option<ColorSignal>> {
+pub(crate) fn sps_color(nal: &[u8]) -> io::Result<Option<ColorSignal>> {
     let mut b = Bits::new(nal);
     let _nal_header = b.bits(8)?;
     let profile = b.bits(8)?;
@@ -787,7 +787,7 @@ pub fn inspect_mp4(path: &Path) -> io::Result<Mp4Summary> {
 }
 
 
-pub fn relocate_moov_before_mdat_cancellable(path: &Path, cancel: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+pub(crate) fn relocate_moov_before_mdat_cancellable(path: &Path, cancel: &std::sync::atomic::AtomicBool) -> io::Result<()> {
     if cancel.load(std::sync::atomic::Ordering::Acquire) {
         return Err(crate::transport::cancelled());
     }

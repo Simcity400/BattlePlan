@@ -44,7 +44,7 @@ impl Index {
     pub fn invalidate(&mut self) {
         self.invalidated = true;
     }
-    pub fn revoke_retained(&mut self) {
+    pub(crate) fn revoke_retained(&mut self) {
         self.revoked = true;
     }
     pub fn reset(&mut self, generation: u64) {
@@ -204,7 +204,7 @@ impl Store {
     pub(crate) fn has_delayed(&self, pointer: usize) -> bool {
         self.delayed.search(pointer).0.is_some()
     }
-    pub fn prepare_delayed(&mut self, capacity: usize) -> io::Result<()> {
+    pub(crate) fn prepare_delayed(&mut self, capacity: usize) -> io::Result<()> {
         self.delayed.prepare(capacity)?;
         self.charge_storage();
         Ok(())
@@ -502,7 +502,7 @@ impl Store {
         marker.target = owner;
         self.script_known(memory, base, generation, hour, marker)
     }
-    pub fn invalidate_delayed_country(&mut self, pointer: usize) {
+    pub(crate) fn invalidate_delayed_country(&mut self, pointer: usize) {
         for country in &mut self.delayed.countries {
             if country.pointer == pointer {
                 *country = Country::default();

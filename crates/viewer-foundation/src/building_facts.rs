@@ -559,7 +559,7 @@ fn bucket_registered(spawn: &SpawnPoint, roster: &Roster) -> bool {
         .any(|name| roster.has_entity(name))
 }
 
-pub const FLOATING_HARBOR_SLOT: &str = "floating_harbor";
+pub(crate) const FLOATING_HARBOR_SLOT: &str = "floating_harbor";
 pub fn is_floating_harbor_slot(kind: &str) -> bool {
     kind == FLOATING_HARBOR_SLOT
 }

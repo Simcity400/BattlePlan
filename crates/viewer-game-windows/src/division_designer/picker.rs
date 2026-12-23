@@ -3,12 +3,12 @@ use native_land::template_stats::Rows;
 use replay_data::rows::{EquipmentAvailabilityRow, LendLeaseAgreementRow, LogisticsEquipmentRow, Recorded, SubunitDesignRow, TemplateLayout};
 use std::collections::{BTreeSet, HashMap};
 
-pub const NO_LIST: &str = "The recording holds no list of this country's own sub-units at this hour";
-pub const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
+pub(crate) const NO_LIST: &str = "The recording holds no list of this country's own sub-units at this hour";
+pub(crate) const NO_SUBUNITS: &str = "The recording holds no sub-units at this hour";
 pub const NO_STOCK: &str = "Whether the country holds this equipment in its stockpile is read from its daily logistics row, which the recording does not hold for this country at this hour";
 pub const UNMAPPED: &str = "The country receives lend-lease of a design the recording holds no definition of, so whether its monthly shipments name this equipment type is not known";
-pub const UNDECIDED_STOCK: &str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had yet to count when the recording read the country's stockpile";
-pub const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
+pub(crate) const UNDECIDED_STOCK: &str = "Whether the country holds this equipment is its convoy pool's free convoys, which the game had yet to count when the recording read the country's stockpile";
+pub(crate) const NO_INCOMING: &str = "Whether the country receives this equipment through lend-lease is read from the recorded lend-lease agreements, which are not complete at this hour";
 const AVAILABLE_ROSTER: u8 = 0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -104,7 +104,7 @@ impl<'a> Supply<'a> {
         }
     }
 
-    pub fn fielding(&self, needs: &[u32]) -> Fielding {
+    pub(crate) fn fielding(&self, needs: &[u32]) -> Fielding {
         let mut unknown = None;
         for &need in needs {
             match self.fields(need) {
@@ -197,7 +197,7 @@ impl Rules {
     }
 }
 
-pub fn clash(key: &str, rules: &Rules, other_key: &str, other: &Rules) -> bool {
+pub(crate) fn clash(key: &str, rules: &Rules, other_key: &str, other: &Rules) -> bool {
     key.eq_ignore_ascii_case(other_key) || rules.names(other_key) || other.names(key) || rules.support_types.iter().any(|kind| other.names(kind))
 }
 
@@ -207,11 +207,11 @@ pub trait Know {
     fn rules(&self, key: &str) -> Option<Rules>;
 }
 
-pub fn rules_for(listed: &[Listed], know: &dyn Know) -> Vec<Rules> {
+pub(crate) fn rules_for(listed: &[Listed], know: &dyn Know) -> Vec<Rules> {
     listed.iter().map(|unit| know.rules(&unit.key).unwrap_or_default()).collect()
 }
 
-pub fn fits_column(rules: &Rules, layout: &TemplateLayout, column: u32, know: &dyn Know) -> bool {
+pub(crate) fn fits_column(rules: &Rules, layout: &TemplateLayout, column: u32, know: &dyn Know) -> bool {
     rules.battalion_groups.is_empty()
         || (0..layout.regiments.rows).filter_map(|row| edit::cell(&layout.regiments, column, row)).any(|cell| {
             know.group(cell.token, cell.local).and_then(|group| know.key(group)).is_some_and(|group| rules.battalion_groups.iter().any(|allowed| allowed.eq_ignore_ascii_case(&group)))

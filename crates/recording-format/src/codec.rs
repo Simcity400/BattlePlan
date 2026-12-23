@@ -1,14 +1,10 @@
 use std::cell::RefCell;
 
-use engine_allocation::zstd::{Compressor, Decompressor, Holder};
+use engine_allocation::zstd::{Compressor, Decompressor};
 
 use crate::refused::Refused;
 
 pub use recording_index::Codec;
-
-static ZSTD_READ: Holder = Holder::new("zstd: recording read");
-static ZSTD_WRITE: Holder = Holder::new("zstd: recording write");
-static ZSTD_FAST_HOLDER: Holder = Holder::new("zstd: recording fast");
 
 thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
@@ -19,15 +15,15 @@ thread_local! {
     static ZSTD_FAST: RefCell<Option<Compressor>> = const { RefCell::new(None) };
 }
 
-fn new_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Option<Compressor> {
-    let mut c = Compressor::new(holder, level).ok()?;
+fn new_compressor(level: i32, window_log: u32) -> Option<Compressor> {
+    let mut c = Compressor::new(level).ok()?;
     let _ = c.cap_window(level, window_log);
     let _ = c.disable_content_size();
     Some(c)
 }
 
-fn new_ldm_compressor(holder: &'static Holder, level: i32, window_log: u32) -> Option<Compressor> {
-    let mut c = Compressor::new(holder, level).ok()?;
+fn new_ldm_compressor(level: i32, window_log: u32) -> Option<Compressor> {
+    let mut c = Compressor::new(level).ok()?;
     let _ = c.cap_window(level, window_log);
     let _ = c.enable_ldm();
     let _ = c.disable_content_size();
@@ -39,16 +35,16 @@ const SHARD_WINDOW_LOG: u32 = 20;
 const SETTLED_LDM_WINDOW_LOG: u32 = 22;
 const SETTLED_LDM_MIN: usize = 8 << 20;
 
-pub const ZSTD_FINAL_LEVEL: i32 = 12;
+pub(crate) const ZSTD_FINAL_LEVEL: i32 = 12;
 const ZSTD_TIGHT_LEVEL: i32 = 19;
 const ZSTD_SHARD_LEVEL: i32 = 17;
 
 pub(crate) fn tight_compressor() -> std::io::Result<Compressor> {
-    new_compressor(&ZSTD_WRITE, ZSTD_TIGHT_LEVEL, SETTLED_WINDOW_LOG).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
+    new_compressor(ZSTD_TIGHT_LEVEL, SETTLED_WINDOW_LOG).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
 }
 
 pub(crate) fn based_compressor() -> std::io::Result<Compressor> {
-    new_compressor(&ZSTD_WRITE, ZSTD_TIGHT_LEVEL, BASE_MAX.ilog2() + 1).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
+    new_compressor(ZSTD_TIGHT_LEVEL, BASE_MAX.ilog2() + 1).ok_or_else(|| std::io::ErrorKind::OutOfMemory.into())
 }
 
 pub(crate) const BASE_MAX: usize = 4 << 20;
@@ -60,13 +56,13 @@ pub(crate) fn decompress_on(base: &[u8], stored: &[u8], raw: usize, out: &mut Ve
     let kept = ZSTD.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = Decompressor::new(&ZSTD_READ).ok();
+            *held = Decompressor::new().ok();
         }
         Some(decompress(held.as_mut()?, out))
     });
     match kept.ok().flatten() {
         Some(done) => done,
-        None => decompress(&mut Decompressor::new(&ZSTD_READ)?, out),
+        None => decompress(&mut Decompressor::new()?, out),
     }?;
     if out.len() != raw {
         return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
@@ -91,13 +87,13 @@ pub fn zstd_compress_fast(raw: &[u8]) -> Option<Vec<u8>> {
     let kept = ZSTD_FAST.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = new_compressor(&ZSTD_FAST_HOLDER, 1, 15);
+            *held = new_compressor(1, 15);
         }
         compress_with(held.as_mut()?, raw)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => compress_with(&mut new_compressor(&ZSTD_FAST_HOLDER, 1, 15)?, raw),
+        None => compress_with(&mut new_compressor(1, 15)?, raw),
     }
 }
 
@@ -120,37 +116,37 @@ fn zstd_compress_parts_level(parts: &[&[u8]], total: usize, level: i32) -> Optio
             let kept = ZSTD_SETTLED_LDM_ENC.try_with(|held| {
                 let mut held = held.try_borrow_mut().ok()?;
                 if held.is_none() {
-                    *held = new_ldm_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG);
+                    *held = new_ldm_compressor(ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG);
                 }
                 compress_parts_with(held.as_mut()?, parts, total)
             });
             return match kept.ok().flatten() {
                 Some(done) => Some(done),
-                None => compress_parts_with(&mut new_ldm_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG)?, parts, total),
+                None => compress_parts_with(&mut new_ldm_compressor(ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG)?, parts, total),
             };
         }
         let kept = ZSTD_SETTLED_ENC.try_with(|held| {
             let mut held = held.try_borrow_mut().ok()?;
             if held.is_none() {
-                *held = new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
+                *held = new_compressor(ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
             }
             compress_parts_with(held.as_mut()?, parts, total)
         });
         return match kept.ok().flatten() {
             Some(done) => Some(done),
-            None => compress_parts_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, parts, total),
+            None => compress_parts_with(&mut new_compressor(ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, parts, total),
         };
     }
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG);
+            *held = new_compressor(ZSTD_LEVEL, ZSTD_WINDOW_LOG);
         }
         compress_parts_with(held.as_mut()?, parts, total)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => compress_parts_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, parts, total),
+        None => compress_parts_with(&mut new_compressor(ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, parts, total),
     }
 }
 
@@ -160,37 +156,37 @@ fn zstd_compress_level(raw: &[u8], level: i32) -> Option<Vec<u8>> {
             let kept = ZSTD_SETTLED_LDM_ENC.try_with(|held| {
                 let mut held = held.try_borrow_mut().ok()?;
                 if held.is_none() {
-                    *held = new_ldm_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG);
+                    *held = new_ldm_compressor(ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG);
                 }
                 compress_with(held.as_mut()?, raw)
             });
             return match kept.ok().flatten() {
                 Some(done) => Some(done),
-                None => compress_with(&mut new_ldm_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG)?, raw),
+                None => compress_with(&mut new_ldm_compressor(ZSTD_FINAL_LEVEL, SETTLED_LDM_WINDOW_LOG)?, raw),
             };
         }
         let kept = ZSTD_SETTLED_ENC.try_with(|held| {
             let mut held = held.try_borrow_mut().ok()?;
             if held.is_none() {
-                *held = new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
+                *held = new_compressor(ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG);
             }
             compress_with(held.as_mut()?, raw)
         });
         return match kept.ok().flatten() {
             Some(done) => Some(done),
-            None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, raw),
+            None => compress_with(&mut new_compressor(ZSTD_FINAL_LEVEL, SETTLED_WINDOW_LOG)?, raw),
         };
     }
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG);
+            *held = new_compressor(ZSTD_LEVEL, ZSTD_WINDOW_LOG);
         }
         compress_with(held.as_mut()?, raw)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, raw),
+        None => compress_with(&mut new_compressor(ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, raw),
     }
 }
 
@@ -248,19 +244,19 @@ fn zstd_into(stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
     let kept = ZSTD.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = Decompressor::new(&ZSTD_READ).ok();
+            *held = Decompressor::new().ok();
         }
         Some(zstd_append(held.as_mut()?, stored, out))
     });
     match kept.ok().flatten() {
         Some(done) => done,
-        None => zstd_append(&mut Decompressor::new(&ZSTD_READ)?, stored, out),
+        None => zstd_append(&mut Decompressor::new()?, stored, out),
     }
 }
 
 pub const CHOSEN: Codec = Codec::Zstd;
 
-pub const ZSTD_LEVEL: i32 = 6;
+pub(crate) const ZSTD_LEVEL: i32 = 6;
 
 const ZSTD_WINDOW_LOG: u32 = 18;
 
@@ -348,7 +344,7 @@ impl Compression for Codec {
     }
 }
 
-pub fn compress_zstd_final(codec: Codec, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+pub(crate) fn compress_zstd_final(codec: Codec, raw: Vec<u8>) -> (Codec, Vec<u8>) {
     let stored = match codec {
         Codec::Packed | Codec::ZstdOn => return (Codec::Packed, raw),
         Codec::Lz4 => lz4_flex::block::compress(&raw),
@@ -359,12 +355,12 @@ pub fn compress_zstd_final(codec: Codec, raw: Vec<u8>) -> (Codec, Vec<u8>) {
             let kept = ZSTD_SHARD_ENC.try_with(|held| {
                 let mut held = held.try_borrow_mut().ok()?;
                 if held.is_none() {
-                    *held = new_compressor(&ZSTD_WRITE, ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG);
+                    *held = new_compressor(ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG);
                 }
                 compress_with(held.as_mut()?, &raw)
             });
             match kept.ok().flatten().or_else(|| {
-                compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG)?, &raw)
+                compress_with(&mut new_compressor(ZSTD_SHARD_LEVEL, SHARD_WINDOW_LOG)?, &raw)
             }) {
                 Some(stored) => stored,
                 None => return (Codec::Packed, raw),

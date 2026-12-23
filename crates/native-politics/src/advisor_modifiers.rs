@@ -11,7 +11,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The character id holding the role, as Characters and land.leader-career's character key it");
 pub const ROLE: ColumnSpec = ColumnSpec::new("role", CellKind::Value, "The role's ordinal among the character's advisor roles (AdvisorRoles.ordinal)");
-pub const ROLE_KEY: ColumnSpec = ColumnSpec::new("role-key", CellKind::Text, "The role's key as the game stores it (AdvisorRoles.key)");
+pub(crate) const ROLE_KEY: ColumnSpec = ColumnSpec::new("role-key", CellKind::Text, "The role's key as the game stores it (AdvisorRoles.key)");
 pub const IDEA: ColumnSpec = ColumnSpec::new("idea", CellKind::Text, "The idea token the role is hired as (AdvisorRoles.idea), as politics.active-ideas keys the seat");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Text, "The advisor slot the role fills (AdvisorRoles.slot), such as army_chief or high_command").label("Slot");
 pub const ORDER: ColumnSpec = ColumnSpec::new("order", CellKind::Value, "The line's place in the game's advisor tooltip, from 0");
@@ -60,7 +60,7 @@ fn missing_line(why: &str) -> Line {
     Line { order: 0, name: TextValue::NotRecorded(reason(why)), value: Value::NotRecorded(reason(why)), text: TextValue::NotRecorded(reason(why)), tone: tone_text(Tone::Neutral) }
 }
 
-pub struct AdvisorModifiers {
+pub(crate) struct AdvisorModifiers {
     names: Arc<Names>,
     book: ModifierBook,
     shown: Shown<(u32, u32, u32)>,

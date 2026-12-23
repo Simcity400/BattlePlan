@@ -17,9 +17,9 @@ use engine_sites::Rva;
 
 pub const SINGLETON_RVA: Rva = Rva(0x034f_83a8);
 pub const SEARCH_PATH_RVA: Rva = Rva(0x0369_17a8);
-pub const DLC_FILTER_STRINGS: usize = 0x50;
-pub const REQUESTED_MODS: usize = 0x68;
-pub const DLCS: usize = 0xa0;
+pub(crate) const DLC_FILTER_STRINGS: usize = 0x50;
+pub(crate) const REQUESTED_MODS: usize = 0x68;
+pub(crate) const DLCS: usize = 0xa0;
 pub const MODS: usize = 0xb0;
 
 pub type Descriptor = Text<1024>;

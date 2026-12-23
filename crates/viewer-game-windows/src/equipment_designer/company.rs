@@ -52,7 +52,7 @@ fn add<'b>(sum: &mut Bonuses, bonuses: impl IntoIterator<Item = &'b Bonus>) {
     }
 }
 
-pub fn policy_admits(database: &Database, groups: &Groups, organisation_types: &[Vec<u8>], name: &[u8], at: usize) -> Result<bool, String> {
+pub(crate) fn policy_admits(database: &Database, groups: &Groups, organisation_types: &[Vec<u8>], name: &[u8], at: usize) -> Result<bool, String> {
     Ok(database.selected(groups, name, at)?
         || name.eq_ignore_ascii_case(b"same_as_mio") && database.group_admits(&groups.expand(organisation_types)?, at))
 }

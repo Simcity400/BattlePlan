@@ -86,7 +86,7 @@ pub enum Family {
     CommandBatch,
     PlayerCommands,
 }
-pub const FAMILY_COUNT: usize = Family::PlayerCommands as usize + 1;
+pub(crate) const FAMILY_COUNT: usize = Family::PlayerCommands as usize + 1;
 const _: () = assert!(FAMILY_COUNT <= crate::capture_gate::SLOTS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,10 +571,6 @@ impl<const SITES: usize> CallCounters<SITES> {
 #[inline(always)]
 pub fn enter(family: Family) -> Span {
     TABLE.enter(current_slot(), family, false)
-}
-#[inline(always)]
-pub fn enter_ungated(family: Family) -> Span {
-    TABLE.begin_span(current_slot(), family, false)
 }
 #[inline(always)]
 pub fn enter_return(family: Family) -> Span {

@@ -200,7 +200,7 @@ fn pack(
 ) -> Result<String, String> {
     let executable = engine_executable::executable_tables::recorded_facts();
     let cached = facts_cache_path(cache, identity, &executable);
-    let key = disk_cache::Digest(layers.context_digest());
+    let key = disk_cache::Digest::of(layers.context_digest());
     let staged = file.with_extension("bin.tmp");
     let stage = |fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<bool>| -> std::io::Result<bool> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&staged)?);

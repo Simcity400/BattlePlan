@@ -10,9 +10,9 @@ use viewer_native_gui::native_gui::{self, lifecycle, pointer::Input};
 use viewer_native_gui::sprites::Zoom;
 
 pub const PICKER_WINDOW: &str = "MapmodesInterface_Ingame";
-pub const ALL_MODES_WINDOW: &str = "WindowWithAllMapModes_Standalone";
-pub const SLOTS_WINDOW: &str = "WindowWithMapModeSlots";
-pub const ASSIGN_WINDOW: &str = "WindowWithAllMapModes";
+pub(crate) const ALL_MODES_WINDOW: &str = "WindowWithAllMapModes_Standalone";
+pub(crate) const SLOTS_WINDOW: &str = "WindowWithMapModeSlots";
+pub(crate) const ASSIGN_WINDOW: &str = "WindowWithAllMapModes";
 pub const TEMPLATES: &[&[u8]] = &[
     b"MapmodesInterface_Ingame",
     b"ConfigurableMapModeSlot",
@@ -44,7 +44,7 @@ pub struct Toggles {
     pub radar: Option<bool>,
 }
 
-pub const TOGGLES: [&str; 6] = [
+pub(crate) const TOGGLES: [&str; 6] = [
     "day_night_toggle",
     "player_counters_toggle",
     "button_counters_color_mode",
@@ -252,7 +252,7 @@ impl PickerDrawn {
         }
     }
 
-    pub fn under_window(&self) -> usize {
+    pub(crate) fn under_window(&self) -> usize {
         self.window_at.unwrap_or(self.drawn.batch.quads.len())
     }
 }
@@ -357,7 +357,7 @@ fn button_name(button: usize, selected: bool) -> String {
     )
 }
 
-pub fn button_of_slot(slot: usize, four_buttons: bool) -> Option<usize> {
+pub(crate) fn button_of_slot(slot: usize, four_buttons: bool) -> Option<usize> {
     match slot {
         0..=2 => Some(slot),
         3 => four_buttons.then_some(3),

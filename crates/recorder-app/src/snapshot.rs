@@ -82,7 +82,7 @@ fn behind(status: &Value) -> Option<u64> {
     (in_flight > frames["steady"].as_u64()?).then_some(in_flight)
 }
 
-pub fn read_live(status: &Value) -> Live {
+pub(crate) fn read_live(status: &Value) -> Live {
     let hours = status["hours"].as_u64();
     let campaign = status["campaign"]
         .as_str()

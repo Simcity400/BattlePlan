@@ -26,13 +26,13 @@ use std::{
 };
 
 pub const AUDIO_SAMPLE_RATE: u32 = 44_100;
-pub const AUDIO_CHANNELS: u16 = 2;
+pub(crate) const AUDIO_CHANNELS: u16 = 2;
 pub const DEFAULT_AUDIO_BITRATE: u32 = 192_000;
-pub const PROBE_FRAMES: u64 = 2;
+pub(crate) const PROBE_FRAMES: u64 = 2;
 
-pub const VIDEO_SIDECAR: &str = ".video.mp4";
+pub(crate) const VIDEO_SIDECAR: &str = ".video.mp4";
 pub const AUDIO_SIDECAR: &str = ".audio.pcm";
-pub const FASTSTART_SIDECAR: &str = ".faststart";
+pub(crate) const FASTSTART_SIDECAR: &str = ".faststart";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +44,7 @@ pub enum Quality {
 }
 
 impl Quality {
-    pub fn ffmpeg_crf(self) -> u32 {
+    pub(crate) fn ffmpeg_crf(self) -> u32 {
         match self {
             Self::Standard => 23,
             Self::High => 18,
@@ -52,7 +52,7 @@ impl Quality {
         }
     }
 
-    pub fn target_bitrate(self, width: u32, height: u32, fps: u32) -> u32 {
+    pub(crate) fn target_bitrate(self, width: u32, height: u32, fps: u32) -> u32 {
         let pixels = f64::from(width) * f64::from(height);
         let scale = (pixels / (1920.0 * 1080.0)).max(0.25);
         let fps_scale = (f64::from(fps) / 60.0).clamp(0.5, 2.0);
@@ -99,11 +99,11 @@ pub fn candidates(choice: BackendChoice) -> Vec<Backend> {
     }
 }
 
-pub const PROBE_CRF: u32 = 23;
-pub const PROBE_MF_QUALITY: u32 = 70;
+pub(crate) const PROBE_CRF: u32 = 23;
+pub(crate) const PROBE_MF_QUALITY: u32 = 70;
 pub const NO_CONSTANT_QUALITY: &str = "The size probe needs a constant-quality H.264 encoder (Media Foundation's software encoder or FFmpeg's libx264)";
-pub const NO_SOFTWARE: &str = "This FFmpeg build has no software H.264 encoder (libx264 or libopenh264) for the size limit's retry";
-pub const SOFTWARE_ENCODERS: [&str; 2] = ["libx264", "libopenh264"];
+pub(crate) const NO_SOFTWARE: &str = "This FFmpeg build has no software H.264 encoder (libx264 or libopenh264) for the size limit's retry";
+pub(crate) const SOFTWARE_ENCODERS: [&str; 2] = ["libx264", "libopenh264"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rate {
@@ -130,14 +130,14 @@ impl VideoConfig {
         VideoConfig { width: size[0], height: size[1], fps, quality, backend, ffmpeg_path, rate: Rate::Quality, software: false }
     }
 
-    pub fn mean_bitrate(&self) -> u32 {
+    pub(crate) fn mean_bitrate(&self) -> u32 {
         match self.rate {
             Rate::Capped(bps) => bps,
             Rate::Quality | Rate::Constant => self.quality.target_bitrate(self.width, self.height, self.fps),
         }
     }
 
-    pub fn buffer_bits(bps: u32) -> u32 {
+    pub(crate) fn buffer_bits(bps: u32) -> u32 {
         (f64::from(bps) * size_plan::VBV_SECONDS).round() as u32
     }
 
@@ -161,7 +161,7 @@ impl VideoConfig {
         Ok(())
     }
 
-    pub fn rgba_frame_bytes(&self) -> io::Result<usize> {
+    pub(crate) fn rgba_frame_bytes(&self) -> io::Result<usize> {
         usize::try_from(self.width)
             .ok()
             .and_then(|w| usize::try_from(self.height).ok().and_then(|h| w.checked_mul(h)))
@@ -169,7 +169,7 @@ impl VideoConfig {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Video frame size overflows memory"))
     }
 
-    pub fn nv12_frame_bytes(&self) -> io::Result<usize> {
+    pub(crate) fn nv12_frame_bytes(&self) -> io::Result<usize> {
         let width = usize::try_from(self.width).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Video width overflows memory"))?;
         let height = usize::try_from(self.height).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Video height overflows memory"))?;
         color::nv12_planes_tight(width, height)
@@ -230,7 +230,7 @@ impl Nv12Frame<'_> {
         Ok(())
     }
 
-    pub fn write_tight(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write_tight(&self, out: &mut Vec<u8>) {
         let (width, stride) = (self.width as usize, self.stride as usize);
         let rows = self.height as usize + self.height as usize / 2;
         out.reserve(width * rows);
@@ -285,7 +285,7 @@ pub fn stage_sidecar(stage: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub fn stage_sidecars(stage: &Path) -> [PathBuf; 3] {
+pub(crate) fn stage_sidecars(stage: &Path) -> [PathBuf; 3] {
     [VIDEO_SIDECAR, AUDIO_SIDECAR, FASTSTART_SIDECAR].map(|suffix| stage_sidecar(stage, suffix))
 }
 

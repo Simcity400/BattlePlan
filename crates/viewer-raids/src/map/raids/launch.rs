@@ -345,7 +345,7 @@ impl Default for RecordedIndexes {
     }
 }
 
-pub struct Launcher<'w, 'a> {
+pub(crate) struct Launcher<'w, 'a> {
     assets: &'w RaidAssets,
     world: &'w World<'a>,
     paths: &'w (dyn RaidPaths + Sync),
@@ -576,7 +576,7 @@ impl<'w, 'a> Launcher<'w, 'a> {
         self.feasible(local, kind, &self.prepare(local, kind), scope)
     }
 
-    pub fn launchable_in(
+    pub(crate) fn launchable_in(
         &self,
         local: &Local<'_, 'a>,
         kind: &RaidType,

@@ -656,7 +656,7 @@ pub fn read_folders(layers: &ResolvedLayers) -> io::Result<Folders> {
     Ok(read)
 }
 
-pub fn parse_folders(
+pub(crate) fn parse_folders(
     input: &[u8],
     names: &KeyNames,
 ) -> io::Result<(Vec<FolderDefinition>, Vec<content_reader_parser::Diagnostic>)> {
@@ -899,7 +899,7 @@ pub struct Enabler {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Enables {
+pub(crate) struct Enables {
     pub id: String,
     pub equipment: Vec<String>,
     pub parent: Result<Option<String>, String>,

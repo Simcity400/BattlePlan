@@ -35,7 +35,7 @@ impl<R> ModalResponse<R> {
         self.laid.shown(key).map(|rect| super::egui_rect(rect.translate(self.origin.x, self.origin.y)))
     }
 
-    pub fn whole_rect_of(&self, key: Id) -> Option<egui::Rect> {
+    pub(crate) fn whole_rect_of(&self, key: Id) -> Option<egui::Rect> {
         self.laid.get(key).map(|placed| super::egui_rect(placed.rect.translate(self.origin.x, self.origin.y)))
     }
 }
