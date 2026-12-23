@@ -191,7 +191,6 @@ impl Bench {
             stamp: 1,
             parent: None,
             pauses: spec.pauses,
-            playing: false,
             clock: if follow { Clock::Playhead } else { Clock::Fixed },
         };
         self.details.step(DetailsEvent::Open(opening));

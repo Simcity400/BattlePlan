@@ -205,7 +205,7 @@ pub struct Job {
     pub subject: String,
     pub hour: i32,
     pub handle: Option<Arc<Handle>>,
-    pub owner: Option<Arc<super::game::Scope>>,
+    pub owner: Option<Arc<super::game_text::Kept>>,
 }
 
 struct Held {

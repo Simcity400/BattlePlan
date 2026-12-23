@@ -9,7 +9,7 @@ use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleK
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{MotionRole, Motions, Tokens};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use widget_data::art::ArtAtlas;
 
 use super::battle_layout::{self, Arranged, Form, Metrics};
@@ -171,7 +171,7 @@ pub fn presses(hit: Hit) -> bool {
     matches!(hit, Hit::Close | Hit::Side(_) | Hit::Panel | Hit::Play | Hit::Retry | Hit::Fold(_) | Hit::Segment(..) | Hit::Overflow(_) | Hit::More(..))
 }
 
-const FOCUS_ORDER: [Hit; 6] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub];
+const FOCUS_ORDER: [Hit; 7] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub, Hit::Retry];
 
 pub fn subject(key: &str, occurrence: OccurrenceId) -> String {
     format!("{key}@{}.{}", occurrence.born, occurrence.id)
@@ -669,6 +669,8 @@ pub struct Held {
     fading: bool,
     share: Spring,
     opened: Option<Instant>,
+    since: Instant,
+    seen: bool,
     folds: BTreeMap<Section, Spring>,
     pub fold_shares: BTreeMap<Section, f32>,
     pub fold_heights: BTreeMap<Section, f32>,
@@ -732,6 +734,8 @@ impl Held {
             fading: false,
             share: Spring::at(if saved.collapsed { 0.0 } else { 1.0 }),
             opened: None,
+            since: Instant::now(),
+            seen: false,
             folds: BTreeMap::new(),
             fold_shares: BTreeMap::new(),
             fold_heights: BTreeMap::new(),
@@ -1060,13 +1064,14 @@ impl Held {
 
     pub fn focus_next(&mut self, back: bool) -> bool {
         self.keys = true;
-        let at = self.focus.and_then(|focus| FOCUS_ORDER.iter().position(|hit| *hit == focus));
+        let offered = |hit: &Hit| self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, at)| at == hit));
+        let order: Vec<Hit> = FOCUS_ORDER.into_iter().filter(offered).collect();
+        let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
         self.focus = match (at, back) {
-            (None, false) => Some(FOCUS_ORDER[0]),
-            (None, true) => None,
-            (Some(at), false) => FOCUS_ORDER.get(at + 1).copied(),
-            (Some(0), true) => None,
-            (Some(at), true) => Some(FOCUS_ORDER[at - 1]),
+            (None, false) => order.first().copied(),
+            (None | Some(0), true) => None,
+            (Some(at), false) => order.get(at + 1).copied(),
+            (Some(at), true) => Some(order[at - 1]),
         };
         self.focus.is_some()
     }
@@ -1220,7 +1225,11 @@ impl Battles {
     }
 
     pub fn drawn(&self, id: DetailId) -> bool {
-        self.held.get(&id).is_some_and(|held| held.widget.is_some())
+        self.held.get(&id).is_some_and(|held| held.seen)
+    }
+
+    pub fn due(&self) -> Option<Duration> {
+        self.held.values().filter(|held| held.widget.is_none() && held.sinking_window).map(|held| super::PATIENCE.saturating_sub(held.since.elapsed())).min()
     }
 
     pub fn get(&self, id: DetailId) -> Option<&Held> {
@@ -1496,25 +1505,25 @@ impl Battles {
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
-            if held.widget.is_none() && held.sinking_window && matches!(held.sinking, naval_battle::SinkingState::Loading) {
+            if held.widget.is_none() && held.sinking_window && matches!(held.sinking, naval_battle::SinkingState::Loading) && held.since.elapsed() < super::PATIENCE {
                 continue;
             }
             let share = held.pane_share(&style.motion, self.reduced, clock);
             held.fold_springs(&style.motion, self.reduced, clock);
             let room = (viewport.width(), viewport.height());
             let arranged = if held.showing_unlinked_sinking() {
-                battle_layout::arrange(held.kind, (0.0, held.content_height.ceil()), room, 1.0, &battle_layout::Metrics { transport: 0.0, ..metrics })
+                battle_layout::facts(held.kind, held.content_height, room, &metrics)
             } else {
                 let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
                 battle_layout::arrange(held.kind, game, room, share, &metrics)
             };
-            if held.widget.is_none() || held.opened.is_some() && held.scene.opacity() <= 0.0 {
+            if !held.seen {
                 held.arranged = None;
             }
             held.sized_for = held.native;
             held.resizing = false;
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
-                let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
+                let area = details.fits(Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp));
                 let off = |a: f32, b: f32| (a - b).abs() > 0.5;
                 if off(area.x, window.rect.x) || off(area.y, window.rect.y) || off(area.w, window.rect.w) || off(area.h, window.rect.h) {
                     held.resizing = true;
@@ -1537,9 +1546,10 @@ impl Battles {
             }
             let opening = held.opened.is_some();
             if let Some(opened) = held.opened {
-                let at = if held.resizing && held.scene.opacity() <= 0.0 { now } else { opened };
+                let at = if held.resizing && !held.seen { now } else { opened };
                 held.opened = Some(at);
                 let t = if at == now { 0.0 } else if self.reduced { 1.0 } else { style.motion.overlay_in.progress(now.saturating_duration_since(at).as_secs_f32()) };
+                held.seen |= t > 0.0;
                 let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
                 if t >= 1.0 {
                     held.opened = None;

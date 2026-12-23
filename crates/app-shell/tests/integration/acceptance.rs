@@ -887,6 +887,39 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
 }
 
 #[test]
+fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
+    app_shell::install();
+    let run = Run::new("window-waits");
+    let recording = run.recording("campaign");
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
+    let mut open = a_window(&known);
+    let window = &mut open["app"]["Details"]["Open"];
+    (window["endpoint"], window["subject"], window["title"]) = (json!(app_shell::details::leaders::DETAIL), json!("1"), json!(app_shell::details::leaders::TITLE));
+    let seen = |name: &str| json!({ "snapshot": run.path(&format!("{name}.json")) });
+    let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
+    let late = u64::try_from(app_shell::details::PATIENCE.as_millis()).unwrap() + 200;
+    let steps = script([
+        [opened(&recording), vec![json!("hold-pool"), seen("before"), open.clone(), frames(3), seen("waiting")], escape(), vec![seen("ended"), open.clone(), frames(3)]].concat(),
+        vec![json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen("left"), open, json!({ "wait": late }), frames(2), seen("late")],
+        [escape(), vec![seen("closed"), json!("release-pool")]].concat(),
+    ]);
+    run.play(steps, &folders);
+    let opening = format!("Opening {}", app_shell::details::leaders::TITLE);
+    let state = |name: &str| {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+        (find(&snapshot, &opening).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+    };
+    assert_eq!(state("before"), (false, 0, false));
+    assert_eq!(state("waiting"), (true, 0, false), "it is named while nothing is seen of it, and the keyboard stays where it was");
+    assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting");
+    assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
+    assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without a window, and that one has the keyboard");
+    assert_eq!(state("closed"), (false, 0, false));
+}
+
+#[test]
 fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     app_shell::install();
     let run = Run::new("card-below-window");

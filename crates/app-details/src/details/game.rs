@@ -15,7 +15,6 @@ use viewer_window_host::{
     self as games, Art, Asked, Composition, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
-use super::game_text::Text;
 use super::leaders::contains;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
@@ -987,14 +986,14 @@ pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
     [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
 }
 
-pub fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
+pub(crate) fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Option<Area> {
     let [w, h] = logical.map(|side| side.max(1) as f32);
     let shrink = viewport.map_or(1.0, |view| (view.w / w).min(view.h / h)).min(1.0);
     let (w, h) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0));
     ((rect.w - w).abs() >= 1.0 || (rect.h - h).abs() >= 1.0).then(|| Area { x: (rect.x + (rect.w - w) / 2.0).round(), y: (rect.y + (rect.h - h) / 2.0).round(), w, h })
 }
 
-pub fn fit(logical: [u32; 2], rect: Area, ppp: f32) -> f32 {
+pub(crate) fn fit(logical: [u32; 2], rect: Area, ppp: f32) -> f32 {
     let [w, h] = logical.map(|side| side.max(1) as f32);
     ppp * (rect.w / w).min(rect.h / h).min(1.0)
 }
@@ -1098,7 +1097,7 @@ impl Games {
                 Some(scope) => Arc::clone(scope),
                 None => {
                     self.scopes_made += 1;
-                    let scope = Arc::new(Scope { of, source: self.scopes_made.to_string(), art: Mutex::default(), text: Mutex::default(), retired: AtomicBool::new(false) });
+                    let scope = Arc::new(Scope { of, source: self.scopes_made.to_string(), art: Mutex::default(), retired: AtomicBool::new(false) });
                     self.scopes.push(Arc::clone(&scope));
                     scope
                 }
@@ -1691,7 +1690,6 @@ pub struct Scope {
     of: Campaign,
     source: String,
     art: Mutex<Option<Arc<Art>>>,
-    text: Mutex<Option<Arc<Text>>>,
     retired: AtomicBool,
 }
 
@@ -1705,17 +1703,7 @@ impl Scope {
     }
 
     fn is_empty(&self) -> bool {
-        self.art.try_lock().map_or(true, |kept| kept.is_none()) && self.text.try_lock().map_or(true, |kept| kept.is_none())
-    }
-
-    pub fn text(&self, facts: &dataset::Facts) -> Result<Arc<Text>, String> {
-        let mut kept = self.text.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(text) = kept.as_ref().filter(|text| text.is_current()) {
-            return Ok(Arc::clone(text));
-        }
-        let text = super::game_text::of(facts)?;
-        *kept = Some(Arc::clone(&text));
-        Ok(text)
+        self.art.try_lock().map_or(true, |kept| kept.is_none())
     }
 
     fn art(&self, reader: &Reader) -> Result<Arc<Art>, GameWindowError> {

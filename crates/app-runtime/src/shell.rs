@@ -1272,6 +1272,7 @@ pub struct Shell {
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
+    texts: crate::details::game_text::Texts,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -2370,6 +2371,7 @@ impl Shell {
     fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
         let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
         let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
+        let opening = self.app.details().waiting().map(|window| format!("Opening {}", window.title));
         let shown = crate::chrome::Shown {
             open_failure: crate::io::open_failure,
             export: crate::export::dialog::Shown {
@@ -2427,7 +2429,7 @@ impl Shell {
                 Installed::Unasked | Installed::Listing => None,
             },
             pointer: self.routing.pointer,
-            announcement: self.announcement.as_deref(),
+            announcement: opening.as_deref().or(self.announcement.as_deref()),
             map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: windows,
@@ -5117,12 +5119,13 @@ impl Shell {
     }
 
     fn reader_windows_pass(&mut self) {
+        self.texts.keep(self.readers.values());
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
         for mut job in self.reader_windows.follow(self.app.details()) {
-            job.owner = self.games.scope().cloned();
+            job.owner = crate::details::projects::kind(&job.endpoint).map(|_| self.texts.of(&reader));
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -5384,7 +5387,8 @@ impl Shell {
             (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
+        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
+        self.end_waiting(|window| window.endpoint != endpoint || window.subject != subject);
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         let opened = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject).map(|window| window.id);
         self.routing.opening = placement.map(|placement| (placement, opened));
@@ -5396,10 +5400,25 @@ impl Shell {
         self.redraw = true;
     }
 
-    fn settle_opening(&mut self) {
+    fn end_waiting(&mut self, ends: impl Fn(&app_state::details::Window) -> bool) -> bool {
+        let Some(id) = self.app.details().waiting().filter(|window| ends(window)).map(|window| window.id) else { return false };
+        self.act(AppEvent::Details(DetailsEvent::Close(id)));
+        true
+    }
+
+    fn see_windows(&mut self) {
+        if self.details_shown() {
+            let drawn = |id| self.details.facts(id).is_some() || self.battles.drawn(id) || self.games.drawn(id) || self.leaders.drawn(id);
+            let seen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen && drawn(window.id)).map(|window| window.id).collect();
+            for id in seen {
+                self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
+            }
+            if let Some(after) = self.battles.due().into_iter().chain(self.leaders.due()).min() {
+                self.due_for("a window that is still being read", after.as_secs_f64());
+            }
+        }
         let Some((placement, id)) = self.routing.opening else { return };
-        let drawn = |id| self.details.facts(id).is_some() || self.battles.drawn(id) || self.games.drawn(id) || self.leaders.drawn(id);
-        if self.details_shown() && id.is_some_and(|id| self.app.details().window(id).is_some() && !drawn(id)) {
+        if self.details_shown() && id.and_then(|id| self.app.details().window(id)).is_some_and(|window| !window.seen) {
             return;
         }
         self.routing.opening = None;
@@ -5633,6 +5652,15 @@ impl Shell {
         self.chrome.note_input(std::slice::from_ref(&event));
         if self.zoom_wheel(&event, false) {
             return;
+        }
+        if escape(&event) && self.end_waiting(|_| true) {
+            return;
+        }
+        if let egui::Event::PointerButton { pos, pressed: true, .. } = &event
+            && self.app.details().waiting().is_some()
+            && !matches!((self.surface_at(*pos, false), self.routing.opening), (Surface::Widget(over), Some((from, _))) if over == from)
+        {
+            self.end_waiting(|_| true);
         }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
@@ -7908,8 +7936,8 @@ impl Shell {
     fn follow_games(&mut self) {
         use crate::details::game::Step;
         self.games.close_gone(self.app.details(), &mut self.renderer);
-        let owned = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some() || crate::details::projects::kind(&window.endpoint).is_some());
-        if !owned && !self.games.keeps_any() {
+        let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
+        if !any_game_window && !self.games.keeps_any() {
             return;
         }
         let folders = self.app.folders();
@@ -7917,7 +7945,7 @@ impl Shell {
         self.games.keep(self.readers.values(), folders.as_ref().map(|(game, user)| (game.as_path(), user.as_path())));
         let reader = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role));
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        if !self.details_shown() || !owned {
+        if !self.details_shown() || !any_game_window {
             return;
         }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);

@@ -98,8 +98,6 @@ pub struct Opening {
     pub parent: Option<DetailId>,
     pub pauses: bool,
     #[serde(default)]
-    pub playing: bool,
-    #[serde(default)]
     pub clock: Clock,
 }
 
@@ -119,6 +117,8 @@ pub struct Window {
     pub pauses: bool,
     #[serde(default)]
     pub clock: Clock,
+    #[serde(default)]
+    pub seen: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -133,6 +133,8 @@ pub struct Details {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DetailsEvent {
     Open(Opening),
+    #[serde(skip)]
+    Seen { id: DetailId, playing: bool },
     Raise(DetailId),
     #[serde(skip)]
     Retarget { id: DetailId, subject: String },
@@ -211,6 +213,14 @@ impl Details {
         self.viewport
     }
 
+    pub fn waiting(&self) -> Option<&Window> {
+        self.windows.iter().rev().find(|window| !window.seen)
+    }
+
+    pub fn fits(&self, area: Area) -> Area {
+        self.viewport.map_or(area, |viewport| fitted(area, viewport))
+    }
+
     fn at(&self, id: DetailId) -> Option<usize> {
         self.windows.iter().position(|window| window.id == id)
     }
@@ -258,21 +268,13 @@ impl Details {
             return Outcome::refuse(NO_SUBJECT);
         }
         if let Some(at) = self.windows.iter().position(|window| window.endpoint == opening.endpoint && window.subject == opening.subject && window.hour == opening.hour) {
-            let window = self.windows.remove(at);
-            let id = window.id;
-            self.windows.push(window);
-            return Outcome::one(DetailsEffect::Focus(id));
+            return self.raise(at);
         }
         let viewport = self.viewport.unwrap_or(Area::new(0.0, 0.0, opening.size.0, opening.size.1));
         let parent = opening.parent.and_then(|parent| self.window(parent)).map(|window| window.rect);
         let rect = place(opening.size, opening.fit, opening.source, parent, viewport);
         self.next += 1;
         let id = DetailId(self.next);
-        let mut out = Vec::new();
-        if opening.pauses && opening.playing && !self.lease {
-            self.lease = true;
-            out.push(DetailsEffect::Pause);
-        }
         self.windows.push(Window {
             id,
             endpoint: opening.endpoint,
@@ -287,7 +289,28 @@ impl Details {
             parent: opening.parent,
             pauses: opening.pauses,
             clock: opening.clock,
+            seen: false,
         });
+        Outcome::none()
+    }
+
+    fn raise(&mut self, at: usize) -> Outcome<DetailsEffect> {
+        let window = self.windows.remove(at);
+        let (id, seen) = (window.id, window.seen);
+        self.windows.push(window);
+        if seen { Outcome::one(DetailsEffect::Focus(id)) } else { Outcome::none() }
+    }
+
+    fn see(&mut self, id: DetailId, playing: bool) -> Outcome<DetailsEffect> {
+        let Some(window) = self.windows.iter_mut().find(|window| window.id == id) else { return Outcome::Ignored(Ignored::Stale) };
+        if std::mem::replace(&mut window.seen, true) {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let mut out = Vec::new();
+        if window.pauses && playing && !self.lease {
+            self.lease = true;
+            out.push(DetailsEffect::Pause);
+        }
         out.push(DetailsEffect::Focus(id));
         Outcome::Applied(out)
     }
@@ -300,6 +323,7 @@ impl Machine for Details {
     fn step(&mut self, event: DetailsEvent) -> Outcome<DetailsEffect> {
         match event {
             DetailsEvent::Open(opening) => self.open(opening),
+            DetailsEvent::Seen { id, playing } => self.see(id, playing),
             DetailsEvent::Retarget { id, subject } => {
                 if subject.is_empty() {
                     return Outcome::refuse(NO_SUBJECT);
@@ -310,9 +334,7 @@ impl Machine for Details {
             }
             DetailsEvent::Raise(id) => {
                 let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
-                let window = self.windows.remove(at);
-                self.windows.push(window);
-                Outcome::one(DetailsEffect::Focus(id))
+                self.raise(at)
             }
             DetailsEvent::Drag { id, dx, dy } => {
                 let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };

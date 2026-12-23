@@ -32,7 +32,6 @@ fn opening(subject: &str, source: Area) -> Opening {
         stamp: 3,
         parent: None,
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }
 }
@@ -140,7 +139,6 @@ fn designers_keep_the_hour_they_opened_during_playback(bench: &mut Bench) {
         let mut request = opening("recorded", Area::new(100.0, 100.0, 40.0, 20.0));
         request.endpoint = endpoint.into();
         request.clock = clock_for(endpoint, Clock::Playhead);
-        request.playing = true;
         bench.details.step(DetailsEvent::Open(request));
     }
     assert_eq!(bench.details.windows().len(), 2);
@@ -290,6 +288,39 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
 }
 
 #[test]
+fn a_game_window_larger_than_its_first_size_asks_for_its_picture_once() {
+    use app_shell::details::game::{self, Games, Job, Reply, Step};
+
+    let mut details = Details::default();
+    details.step(DetailsEvent::Shown(Some(shown())));
+    details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1920.0, 1000.0)));
+    details.step(DetailsEvent::Open(Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening("design", Area::new(100.0, 100.0, 40.0, 20.0)) }));
+    let id = details.top().unwrap().id;
+    let mut games = Games::default();
+    let mut frame = |games: &mut Games| -> Vec<Box<Job>> {
+        let mut asked = Vec::new();
+        for step in games.follow(&details, 1.5, Some(("one campaign", "r1", 1)), None, &[]) {
+            match step {
+                Step::Compose(job) => asked.push(job),
+                Step::Resize { id, rect } => drop(details.step(DetailsEvent::Resize { id, rect })),
+                Step::Close(_) | Step::Move { .. } => {}
+            }
+        }
+        asked
+    };
+    let asked = frame(&mut games);
+    let [job] = asked.as_slice() else { panic!("the window asks for its picture") };
+    let gpu = &shared_gpu().map;
+    let picture = viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap();
+    assert!(games.composed(Reply { id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::new(picture)) }));
+    for turn in 0..4 {
+        assert!(frame(&mut games).is_empty(), "frame {turn} after the answer asks for no other picture");
+    }
+    let rect = details.window(id).unwrap().rect;
+    assert_eq!((rect.w, rect.h), (1280.0, 720.0), "the window is as large as its picture");
+}
+
+#[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
     use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
     use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
@@ -327,10 +358,6 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
         ask(games)
     };
     let answer = |job: &Job, why: &str| Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Err(GameWindowError::Refused(why.into())) };
-
-    let (view, small) = (Area::new(0.0, 40.0, 1920.0, 1000.0), Area::new(480.0, 180.0, 960.0, 720.0));
-    let settled = game::snug([1280, 720], small, Some(view)).expect("a larger picture makes the window larger");
-    assert_eq!(game::fit([1280, 720], settled, 1.5), 1.5, "and is not asked for again at another scale");
 
     show(&mut games, &campaign, false);
     let early = ask(&mut games).expect("an opened window asks even before the folders are chosen");

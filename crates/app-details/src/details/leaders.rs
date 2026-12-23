@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use app_state::details::{Area, DetailId, Details, Fit, Origin, Owner, Read, ReadKey, Reads, Shown, Ticket, Window};
 use app_state::settings::DossierColumns;
@@ -400,6 +401,7 @@ pub struct Held {
     drawn: Option<u64>,
     reading: Option<(u64, Arc<Live>)>,
     renewed: u32,
+    since: Instant,
 }
 
 impl Held {
@@ -428,6 +430,7 @@ impl Held {
             drawn: None,
             reading: None,
             renewed: 0,
+            since: Instant::now(),
         }
     }
 
@@ -493,6 +496,10 @@ impl Leaders {
 
     pub fn drawn(&self, id: DetailId) -> bool {
         self.held.get(&id).is_some_and(|held| held.widget.is_some())
+    }
+
+    pub fn due(&self) -> Option<Duration> {
+        self.held.values().filter(|held| held.widget.is_none()).map(|held| super::PATIENCE.saturating_sub(held.since.elapsed())).min()
     }
 
     pub fn get(&self, id: DetailId) -> Option<&Held> {
@@ -764,7 +771,7 @@ impl Leaders {
             let read = showing(&self.reads, held, window.id);
             let widget = match held.widget {
                 Some(widget) => widget,
-                None if matches!(read, None | Some(Read::Loading)) => continue,
+                None if matches!(read, None | Some(Read::Loading)) && held.since.elapsed() < super::PATIENCE => continue,
                 None => {
                     let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);

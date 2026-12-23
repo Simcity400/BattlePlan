@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use content_reader_key_names::characters::ScientistVisibilityTemplate;
 use dashboard_base::catalogue::Catalogue;
@@ -9,6 +9,8 @@ use dashboard_effects::effect_description::{Context, Description, IterationScope
 use dashboard_text::triggers::{Eval, Evaluator, Scope, Scopes};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
+
+use crate::io::Reader;
 
 pub const NO_CONTENT: &str = "the recording holds no content facts to describe effects from";
 
@@ -40,6 +42,43 @@ impl From<Description> for Described {
             Vec::new()
         });
         Self { runs, withheld: description.refusals }
+    }
+}
+
+pub struct Kept {
+    reader: Weak<Reader>,
+    content: u64,
+    text: Mutex<Option<Arc<Text>>>,
+}
+
+impl Kept {
+    pub fn text(&self, facts: &dataset::Facts) -> Result<Arc<Text>, String> {
+        let mut kept = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(text) = kept.as_ref().filter(|text| text.is_current()) {
+            return Ok(Arc::clone(text));
+        }
+        let text = of(facts)?;
+        *kept = Some(Arc::clone(&text));
+        Ok(text)
+    }
+}
+
+#[derive(Default)]
+pub struct Texts(Vec<Arc<Kept>>);
+
+impl Texts {
+    pub fn keep<'a>(&mut self, open: impl Iterator<Item = &'a Arc<Reader>> + Clone) {
+        self.0.retain(|kept| open.clone().any(|open| Arc::as_ptr(open) == kept.reader.as_ptr() && open.content_generation() == kept.content));
+    }
+
+    pub fn of(&mut self, reader: &Arc<Reader>) -> Arc<Kept> {
+        let content = reader.content_generation();
+        if let Some(kept) = self.0.iter().find(|kept| kept.reader.as_ptr() == Arc::as_ptr(reader) && kept.content == content) {
+            return Arc::clone(kept);
+        }
+        let kept = Arc::new(Kept { reader: Arc::downgrade(reader), content, text: Mutex::default() });
+        self.0.push(Arc::clone(&kept));
+        kept
     }
 }
 

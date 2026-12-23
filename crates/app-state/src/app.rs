@@ -1286,9 +1286,9 @@ impl App {
                 self.playback.step(event).map(|never| match never {})
             }
             AppEvent::Details(DetailsEvent::Shown(_) | DetailsEvent::Transport) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Details(DetailsEvent::Open(mut opening)) => {
-                opening.playing = self.sample().is_some_and(|sample| sample.playing);
-                self.detailed(DetailsEvent::Open(opening))
+            AppEvent::Details(DetailsEvent::Seen { id, .. }) => {
+                let playing = self.sample().is_some_and(|sample| sample.playing);
+                self.detailed(DetailsEvent::Seen { id, playing })
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),

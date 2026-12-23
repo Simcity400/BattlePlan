@@ -200,7 +200,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
     }
     shell.details_pass(location, dt);
-    shell.settle_opening();
+    shell.see_windows();
     if shell.details_shown()
         && let Some(after) = shell.games.due()
     {
