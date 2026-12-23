@@ -2800,7 +2800,7 @@ impl Viewer {
 
     pub(crate) fn surface_waits(&self) -> impl Iterator<Item = &'static str> + '_ {
         let art = self.document.as_ref().is_some_and(|document| document.icons.lazy.busy());
-        self.tooltip_waits.into_iter().chain(art.then_some("the map's flags and pictures are loading"))
+        self.tooltip_waits.into_iter().chain(art.then_some("the map's flags and pictures are loading")).chain(self.picker.find.seeks_battle().then_some("the map has not found its battle yet"))
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
