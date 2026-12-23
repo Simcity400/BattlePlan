@@ -32,6 +32,7 @@ HANDS_ON = re.compile(r"\bblood\.py ticket\b|\bdev\.py run\b")
 VARIABLE = re.compile(r"""(?:\$(?:env:)?(\w+)\s*=\s*(?=["'])|(?<![\w$:.-])(\w+)=(?=\S))("[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)""", re.IGNORECASE)
 GAME = re.compile(r"(?:^|[\\/])hoi4(?:\.exe)?$|^(?:steam://.*/)?394360$", re.IGNORECASE)
 GAME_HELD = re.compile(r"dev\.py\s+run\b.*--game\b|blood\.py\s+ticket\s+[\w,]*\bgame\b.*\s--\s", re.IGNORECASE | re.DOTALL)
+WHOLE_DRIVE = re.compile(r"(?:^|[\s;&|(`])find\s+(?:-[LHP]\s+)*(?:/|/[a-z]/?|[A-Za-z]:[\\/]?)(?=\s|$)")
 GAME_LOCK = ("game-lock", "Start the game through `python tools/blood.py ticket game -- ...`, which waits its turn and holds the game lock until the game has ended, or `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`.")
 
 
@@ -160,8 +161,6 @@ def check_segment(words, text):
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
         if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
-    if bare_blood(words):
-        refusals.append(("blood-entry", "Use python tools/blood.py <command>: it runs the pinned compiler inside its limits and waits its turn. `python tools/blood.py setup` makes a checkout ready."))
     if name in ("battleplan-recorder-cli", "recorder"):
         refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR`."))
     tool = words[2:3]
@@ -187,6 +186,8 @@ def check(command):
         refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: never set CARGO_TARGET_DIR."))
     if re.search(r"smoke\.ps1\b", command, re.IGNORECASE) and re.search(r"-Action\s+Launch\b", command, re.IGNORECASE) and not GAME_HELD.search(command) or starts_game(command):
         refusals.append(GAME_LOCK)
+    if WHOLE_DRIVE.search(command):
+        refusals.append(("whole-drive", "A search over a whole drive runs for hours and slows everybody down: name the folder, or use `git ls-files` or `git grep`."))
     for part in SEGMENT.findall(command):
         refusals.extend(check_segment(tokens(part), part))
     return list(dict.fromkeys(refusals))

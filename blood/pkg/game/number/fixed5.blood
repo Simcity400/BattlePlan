@@ -35,3 +35,24 @@ pub fn log(value: i64) -> i64 fails { Trapped } {
         if term == 0 { return exponent.to_i64() * SCALE + sum }
     }
 }
+
+@overflow(wrap)
+pub fn exp(value: i64) -> i64 fails { Trapped } {
+    let term = SCALE
+    let sum = SCALE
+    let divisor: i32 = 1
+    loop {
+        let factor = fraction(value, divisor.to_i64() * SCALE)?
+        divisor += 1
+        term = factor * term / SCALE
+        sum += term
+        if term == 0 { return sum }
+    }
+}
+
+@overflow(wrap)
+pub fn power(base: i64, exponent: i64) -> i64 fails { Trapped } {
+    let logarithm = log(if base < 0 { 0 - base } else { base })?
+    let value = exp(logarithm * exponent / SCALE)?
+    if base < 0 && exponent & 1 != 0 { 0 - value } else { value }
+}
