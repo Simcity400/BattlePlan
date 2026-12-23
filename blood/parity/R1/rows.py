@@ -35,6 +35,10 @@ def tables():
     return [(match[1], int(match[2]), match[3].removeprefix("Shared")) for match in re.finditer(r"^(\w+) = (\d+) => \w+\((\w+)\),$", text, re.M)]
 
 
+def snake(name):
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+
+
 def written():
     found = structs()
     listed = tables()
@@ -106,8 +110,11 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
 /// Writes what turned `old` into `rows`. False when nothing did.
 pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.bytes.Bytes) -> bool fails {{ record.Invalid }} {{
     match rows {{
-{by_rows(lambda name, row: f"if old is .{name}(before) {{ record.rows.put_changes_from(held, before, mut out)? }} else {{ other_table()? }}")}    }}
+{by_rows(lambda name, row: f"{snake(name)}_changes(held, old, mut out)?")}    }}
 }}
+
+// One function a table: the compiler can't make a single one of this many tests.
+{"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut out: std.bytes.Bytes) -> bool fails {{ record.Invalid }} {{ if old is .{name}(before) {{ record.rows.put_changes_from(rows, before, mut out)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
 
 pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64) -> TableRows fails {{ record.Invalid }} {{
     match move old {{
