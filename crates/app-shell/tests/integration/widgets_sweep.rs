@@ -4648,7 +4648,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let lit = |page: &Page, told: &[(FrameControl, String)], when: &str| {
         assert_eq!(used(page), told, "{when}: every control that was used says what it changes to");
         for (control, text) in told {
-            assert!(pressed(page, *control) && !marked(page, *control), "{when}: {control:?} stays pressed, without a mark in the first half second");
+            assert!(pressed(page, *control) && !marked(page, *control), "{when}: {control:?} stays pressed, without a mark in its first half second, however long the app had rested before");
             assert!(page.hosted(0).view().semantics().into_iter().any(|node| node.value.is_some_and(|value| value.spoken == *text)), "{when}: a screen reader hears {text}");
         }
     };
@@ -4748,7 +4748,8 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         choose(&mut page, new);
         let mut asked = Vec::new();
         for at in 0..4 {
-            asked.extend(frame(&mut page));
+            asked.extend(page.requests(&clock));
+            page.update(&cx, &clock, if at == 0 { 3.0 } else { 1.0 / 60.0 }, Fades { enter: 0.2, exit: 0.2 }, |_, _| {});
             let when = format!("frame {at} between {} and {}", title(old), title(new));
             assert_eq!(shows_only(&page, old, &[new], &when), Body::Held { since: NOW }, "{when}");
             assert!(!page.showing(0).answered, "{when}: the widget's own answer is still to come");

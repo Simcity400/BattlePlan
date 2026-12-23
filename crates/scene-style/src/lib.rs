@@ -19,7 +19,7 @@ pub use gate::MarkGround;
 pub use generated::*;
 pub use library::{BackdropStyle, BuiltInTheme, Corners, Overrides, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};
 pub use glass::{Backdrop, Ellipse, FloatingSurface, GlassTier, LiquidGlass, Material, ShadowLayer};
-pub use motion::{CubicBezier, Easing, Follower, Motion, Spring, glide_step, list_glide_step, scroll_drift_eps, scroll_eps, scroll_tau};
+pub use motion::{CubicBezier, Easing, Follower, Motion, Spring, first_step, glide_step, list_glide_step, scroll_drift_eps, scroll_eps, scroll_tau};
 pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Seen, Vision, delta_e};
 pub use scale::{Density, Scale};
 pub use theme::{Mode, Theme, ThemeInputs};

@@ -343,7 +343,8 @@ pub(super) fn draw(shell: &mut Shell, sample: &playback_clock::Sample, dt: f64) 
             crate::dashboard::update_budget(frame_rate(shell.app.settings().value(), shell.display_rate), shell.passes.frame_ns())
         };
         let turn = if reduced { (0.0, 0.0) } else { (shell.measures.page_turn, shell.measures.page_turn_hold) };
-        let updated = shell.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut shell.renderer);
+        let passed = if pass == 0 { dt as f32 } else { 0.0 };
+        let updated = shell.dashboard.update(&cx, pool, &clock, passed, fades, turn, reduced, budget, &mut shell.renderer);
         if let Err(why) = updated {
             shell.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             break;

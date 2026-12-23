@@ -1069,13 +1069,13 @@ impl<F: Family> Panel<F> {
         let resized = std::mem::take(&mut self.resized) && !self.pose.changes_level(self.out.picture());
         let clock = &Clock { reset: clock.reset || resized, ..*clock };
         let before = self.held(cx);
-        self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
+        self.held_for = counted(self.held_for, matches!(self.body, Body::Held { .. }), clock.dt);
         self.playing = clock.playing;
         self.dirty |= F::running(&mut self.state, clock.playing);
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
-        self.loading_for = if self.loading() { self.loading_for + clock.dt } else { 0.0 };
+        self.loading_for = counted(self.loading_for, self.loading(), clock.dt);
         let said = self.loading_for >= crate::pose::seconds(frame.loading_label_delay_ms);
         self.dirty |= said != std::mem::replace(&mut self.said, said);
         let rest_after = crate::pose::seconds(frame.scroll_rest_ms);
@@ -1843,6 +1843,16 @@ impl<F: Family> PanelView for Panel<F> {
     }
 }
 
+
+fn counted(so_far: f32, on: bool, dt: f32) -> f32 {
+    if !on {
+        0.0
+    } else if so_far == 0.0 {
+        scene_style::first_step(dt)
+    } else {
+        so_far + dt
+    }
+}
 
 fn key_stops(l: &FrameLayout) -> Vec<KeyStop> {
     let placed = l.measure.iter().chain(&l.controls).map(|placed| (placed.rect.x0, placed.control));
