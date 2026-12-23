@@ -85,6 +85,7 @@ pub fn RaidLaunchInputs.walk(game_state: u64, memo: engine.world.DefinitionMemo,
 // ---- equipment
 
 /// A kind of equipment that some raid needs, and the most that one needs.
+@derive(Copy)
 priv struct EssentialEquipment { archetype: u64, token: u32, cap: i32 }
 
 priv fn essential_equipment() -> Vec<EssentialEquipment> needs { engine.memory.Game } fails { engine.memory.Refused } {

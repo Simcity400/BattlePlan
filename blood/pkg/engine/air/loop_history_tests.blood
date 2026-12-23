@@ -1,0 +1,109 @@
+namespace engine.air
+
+priv const YEARS: u64 = 0x400_0000
+priv const YEAR_VALUES: u64 = YEARS + 0x3000
+priv const YEAR_REGIONS: u64 = 0x500_0000
+
+/// A history at `at` whose window at `field` has `count` records, the one in `slot` with the sums -1, -2 and so on. The
+/// window lies 0x1000 behind it, then the record, its sums and the list of records.
+fn Made.loop_history(mut made: Made, at: u64, field: u64, count: u32, slot: u32) {
+    let (window, record, values, records) = (at + 0x1000, at + 0x2000, at + 0x3000, at + 0x4000)
+    made.table(at, engine.parts.LoopHistory.VTABLE_RVA)
+    made.u64(at + engine.parts.LoopHistory.SELF_REFERENCE.offset, at)
+    made.u32(at + engine.parts.LoopHistory.FIELD_COUNT.offset, 89)
+    made.u64(at + field, window)
+    made.table(window, engine.parts.LoopHistoryWindow.VTABLE_RVA)
+    made.list(window + engine.parts.LoopHistoryWindow.RECORDS.offset, records, count)
+    made.u32(window + engine.parts.LoopHistoryWindow.CAPACITY.offset, count)
+    made.u32(window + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, slot)
+    made.u8(window + engine.parts.LoopHistoryWindow.WRAPPED.offset, 1)
+    made.u64(window + engine.parts.LoopHistoryWindow.HISTORY.offset, at)
+    made.u64(window + engine.parts.LoopHistoryWindow.RECORD_FIELDS.offset, record)
+    made.u64(records + slot.to_u64() * 8, record)
+    made.list(record, values, 89)
+    made.u64(record + engine.parts.LoopHistoryRecordFields.HISTORY.offset, at)
+    for channel in 0..89u64 { made.i64(values + channel * 8, 0 - channel.to_i64() - 1) }
+}
+
+/// The last of two countries, which its air war calls by a second number, has five years of region 23, the third at hand.
+priv fn year_game() -> Made {
+    let made = Made.new()
+    made.countries(3, 1)
+    made.air_wars(3)
+    made.u32(air_at(2) + engine.world.StrategicAir.COUNTRY.offset, 3)
+    made.list(air_at(2) + engine.world.StrategicAir.HISTORY_TABLE.offset, YEAR_REGIONS, 24)
+    made.zeros(YEAR_REGIONS, 24 * 8)
+    made.u64(YEAR_REGIONS + 23 * 8, YEARS)
+    made.loop_history(YEARS, engine.parts.LoopHistory.WINDOW.offset, 5, 2)
+    made
+}
+priv fn years_of(made: Made) -> Vec<LoopHistoryRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<LoopHistoryRow> = []
+        LoopHistory.walk(GAME, mut rows)?
+        rows
+    }
+}
+
+test "a year keeps the table's order, the widest sums and a country's second number" {
+    let made = year_game()
+    made.i64(YEAR_VALUES, std.i64.MIN)
+    made.i64(YEAR_VALUES + 81 * 8, std.i64.MAX)
+    // Nobody asks for sum 4.
+    made.forget(YEAR_VALUES + 4 * 8)
+    let rows = years_of(made)?
+    assert rows.len() == 1
+    let row = rows[0].clone()
+    assert row.country == 3 && row.area == 23 && row.year_slot == 2 && row.year_window_wrapped == 1
+    for i in 0..LoopHistory.CHANNELS.len() {
+        let channel = LoopHistory.CHANNELS[i]
+        assert row.channels[i] == (if channel == 0 { std.i64.MIN } else if channel == 81 { std.i64.MAX } else { 0 - channel.to_i64() - 1 })
+    }
+}
+
+test "a region that cannot be read ends the walk, and one without a history is no row" {
+    let made = year_game()
+    made.forget(YEAR_REGIONS + 10 * 8 + 3)
+    assert why(try years_of(made)) == "air history field unreadable or address overflow"
+    let empty = year_game()
+    empty.u64(YEAR_REGIONS + 23 * 8, 0)
+    assert years_of(empty)?.len() == 0
+    empty.forget(YEAR_REGIONS + 23 * 8)
+    assert (try years_of(empty)).is_err()
+}
+
+test "every region that has a history is found under its number" {
+    for area in [0u32, 7, 22, 23] {
+        let made = year_game()
+        made.u64(YEAR_REGIONS + 23 * 8, 0)
+        made.u64(YEAR_REGIONS + area.to_u64() * 8, YEARS)
+        let rows = years_of(made)?
+        assert rows.len() == 1 && rows[0].area == area && rows[0].key() == (3u64 << 32) | area.to_u64()
+    }
+}
+
+test "an air war in another country's place, or a place that cannot be read, hides no history" {
+    let made = year_game()
+    let places = GAME + 0x9000
+    made.u64(places + 8, air_at(2))
+    assert why(try years_of(made)) == "strategic air owner differs from canonical country slot"
+    made.u64(places + 8, 0)
+    assert years_of(made)?.len() == 1
+    made.forget(places + 8)
+    assert why(try years_of(made)) == "strategic air country pointer unreadable or address overflow"
+}
+
+test "a window has as many years as the game gives it" {
+    let sums = years_of(year_game())?[0].channels
+    for count in [6u32, 97, 5_000, 12_000] {
+        let made = year_game()
+        made.loop_history(YEARS, engine.parts.LoopHistory.WINDOW.offset, count, count - 1)
+        let rows = years_of(made)?
+        assert rows.len() == 1 && rows[0].year_slot == count - 1 && rows[0].year_window_wrapped == 1 && rows[0].channels == sums
+    }
+    for count in [0u32, 0x8000_0000, std.u32.MAX] {
+        let made = year_game()
+        made.u32(YEARS + 0x1000 + engine.parts.LoopHistoryWindow.CAPACITY.offset, count)
+        assert why(try years_of(made)) == "air history yearly window is invalid"
+    }
+}
