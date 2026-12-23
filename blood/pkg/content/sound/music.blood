@@ -1,9 +1,11 @@
+/// The music tracks and the songs of each radio station.
 namespace content.sound.music
 
 pub struct Music {
     pub tracks: Vec<Track>
     pub songs: Vec<Song>
     pub notes: content.sound.Notes
+    priv track_names: Map<Vec<u8>, u64>
 }
 
 @derive(Eq)
@@ -22,6 +24,128 @@ pub struct Song {
     pub source: str
 }
 
-pub fn enabled_stations_with(user: str, read: (str) -> Vec<u8> fails E) -> Option<Vec<str>> fails { content.Failure, E } { sys.missing() }
-pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Music needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Music.track(music: Music, name: str) -> Option<u64> { sys.missing() }
+pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Music needs { content.Reading } fails { content.Failure } {
+    let music = Music { tracks: [], songs: [], notes: content.sound.Notes.new(), track_names: Map.new() }
+    for file in content.layers.load_order("music/", ".asset", layers.descriptor_paths("music", [".asset"])?) {
+        let bytes = layers.read_uncovered(file)?
+        let path = content.layers.display(file)
+        let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => {
+            music.notes.note("$path: unreadable music asset ($why)")
+            continue
+        } }
+        let directory = content.layers.folder_text(file)
+        for item in document.items { music.declare_track(item, path, directory) }
+    }
+    for file in content.layers.load_order("music/", ".txt", layers.descriptor_paths("music", [".txt"])?) {
+        let bytes = layers.read_uncovered(file)?
+        music.read_songs(bytes, content.layers.display(file), names)
+    }
+    music
+}
+
+/// The place of a track, for a name as the game's table keeps it.
+pub fn Music.track(music: Music, name: str) -> Option<u64> { music.track_names.get_cloned(std.bytes.of_str(name)) }
+
+priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
+
+priv fn Music.declare_track(mut music: Music, item: content.parser.Item, path: str, directory: Option<str>) {
+    if !item.keyword_is("music") {
+        music.notes.note("$path: refused top-level ${key_text(item)}")
+        return
+    }
+    let .Some(fields) = item.value.items() else {
+        music.notes.note("$path: refused scalar music")
+        return
+    }
+    for field in fields {
+        if !field.keyword_is("name") && !field.keyword_is("file") && !field.keyword_is("volume") {
+            music.notes.note("$path: music refused field ${key_text(field)}")
+        } else if field.value.scalar_str() is .None {
+            music.notes.note("$path: music refused non-scalar ${key_text(field)}")
+        }
+    }
+    let said_name = content.sound.text_of(fields, "name")
+    let said_file = content.sound.text_of(fields, "file")
+    if said_name is .Some(name) && said_file is .Some(file) {
+        let kept = content.sound.registered(name).to_vec()
+        if music.track_names.contains(kept) {
+            music.notes.note("$path: refused repeated music $name")
+            return
+        }
+        let .Some(folder) = directory else {
+            music.notes.note("$path: refused music $name: the file's folder name isn't UTF-8, so its track path can't be named")
+            return
+        }
+        let volume: f32 = 1.0
+        if content.sound.text_of(fields, "volume") is .Some(said) {
+            if content.parser.scan_f32(said) is .Some(value) && value.is_finite() { volume = value } else { music.notes.note("$path: music $name refused non-numeric volume $said") }
+        }
+        music.track_names.insert(kept, music.tracks.len())
+        music.tracks.push(Track { name: name.clone(), path: content.sound.join(folder, file), volume, source: path.clone() })
+    } else {
+        music.notes.note("$path: refused music without a name or file")
+    }
+}
+
+/// Where in a song list a field stands.
+@derive(Copy)
+priv enum Node { File, Music, Chance, Unknown }
+
+priv fn shape(node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .File => if field.keyword_is("music_station") { .One } else if field.keyword_is("music") { .Object(.Music) } else { .Skip }
+        .Music => if field.keyword_is("song") { .One } else if field.keyword_is("chance") { .Object(.Chance) } else { .ObjectIfOpen(.Unknown) }
+        .Chance => content.script.native.mean_time_to_happen(field)
+        .Unknown => .Skip
+    }
+}
+
+priv fn Music.read_songs(mut music: Music, bytes: [u8], path: str, names: content.script.key_names.KeyNames) {
+    let read = content.script.native.read(bytes, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field) })
+    if read.unsettled is .Some(cause) { music.notes.note("$path: songs after an unsettled read are unknown (${cause.text()})") }
+    for misread in read.misreads { music.notes.note("$path: ${misread.text()}") }
+    let station: Option<str> = .None
+    for item in read.items {
+        if item.keyword_is("music_station") {
+            station = item.value.scalar_str()
+            continue
+        }
+        if !item.keyword_is("music") {
+            music.notes.note("$path: refused top-level ${key_text(item)}")
+            continue
+        }
+        let nothing: Vec<content.parser.Item> = []
+        let fields: [content.parser.Item] = if item.value.items() is .Some(items) { items } else { nothing }
+        for field in fields {
+            if !field.keyword_is("song") && !field.keyword_is("chance") { music.notes.note("$path: refused song-list field ${key_text(field)}") }
+        }
+        let .Some(song) = content.sound.text_of(fields, "song") else {
+            music.notes.note("$path: refused music without a song")
+            continue
+        }
+        let .Some(track) = music.track(song) else {
+            music.notes.note("$path: song $song names no music track")
+            continue
+        }
+        if station is .Some(named) {
+            let chance: Vec<content.parser.Item> = []
+            if content.sound.last(fields, "chance") is .Some(at) && fields[at].value.items() is .Some(items) { chance = items.to_vec() }
+            music.songs.push(Song { track, station: named.clone(), chance, source: path.clone() })
+        } else {
+            music.notes.note("$path: song $song precedes any music_station")
+        }
+    }
+}
+
+/// The stations the player has switched on, or nothing if the player never chose. `read` reads a file.
+pub fn enabled_stations_with(user: str, read: (str) -> Vec<u8> fails E) -> Option<Vec<str>> fails { content.Failure, E } {
+    let bytes = read("$user/playlists/settings.txt")?
+    let stations: Vec<str> = []
+    for item in content.parser.parse(bytes)?.items {
+        if !item.keyword_is("enabled") { continue }
+        if item.value.items() is .Some(listed) {
+            for station in listed { if station.key is .None && station.value.scalar_str() is .Some(name) { stations.push(name) } }
+        }
+    }
+    .Some(stations)
+}

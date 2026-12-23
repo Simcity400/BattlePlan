@@ -1,8 +1,10 @@
+/// Which effect a battle plays, by the kinds and the number of its divisions.
 namespace content.sound.combat_sounds
 
 @derive(Eq)
 pub struct Layers {
     pub sounds: Vec<CombatSound>
+    /// For each kind of unit the sounds that name it, in the order the kinds first come.
     pub slots: Vec<(str, Vec<u64>)>
     pub notes: content.sound.Notes
 }
@@ -24,6 +26,88 @@ pub struct CombatSound {
     pub source: str
 }
 
-pub fn Layers.read(layers: content.layers.Layers) -> Layers needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn BattleDefines.load(defines: content.sound.Defines) -> BattleDefines fails { content.Failure } { sys.missing() }
-pub fn CombatSound.sounds(combat_sound: CombatSound, count: u64) -> bool { sys.missing() }
+/// Whether the sound plays with so many divisions.
+pub fn CombatSound.sounds(combat_sound: CombatSound, count: u64) -> bool {
+    let within = if combat_sound.max is .Some(max) { max >= 0 && count <= max.to_u64() } else { true }
+    count > 0 && (combat_sound.min < 0 || count >= combat_sound.min.to_u64()) && within
+}
+
+pub fn Layers.read(layers: content.layers.Layers) -> Layers needs { content.Reading } fails { content.Failure } {
+    let listed = layers.descriptor_paths("sound/combat_sounds", [".txt"])?
+    let out = Layers { sounds: [], slots: [], notes: content.sound.Notes.new() }
+    for file in content.layers.load_order("sound/combat_sounds/", ".txt", listed) {
+        let bytes = layers.read_uncovered(file)?
+        let path = content.layers.display(file)
+        let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => {
+            out.notes.note("$path: unreadable battle sound file ($why)")
+            continue
+        } }
+        for item in document.items { out.declare(item, path) }
+    }
+    for index in 0..out.sounds.len() {
+        for unit in out.sounds[index].units.clone() { out.add_to_slot(unit, index) }
+    }
+    out
+}
+priv fn Layers.add_to_slot(mut out: Layers, unit: str, index: u64) {
+    for slot in mut out.slots {
+        if slot.0 == unit {
+            slot.1.push(index)
+            return
+        }
+    }
+    out.slots.push((unit.clone(), [index]))
+}
+
+priv fn Layers.declare(mut out: Layers, item: content.parser.Item, path: str) {
+    let name = if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" }
+    let .Some(fields) = item.value.items() else {
+        out.notes.note("$path: refused battle sound $name without a block")
+        return
+    }
+    for sound in out.sounds {
+        if sound.name == name {
+            out.notes.note("$path: refused repeated battle sound $name")
+            return
+        }
+    }
+    let effect: Option<str> = .None
+    let units: Vec<str> = []
+    let range: Option<(i32, i32)> = .None
+    for field in fields {
+        if field.keyword_is("sound_effect") {
+            effect = field.value.scalar_str()
+        } else if field.keyword_is("units") {
+            if field.value.items() is .Some(listed) {
+                for unit in listed { if unit.key is .None && unit.value.scalar_str() is .Some(kind) { units.push(kind) } }
+            }
+        } else if field.keyword_is("divisions_range") {
+            if field.value.items() is .Some(values) && values.len() == 2 && whole(values[0]) is .Some(min) && whole(values[1]) is .Some(max) {
+                range = .Some((min, max))
+            } else {
+                out.notes.note("$path: battle sound $name refused a malformed divisions_range")
+            }
+        } else {
+            out.notes.note("$path: battle sound $name refused field ${if field.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" }}")
+        }
+    }
+    if effect is .Some(effect) && range is .Some((min, max)) {
+        // -1 means no upper bound.
+        let most: Option<i32> = if max == -1 { .None } else { .Some(max) }
+        out.sounds.push(CombatSound { name, effect: effect.clone(), units, min, max: most, source: path.clone() })
+    } else {
+        out.notes.note("$path: refused battle sound $name without a sound_effect and divisions_range")
+    }
+}
+/// A whole number without a name, also one written with a point.
+priv fn whole(item: content.parser.Item) -> Option<i32> {
+    if item.key is .None && item.value.scalar() is .Some(text) && content.parser.scan_f32(text) is .Some(value) && value.is_finite() && value.trunc() == value { .Some(value.to_i32()) } else { .None }
+}
+
+pub fn BattleDefines.load(defines: content.defines_values.Defines) -> BattleDefines fails { content.Failure } {
+    BattleDefines {
+        effect: defines.text("NSound", "BATTLE_SOUND_NAME")?
+        falloff_default: content.sound.sound_number(defines, "BATTLE_SOUND_FALLOFF_DEFAULT")?
+        min_unit_count: defines.int32("NSound", "BATTLE_SOUND_MIN_UNIT_COUNT")?
+    }
+}
