@@ -773,6 +773,18 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
 }
 
 #[test]
+fn a_map_without_a_paradox_user_folder_does_not_ask_for_the_game_folder() {
+    app_shell::install();
+    let run = Run::new("map-without-user");
+    let (recording, game) = (run.recording("campaign"), run.dir.join("game"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("hoi4.exe"), b"").unwrap();
+    let failed = json!({ "until-snapshot": { "at": "/app/map/state", "is": "failed", "seconds": 60.0 } });
+    let end = run.play(script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), failed, frames(2)]]), &["--game", game.to_str().unwrap()]);
+    assert_eq!(end["app"]["map"]["why"], dashboard_core::config::MISSING_USER, "the map names the folder that is missing: {:#}", end["app"]["map"]);
+}
+
+#[test]
 fn a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on() {
     app_shell::install();
     let run = Run::new("map");
