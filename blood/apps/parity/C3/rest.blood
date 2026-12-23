@@ -14,6 +14,8 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
         out.push_str("stations $shown\n")
     }
     let own = content.sound.Defines.load(defines)?
+    let battle = content.sound.combat_sounds.BattleDefines.load(defines)?
+    out.push_str("battle ${battle.effect} ${bits(battle.falloff_default)} ${battle.min_unit_count}\n")
     for at in -5i32..60 { out.push_str("height $at ${bits(own.height_volume(at.to_f32() * 23.7f32))}\n") }
     for (line, count) in content.sound.Catalog.read(layers)?.notes.entries() { out.push_str("sound note $count ${one_line(line)}\n") }
     let ranges = try content.weather.temperature_ranges(layers, { _, wanted => looked_up(wanted) })
@@ -103,6 +105,104 @@ fn model_rest(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { c
         if roster.mesh_definitions().get_view(name) is .Some(own) { material(layers, name, own, mut out) }
     }
     aliases(roster, names, mut out)
+    let resolved = Dump.new()
+    let view_of = roster.lookup()
+    for name in names {
+        let found = view_of.resolve(name)
+        resolved.flag(found is .Some(_))
+        if found is .Some(x) {
+            resolved.text(x.definition.name)
+            resolved.f32(x.scale)
+        }
+    }
+    out.push_str("resolved ${resolved.shown()}\n")
+    painted(layers, roster, mut out)?
+    bound(layers, roster, paths, mut out)?
+    for path in content.map.particles.Catalog.read(layers)?.assets() {
+        let parsed = try content.parser.parse(layers.read_uncovered(path)?)
+        let .Ok(file) = parsed else { continue }
+        let told = Dump.new()
+        let count: u64 = 0
+        described_blocks(file.items, mut told, mut count)
+        out.push_str("described ${lossy(path)} $count ${told.shown()}\n")
+    }
+}
+/// The mesh file of a definition, or nothing if it is not there or no mesh.
+fn model_of(layers: content.layers.Layers, file: str) -> Option<content.map.mesh.Mesh> needs { content.Reading } {
+    let bytes = layers.read_uncovered(file) catch { content.Failure { .. } => return .None }
+    (try content.map.mesh.read(bytes)).ok()
+}
+/// Every so many definitions, with their files.
+fn some_meshes(roster: content.map.mesh.descriptors.Roster, step: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    roster.mesh_definitions().for_each { name, own =>
+        if at % step == 0 { out.push((name.clone(), own.file.clone())) }
+        at += 1
+    }
+    out
+}
+fn painted(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let index = content.map.mesh.descriptors.TextureIndex.read(layers)?
+    for (name, file) in some_meshes(roster, 23) {
+        let .Some(model) = model_of(layers, file) else { continue }
+        let bytes = std.bytes.of_str(file)
+        let folder: str = if std.bytes.rfind_byte(bytes, '/') is .Some(at) { lossy(bytes[..at]) } else { "" }
+        for shape in model.shapes {
+            for sub in shape.meshes {
+                let .Some(m) = sub.material else { continue }
+                for texture in [m.diffuse.clone(), m.normal.clone(), m.specular.clone()] {
+                    let found = try index.resolve(folder, texture)
+                    out.push_str("painted $name $texture ${match found { .Ok(path) => path.clone(), .Err(failure) => "!${failure.why}" }}\n")
+                }
+            }
+        }
+    }
+}
+/// Some movements on some models, with only half the joints moved.
+fn bound(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, paths: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    for at in 0..paths.len() {
+        if at % 90 != 0 { continue }
+        let read = try content.map.mesh.animation.read_animation(layers.read_uncovered(paths[at])?)
+        let .Ok(own) = read else { continue }
+        for (name, file) in some_meshes(roster, 211) {
+            let .Some(model) = model_of(layers, file) else { continue }
+            let placed: Vec<content.map.mesh.Transform> = []
+            let memo: Vec<Option<Option<content.map.mesh.Transform>>> = []
+            let d = Dump.new()
+            let binding = content.map.mesh.PoseBinding.new(model, own)
+            for time in [0.0f32, 0.31] {
+                let poses = own.sample(time, true)
+                binding.sample_into(poses.view_of()[..poses.len() / 2 + 1], mut placed, mut memo)
+                for x in placed { d.transform(x) }
+            }
+            out.push_str("bound ${lossy(paths[at])} $name ${d.shown()}\n")
+        }
+    }
+}
+fn described_blocks(items: [content.parser.Item], mut d: Dump, mut count: u64) {
+    for own in items {
+        let .Some(inner) = own.value.items() else { continue }
+        count += 1
+        described(inner, mut d)
+        described_blocks(inner, mut d, mut count)
+    }
+}
+fn described(fields: [content.parser.Item], mut d: Dump) {
+    let read = try content.map.particles.RenderDescriptor.read(fields)
+    match read {
+        .Ok(x) => {
+            d.text(x.texture)
+            d.text(x.shader)
+            d.ints(x.tiles)
+            d.flags([x.trail, x.billboard, x.local_space, x.invert])
+            d.byte(match x.sort { .None => 0, .Depth => 1, .Distance => 2, .Age => 3 })
+            d.text(x.technique())
+        }
+        .Err(failure) => d.text(failure.why)
+    }
+    let room = try content.map.particles.subsystem_capacity(fields)
+    match room { .Ok(x) => d.length(x), .Err(failure) => d.text(failure.why) }
 }
 fn material(layers: content.layers.Layers, name: str, own: content.map.mesh.descriptors.MeshDefinition, mut out: std.bytes.Bytes) needs { content.Reading } {
     let bytes = layers.read_uncovered(own.file) catch { content.Failure { .. } => return }
@@ -161,13 +261,32 @@ fn map_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNa
         placed.numbers([x.province, x.kind])
         placed.floats([x.x, x.y, x.z, x.rotation, x.scale])
     }
+    let geometry = content.map.province_geometry.ProvinceGeometry.read(layers)?
+    let middles = Dump.new()
+    geometry.centroids.for_each { id, at =>
+        middles.u32(id)
+        middles.ints(at)
+    }
+    out.push_str("geometry ${geometry.width} ${geometry.height} ${middles.shown()}\n")
     out.push_str("unit stacks ${stacks.len()} ${placed.shown()}\n")
     let provinces = content.map.load_definitions(layers)?
     let states = try content.map.states.read(layers, defines, provinces, names)
-    if states is .Err(failure) { failed(mut out, "beside", failure) }
+    match states {
+        .Err(failure) => failed(mut out, "beside", failure)
+        .Ok(own) => for id in [0u32, 1, 42, 5_000] { out.push_str("one state $id ${if own.0.get(id) is .Some(x) { "Some((${x.id}, ${x.provinces.len()}))" } else { "None" }}\n") }
+    }
+    let modes = try content.map.scripted_map_modes.read(layers)
+    if modes is .Ok(own) { for name in ["one", "two", "three"] { out.push_str("one mode $name ${if own.get(name) is .Some(x) { "Some(${x.update_daily})" } else { "None" }}\n") } }
+    let goals = try content.texts.wargoals.read(layers, names)
+    if goals is .Ok(own) {
+        for name in ["take_state", "TAKE_STATE", "nothing", ""] {
+            let found = try own.find(name)
+            out.push_str("one goal $name ${match found { .Ok(kept) => "Ok(${debug(if kept is .Some(x) { Option<str>.Some(content.escape_ascii(x)) } else { .None })})", .Err(refused) => "Err(${game.text.quoted(refused.why)})" }}\n")
+        }
+    }
     let graph = try content.map.province_graph.ProvinceGraph.read(layers, names)
     if graph is .Ok(own) {
-        for (from, to) in [(22u32, 3016u32), (3016, 22), (1, 2)] { out.push_str("crossing $from $to ${if own.0.crossing(from, to) is .Some(x) { "Some(${x.through})" } else { "None" }}\n") }
+        for (from, to) in [(22u32, 3016u32), (3016, 22), (1, 2), (1, 4017), (99_999, 1)] { out.push_str("crossing $from $to ${if own.0.crossing(from, to) is .Some(x) { "Some(${x.through})" } else { "None" }} ${if own.0.distance(from, to) is .Some(x) { "Some($x)" } else { "None" }}\n") }
         let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
         if states is .Ok(known) { known.0.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) } }
         for _ in 0..3 {
@@ -229,6 +348,7 @@ fn crossings(moves: content.map.movement.MovementMap, mut out: std.bytes.Bytes) 
         if next is .Some(x) { d.ints(x) }
     }
     out.push_str("crossings ${d.shown()}\n")
+    for id in [0u32, 1, 2, 3_000, 13_000, 20_000] { out.push_str("touches $id ${if moves.neighbours(id) is .Some(list) { "Some(${numbers(list)})" } else { "None" }}\n") }
 }
 
 fn text_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {

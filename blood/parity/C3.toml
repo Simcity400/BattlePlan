@@ -49,6 +49,11 @@ inputs = "every .shader with its includes; 11,297 flags as they are and with a b
 compares = "both readings of an effect, the whole text for the compiler of each technique, constants, flags as pictures, wagons and which train a country has"
 
 [[case]]
+kind = "bare"
+inputs = "windows, shaders and sprites again, without the tables of the game's program"
+compares = "what is refused then, and in which words"
+
+[[case]]
 kind = "rest"
 inputs = "what no other kind reaches"
 compares = "aliases of entities, materials of models, map pictures, neighbours of states, scripted texts read one by one, playlists, sound over height, temperature ranges, the input of the temperature simulation"
