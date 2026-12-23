@@ -1,14 +1,11 @@
 use app_state::details::Fit;
 use content_reader_military::special_projects::{Catalog, PrototypeOption, PrototypeReward};
 use dashboard_base::products::game_text::{EntityKind, GameRun};
-use dashboard_text::triggers::world::CORE;
 use dataset::State;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use replay_data::rows::{
-    CharacterRoleTraitRow, CountryAppearanceRow, CountryCounterInputRow, CountryRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProvinceRow, Recorded, ScientistDailyRow, ScriptVariablesRow, TableId, TechnologyDefinitionRow, mask, tables,
-};
+use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use widget_data::date::format_day;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
@@ -254,7 +251,7 @@ fn parse_entity(subject: &str) -> Option<(EntityKind, &str)> {
     (!token.is_empty()).then_some((kind, token))
 }
 
-const WINDOW: [TableId; 14] = [
+const WINDOW: [TableId; 12] = [
     TableId::Projects,
     TableId::ProjectHistory,
     TableId::ProjectPrograms,
@@ -263,33 +260,32 @@ const WINDOW: [TableId; 14] = [
     TableId::ScientistSkills,
     TableId::ScientistDaily,
     TableId::CharacterRoleTraits,
-    TableId::Characters,
     TableId::LexicalTokens,
     TableId::SliceReads,
-    TableId::CountryLinks,
     TableId::ModifierDefinitions,
     TableId::RaidFacilities,
 ];
-const CHOICE: [TableId; 8] =
-    [TableId::Projects, TableId::ProjectHistory, TableId::LexicalTokens, TableId::SliceReads, TableId::CountryLinks, TableId::Characters, TableId::Scientists, TableId::ScientistSkills];
-const PROJECT_TEXT: [(TableId, u64); 4] = [
-    (TableId::Countries, mask::<CountryRow>(&["tag"])),
-    (TableId::ScriptVariables, mask::<ScriptVariablesRow>(&["entries", "seed"])),
-    (TableId::CountryCounterInputs, mask::<CountryCounterInputRow>(&["owned_state_count"])),
-    (TableId::CountryAppearance, mask::<CountryAppearanceRow>(&["original_tag_reference"])),
+const CHOICE: [TableId; 6] = [TableId::Projects, TableId::ProjectHistory, TableId::LexicalTokens, TableId::SliceReads, TableId::Scientists, TableId::ScientistSkills];
+const PROJECT_TEXT: [TableId; 8] = [
+    TableId::CountryLinks,
+    TableId::Countries,
+    TableId::Provinces,
+    TableId::States,
+    TableId::Characters,
+    TableId::ScriptVariables,
+    TableId::CountryCounterInputs,
+    TableId::CountryAppearance,
 ];
-const TECHNOLOGY_TEXT: [(TableId, u64); 5] = [
-    (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
-    (TableId::ResearchTechnologies, 0),
-    (TableId::Countries, mask::<CountryRow>(&["tag"])),
-    (TableId::ScriptVariables, mask::<ScriptVariablesRow>(&["entries", "seed"])),
-    (TableId::ReservedCountryNaming, u64::MAX),
+const TECHNOLOGY_TEXT: [TableId; 8] = [
+    TableId::CountryLinks,
+    TableId::Countries,
+    TableId::Provinces,
+    TableId::States,
+    TableId::TechnologyDefinitions,
+    TableId::ResearchTechnologies,
+    TableId::ScriptVariables,
+    TableId::ReservedCountryNaming,
 ];
-const PROVINCE_STATE: u64 = mask::<ProvinceRow>(&["state"]);
-
-fn project_start(whole: &[TableId]) -> impl Iterator<Item = (TableId, u64)> + '_ {
-    whole.iter().map(|&table| (table, u64::MAX)).chain(CORE).chain(PROJECT_TEXT)
-}
 
 fn text_of(handle: &Handle, owner: Option<&Kept>) -> Result<Arc<Text>, String> {
     owner.map_or_else(|| super::game_text::of(handle.facts()), |owner| owner.text(handle.facts()))
@@ -396,7 +392,7 @@ fn page(handle: &Handle, owner: Option<&Kept>, head: Shown, subject: &ProjectSub
     let names = &*handle.facts().names;
     let content = text_of(handle, owner);
     let content = content.as_deref().map_err(String::as_str);
-    let mut now = handle.at(&[hour], project_start(&WINDOW));
+    let mut now = handle.at(&[hour], WINDOW.into_iter().chain(PROJECT_TEXT));
     let first = now.look_once(|frame| first(frame, names, content, subject))?;
     let other = first.as_ref().map(|first| Other { outputs: outputs(handle, content, first, subject.slot), visible: visible(handle, content, &first.templated, subject.slot, hour) });
     now.look_once(|frame| {
@@ -508,7 +504,7 @@ fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slo
     hours.dedup();
     let listing: Vec<&ProjectHistoryRow> = first.listing.iter().collect();
     let project = &first.project;
-    let read = handle.at(&hours, project_start(&CHOICE)).look(|then| {
+    let read = handle.at(&hours, CHOICE.into_iter().chain(PROJECT_TEXT)).look(|then| {
         asked
             .iter()
             .filter(|(_, row, _)| row.date == then.hour)
@@ -530,7 +526,7 @@ fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slo
 fn visible(handle: &Handle, content: Result<&Text, &str>, templated: &[Templated], slot: u32, hour: i32) -> BTreeMap<(u32, u32), Result<bool, String>> {
     let (Ok(content), false) = (content, templated.is_empty()) else { return BTreeMap::new() };
     let hour = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
-    let read = handle.at(&[hour], project_start(&[TableId::Characters])).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
+    let read = handle.at(&[hour], PROJECT_TEXT).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
     let read = read.unwrap_or_else(|missing_read| templated.iter().map(|_| Err(missing_text(&missing_read))).collect());
     templated.iter().map(|of| (of.country, of.character)).zip(read).collect()
 }
@@ -607,7 +603,7 @@ fn facility_of(frame: &DecodedFrame, project: &ProjectRow) -> Result<Option<(u32
     }
     let id = (project.program_reference >> 32) as u32;
     let facility = frame.complete::<tables::RaidFacilities>().map_err(|why| why.to_string())?.iter().find(|row| row.id == id).map(|row| row.province).ok_or(NO_ROW)?;
-    let state = frame.complete_fields::<tables::Provinces>(PROVINCE_STATE).map_err(|why| why.to_string())?.iter().find(|row| row.id == facility).map(|row| row.state).ok_or(NO_ROW)?;
+    let state = frame.complete::<tables::Provinces>().map_err(|why| why.to_string())?.iter().find(|row| row.id == facility).map(|row| row.state).ok_or(NO_ROW)?;
     Ok(Some((facility, state)))
 }
 
@@ -727,7 +723,7 @@ fn scopes(frame: &DecodedFrame, row: &ProjectHistoryRow) -> dashboard_effects::e
     let facility = match u32::try_from(context.province) {
         Ok(0) | Err(_) => Ok(None),
         Ok(province) => frame
-            .complete_fields::<tables::Provinces>(PROVINCE_STATE)
+            .complete::<tables::Provinces>()
             .map_err(|why| why.to_string())
             .and_then(|rows| rows.iter().find(|row| row.id == province).map(|row| Some((province, row.state))).ok_or_else(|| NO_ROW.to_owned())),
     };
@@ -925,7 +921,7 @@ fn technology(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -
     let mut shown = Shown::default();
     shown.push(heading(EFFECTS));
     let content = text_of(handle, owner);
-    match handle.at(&[hour], CORE.into_iter().chain(TECHNOLOGY_TEXT)).look_once(|frame| content.as_ref().map(|content| content.technology(frame, slot, &token, database_index))) {
+    match handle.at(&[hour], TECHNOLOGY_TEXT).look_once(|frame| content.as_ref().map(|content| content.technology(frame, slot, &token, database_index))) {
         Ok(Ok(described)) => effects_rows(&mut shown, &described, slot, hour),
         Ok(Err(why)) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
         Err(missing_read) => return (gap_or_missing(&plain(&name), hour, &missing_read), Vec::new()),

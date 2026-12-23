@@ -90,7 +90,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(handle.counts().batches, 1, "the project's dataset row is one batch of the reader");
     let read = handle.row_counts();
     let hours = 4;
-    assert!(read.batches >= 3 && read.tables < hours * TableId::ALL.len() / 10, "the window reads its hour, its iterations' two hours and the scientists' daily read, asked because a template has conditions, and at each only what it looks at: {read:?}");
+    assert!(read.tables < hours * TableId::ALL.len() / 10, "the window reads its hour, its iterations' two hours and the scientists' daily read, asked because a template has conditions, and at each only the tables it looks at: {read:?}");
+    assert!(read.batches > 3, "and goes back for the completed focuses, which only the second option's effect asks for: {read:?}");
     assert!(reader.interest_held().len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(links.is_empty(), "this project's effects name no technology");
     assert!(readers.loaded(jobs[0].id, jobs[0].ticket, Some(Arc::clone(&handle)), links));
@@ -107,6 +108,13 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert!(!Arc::ptr_eq(&text, &app_shell::details::game_text::of(handle.facts()).unwrap()));
     let (_, owned, _) = reader::run(&reader::Job { handle: Some(Arc::clone(&handle)), owner: Some(Arc::clone(&owner)), ..jobs[0].clone() }, || Err(String::new()));
     assert_eq!(format!("{owned:?}"), format!("{facts:?}"), "and the window reads the same");
+    let (_, anew, _) = {
+        let _told = whole.unheld.enter();
+        reader::run(&reader::Job { handle: None, owner: Some(Arc::clone(&owner)), ..jobs[0].clone() }, || Ok(Arc::clone(&shared)))
+    };
+    assert_eq!(format!("{anew:?}"), format!("{facts:?}"));
+    let told = whole.unheld.groups();
+    assert!(!told.is_empty() && told.iter().all(|group| !group.reason.contains(replay_frame::frame::NOT_DECLARED)), "the recording's missing data names what the window shows as missing, not what it went back for: {told:?}");
     assert!(!Arc::ptr_eq(&owner, &texts.of(&other)), "another open campaign has its own");
     texts.keep([&whole, &other].into_iter());
     assert!(Arc::ptr_eq(&text, &texts.of(&whole).text(handle.facts()).unwrap()), "and coming back to the first finds what was kept");

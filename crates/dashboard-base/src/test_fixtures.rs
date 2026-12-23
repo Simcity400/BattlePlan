@@ -384,7 +384,7 @@ pub struct NavyInputs {
 
 
 pub(crate) const PROJECTS_HOURS: i32 = 48;
-pub(crate) const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second}}}}";
+pub(crate) const PROJECT_CONTENT: &str = "zz_project={unique_prototype_rewards={zz_reward={narrative={name=zz_reward_name} option={token=zz_first narrative={name=zz_first_name} iteration_output={country_effects={add_political_power=1}}} option={token=zz_second iteration_output={country_effects={if={limit={has_completed_focus=zz_goal_roads} add_political_power=2}}}}}}}";
 pub(crate) const SCIENTIST_FILE: &str = "common/characters/zz_scientists.txt";
 pub(crate) const SCIENTIST_CONTENT: &str = "characters={\n\tzz_ada={\n\t\tscientist={\n\t\t\tvisible={ always=no }\n\t\t}\n\t}\n}\n";
 pub const PROJECT_CHOICE_READ: i32 = 5;

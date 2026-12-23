@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashboard_live::live::{Ask, Counts, Generation, Live, OnReader, Refusal};
 use dataset::{Instance, Registration, State};
 use replay_data::rows::TableId;
-use replay_frame::frame::{DecodedFrame, SharedView, discovering_fields, not_declared};
+use replay_frame::frame::{DecodedFrame, discovering, not_declared};
+use unheld::Unheld;
 
 const NOT_FINISHED: &str = "the read was not finished";
 pub const NO_READER: &str = "This window reads only through the recording’s reader.";
@@ -21,19 +22,16 @@ pub fn registered(name: &str) -> Option<Registration> {
     native_production::detail::query(name).or_else(|| native_naval::detail::query(name)).or_else(|| catalogue::dataset(name))
 }
 
-type Fields = BTreeMap<TableId, u64>;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowCounts {
     pub batches: usize,
     pub tables: usize,
-    pub columns: usize,
 }
 
 #[derive(Default)]
 struct Declared {
-    fields: Fields,
-    found: Fields,
+    tables: BTreeSet<TableId>,
+    found: BTreeSet<TableId>,
     counts: RowCounts,
 }
 
@@ -74,30 +72,21 @@ impl Handle {
             .collect()
     }
 
-    pub(crate) fn at<'h>(&'h self, hours: &[i32], start: impl IntoIterator<Item = (TableId, u64)>) -> Rows<'h> {
-        let mut needed = self.declared().found.clone();
-        start.into_iter().for_each(|(table, fields)| need(&mut needed, table, fields));
+    pub(crate) fn at<'h>(&'h self, hours: &[i32], start: impl IntoIterator<Item = TableId>) -> Rows<'h> {
+        let needed = self.declared().found.iter().copied().chain(start).collect();
         Rows { handle: self, frames: hours.iter().map(|&hour| (hour, None)).collect(), needed }
     }
 
-    fn rows(&self, asked: &[(i32, Vec<(TableId, u64)>)]) -> Vec<Result<DecodedFrame, Missing>> {
+    fn rows(&self, asked: &[(i32, Vec<TableId>)]) -> Vec<Result<DecodedFrame, Missing>> {
         let (reader, line) = (self.on.reader(), self.on.line());
         {
             let mut declared = self.declared();
-            let before = declared.fields.clone();
-            for &(table, fields) in asked.iter().flat_map(|(_, tables)| tables) {
-                need(&mut declared.fields, table, fields);
-                declared.counts.tables += 1;
-                declared.counts.columns += columns(table, fields).count();
-            }
+            let before = declared.tables.len();
+            declared.tables.extend(asked.iter().flat_map(|(_, tables)| tables));
             declared.counts.batches += 1;
-            if declared.fields != before {
-                let wanted: Vec<recording::Interest> = declared
-                    .fields
-                    .iter()
-                    .flat_map(|(&table, &fields)| std::iter::once(recording::Field::Alive).chain(columns(table, fields)).map(move |field| recording::ColumnId { table: table.into(), field }))
-                    .map(|column| recording::Interest { column, keys: recording::Keys::All })
-                    .collect();
+            declared.counts.tables += asked.iter().map(|(_, tables)| tables.len()).sum::<usize>();
+            if declared.tables.len() != before {
+                let wanted: Vec<recording::Interest> = declared.tables.iter().flat_map(|&table| columns(table)).map(|column| recording::Interest { column, keys: recording::Keys::All }).collect();
                 self.asker.declare(line, &wanted);
             }
         }
@@ -105,8 +94,8 @@ impl Handle {
         let slots: Vec<_> = asked
             .iter()
             .map(|(hour, tables)| {
-                let tables: Vec<(recording::TableId, u64)> = tables.iter().map(|&(table, fields)| (table.into(), fields)).collect();
-                batch.rows_masked(&recording::At { revision: reader.revision(), line: line.id, hour: *hour }, &tables)
+                let tables: Vec<recording::TableId> = tables.iter().map(|&table| recording::TableId::from(table)).collect();
+                batch.rows(&recording::At { revision: reader.revision(), line: line.id, hour: *hour }, &tables)
             })
             .collect();
         let mut answers = batch.run(None);
@@ -148,7 +137,7 @@ impl Handle {
 pub(crate) struct Rows<'h> {
     handle: &'h Handle,
     frames: Vec<(i32, Option<DecodedFrame>)>,
-    needed: Fields,
+    needed: BTreeSet<TableId>,
 }
 
 impl Rows<'_> {
@@ -167,14 +156,17 @@ impl Rows<'_> {
                 if answers[at].is_some() {
                     continue;
                 }
-                let (value, missed) = discovering_fields(|| look(frame));
+                let round = Arc::new(Unheld::default());
+                let (value, missed) = {
+                    let _told = round.enter();
+                    discovering(|| look(frame))
+                };
                 if missed.is_empty() {
+                    pass_on(&round);
                     answers[at] = Some(Ok(value));
                 }
-                for (table, fields) in missed {
-                    need(&mut self.needed, table, fields);
-                    need(&mut self.handle.declared().found, table, fields);
-                }
+                self.needed.extend(&missed);
+                self.handle.declared().found.extend(missed);
             }
         }
     }
@@ -197,8 +189,8 @@ impl Rows<'_> {
             match read {
                 Ok(read) => {
                     let frame = self.frames[at].1.get_or_insert_with(|| DecodedFrame { branch: read.branch, hour: read.hour, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: read.metrics.clone() });
-                    for &(table, fields) in tables {
-                        frame.tables[table.index()] = holding(read.tables[table.index()].clone(), table, fields);
+                    for table in tables {
+                        frame.tables[table.index()] = read.tables[table.index()].clone();
                     }
                 }
                 Err(missing) => refused.push((at, missing)),
@@ -207,29 +199,21 @@ impl Rows<'_> {
         refused
     }
 
-    fn lacking(&self, frame: Option<&DecodedFrame>) -> Vec<(TableId, u64)> {
-        self.needed
-            .iter()
-            .filter_map(|(&table, &fields)| {
-                let held = match frame.map(|frame| &frame.tables[table.index()]) {
-                    Some(view) if !view.is_not_declared() => view.fields().unwrap_or(u64::MAX),
-                    _ => return Some((table, fields)),
-                };
-                (fields & !held != 0).then_some((table, fields | held))
-            })
-            .collect()
+    fn lacking(&self, frame: Option<&DecodedFrame>) -> Vec<TableId> {
+        self.needed.iter().copied().filter(|table| frame.is_none_or(|frame| frame.tables[table.index()].is_not_declared())).collect()
     }
 }
 
-fn need(needed: &mut Fields, table: TableId, fields: u64) {
-    *needed.entry(table).or_default() |= fields;
+fn pass_on(round: &Unheld) {
+    for group in round.groups() {
+        for (data, hour) in group.data {
+            unheld::report(&data, &group.reason, group.cause.clone(), hour);
+        }
+    }
 }
 
-fn holding(view: SharedView, table: TableId, fields: u64) -> SharedView {
-    let every = table.full_mask();
-    if fields & every == every { view } else { view.with_fields(fields) }
-}
-
-fn columns(table: TableId, fields: u64) -> impl Iterator<Item = recording::Field> {
-    (0..table.schema().len()).filter(move |&column| fields == u64::MAX || (column < 64 && fields & (1 << column) != 0)).map(|column| recording::Field::Value(u16::try_from(column).unwrap_or(u16::MAX)))
+fn columns(table: TableId) -> impl Iterator<Item = recording::ColumnId> {
+    let recorded = recording::TableId::from(table);
+    let values = (0..table.schema().len()).map(|column| recording::Field::Value(u16::try_from(column).unwrap_or(u16::MAX)));
+    std::iter::once(recording::Field::Alive).chain(values).map(move |field| recording::ColumnId { table: recorded, field })
 }

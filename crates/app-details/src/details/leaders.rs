@@ -8,7 +8,6 @@ use game_model::leader_career::KIND_NAVY;
 use app_state::layout::{Countries, OptionValue, Placement, PlacementId, Reads as LayoutReads, TimeMode, ViewRef};
 use app_state::pages::Pages;
 use app_state::session::{Branch, Recording};
-use content_reader_layers::parallel;
 use dashboard_live::live::{Ask, Generation, Live, Refusal, WindowAsk};
 use native_land::detail::leaders::{
     AssignmentEntry, CommanderDossier, ExperienceRead, ServiceStartRead, TrainingRead, build_dossier,
@@ -274,11 +273,9 @@ fn not_up_to_date<T>(answer: &Result<T, Refusal>) -> Option<String> {
 fn on_reader(live: &Live, hour: i32) -> Result<([TableRead; 3], HistoryRead), String> {
     let generation = Generation::new(0);
     let asks: Vec<Ask> = STORED[..3].iter().map(|descriptor| Ask { instance: descriptor.instance(descriptor.defaults()), at: live.at(hour) }).collect();
+    let answers = live.answer(&asks, &generation);
     let window = WindowAsk { instance: LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()), at: live.at(hour), scope: HISTORY };
-    let (answers, history) = std::thread::scope(|scope| {
-        let history = parallel::spawn(scope, || live.windows(&[window], &generation).pop());
-        (live.answer(&asks, &generation), parallel::join(history))
-    });
+    let history = live.windows(&[window], &generation).pop();
     if let Some(why) = answers.iter().find_map(not_up_to_date).or_else(|| history.as_ref().and_then(not_up_to_date)) {
         return Err(why);
     }
