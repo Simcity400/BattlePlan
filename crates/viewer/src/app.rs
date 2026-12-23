@@ -34,7 +34,7 @@ use viewer_gpu::profiling::sweep as profiling_sweep;
 use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
-use viewer_world::scene::Scene;
+use viewer_world::scene::{Clock, Scene};
 use viewer_layer_core::playhead_host::lock;
 use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
@@ -677,6 +677,7 @@ pub struct Viewer {
     placements: Option<Arc<Placements>>,
     fade: Option<LayerFade>,
     film_fade: Option<(f64, LayerFade)>,
+    pub(crate) film_starts: bool,
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
@@ -1425,6 +1426,7 @@ impl Viewer {
             placements: None,
             fade: None,
             film_fade: None,
+            film_starts: true,
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
@@ -4837,7 +4839,7 @@ impl Viewer {
     ) -> Result<Shown<'static>, String> {
         let _other_cost = replay_frame::cpu::scope("frame.refresh", Some("other"));
         let initial_load = !self.shown_whole && !self.dashboard_map;
-        let whole = self.options.window_dump || self.capture.as_ref().is_some_and(|capture| !capture.paced);
+        let whole = self.options.window_dump || self.for_export() || self.capture.as_ref().is_some_and(|capture| !capture.paced);
         let _art = (whole || initial_load).then(viewer_native_gui::native_resources::SynchronousWindowArt::enter);
         let _budget = viewer_runtime::frame_budget::begin(!(whole || initial_load));
         let map_timer = Instant::now();
@@ -5382,6 +5384,11 @@ impl Viewer {
         self.escape_find |= escape && find_visible;
         let paused_motion = self.paused_motion();
         let film_time = self.for_export().then(|| ctx.input(|input| input.time));
+        let film_clock = match film_time {
+            None => Clock::Live,
+            Some(_) if self.film_starts => Clock::FilmStart,
+            Some(_) => Clock::Film,
+        };
         let presentation_time = self
             .capture
             .as_ref()
@@ -5985,11 +5992,13 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|capture| capture.remaining == 0);
         let whole = saving || for_export;
-        if (whole, saving) != self.settled_capture {
+        let grown = saving || film_clock == Clock::FilmStart;
+        if (whole, grown) != self.settled_capture {
             scene.settle_builds(whole);
-            scene.settle_growth(saving);
-            self.settled_capture = (whole, saving);
+            scene.settle_growth(grown);
+            self.settled_capture = (whole, grown);
         }
+        scene.set_clock(film_clock);
         let stopped = whole
             || (!self.playing
                 && !self.zoom_moving
@@ -6472,6 +6481,8 @@ impl Viewer {
                                 clock_speed,
                                 speeds: document.content.counters.defines.movement_speeds,
                                 steady: self.options.window_dump,
+                                film: film_time.is_some(),
+                                starts: film_clock == Clock::FilmStart,
                             },
                             schedule.in_view_set(),
                             schedule.in_view_version(),
