@@ -189,32 +189,45 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
 }
 
 const RIFLES: u32 = 90_001;
+const GUNS: u32 = 90_002;
+const TRUCKS: u32 = 90_003;
 const UNREAD_DESIGNS: std::ops::RangeInclusive<Hour> = 17..=20;
 
 fn stock_of_two_countries(path: &Path, hours: Hour) {
-    use replay_data::rows::{LogisticsEquipmentRow, Recorded, StockpileRow, TableId, TableRows, VariantDefinitionRow};
+    use replay_data::rows::{LogisticsEquipmentRow, ProductionLineRow, Recorded, StockpileRow, TableId, TableRows, VariantDefinitionRow};
     use replay_frame::frame::TableView;
 
     const COUNTRIES: [u32; 2] = [701, 801];
-    const DESIGNS: [u64; 2] = [(4 << 32) | 0x46, (5 << 32) | 0x46];
+    const DESIGNS: [u64; 3] = [(4 << 32) | 0x46, (5 << 32) | 0x46, (6 << 32) | 0x46];
     dashboard_base::test_fixtures::fixture_loads_with(path, b"stock-of-two", &[(0..hours, 0)], &|hour, frame| {
         if let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] {
             let rows = rows.iter().cloned().map(|row| replay_data::rows::CountryRow { convoys_raw: Some(0), ..row }).collect();
             frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
         }
-        let stock = COUNTRIES.iter().zip(1..).flat_map(|(&country, share)| {
-            DESIGNS.iter().zip(0..).map(move |(&variant_handle, ordinal)| StockpileRow { country, ordinal, variant_handle, amount_raw: 100_000 * share * i64::from(hour + 1 + ordinal as Hour) })
-        });
+        let mut stock = Vec::new();
+        for (&country, share) in COUNTRIES.iter().zip(1_i64..) {
+            for (&variant_handle, ordinal) in DESIGNS[..2].iter().zip(0_u32..) {
+                let gone = country == COUNTRIES[1] && ordinal == 1 && (28..30).contains(&hour);
+                let handed_over = country == COUNTRIES[0] && ordinal == 0 && hour >= 33;
+                if !gone && !handed_over {
+                    stock.push(StockpileRow { country, ordinal, variant_handle, amount_raw: 100_000 * share * i64::from(hour + 1 + ordinal as Hour) });
+                }
+            }
+        }
+        if hour >= 33 {
+            stock.push(StockpileRow { country: COUNTRIES[1], ordinal: 2, variant_handle: DESIGNS[0], amount_raw: 100_000 * i64::from(hour + 1) });
+        }
+        let line = ProductionLineRow { handle: 9, country: COUNTRIES[usize::from((23..36).contains(&hour))], variant: DESIGNS[2], cost_raw: 200_000, speed_raw: if hour == 35 { 0 } else { 100_000 }, ..Default::default() };
         let designs = if UNREAD_DESIGNS.contains(&hour) {
             TableView::Unavailable { reason: "designs were not read".into() }
         } else {
-            TableView::Complete(TableRows::VariantDefinitions(DESIGNS.map(|id| VariantDefinitionRow { id, creator_link: COUNTRIES[0], origin_link: COUNTRIES[0], archetype_token: RIFLES, ..Default::default() }).to_vec()))
+            TableView::Complete(TableRows::VariantDefinitions([RIFLES, if hour < 26 { RIFLES } else { GUNS }, TRUCKS].into_iter().zip(DESIGNS).map(|(archetype_token, id)| VariantDefinitionRow { id, creator_link: COUNTRIES[0], origin_link: COUNTRIES[0], archetype_token, ..Default::default() }).collect()))
         };
         let need = LogisticsEquipmentRow { country: COUNTRIES[0], archetype: 1, token: RIFLES, balance_raw: 100_000 * i64::from(hour), stock_raw: 0, available_raw: Recorded::Value(Some(1_000_000 + 200_000 * i64::from(hour))) };
         for (table, view) in [
             (TableId::VariantDefinitions, designs),
-            (TableId::Stockpiles, TableView::Complete(TableRows::Stockpiles(stock.collect()))),
-            (TableId::ProductionLines, TableView::Complete(TableRows::ProductionLines(Vec::new()))),
+            (TableId::Stockpiles, TableView::Complete(TableRows::Stockpiles(stock))),
+            (TableId::ProductionLines, TableView::Complete(TableRows::ProductionLines(vec![line]))),
             (TableId::LogisticsEquipment, TableView::Complete(TableRows::LogisticsEquipment(vec![need]))),
         ] {
             frame.tables[table.index()] = view.into();
@@ -288,19 +301,20 @@ fn a_stockpile_chart_kept_on_disk_for_one_country_is_not_shown_for_another_and_i
     parts.extend(lines(&asked[2]));
     assert_eq!(parts, whole, "the two countries' lines are the lines of everyone");
     let held = |key: u64, hour: Hour| whole.get(&key).and_then(|line| line.iter().rev().find(|(since, _)| *since <= hour)).map_or(Held::Absent, |(_, held)| held.clone());
-    for hour in [from + 1, *UNREAD_DESIGNS.start() - 1, *UNREAD_DESIGNS.start(), *UNREAD_DESIGNS.end(), *UNREAD_DESIGNS.end() + 1, to] {
+    let mut met = std::collections::BTreeSet::new();
+    for hour in from..=to {
         let state = live.answer(&[Ask { instance: every.clone(), at: live.at(hour) }], &generation).remove(0).unwrap().state;
         let stored = state.table.column("stored").unwrap();
-        let mut types = 0;
+        let mut told = BTreeMap::new();
         for (row, listed) in state.table.rows().iter().enumerate().filter(|(_, row)| !row.key.as_str().contains("/v#")) {
             let (country, token) = listed.key.as_str().split_once("/t#").unwrap();
             let (slot, token): (u64, u32) = (country.split_once('#').unwrap().1.parse().unwrap(), token.parse().unwrap());
-            assert_eq!(token, if UNREAD_DESIGNS.contains(&hour) { 0 } else { RIFLES }, "{} at hour {hour}", listed.key.as_str());
             let figure = state.table.cell(row, stored).value().and_then(|value| value.exact()).map(|figure| (figure.to_f64() * 1e5).round() as i64);
-            assert!(figure.is_some_and(|figure| figure > 0), "{} at hour {hour} has a figure", listed.key.as_str());
-            assert_eq!(held(views::series::part_key(slot, token), hour), figure.map_or(Held::Absent, Held::Value), "{} at hour {hour}: the line and the table", listed.key.as_str());
-            types += 1;
+            told.insert(views::series::part_key(slot, token), figure.map_or_else(|| panic!("{} at hour {hour} has no figure", listed.key.as_str()), Held::Value));
+            met.insert((UNREAD_DESIGNS.contains(&hour), token));
         }
-        assert_eq!(types, 2, "both countries hold rifles at hour {hour}");
+        let drawn: BTreeMap<u64, Held> = whole.keys().filter(|&&key| key != RECORDED && key as u32 & (1 << 31) == 0).map(|&key| (key, held(key, hour))).filter(|(_, held)| *held != Held::Absent).collect();
+        assert_eq!(drawn, told, "hour {hour}: the chart's lines and the table");
     }
+    assert_eq!(met, [(false, RIFLES), (false, GUNS), (false, TRUCKS), (true, 0)].into(), "the types met while designs were read and while they were not");
 }
