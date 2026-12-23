@@ -383,10 +383,6 @@ impl<'a> Content<'a> {
         self.effects.withheld_parts().ok()?.as_ref()
     }
 
-    pub fn static_modifiers(self) -> Option<&'a content_reader_politics::static_modifiers::Descriptions> {
-        Some(self.effects.content.static_modifiers())
-    }
-
     fn key_names(self) -> Option<&'a content_reader_script::key_names::KeyNames> {
         Some(&self.effects.key_names().ok()?.names)
     }

@@ -982,12 +982,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         token: &str,
     ) -> Result<(Option<String>, Modifiers), String> {
         self.withheld("static modifiers", token)?;
-        let found = self
-            .context
-            .content
-            .static_modifiers()
-            .ok_or_else(|| self.content_gap("static modifiers"))?
-            .get(&self.context.text.content().layers.layers, token)?;
+        let content = self.context.text.content();
+        let found = content.static_modifiers().get(&content.layers.layers, token)?;
         if found.0.is_none() {
             self.absent("static modifiers")?;
         }

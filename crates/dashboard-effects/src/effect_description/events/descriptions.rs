@@ -749,7 +749,7 @@ impl Renderer<'_, '_, '_> {
                     self.context
                         .content
                         .industrial_organisations()
-                        .ok_or_else(|| self.content_gap("industrial organisations"))?
+                        .ok_or_else(|| self.content_gap("industrial organisation visibility"))?
                         .policies
                         .policy(spelling)?
                         .clone(),
