@@ -414,7 +414,7 @@ impl Job<'_> {
                 self.moving = false;
                 return Ok(());
             }
-            let busy = self.pictured_ok && (shell.in_flight() > 0 || shell.dashboard.waiting());
+            let busy = shell.awaits_art() || self.pictured_ok && (shell.in_flight() > 0 || shell.dashboard.waiting());
             if Instant::now() >= deadline || (!busy && virtual_frames >= STILL_FRAMES) {
                 self.moving = true;
                 return Ok(());

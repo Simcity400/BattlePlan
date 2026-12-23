@@ -42,6 +42,10 @@ impl Tone {
     pub const FULL: Tone = Tone { grey: 0.0, opacity: 1.0 };
 }
 
+fn wished(atlas: &dyn ArtAtlas, art: &Art, size: ArtSize) -> Wanted {
+    (art.why_missing().is_none() && !atlas.settled(&art.handle, size)).then(|| (Arc::clone(&art.handle), size))
+}
+
 pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art, radius: f32, tone: Tone) -> Wanted {
     let Look { tokens, styles, atlas } = *look;
     let edge = tokens.stroke.get(StrokeRole::Hairline);
@@ -65,21 +69,16 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
                 if seen.opaque {
                     b.rect(key.child("edge"), fitted, &edged.radius(radius));
                 }
-                let [width, height] = pixels(fitted);
-                (seen.size[0] < width || seen.size[1] < height).then(|| (Arc::clone(&art.handle), size))
             }
             None => {
                 b.art_toned(key, rect, sprite, radius, white, 0.0, tone.grey);
                 b.rect(key.child("edge"), rect, &edged.radius(radius));
-                None
             }
         },
-        None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
-        None => {
-            not_recorded(b, tokens, styles, key, rect, art.why_missing().is_some());
-            None
-        }
+        None if sprite.is_none() && art.why_missing().is_none() => {}
+        None => not_recorded(b, tokens, styles, key, rect, art.why_missing().is_some()),
     }
+    wished(atlas, art, size)
 }
 
 pub fn emblem(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: &Art) -> Wanted {
@@ -90,14 +89,11 @@ pub fn emblem(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
         Some(sprite) => {
             let fitted = atlas.look(sprite).map_or_else(|| snapped(rect), |seen| snapped(contained(snapped(rect), seen.size)));
             b.art(key, fitted, sprite, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
-            None
         }
-        None if sprite.is_none() && art.why_missing().is_none() => Some((Arc::clone(&art.handle), size)),
-        None => {
-            not_recorded(b, tokens, styles, key, snapped(rect), art.why_missing().is_some());
-            None
-        }
+        None if sprite.is_none() && art.why_missing().is_none() => {}
+        None => not_recorded(b, tokens, styles, key, snapped(rect), art.why_missing().is_some()),
     }
+    wished(atlas, art, size)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
