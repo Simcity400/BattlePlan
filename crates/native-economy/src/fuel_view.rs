@@ -75,7 +75,7 @@ const NOT_A_VALUE: &str = "economy.fuel-day holds no figure here";
 
 fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     views::recorded(state)?;
-    let (slot, country) = chosen_slot(options, beside)?;
+    let (slot, _) = chosen_slot(options, beside)?;
     let table = &state.table;
     let row = table.position(&country_key(u32::try_from(slot).unwrap_or(u32::MAX))).ok_or(NO_DAY).map_err(views::not_recorded)?;
     let figure = |key: &str| table.column(key).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)));
@@ -107,7 +107,9 @@ fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, ho
     }
     let net = figure(NET);
     let balance = net.measured().map(|_| format!("{} {}", label(NET), widget_data::fact::printed(&net, &format).drawn));
-    b.caption(country, balance.as_deref()).caption_flag(series::Labels::of(beside).who(slot).2);
+    if let Some(balance) = balance {
+        b.caption(TextValue::from_option(Some(balance.as_str()), reason(NOT_A_VALUE)), None);
+    }
     b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 

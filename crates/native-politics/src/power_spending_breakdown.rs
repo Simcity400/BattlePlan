@@ -20,8 +20,8 @@ const READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency",
 const CHOOSE: &str = "Choose a country to see its political power spending.";
 const NONE: &str = "The recording holds no political power spending for";
 const TITLE: &str = "Political Power Spending Breakdown";
-const POLITICAL: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("PP");
-const COMMAND: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("CP");
+const POLITICAL: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("PP").nothing("No Political Power Spent");
+const COMMAND: Look = Look::country(TITLE, "Spent", CHOOSE, NONE).unit("CP").nothing("No Command Power Spent");
 
 pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let command = options.choice(CURRENCY.name) == "command";

@@ -69,6 +69,10 @@ pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     cx.text.width(&facts.printed().drawn, &cx.ty(st.figure_font))
 }
 
+fn note_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+    facts.note.map_or(0.0, |(label, n)| cx.text.width(&text_of(n, label).drawn, &cx.ty(cx.styles.meter.note_font)))
+}
+
 pub(crate) fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
     match (facts.note, facts.short_note) {
         (Some((label, n)), Some(_)) => cx.text.width(&text_of(n, label).drawn, &cx.ty(cx.styles.meter.note_font)) > room,
@@ -85,6 +89,7 @@ pub struct Widths {
     pub owner_least: f32,
     pub sub: f32,
     pub joined: f32,
+    pub note: f32,
     pub flags: bool,
 }
 
@@ -98,7 +103,7 @@ impl Widths {
         let flagged: Vec<String> = facts.clone().filter_map(|f| flagged_name(f).map(|n| text_of(n, "Name").drawn)).collect();
         let owners: Vec<String> = facts.clone().filter(|f| f.pair.is_some() && f.picture.is_some_and(Art::is_flag)).filter_map(|f| f.name.map(|n| text_of(n, "Name").drawn)).collect();
         let owner = owners.iter().map(|n| cx.text.width(n, &cx.ty(st.name_font))).fold(0.0f32, f32::max);
-        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), least: least(flagged), owner, owner_least: least(owners), sub: widest(&|f| sub_width(f, cx)), joined: widest(&|f| joined_width(f, cx)), flags }
+        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), least: least(flagged), owner, owner_least: least(owners), sub: widest(&|f| sub_width(f, cx)), joined: widest(&|f| joined_width(f, cx)), note: widest(&|f| note_width(f, cx)), flags }
     }
 
     pub fn keep(room: f32, cx: &Ctx<'_>) -> f32 {
@@ -144,7 +149,7 @@ impl Columns {
             (true, Media::Picture) => (st.art_size, st.art_size),
         };
         let pair = if presence.pair { st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
-        let note = if presence.note && width >= st.note_min_width { st.note_width } else { 0.0 };
+        let note = if presence.note && width >= st.note_min_width { if widths.note > 0.0 { st.note_width.min(widths.note.ceil()) } else { st.note_width } } else { 0.0 };
         let figure = st.figure_width.max(widths.figure.ceil());
         let joined = presence.note && note <= 0.0 && widths.joined > 0.0 && widths.joined <= figure + st.note_width;
         let figure = if joined { figure.max(widths.joined.ceil()) } else { figure };

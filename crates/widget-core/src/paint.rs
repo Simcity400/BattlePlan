@@ -2,7 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, Stamp};
+use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, SlotId, Stamp};
 use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, SpaceRole, StrokeRole, TypeRole};
 
 use crate::ctx::{Ctx, baseline};
@@ -167,6 +167,28 @@ pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: Colou
     out.b.rect(key, rect, &RectStyle::fill(cx.ink(role)).radius(cx.radius(RadiusRole::Control)));
 }
 
+pub fn hover_paced<T: Hash + Clone>(out: &mut Out<T>, key: Key, cx: &Ctx<'_>) {
+    let motion = &cx.tokens.motion;
+    out.b.pace(key, scene_marks::Fades { enter: motion.hover.seconds(), exit: motion.hover_out.seconds() });
+}
+
+pub fn hover_slot<T: Hash + Clone>(out: &mut Out<T>, key: Key, within: Key, cx: &Ctx<'_>) -> SlotId {
+    hover_paced(out, key, cx);
+    out.ride(key, within, 1.0)
+}
+
+pub fn hover_still<T: Hash + Clone>(out: &mut Out<T>, key: Key, cx: &Ctx<'_>) {
+    hover_paced(out, key, cx);
+    let slot = out.b.slot(key, scene_marks::Transform::IDENTITY);
+    out.b.set_slot(slot);
+}
+
+pub fn hover_band<T: Hash + Clone>(out: &mut Out<T>, key: Key, (within, slot): (Key, SlotId), rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
+    let _ = hover_slot(out, key, within, cx);
+    band(out, key, rect, role, cx);
+    out.b.set_slot(slot);
+}
+
 pub fn focus_ring<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
     let ring = &cx.tokens.focus_ring;
     out.b.rect(
@@ -270,6 +292,12 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
 }
 
 
+pub fn legend_side_width(entries: &[LegendEntry], cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.legend;
+    let font = cx.ty(st.font);
+    entries.iter().map(|e| entry_width(e, &font, cx).ceil()).fold(st.side_width, f32::max).min(st.side_max_width)
+}
+
 fn more_entry(count: usize) -> LegendEntry {
     LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
 }
@@ -282,18 +310,14 @@ pub fn legend_row(name: impl Into<String>, swatch: Option<Swatch>, art: Option<c
     }
 }
 
-pub fn legend_more(count: usize, rows: impl Iterator<Item = crate::TipRow>, named: usize, cx: &Ctx<'_>) -> LegendEntry {
-    let cap = named.min(cx.styles.chrome.tooltip_rows_count as usize);
-    let mut folded: Vec<_> = rows.take(cap).collect();
-    if count > cap {
-        folded.push(legend_row(more_label(count - cap), None, None));
-    }
-    LegendEntry { folded, ..more_entry(count) }
+pub fn legend_more(folded: Vec<crate::TipRow>) -> LegendEntry {
+    let entry = more_entry(folded.len());
+    LegendEntry { folded, ..entry }
 }
 
 pub fn more_tip(entries: &[LegendEntry], anchor: Rect) -> Option<crate::Tooltip> {
     let more = entries.iter().find(|e| e.hidden && e.id.as_deref().is_some_and(crate::legend_toggle::is_more))?;
-    Some(crate::Tooltip::new(more.label.clone(), None, more.folded.clone(), anchor))
+    Some(crate::Tooltip::naming_all(more.folded.clone(), anchor))
 }
 
 pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<crate::Tooltip> {
@@ -325,7 +349,6 @@ pub fn legend_lines(at: LegendAt, height: f32, cx: &Ctx<'_>) -> usize {
 pub struct Fold {
     pub lines: usize,
     pub open: bool,
-    pub named: usize,
 }
 
 pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: Fold, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
@@ -336,7 +359,7 @@ pub fn legend_room(lines: usize, at: LegendAt, cx: &Ctx<'_>) -> usize {
     if at == LegendAt::Side { lines.max(1) } else { lines.max(usize::try_from(cx.styles.legend.fold_row_count).unwrap_or(usize::MAX)) }
 }
 
-pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let mut entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
     let font = cx.ty(cx.styles.legend.font);
     let lines = lines.max(1);
@@ -403,11 +426,11 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         let entry = &entries[i];
         legend_row(crate::legend_toggle::spoken(entry), Some(entry.sample(cx)), entry.art.clone())
     });
-    kept.push(legend_more(hidden.len(), rows, named, cx));
+    kept.push(legend_more(rows.collect()));
     kept
 }
 
-pub(crate) fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
+pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
     legend_rows_at(entries, width, note, LegendAt::Top, cx)
 }
 
@@ -444,6 +467,11 @@ pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Opt
     let rows = legend_rows(entries, width, note, cx).len().max(1);
     let lines = if height >= l.wrap_min_height || rows <= legend_room(1, LegendAt::Top, cx) { rows } else { 1 };
     lines as f32 * l.row_height
+}
+
+pub fn plot_beside_legend(body: Rect, cx: &Ctx<'_>) -> bool {
+    let l = &cx.styles.legend;
+    body.width() - l.side_width - l.entry_gap >= cx.styles.frame.compact_width
 }
 
 pub fn wide(body: Rect, cx: &Ctx<'_>) -> bool {

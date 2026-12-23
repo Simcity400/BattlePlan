@@ -352,7 +352,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
         let from_gui = gui(&job(&recording, target, ExportConfig { audio: true, ..video(10, 39) }, &refused_out), &document, &recording, &reader).err();
         assert_eq!(from_gui.as_deref(), Some(named), "{flag}: the dialog's audio is refused by name");
         let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
-        let args = command(&["export-video", "--recording", &path_text, "--target", flag, "--from-hour", "10", "--to-hour", "39", "--audio", "--data", &data_text, "--out", &refused_text]);
+        let args = command(&["export", "--recording", &path_text, "--target", flag, "--from-hour", "10", "--to-hour", "39", "--audio", "--data", &data_text, "--out", &refused_text]);
         assert_eq!(app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().as_deref(), Some(named), "{flag}: the command line's --audio is refused by the same name");
         assert_eq!((lab.devices, lab.workers), (0, 0), "{flag}: refused before any device or worker");
     }
@@ -381,7 +381,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
     let gui_done = app_shell::export::run(&run, &mut from_gui).unwrap_or_else(|stopped| panic!("{}", stopped.why()));
     let cli_out = dir.0.join("cli.mp4");
     let out_text = cli_out.to_string_lossy().into_owned();
-    let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", "30", "--speed", "30", "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
+    let args = command(&["export", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", "30", "--speed", "30", "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
     let mut lab = Lab { device: Some(device(&gpu)), worker: Some(worker()), devices: 0, workers: 0 };
     let mut from_cli = Hashes::default();
     let cli_done: Finished = app_shell::export::command(&args, &mut lab, &mut from_cli).unwrap_or_else(|why| panic!("{why}"));
@@ -397,7 +397,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
 
     for (fps, rate) in [(Fps::TwentyFour, "24"), (Fps::OneTwenty, "120")] {
         let per_second = f64::from(fps.per_second());
-        let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "14", "--fps", rate, "--speed", rate, "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
+        let args = command(&["export", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "14", "--fps", rate, "--speed", rate, "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
         assert_eq!(app_shell::export::job_of(&args, &recording).map(|job| job.config.fps), Ok(fps), "--fps {rate} exports at {rate}, never another rate");
         for quality in [Quality::Standard, Quality::High, Quality::Max] {
             let out = dir.0.join(format!("rate-{rate}-{quality:?}.mp4"));
@@ -413,7 +413,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
         }
     }
     let unlisted = ["--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", "25", "--out", &out_text];
-    let refused = app_shell::args::parse_export("export-video", unlisted.iter().map(OsString::from)).err().unwrap_or_default();
+    let refused = app_shell::args::parse_export("export", unlisted.iter().map(OsString::from)).err().unwrap_or_default();
     assert!(refused.contains(app_state::export::FPS_CHOICES), "an unlisted rate is refused by name: {refused}");
 }
 
@@ -555,7 +555,7 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
     assert!(refused.contains(recording_format::refused::DEVELOPMENT_BUILD), "{refused}");
     let (data, out, path_text) = (dir.0.join("data").to_string_lossy().into_owned(), dir.0.join("old.mp4").to_string_lossy().into_owned(), path.to_string_lossy().into_owned());
     for args in [
-        command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--data", &data, "--out", &out]),
+        command(&["export", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--data", &data, "--out", &out]),
         command(&["render", "--recording", &path_text, "--target", "page:alpha", "--hour", "4", "--data", &data, "--out", &out.replace(".mp4", ".png")]),
     ] {
         let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
@@ -568,7 +568,7 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
 
 #[test]
 fn a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken() {
-    let refused = app_shell::args::parse_export("export-video", ["--recording", "a.battleplan", "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--out", "a.mp4", "--size", "4096x2160"].map(OsString::from)).unwrap_err();
+    let refused = app_shell::args::parse_export("export", ["--recording", "a.battleplan", "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--out", "a.mp4", "--size", "4096x2160"].map(OsString::from)).unwrap_err();
     assert_eq!(refused, TOO_LARGE);
     let portrait = app_shell::args::parse_export("render", ["--size", "2160x4096"].map(OsString::from)).unwrap_err();
     assert_eq!(portrait, TOO_LARGE);
@@ -603,7 +603,7 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
     let settings = Settings { export_backend: app_state::settings::ExportBackend::Ffmpeg(None), ..Settings::default() };
     std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
     let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), dir.0.join("cli.mp4").to_string_lossy().into_owned());
-    let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "12", "--size", "3840x2160", "--data", &data_text, "--out", &out_text]);
+    let args = command(&["export", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "12", "--size", "3840x2160", "--data", &data_text, "--out", &out_text]);
     let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
     let refused = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("the command line refuses a 2160p video through FFmpeg");
     assert!(refused.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && refused.ends_with("2560 × 1440 fits"), "{refused}");

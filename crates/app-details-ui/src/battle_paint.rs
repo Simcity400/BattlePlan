@@ -76,11 +76,6 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     let shape = |s: &str, role: TypeRole, room: Option<f32>| text.shape(s, &tokens.type_scale.get(role), room);
     let kit = Kit { tokens, styles: &styles, text };
     let mut states: Vec<access::Control> = Vec::new();
-    let focus_ring = |b: &mut SceneBuilder, hit: Hit, rect: Rect| {
-        if held.ring(hit) {
-            kit.ring(b, key(hit), rect);
-        }
-    };
     let hovered = |rect: Rect| held.pane_pointer.is_some_and(|[x, y]| x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1);
     let hour = held.clock.as_ref().map_or(look.as_of, Local::hour);
 
@@ -198,8 +193,16 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     }
     let note = held.battle_note().filter(|_| !look.picture && !alone);
     if let Some(note) = &note {
-        let shaped = shape(note, TypeRole::Body, Some(game.width() - twice(f.header_pad_left)));
-        b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - shaped.width), widget_core::ctx::baseline(game.y0, game.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        let said = shape(if note == app_details::missing::BUSY { app_details::missing::BLANK_VALUE } else { note }, TypeRole::Body, Some(game.width() - twice(f.header_pad_left)));
+        let line = said.ascent + said.descent;
+        let middle = if held.game_busy() {
+            let dots = Rect::new(game.x0, game.y0, game.x1, game.y1 - if said.width > 0.0 { twice(line) } else { 0.0 });
+            kit.busy(&mut b, Key::of("battle game busy"), dots, held.pulse_phase());
+            half(line)
+        } else {
+            0.0
+        };
+        b.text(Key::of("battle game note"), Point::new(game.x0 + half(game.width() - said.width), widget_core::ctx::baseline(game.y0 + middle, game.height(), &said)), &said, ink(ColourRole::TextSecondary));
     }
     if !alone {
         hits.push((game, Hit::Game));
@@ -254,11 +257,12 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     nodes.push(access::Node { key: key(Hit::Play), parent: None, role: egui::accesskit::Role::Button, actionable: playable, name: if playing { PAUSE } else { PLAY }.to_owned(), value: None, bounds: play });
     let mut track = Rect::new(play.x1 + c.battle_track_gap, transport.y0, w - f.header_pad_left, transport.y1);
     if let Some(clock) = &held.clock {
+        let knob = half(kit.slider_thumb());
         let date = held.hour_text(clock.hour());
         let date_shaped = shape(&date, TypeRole::FigureStrong, None);
         let span = clock.span();
         if full {
-            track = Rect::new(track.x0 + c.battle_knob_radius, transport.y0 + transport.height() * c.battle_narrow_date_ratio, track.x1 - c.battle_knob_radius, transport.y1);
+            track = Rect::new(track.x0 + knob, transport.y0 + transport.height() * c.battle_narrow_date_ratio, track.x1 - knob, transport.y1);
         } else {
             b.text(Key::of("battle date"), Point::new(track.x0, widget_core::ctx::baseline(transport.y0, transport.height(), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
             let first = shape(&widget_data::date::format_day(span.first), TypeRole::Label, None);
@@ -266,11 +270,9 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
             let left = track.x0 + date_shaped.width.max(c.battle_date_width) + f.title_gap;
             b.text(Key::of("battle first day"), Point::new(left, widget_core::ctx::baseline(transport.y0, transport.height(), &first)), &first, ink(ColourRole::TextTertiary));
             b.text(Key::of("battle last day"), Point::new(track.x1 - last.width, widget_core::ctx::baseline(transport.y0, transport.height(), &last)), &last, ink(ColourRole::TextTertiary));
-            track = Rect::new(left + first.width + f.title_gap + c.battle_knob_radius, transport.y0, track.x1 - last.width - f.title_gap - c.battle_knob_radius, transport.y1);
+            track = Rect::new(left + first.width + f.title_gap + knob, transport.y0, track.x1 - last.width - f.title_gap - knob, transport.y1);
         }
         let mid = half(track.y0 + track.y1);
-        let rail = c.battle_rail_height;
-        b.rect(Key::of("battle rail"), Rect::new(track.x0, mid - half(rail), track.x1.max(track.x0), mid + half(rail)), &RectStyle::fill(ink(ColourRole::FillControl)).radius(half(rail)));
         let length = f64::from((span.last - span.first).max(1));
         let x_of = |hour: f64| track.x0 + ((hour - f64::from(span.first)) / length).clamp(0.0, 1.0) as f32 * track.width();
         for (at, gap) in held.gaps.iter().enumerate() {
@@ -279,20 +281,19 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
             let x1 = x_of(last);
             b.rect(Key::of(("battle gap", at)), Rect::new(x0, mid - c.battle_gap_band_half, x1.max(x0 + rule), mid + c.battle_gap_band_half), &RectStyle::fill(ink(ColourRole::TextTertiary).with_alpha(c.disabled_opacity)));
         }
-        let knob_x = if span.last > span.first { x_of(clock.position()) } else { track.x1 };
-        b.rect(Key::of("battle fill"), Rect::new(track.x0, mid - half(rail), knob_x, mid + half(rail)), &RectStyle::fill(ink(ColourRole::Accent)).radius(half(rail)));
-        let knob = c.battle_knob_radius;
-        b.rect(Key::of("battle knob"), Rect::new(knob_x - knob, mid - knob, knob_x + knob, mid + knob), &RectStyle::fill(Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX)).radius(knob).stroke(rule, ink(c.control_line)));
+        let at = if span.last > span.first { ((clock.position() - f64::from(span.first)) / length).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        let knob_x = track.x0 + track.width() * at;
+        let scrub = Rect::new(track.x0 - knob, transport.y0, track.x1 + knob, transport.y1);
+        let live = chrome_controls::scene::Live { hovered: hovered(scrub), ring: held.ring(Hit::Scrub), held: !playable, ..Default::default() };
+        kit.slider(&mut b, Key::of("battle slider"), Rect::new(scrub.x0, mid - knob, scrub.x1, mid + knob), at, live);
         if full {
             let x = (knob_x - half(date_shaped.width)).clamp(play.x1 + f.title_gap, w - f.header_pad_left - date_shaped.width);
             b.text(Key::of("battle date"), Point::new(x, widget_core::ctx::baseline(transport.y0, half(transport.height()), &date_shaped)), &date_shaped, ink(ColourRole::TextPrimary));
         }
-        let scrub = Rect::new(track.x0 - knob, transport.y0, track.x1 + knob, transport.y1);
-        focus_ring(&mut b, Hit::Scrub, scrub);
         hits.push((scrub, Hit::Scrub));
         nodes.push(access::Node { key: key(Hit::Scrub), parent: None, role: egui::accesskit::Role::Slider, actionable: playable, name: BATTLE_TIME.to_owned(), value: Some(date), bounds: scrub });
     } else {
-        let why = held.battle_note().unwrap_or_default();
+        let why = held.battle_note().filter(|_| !held.game_busy()).unwrap_or_default();
         let shaped = shape(&why, TypeRole::Label, Some(track.width().max(0.0)));
         b.text(Key::of("battle unplayable"), Point::new(track.x0, widget_core::ctx::baseline(transport.y0, transport.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
@@ -333,5 +334,5 @@ pub fn style(tokens: &Tokens) -> app_details::details::battle::Style {
         narrow_scale: c.battle_narrow_ratio,
         margin: c.battle_window_margin,
     };
-    app_details::details::battle::Style { metrics, land: (c.battle_land_width, c.battle_land_height), naval: (c.battle_naval_width, c.battle_naval_height), motion: tokens.motion, rise: c.modal_in_offset }
+    app_details::details::battle::Style { metrics, land: (c.battle_land_width, c.battle_land_height), naval: (c.battle_naval_width, c.battle_naval_height), motion: tokens.motion, rise: c.modal_in_offset, pulse_seconds: std::time::Duration::from_millis(u64::from(styles.frame.busy_period_ms)).as_secs_f64() }
 }

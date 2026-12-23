@@ -768,6 +768,13 @@ impl Decoded {
         self.defines(from)?.text(section, name).map_err(|error| error.to_string())
     }
 
+    pub fn static_modifier(&self, from: &dyn Holder, name: &str, effect: &str) -> Result<i64, String> {
+        use content_reader_politics::static_modifiers::{self, Request};
+        let layers = from.layers()?;
+        let read = scripted(from, || static_modifiers::read(&layers, &[Request { modifier: name, key: effect }]))?.map_err(|error| format!("The recording's modifiers are unreadable: {error}"))?;
+        read.values.into_iter().next().expect("one requested modifier").map_err(|why| format!("{}: modifier {name}: {}", why.file, why.reason))
+    }
+
     pub fn define_numbers(&self, from: &dyn Holder, section: &str, name: &str) -> Result<Vec<f64>, String> {
         self.defines(from)?.numbers(section, name).map_err(|error| error.to_string())
     }
@@ -1975,6 +1982,7 @@ pub(crate) const WEATHER: &[&str] = &["map/weatherpositions.txt", "map/seasons.t
 pub(crate) const BUILDINGS: &[&str] = &["common/buildings"];
 pub(crate) const AGENCY: &[&str] = &["common/intelligence_agency_upgrades"];
 pub(crate) const DEFINES: &[&str] = &["common/defines"];
+pub(crate) const MODIFIERS: &[&str] = &["common/modifiers"];
 pub(crate) const SPRITES: &[&str] = &["interface", "gfx"];
 pub(crate) const INTERFACE: &[&str] = &["interface"];
 pub(crate) const IDEOLOGIES: &[&str] = &["common/ideologies"];
@@ -2374,6 +2382,11 @@ mod source {
         fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
             self.withheld_key(super::MEDALS, token)?;
             self.found(super::MEDALS, self.decoded().medal(&*self.content, ordinal, token))
+        }
+
+        fn static_modifier(&self, name: &str, effect: &str) -> Result<i64, String> {
+            self.withheld_key(super::MODIFIERS, name)?;
+            self.decoded().static_modifier(&*self.content, name, effect)
         }
 
         fn define_numbers(&self, section: &str, name: &str) -> Result<Vec<f64>, String> {

@@ -402,6 +402,63 @@ fn sections_fold_and_toggle_and_reopen_as_they_were_left(bench: &mut Bench) {
     assert!(reopened.is_open(Section::Equipment) && reopened.chosen(Section::Course) == 4, "a new window opens with the saved folds and choices");
 }
 
+fn equipment_lost_reads_the_games_names_and_a_closed_section_reads_as_its_title(bench: &mut Bench) {
+    bench.reset();
+    let id = bench.open_land(200);
+    let mut course = sample_land_course();
+    for read in &mut course.reads {
+        for entry in read.equipment.iter_mut().flat_map(|side| side.as_mut().unwrap()) {
+            entry.name = Some("infantry_equipment_1".into());
+        }
+    }
+    bench.battles.land_course_loaded(id, Ok(Some(course)));
+    let design_names = Arc::new([(10, "Long Rifle".to_owned()), (11, "Short Rifle".to_owned())].into());
+    bench.battles.rows_loaded(id, Ok(Arc::new(app_shell::details::battle_rows::BattleRows { design_names, ..Default::default() })));
+    let held = bench.battles.get_mut(id).unwrap();
+    held.press(Hit::Fold(Section::Equipment));
+    held.clock.as_mut().unwrap().seek(131.0);
+    bench.sync();
+    bench.sync();
+    let nodes = bench.nodes(id);
+    let units = |name: &str| nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("{name} is listed")).value.clone().unwrap();
+    assert!(units("Long Rifle").contains("20") && units("Short Rifle").contains('5'), "two designs of one type are two rows");
+    assert!(nodes.iter().any(|n| n.name == "infantry_equipment_1"), "a design the recording cannot name keeps what was recorded");
+
+    let tabs = |bench: &Bench| bench.nodes(id).iter().filter(|n| n.role == egui::accesskit::Role::Tab && [battle_pane::CASUALTIES, battle_pane::PROGRESS].contains(&n.name.as_str())).count();
+    assert_eq!(tabs(bench), 2);
+    bench.battles.get_mut(id).unwrap().press(Hit::Fold(Section::Course));
+    bench.sync();
+    bench.sync();
+    assert_eq!(tabs(bench), 0, "a closed section offers no choices for what it hides");
+}
+
+#[test]
+fn an_unnamed_design_takes_its_makers_name_for_the_type() {
+    use replay_data::rows::{TableId, TableRows, VariantDefinitionRow};
+    use replay_frame::frame::TableView;
+
+    let countries = [dashboard_base::test_fixtures::NamedCountry { id: 5, slot: 3, tag: "NOR", name_tag: "NOR", colour: [1.0; 3], group: "neutrality", military: 0 }];
+    let mut frame = dashboard_base::test_fixtures::named_frame(100, &countries);
+    let tokens = dashboard_base::test_fixtures::designs_frame(100, &[(7, "rifle_1")], &[]);
+    frame.tables[TableId::LexicalTokens.index()] = tokens.tables[TableId::LexicalTokens.index()].clone();
+    let design = |id, creator_link, name: &str| VariantDefinitionRow { id, equipment_token: 7, creator_link, display_name: name.as_bytes().to_vec(), ..Default::default() };
+    let designs = vec![design(1, 5, ""), design(2, 0, ""), design(3, 5, "Trench Special")];
+    frame.tables[TableId::VariantDefinitions.index()] = TableView::Complete(TableRows::VariantDefinitions(designs)).into();
+    let mut names = dataset::Names::default();
+    names.insert("rifle_1", "Rifle I");
+    names.insert("NOR_rifle_1", "Northern Rifle");
+    let named = app_shell::details::battle_rows::design_names(&frame, &names).unwrap();
+    assert_eq!(named, [(1, "Northern Rifle".to_owned()), (2, "Rifle I".to_owned())].into(), "a design with its own name keeps it as recorded");
+}
+
+#[test]
+fn a_battle_chart_marks_whole_numbers() {
+    for most in 1..=2_000 {
+        let top = battle_pane::nice(f64::from(most));
+        assert!(top >= f64::from(most) && (top / 2.0).fract() == 0.0, "{most} is drawn to {top}");
+    }
+}
+
 fn land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_course(bench: &mut Bench) {
     bench.reset();
     let id = bench.open_land(200);
@@ -667,8 +724,14 @@ fn a_battle_is_there_once_it_is_known_which_one_it_is(bench: &mut Bench) {
     bench.sync();
     assert_eq!(bench.details.waiting().map(|window| window.id), Some(want.id), "it neither pauses nor takes the keyboard before");
     assert!(bench.battles.panes(&bench.details, [1600, 1000], None).is_empty() && bench.battles.access(&bench.details, 1.0).is_empty());
+    bench.battles.set_reduced(false);
+    assert_eq!(bench.battles.loading(&bench.details, &bench.tokens), None, "no frame is drawn for dots that nobody sees");
+    bench.battles.set_reduced(true);
     let id = bench.link_land(&want);
     let place = bench.settled(id);
+    bench.battles.set_reduced(false);
+    assert!(bench.battles.loading(&bench.details, &bench.tokens).is_some(), "once it is seen, the dots run while the rest is read");
+    bench.battles.set_reduced(true);
     for _ in 0..3 {
         bench.lay_out();
         assert_eq!(bench.details.window(id).unwrap().rect, place, "it stays where it was first seen");
@@ -746,6 +809,7 @@ fn battle_windows_cover_land_naval_sinking_hover_retry_and_fade() {
     let mut bench = Bench::new();
     a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_once_the_game_wrote_it(&mut bench);
     sections_fold_and_toggle_and_reopen_as_they_were_left(&mut bench);
+    equipment_lost_reads_the_games_names_and_a_closed_section_reads_as_its_title(&mut bench);
     land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_course(&mut bench);
     a_naval_battle_without_a_result_row_shows_no_result_and_counts_convoys_only_when_there_are_any(&mut bench);
     sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_unlinked(&mut bench);

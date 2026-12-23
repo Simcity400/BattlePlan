@@ -519,20 +519,7 @@ fn check_palette(series: &[Colour], rules: &PaletteRules) -> Result<PaletteRepor
             return Err(ThemeError::SeriesBelowChroma { slot, chroma: lch.c as f32 });
         }
     }
-    let adjacent: Vec<(usize, usize)> = (1..series.len()).map(|i| (i - 1, i)).collect();
-    let (cvd, cvd_pair, cvd_vision) = worst_pair(series, &adjacent, &[Vision::Protan, Vision::Deutan]);
-    if cvd < rules.cvd_target {
-        return Err(ThemeError::SeriesTooClose { slots: cvd_pair, vision: cvd_vision, delta_e: cvd as f32, min: rules.cvd_target as f32 });
-    }
-    let (normal, normal_pair, _) = worst_pair(series, &adjacent, &[Vision::Normal]);
-    if normal < rules.normal_floor {
-        return Err(ThemeError::SeriesTooClose {
-            slots: normal_pair,
-            vision: Vision::Normal,
-            delta_e: normal as f32,
-            min: rules.normal_floor as f32,
-        });
-    }
+    let (cvd, normal) = neighbours_apart(series, rules.cvd_target, rules.normal_floor)?;
     let touching_safe = touching_safe(series, rules.cvd_target, rules.normal_floor);
     let pairs: Vec<(usize, usize)> = (0..touching_safe).flat_map(|i| (i + 1..touching_safe).map(move |j| (i, j))).collect();
     let (touching_cvd, _, _) = worst_pair(series, &pairs, &[Vision::Protan, Vision::Deutan]);
@@ -544,6 +531,15 @@ fn check_palette(series: &[Colour], rules: &PaletteRules) -> Result<PaletteRepor
         touching_cvd: touching_cvd as f32,
         touching_normal: touching_normal as f32,
     })
+}
+
+pub(crate) fn neighbours_apart(series: &[Colour], cvd_target: f64, normal_floor: f64) -> Result<(f64, f64), ThemeError> {
+    let adjacent: Vec<(usize, usize)> = (1..series.len()).map(|i| (i - 1, i)).collect();
+    let apart = |visions: &[Vision], floor: f64| {
+        let (distance, slots, vision) = worst_pair(series, &adjacent, visions);
+        if distance < floor { Err(ThemeError::SeriesTooClose { slots, vision, delta_e: distance as f32, min: floor as f32 }) } else { Ok(distance) }
+    };
+    Ok((apart(&[Vision::Protan, Vision::Deutan], cvd_target)?, apart(&[Vision::Normal], normal_floor)?))
 }
 
 fn worst_pair(series: &[Colour], pairs: &[(usize, usize)], visions: &[Vision]) -> (f64, (usize, usize), Vision) {

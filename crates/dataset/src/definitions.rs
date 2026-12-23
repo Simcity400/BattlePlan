@@ -756,6 +756,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn static_modifier(&self, _name: &str, _effect: &str) -> Result<i64, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn define_numbers(&self, _section: &str, _name: &str) -> Result<Vec<f64>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1232,6 +1236,10 @@ impl Definitions {
 
     pub fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
         self.source()?.medal(ordinal, token)
+    }
+
+    pub fn static_modifier(&self, name: &str, effect: &str) -> Result<i64, String> {
+        self.source()?.static_modifier(name, effect)
     }
 
     pub fn define_numbers(&self, section: &str, name: &str) -> Result<Vec<f64>, String> {

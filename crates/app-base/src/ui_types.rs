@@ -69,12 +69,6 @@ impl Folder {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DraftRefused {
-    pub dark: Option<String>,
-    pub light: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconMenu {
     pub placement: PlacementId,
@@ -195,6 +189,7 @@ pub struct Spot {
     pub drilled: Option<(Vec<String>, String)>,
     pub held: Vec<widget_data::HeldOption>,
     pub drawn_view: Option<widget_data::ViewDrawn>,
+    pub names_countries: bool,
     pub sibling: Option<app_state::layout::Placement>,
 }
 
@@ -287,6 +282,7 @@ pub struct TileFacts {
     pub table: Option<widget_models::table::Menu>,
     pub held: Vec<widget_data::HeldOption>,
     pub drawn_view: Option<widget_data::ViewDrawn>,
+    pub names_countries: bool,
 }
 
 #[derive(Default)]
