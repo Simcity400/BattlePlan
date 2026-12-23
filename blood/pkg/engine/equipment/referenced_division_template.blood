@@ -1,84 +1,57 @@
+/// The division templates of all countries, `CReferencedDivisionTemplate`: how they are found, named and told apart.
+/// `referenced_division_template_icons.blood` reads what they are made of.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ReferencedDivisionTemplate {}
 
-pub const ReferencedDivisionTemplate.AI_ROLE: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x1e0 }
-pub const ReferencedDivisionTemplate.AI_ROLE_FALLBACK: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x1e8 }
-pub const ReferencedDivisionTemplate.COMPOSITION: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
-pub const ReferencedDivisionTemplate.COUNTRY_OPERAND_289A: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x1ec }
-pub const ReferencedDivisionTemplate.FNV_OFFSET: u64 = 0xcbf29ce484222325
-pub const ReferencedDivisionTemplate.PRIORITY_UNIT: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x1a8 }
-pub const ReferencedDivisionTemplate.REFERENCE_TYPE: u32 = 52
-pub const ReferencedDivisionTemplate.REGIMENT_DATA: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
-pub const ReferencedDivisionTemplate.REVEAL_SKIP: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x234 }
-pub const ReferencedDivisionTemplate.TYPE: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x8 }
-pub const ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x230 }
 pub const ReferencedDivisionTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cc350 }
+pub const ReferencedDivisionTemplate.REFERENCE_TYPE: u32 = 52
+pub const ReferencedDivisionTemplate.TYPE: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x8 }
+pub const ReferencedDivisionTemplate.COMPOSITION: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+priv const TEMPLATE_NAME: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+priv const TEMPLATE_NAME_KEY: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
+pub const ReferencedDivisionTemplate.REGIMENT_DATA: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const ReferencedDivisionTemplate.PRIORITY_UNIT: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x1a8 }
+priv const CATEGORY_UNIT: engine.memory.Field<ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0x1b0 }
+pub const ReferencedDivisionTemplate.AI_ROLE: engine.memory.Field<ReferencedDivisionTemplate, u32> = engine.memory.Field { offset: 0x1e0 }
+pub const ReferencedDivisionTemplate.AI_ROLE_FALLBACK: engine.memory.Field<ReferencedDivisionTemplate, u32> = engine.memory.Field { offset: 0x1e8 }
+pub const ReferencedDivisionTemplate.COUNTRY_OPERAND_289A: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x1ec }
+pub const ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE: engine.memory.Field<ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x230 }
+pub const ReferencedDivisionTemplate.REVEAL_SKIP: engine.memory.Field<ReferencedDivisionTemplate, u8> = engine.memory.Field { offset: 0x234 }
 
-pub struct DefinitionSlots { pub database: Vec<u64>, pub globals: Vec<GlobalSlot>, pub locals: Vec<LocalSlot> }
+@derive(Copy, Eq, Default)
+pub struct ReferencedDivisionTemplateSpan { pub start: u64 = 0, pub len: u64 = 0 }
 
-@derive(Copy, Eq)
-pub struct DisplayName { pub literal: ReferencedDivisionTemplateSpan, pub fallback_key: Option<ReferencedDivisionTemplateSpan> }
-
-pub struct GlobalSlot {}
-
-pub struct IconCore { pub row: IconRow, pub bytes: Vec<u8>, pub counts: Vec<SubunitCount>, pub variants: Vec<u64>, pub names: Vec<u8> }
-
-@derive(Eq)
-pub struct IconRow {
-    pub manpower_exile: bool
-    pub names_group: Option<ReferencedDivisionTemplateSpan>
-    pub template: u64
-    pub pointer: u64
-    pub owner: u32
-    pub unit_type: i32
-    pub unit_type_failure: Option<str>
-    pub priority_unit: u32
-    pub priority_unit_name: ReferencedDivisionTemplateSpan
-    pub custom_icon: i32
-    pub custom_icon_nato: u8
-    pub formation_division_count: Option<i32>
-    pub display_name: Option<DisplayName>
-    pub name_key: Option<ReferencedDivisionTemplateSpan>
-    pub representative: SubunitCount
-    pub counts: ReferencedDivisionTemplateSpan
-    pub grids: [ReferencedDivisionTemplateSpan; 3]
-    pub cells: [ReferencedDivisionTemplateSpan; 3]
-    pub grid_dimensions: [u32; 3]
-    pub details_fresh: bool
-    pub details_failure: Option<str>
-    pub settings: ReferencedDivisionTemplateSettings
-    pub forbidden_equipment: ReferencedDivisionTemplateSpan
-    pub equipment_failure: Option<str>
-    pub country: i32
-    pub foreign_country: i32
-    pub model_category: Option<u64>
-    pub model_entity: ReferencedDivisionTemplateSpan
-    pub excluded_variants: ReferencedDivisionTemplateSpan
-    pub model_failure: Option<str>
+/// The handle of the template at an address.
+pub fn ReferencedDivisionTemplate.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(ReferencedDivisionTemplate.VTABLE_RVA), "division template module address overflow")?
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "division template identity unreadable")?
+    template_handle(head, expected)?
+}
+/// The same from the first 16 bytes. `expected` is where the method table of templates lies.
+priv fn template_handle(head: [u8], expected: u64) -> u64 fails { engine.memory.Refused } {
+    let handle = std.bytes.load_u64_le(head, 8)
+    if std.bytes.load_u64_le(head, 0) != expected || handle.to_u32() != ReferencedDivisionTemplate.REFERENCE_TYPE { return refuse("division template vtable or reference type mismatch")? }
+    handle
 }
 
-pub struct IconWalk {
-    pub outcome: engine.memory.Outcome
-    pub name_bytes_len: u64
-    pub required_name_bytes: u64
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub counts_len: u64
-    pub required_counts: u64
-    pub variants_len: u64
-    pub required_variants: u64
-    pub required_database: u64
-    pub required_locals: u64
+/// Pushes the template's own name and the key of the one the game gave it.
+pub fn ReferencedDivisionTemplate.copy_names(template: u64, mut bytes: Vec<u8>) -> [ReferencedDivisionTemplateSpan; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name = push_template_text(template, TEMPLATE_NAME, "template name address overflow", mut bytes)?
+    let key = push_template_text(template, TEMPLATE_NAME_KEY, "template name address overflow", mut bytes)?
+    [name, key]
+}
+priv fn push_template_text(template: u64, field: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text>, lost: str, mut bytes: Vec<u8>) -> ReferencedDivisionTemplateSpan needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let text = engine.memory.TextAt.read(need(plus(template, field.offset), lost)?)?
+    let start = bytes.len()
+    text.push_onto(mut bytes)?
+    ReferencedDivisionTemplateSpan { start, len: text.length }
 }
 
-pub struct LocalSlot {}
-
-@derive(Copy, Eq)
-pub enum ReferencedDivisionTemplateAcquire { Held, Read { details: bool } }
-
-@derive(Copy, Eq)
+/// A template with its names and the kind of unit that its counter shows.
+@derive(Copy, Eq, Default)
 pub struct ReferencedDivisionTemplateRow {
     pub template: u64
     pub owner: u32
@@ -88,65 +61,274 @@ pub struct ReferencedDivisionTemplateRow {
 }
 
 @derive(Eq)
-pub struct ReferencedDivisionTemplateSettings {
-    pub roster_ordinal: u32
-    pub priority: i32
-    pub is_army_hq: u8
-    pub locked: u8
-    pub obsolete: u8
-    pub obsolete_change_date: i32
-    pub force_allow_recruiting: u8
-    pub allow_new_equipment: u8
-    pub allow_foreign_equipment: u8
-    pub parent: u64
-    pub creator_country: i32
-    pub origin_type: i32
-    pub fake_intel: u8
-    pub division_cap: Option<i32>
-    pub equipment_niche: u8
-    pub role: Option<u32>
-    pub ai_role: Option<u32>
-    pub ai_role_fallback: u32
-    pub total_manpower: i32
-    pub command_power_cost: i64
-    pub training_time: i32
+pub struct ReferencedDivisionTemplateWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64, pub required_name_bytes: u64 }
+
+/// How many templates there are, and how many bytes their names have.
+pub fn ReferencedDivisionTemplate.count(state: u64) -> ReferencedDivisionTemplateWalk needs { engine.memory.Game } {
+    let rows: Vec<ReferencedDivisionTemplateRow> = []
+    let bytes: Vec<u8> = []
+    ReferencedDivisionTemplate.walk(state, mut rows, mut bytes)
 }
 
-@derive(Copy, Eq)
-pub struct ReferencedDivisionTemplateSpan { pub start: u64, pub len: u64 }
-
-pub struct ReferencedDivisionTemplateWalk {
-    pub outcome: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub required_name_bytes: u64
-    pub required_memo: u64
+/// Pushes every template, and onto `bytes` its names.
+pub fn ReferencedDivisionTemplate.walk(state: u64, mut rows: Vec<ReferencedDivisionTemplateRow>, mut bytes: Vec<u8>) -> ReferencedDivisionTemplateWalk needs { engine.memory.Game } {
+    let rows_before = rows.len()
+    let bytes_before = bytes.len()
+    let read = try push_templates(state, mut rows, mut bytes)
+    if read is .Err(refused) {
+        rows.truncate(rows_before)
+        bytes.truncate(bytes_before)
+        return ReferencedDivisionTemplateWalk { outcome: .Unavailable(refused.why.clone()), bytes_len: 0, required_bytes: 0, required_name_bytes: 0 }
+    }
+    let length = bytes.len() - bytes_before
+    ReferencedDivisionTemplateWalk { outcome: .Rows(rows.len() - rows_before), bytes_len: length, required_bytes: length, required_name_bytes: length }
 }
 
-@derive(Copy, Eq)
+/// So many templates are copied together.
+priv const TEMPLATE_BATCH: u32 = 32
+
+priv const DAILY_SHAPE: engine.memory.Shape<ReferencedDivisionTemplate> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 16 }
+    engine.memory.Part { from: 0x20, length: 64 }
+    engine.memory.Part { from: 0x1a8, length: 0x8c }
+])
+
+priv fn push_templates(state: u64, mut rows: Vec<ReferencedDivisionTemplateRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let expected = need(exe.sites.at(ReferencedDivisionTemplate.VTABLE_RVA), "division template module address overflow")?
+    let units = TemplateUnits.new()
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let roster = template_roster(country)?
+        let first: u32 = 0
+        while first < roster.count {
+            let count = std.num.min(roster.count - first, TEMPLATE_BATCH)
+            let templates = engine.memory.gather(template_pointers(roster, first, count)?, DAILY_SHAPE)
+            for i in 0..templates.len() { if !templates.is_whole(i) { return refuse("template fields unreadable")? } }
+            for i in 0..templates.len() {
+                let lost = "template fields unreadable"
+                let template = template_handle(need(templates.bytes(i, 0, 16), lost)?, expected)?
+                let at = templates.object(i)
+                let name = copied_text(at, TEMPLATE_NAME, need(templates.bytes(i, TEMPLATE_NAME.offset, 32), lost)?)?
+                let key = copied_text(at, TEMPLATE_NAME_KEY, need(templates.bytes(i, TEMPLATE_NAME_KEY.offset, 32), lost)?)?
+                let unit_type = need(templates.get(i, ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE), lost)?
+                if unit_type == 0 {
+                    let unit = need(templates.get(i, CATEGORY_UNIT), lost)?
+                    if unit == 0 { unit = selected_unit(at, need(templates.get(i, ReferencedDivisionTemplate.PRIORITY_UNIT), lost)?, mut units)? }
+                    let _ = units.token(unit)?
+                    unit_type = engine.army.SubUnitDefinition.template_category(unit)?
+                }
+                let name_at = ReferencedDivisionTemplateSpan { start: bytes.len(), len: name.length }
+                name.push_onto(mut bytes)?
+                let key_at = ReferencedDivisionTemplateSpan { start: bytes.len(), len: key.length }
+                key.push_onto(mut bytes)?
+                rows.push(ReferencedDivisionTemplateRow { template, owner: country.id, name: name_at, name_key: key_at, unit_type })
+            }
+            first += count
+        }
+    }
+    if !has_country { return refuse("template census contains no countries")? }
+}
+
+priv fn copied_text(template: engine.memory.Object<ReferencedDivisionTemplate>, field: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text>, copied: [u8]) -> engine.memory.TextAt needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, copied)
+    engine.memory.TextAt.from_header(template.address_of(field), header)?
+}
+
+priv fn template_roster(country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(country.pointer, engine.country.Country.DIVISION_TEMPLATES.offset), "template roster overflow")?, 8), "template roster invalid")?
+}
+/// The addresses of `count` templates, or of other objects that a template lists.
+priv fn template_pointers(list: engine.memory.List, first: u32, count: u32) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let window = need((try list.window(first, count, 8)).ok(), "template pointer index invalid")?
+    let pointers: Vec<u64> = []
+    window.pointers("template pointers unreadable") { _index, pointer =>
+        if pointer == 0 { return refuse("template pointer null")? }
+        pointers.push(pointer)
+    }?
+    pointers
+}
+
+/// Calls `visit` with every slot and how many templates its country has, `.None` for an empty slot.
+pub fn ReferencedDivisionTemplate.roster_lengths(state: u64, visit: (u32, Option<u32>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let count: Option<u32> = if found is .Some(country) { .Some(template_roster(country)?.count) } else { .None }
+        visit(slot, count)
+    }
+}
+
+/// A battalion as a template counts it. A `local` one is a copy of the definition that belongs to the template alone.
+@derive(Copy, Eq, Default)
+pub struct SubunitCount { pub width: Option<i64> = .None, pub token: u32 = 0, pub local: bool = false, pub count: i32 = 0 }
+
+/// What is known of a battalion's definition, each part with the reason when it cannot be had.
+priv struct UnitIdentity {
+    width: Option<i64>
+    token: Result<u32, engine.memory.Refused>
+    is_local: Result<bool, engine.memory.Refused>
+    category: Result<i32, engine.memory.Refused>
+}
+priv const NO_UNIT: UnitIdentity = UnitIdentity { width: .None, token: .Ok(0), is_local: .Ok(false), category: .Ok(0) }
+
+/// The definitions that the templates of a pass name, each read once.
+struct TemplateUnits { known: Map<u64, UnitIdentity>, names: Map<u64, engine.memory.TextAt>, database: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>> }
+
+priv fn unit_refused<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+priv fn kept<T: std.Copy>(answer: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match answer {
+        .Ok(value) => value
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+
+fn TemplateUnits.new() -> TemplateUnits { TemplateUnits { known: Map.new(), names: Map.new(), database: .None } }
+
+priv fn TemplateUnits.look(mut units: TemplateUnits, unit: u64) needs { engine.memory.Game } {
+    if unit == 0 || units.known.contains(unit) { return }
+    let identity = read_unit(unit, mut units.database)
+    units.known.insert(unit, move identity)
+}
+/// The number of a definition, 0 for the one that stands for none.
+fn TemplateUnits.token(mut units: TemplateUnits, unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    units.look(unit)
+    let known: view UnitIdentity = units.known.get_view(unit) ?? NO_UNIT
+    kept(known.token)?
+}
+fn TemplateUnits.category(mut units: TemplateUnits, unit: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    units.look(unit)
+    let known: view UnitIdentity = units.known.get_view(unit) ?? NO_UNIT
+    let _ = kept(known.token)?
+    kept(known.category)?
+}
+fn TemplateUnits.identify(mut units: TemplateUnits, unit: u64) -> SubunitCount needs { engine.memory.Game } fails { engine.memory.Refused } {
+    units.look(unit)
+    let known: view UnitIdentity = units.known.get_view(unit) ?? NO_UNIT
+    let width: Option<i64> = if known.width is .Some(wide) { .Some(wide) } else { .None }
+    SubunitCount { width, token: kept(known.token)?, local: kept(known.is_local)?, count: 0 }
+}
+/// The name of a definition, checked but not copied.
+fn TemplateUnits.name(mut units: TemplateUnits, unit: u64) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if units.names.lookup(unit) is .Some(known) { return known }
+    let name = engine.memory.TextAt.read(need(plus(unit, engine.army.SubUnitDefinition.NAME.offset), "subunit name overflow")?)?
+    units.names.insert(unit, name)
+    name
+}
+
+/// The fields are read one after the other: behind one that cannot be read none counts.
+priv fn read_unit(unit: u64, mut database: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>>) -> UnitIdentity needs { engine.memory.Game } {
+    let head: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(unit, mut head) { return UnitIdentity { width: .None, token: unit_refused("template subunit unreadable"), is_local: .Ok(false), category: .Ok(0) } }
+    let index = engine.memory.read<i32>(unit.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.DATABASE_INDEX.offset)))
+    let kind: [u8; 13] = [0; 13]
+    let has_kind = index.is_some() && engine.memory.read_bytes(unit.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.CATEGORY.offset)), mut kind)
+    let width: Option<i64> = if has_kind { engine.memory.read<i64>(unit.wrapping_add(engine.army.SubUnitDefinition.COMBAT_WIDTH)) } else { .None }
+    let category: Result<i32, engine.memory.Refused> = if has_kind { .Ok(engine.army.SubUnitDefinition.category_of(kind)) } else { unit_refused("subunit category unreadable") }
+    let token = try unit_token(head)
+    if token is .Err(refused) { return UnitIdentity { width: .None, token: unit_refused(refused.why), is_local: .Ok(false), category: .Ok(0) } }
+    if token is .Ok(0) { return UnitIdentity { width, token: move token, is_local: .Ok(false), category: move category } }
+    let is_local = try {
+        let place = need(index, "subunit database index unreadable")?
+        if database.is_none() { database = .Some(try engine.army.SubUnitDefinitionDatabase.read()) }
+        global_unit(database, place)? != unit
+    }
+    UnitIdentity { width, token: move token, is_local: move is_local, category: move category }
+}
+priv fn global_unit(database: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>>, place: i32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match database {
+        .Some(.Ok(found)) => found.entry(place)?
+        .Some(.Err(refused)) => refuse(refused.why)?
+        .None => refuse("subunit database pointer unreadable or null")?
+    }
+}
+/// The number in the head of a definition, 0 for the one that stands for none.
+priv fn unit_token(head: [u8; 17]) -> u32 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let is_real = head[engine.army.SubUnitDefinition.IS_REAL.offset] != 0
+    let table = if is_real { engine.army.SubUnitDefinition.VTABLE_RVA } else { engine.army.SubUnitDefinition.NULL_VTABLE_RVA }
+    if exe.sites.at(table) != .Some(std.bytes.load_u64_le(head, 0)) { return refuse("template subunit identity mismatch")? }
+    if !is_real { return 0 }
+    let token = std.bytes.load_u32_le(head, engine.army.SubUnitDefinition.TOKEN.offset)
+    if token == 0 { return refuse("real template subunit has unsupported zero token")? }
+    token
+}
+
+/// The battalion that stands for the template: the one it names, or else its first regiment.
+priv fn selected_unit(template: engine.memory.Object<ReferencedDivisionTemplate>, stored: u64, mut units: TemplateUnits) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if stored != 0 { return stored }
+    let regiments = need(template.list(ReferencedDivisionTemplate.REGIMENT_DATA, 8), "template grid invalid")?
+    // The game counts in 16 bits.
+    let real: u16 = 0
+    let first: u64 = 0
+    regiments.pointers("template pointer unreadable") { index, unit =>
+        if index == 0 { first = unit }
+        if units.token(unit)? != 0 { real = real.wrapping_add(1) }
+    }?
+    let selected = if real != 0 { first } else { need(engine.memory.read<u64>(need(exe.sites.at(engine.army.SubUnitDefinition.NULL_OBJECT_RVA), "template null singleton overflow")?), "template pointer unreadable")? }
+    if selected == 0 { return refuse("template selected subunit is null")? }
+    selected
+}
+
+/// Numbers that change when a country, a template or their places do.
+@derive(Copy, Eq, Default)
 pub struct RosterDigest { pub roster: u64, pub countries: u64, pub icon_count: u64, pub country_count: u64 }
 
-@derive(Copy, Eq)
-pub struct SubunitCount { pub width: Option<i64>, pub token: u32, pub local: bool, pub count: i32 }
+pub const ReferencedDivisionTemplate.FNV_OFFSET: u64 = 0xcbf29ce484222325
+@overflow(wrap)
+priv fn hashed(hash: u64, word: u64) -> u64 { (hash ^ word) * 0x100_0000_01b3 }
 
-pub trait DetailPolicy {
-    fn before_country(mut own: Self, country: u32, deployment: Option<u64>) { sys.missing() }
-    fn before_records(mut own: Self, templates: [u64]) { sys.missing() }
-    fn demand(mut own: Self, country: u32, pointer: u64, template: u64, ordinal: u32) -> ReferencedDivisionTemplateAcquire
-    fn held(mut own: Self, template: u64) -> Option<IconCore> { sys.missing() }
-    fn remember(mut own: Self, row: IconRow, bytes: [u8], counts: [SubunitCount], variants: [u64], names: [u8]) { sys.missing() }
-    fn placed(mut own: Self, ends: [u64; 4]) { sys.missing() }
+pub fn ReferencedDivisionTemplate.hash_country(hash: u64, id: u32, pointer: u64, deployment: u64, occupation: Option<u64>) -> u64 {
+    hashed(hashed(hashed(hashed(hash, id.to_u64()), pointer), deployment), occupation ?? 0)
+}
+pub fn ReferencedDivisionTemplate.hash_template(hash: u64, template: u64, pointer: u64, owner: u32, ordinal: u32) -> u64 {
+    hashed(hashed(hashed(hashed(hash, template), pointer), owner.to_u64()), ordinal.to_u64())
 }
 
-pub fn ReferencedDivisionTemplate.clean_roster_digest(state: u64) -> RosterDigest needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ReferencedDivisionTemplate.copy_names(template: u64, mut bytes: Vec<u8>, start: u64) -> [ReferencedDivisionTemplateSpan; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ReferencedDivisionTemplate.count(state: u64) -> ReferencedDivisionTemplateWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ReferencedDivisionTemplate.hash_template(hash: u64, template: u64, pointer: u64, owner: u32, ordinal: u32) -> u64 { sys.missing() }
-pub fn ReferencedDivisionTemplate.icon_capacity(state: u64) -> IconWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ReferencedDivisionTemplate.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ReferencedDivisionTemplate.read_icon_occurrence(state: u64, slot: u32, ordinal: u32, details: bool, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>) -> IconWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ReferencedDivisionTemplate.walk_icons_with_selected_details<A: DetailPolicy>(state: u64, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut slots: DefinitionSlots, mut names: Vec<u8>, countries: (engine.memory.Country) -> (), mut details: A) -> IconWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ReferencedDivisionTemplateRow.key(row: ReferencedDivisionTemplateRow) -> uint.U128 { sys.missing() }
-pub fn ReferencedDivisionTemplateRow.start(row: ReferencedDivisionTemplateRow) -> u64 { sys.missing() }
-pub fn ReferencedDivisionTemplateRow.len(row: ReferencedDivisionTemplateRow) -> u64 { sys.missing() }
-pub fn ReferencedDivisionTemplateRow.is_empty(row: ReferencedDivisionTemplateRow) -> bool { sys.missing() }
+priv const COUNTRY_SHAPE: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0x1b8, length: 16 }
+    engine.country.Country.DEPLOYMENT_MANAGER.part()
+    engine.country.Country.OCCUPATION_STATUS.part()
+])
+priv const TEMPLATE_HEAD: engine.memory.Shape<ReferencedDivisionTemplate> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }])
+
+pub fn ReferencedDivisionTemplate.clean_roster_digest(state: u64) -> RosterDigest needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let expected = need(exe.sites.at(ReferencedDivisionTemplate.VTABLE_RVA), "division template module address overflow")?
+    let digest = RosterDigest { roster: ReferencedDivisionTemplate.FNV_OFFSET, countries: ReferencedDivisionTemplate.FNV_OFFSET, icon_count: 0, country_count: 0 }
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let batch: Vec<engine.memory.Country> = []
+        while slot < countries.count() && batch.len() < TEMPLATE_BATCH.to_u64() {
+            if countries.at(slot)? is .Some(country) { batch.push(country) }
+            slot += 1
+        }
+        let rows = engine.memory.gather([country.pointer for country in batch], COUNTRY_SHAPE)
+        for i in 0..rows.len() { if !rows.is_whole(i) { return refuse("template clean country fields unreadable")? } }
+        for i in 0..rows.len() {
+            let lost = "template clean country fields unreadable"
+            let roster = need(engine.memory.List.from_header(need(rows.bytes(i, engine.country.Country.DIVISION_TEMPLATES.offset, 16), lost)?, 8), "template roster invalid")?
+            let deployment = need(rows.get(i, engine.country.Country.DEPLOYMENT_MANAGER), lost)?
+            let occupation = need(rows.get(i, engine.country.Country.OCCUPATION_STATUS), lost)?
+            digest.countries = ReferencedDivisionTemplate.hash_country(digest.countries, batch[i].id, batch[i].pointer, deployment, .Some(occupation))
+            digest.country_count += 1
+            let first: u32 = 0
+            while first < roster.count {
+                let count = std.num.min(roster.count - first, TEMPLATE_BATCH)
+                let heads = engine.memory.gather(template_pointers(roster, first, count)?, TEMPLATE_HEAD)
+                for t in 0..heads.len() { if !heads.is_whole(t) { return refuse("template fields unreadable")? } }
+                for t in 0..heads.len() {
+                    let template = template_handle(need(heads.bytes(t, 0, 16), "template fields unreadable")?, expected)?
+                    digest.roster = ReferencedDivisionTemplate.hash_template(digest.roster, template, heads.object(t).address, batch[i].id, first + t.to_u32())
+                    digest.icon_count += 1
+                }
+                first += count
+            }
+        }
+    }
+    if digest.country_count == 0 { return refuse("template census contains no countries")? }
+    digest
+}

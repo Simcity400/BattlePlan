@@ -1,0 +1,88 @@
+namespace engine.country
+
+priv const TEXT: u64 = engine.memory.Text.STRIDE
+
+/// Three slots, of which the last holds the object of the first. Eight numbers, of which 1, 2 and 7 mean slot 1, and
+/// the object has the number 7.
+pub fn countries_with_aliases() -> Made {
+    let made = Made.new(0x1000, 0x4000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x1500, 3)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_TAGS.offset, 0x1600, 8)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x1700, 8)
+    made.put_64(0x1508, 0x2000)
+    made.put_64(0x1510, 0x2000)
+    for link in [1u64, 2, 7] { made.put_32(0x1700 + link * 4, 1) }
+    made.put_text(0x1600 + 7 * TEXT, b"D01")
+    made.put_table(0x2000, Country.VTABLE_RVA)
+    made.put_32(0x2000 + Country.ID.offset, 7)
+    made.put_i64(0x2000 + Country.COMMAND_POWER.offset, 4_294_967_297)
+    made.put_i64(0x2000 + Country.STABILITY.offset, 4_294_967_298)
+    made.put_i64(0x2000 + Country.WAR_SUPPORT.offset, -4_294_967_299)
+    made.put_i64(0x2000 + Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_RAW.offset, 4_294_967_300)
+    made.put_8(0x2000 + Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_VALID.offset, 1)
+    made.put_64(0x2000 + Country.POLITICAL_STATUS.offset, 0x4000)
+    made.put_table(0x4000, engine.parts.PoliticalStatus.VTABLE_RVA)
+    made.put_64(0x4000 + engine.parts.PoliticalStatus.COUNTRY.offset, 0x2000)
+    made.put_i64(0x4000 + engine.parts.PoliticalStatus.POLITICAL_POWER.offset, -4_294_967_301)
+    made
+}
+
+priv const FIRST: engine.memory.Country = engine.memory.Country { pointer: 0x2000, canonical_slot: 1, id: 7 }
+
+test "a country is found by each number that means it, and by its own slot alone" {
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.count() == 3
+        assert reader.at(1)? == .Some(FIRST)
+        assert reader.at(2)? == .None
+        for raw in [1u32, 2, 7] { assert reader.resolve(raw)? == FIRST }
+        assert why(try reader.at(0)) == "country id is zero"
+        assert why(try reader.resolve(0)) == "country id is zero"
+        assert why(try reader.at(3)) == "country pointer unreadable or outside country table"
+        assert why(try reader.resolve(8)) == "country link unreadable or outside country table"
+    }
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().with_64(0x1510, 0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.at(2)? == .None
+        assert reader.resolve(2)? == FIRST
+    }
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().with_64(0x1508, 0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.at(1)? == .None
+        assert why(try reader.resolve(7)) == "country link resolves to null country"
+    }
+}
+
+test "a pointer is a country only where the game's table has it" {
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.of_pointer(0x2000)? == FIRST
+        assert why(try reader.of_pointer(0)) == "country pointer is null"
+        assert why(try reader.of_pointer(0x9_0000)) == "country id unreadable"
+        assert reader.verify_canonical_pointer(0x2000, 7) == .Some(FIRST)
+        assert reader.verify_canonical_pointer(0x2000, 2) == .Some(engine.memory.Country { pointer: 0x2000, canonical_slot: 1, id: 2 })
+        assert reader.verify_canonical_pointer(0x2008, 7) == .None
+        assert reader.verify_canonical_pointer(0x2000, 3) == .None
+        // Slot 0 has no object here.
+        assert reader.verify_canonical_pointer(0, 0) == .Some(engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 })
+    }
+    let copy = countries_with_aliases()
+    copy.put_table(0x3000, Country.VTABLE_RVA)
+    copy.put_32(0x3000 + Country.ID.offset, 7)
+    provide { engine.memory.Memory.Recorded(copy.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert why(try CountryReader.new(0x1000)?.of_pointer(0x3000)) == "country pointer differs from its canonical object"
+    }
+}
+
+test "the reserved country must have its own table and the number 0" {
+    let list = engine.memory.List { data: 0x1500, count: 3 }
+    let made = countries_with_aliases()
+    made.put_64(0x1500, 0x3000)
+    made.put_table(0x3000, Country.VTABLE_RVA)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert Country.reserved_from_array(list)? == engine.memory.Country { pointer: 0x3000, canonical_slot: 0, id: 0 }
+    }
+    for (address, value, reason) in [(0x1500u64, 0u64, "reserved country slot is null"), (0x3000, 7, "reserved country object identity mismatch"), (0x3000 + Country.ID.offset, 7, "reserved country id is not zero")] {
+        provide { engine.memory.Memory.Recorded(made.with_64(address, value).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why(try Country.reserved_from_array(list)) == reason }
+    }
+}

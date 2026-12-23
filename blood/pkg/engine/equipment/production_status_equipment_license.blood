@@ -1,6 +1,56 @@
+/// A licence that a country has taken from another, with the designs that it covers.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ProductionStatusEquipmentLicense {}
 
-pub const ProductionStatusEquipmentLicense.OWNER: engine.memory.Field<ProductionStatusEquipmentLicense, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+priv const LICENSE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3b258 }
+pub const ProductionStatusEquipmentLicense.OWNER: engine.memory.Field<ProductionStatusEquipmentLicense, u32> = engine.memory.Field { offset: 0x10 }
+priv const LICENSE_LENDED_CIC: u64 = 0x08
+priv const LICENSE_REQUIRED_CIC: u64 = 0x0c
+priv const LICENSE_GIVER: u64 = 0x14
+priv const LICENSE_START_DATE: u64 = 0x20
+priv const LICENSE_OPERAND: u64 = 0x30
+priv const LICENSE_EQUIPMENT: u64 = 0x38
+priv const LICENSE_PARENT: u64 = 0x50
+
+/// `equipment_start` and `equipment_len` say which of the handles are its own.
+@derive(Copy, Eq, Default)
+pub struct ProductionStatusEquipmentLicenseRow {
+    pub owner: u32
+    pub ordinal: u32
+    pub giver: u32
+    pub lended_cic: i32
+    pub required_cic: i32
+    pub start_date: i32
+    pub parent: u64
+    pub operand_raw: i64
+    pub equipment_start: u64
+    pub equipment_len: u64
+}
+
+/// Reads one, and pushes the handles of its designs.
+priv fn read_license(owner: u32, ordinal: u32, pointer: u64, mut handles: Vec<u64>) -> ProductionStatusEquipmentLicenseRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let record: [u8; 88] = [0; 88]
+    fill(pointer, mut record, "production licence record fields unreadable")?
+    if std.bytes.load_u64_le(record, 0) != need(exe.sites.at(LICENSE_VTABLE_RVA), "production licence module address overflow")? { return refuse("production licence vtable mismatch")? }
+    if std.bytes.load_u32_le(record, ProductionStatusEquipmentLicense.OWNER.offset) != owner { return refuse("production licence owner differs from its roster country")? }
+    let parent_at = std.bytes.load_u64_le(record, LICENSE_PARENT)
+    if parent_at == 0 { return refuse("production licence parent pointer unreadable or null")? }
+    let parent = EquipmentVariantIdentity.identity(parent_at)?
+    let equipment = need(engine.memory.List.from_header(record[LICENSE_EQUIPMENT..LICENSE_EQUIPMENT + engine.memory.List.HEADER], 8), "production licence equipment array invalid")?
+    let equipment_start = handles.len()
+    visit_live(equipment, "production licence equipment pointer unreadable or null") { _index, variant => handles.push(EquipmentVariantIdentity.identity(variant)?) }?
+    ProductionStatusEquipmentLicenseRow {
+        owner
+        ordinal
+        giver: std.bytes.load_u32_le(record, LICENSE_GIVER)
+        lended_cic: std.bytes.load_i32_le(record, LICENSE_LENDED_CIC)
+        required_cic: std.bytes.load_i32_le(record, LICENSE_REQUIRED_CIC)
+        start_date: std.bytes.load_i32_le(record, LICENSE_START_DATE)
+        parent
+        operand_raw: std.bytes.load_i64_le(record, LICENSE_OPERAND)
+        equipment_start
+        equipment_len: equipment.count.to_u64()
+    }
+}

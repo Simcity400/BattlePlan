@@ -1,22 +1,123 @@
+/// The numbers that we take for granted in the running game: the place of each modifier that the program registers itself,
+/// and a few of its words.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct Fixed {}
 
-pub fn Fixed.tokens() -> Vec<game.values.fixed_tokens.FixedToken> { sys.missing() }
+/// The words that are checked beside the modifiers.
+pub fn Fixed.tokens() -> Vec<game.values.fixed_tokens.FixedToken> {
+    [.StateInfrastructureBuilding, .NuclearBomb, .ThermonuclearBomb, .IdleResearch, .Fixed15Formatter, .MaximumSpeed]
+}
 
+/// A place or a word that is not what we take it for. `name` and `index` say which.
 @derive(Eq)
 pub struct FixedFailure { pub name: str, pub index: u32, pub reason: str }
+pub fn FixedFailure.text(failure: FixedFailure) -> str { "${failure.name} (0x${std.text.fmt_hex_u64(failure.index.to_u64(), 0)}): ${failure.reason}" }
 
 pub struct FixedReport {
     pub static_token_maximum: u32
+    /// The empty row behind the last fixed modifier, then the modifiers by their place, then `Fixed.tokens`.
     pub gap: Result<(), engine.memory.Refused>
     pub modifiers: Vec<Result<(), engine.memory.Refused>>
     pub tokens: [Result<(), engine.memory.Refused>; 6]
+    /// The names of the modifiers that failed, in the order of their places.
+    priv names: Vec<str>
 }
 
-pub fn Fixed.check(mut buffer: [u8]) -> FixedReport needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Fixed.longest_name() -> u64 { sys.missing() }
-pub fn FixedReport.is_verified(report: FixedReport) -> bool { sys.missing() }
-pub fn FixedReport.failures(report: FixedReport) -> Vec<FixedFailure> { sys.missing() }
-pub fn FixedReport.failure(report: FixedReport, keys: [u32], tokens: [game.values.fixed_tokens.FixedToken]) -> Option<FixedFailure> { sys.missing() }
+/// Compares the game's table of modifiers and its words with those of its own program.
+pub fn Fixed.check(words: exe.keywords.KeywordTables) -> FixedReport needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let names = words.fixed_modifiers() catch { exe.Invalid { .. } => refuse("fixed modifier names are withheld on this build")? }
+    let (dictionary, witness) = TokenNames.witnessed()?
+    let table = engine.world.ModifierDefinition.table()?
+    let gap = check_gap(table)?
+    let modifiers: Vec<Result<(), engine.memory.Refused>> = []
+    let failed: Vec<str> = []
+    for key in 0..names.len().to_u32() {
+        let wrong = check_modifier(table, dictionary, key, names[key.to_u64()])?
+        if wrong.is_err() { failed.push(names[key.to_u64()].clone()) }
+        modifiers.push(move wrong)
+    }
+    let tokens: [Result<(), engine.memory.Refused>; 6] = [.Ok(()), .Ok(()), .Ok(()), .Ok(()), .Ok(()), .Ok(())]
+    let wanted = Fixed.tokens()
+    for i in 0..6u64 { tokens[i] = check_word(words, dictionary, wanted[i], witness.static_maximum())? }
+    PdxLexer.unchanged(witness)?
+    if engine.world.ModifierDefinition.table()? != table { return refuse("modifier definition table changed during layout check")? }
+    FixedReport { static_token_maximum: witness.static_maximum(), gap: move gap, modifiers: move modifiers, tokens: move tokens, names: move failed }
+}
+
+priv fn wrong(why: str) -> Result<(), engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+
+priv fn check_gap(table: engine.memory.List) -> Result<(), engine.memory.Refused> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(address) = table.element(exe.build.FIXED_MODIFIER_GAP, engine.world.ModifierDefinition.STRIDE) else { return wrong("gap row missing") }
+    let row: [u8; 120] = [0; 120]
+    fill(address, mut row, "gap row unreadable")?
+    if row == gap_row() { .Ok(()) } else { wrong("row is not the default-constructed gap") }
+}
+
+/// A row as the game leaves it when it fills nothing in: three empty texts and every category.
+priv fn gap_row() -> [u8; 120] {
+    let row: [u8; 120] = [0; 120]
+    for text in [engine.world.ModifierDefinition.NAME_KEY.offset, engine.world.ModifierDefinition.POSTFIX_KEY.offset, engine.world.ModifierDefinition.ARGUMENT.offset] {
+        row[text + engine.memory.Text.CAPACITY.offset] = engine.memory.Text.INLINE_CAPACITY.to_u8()
+    }
+    for i in 0..4u64 { row[engine.world.ModifierDefinition.CATEGORY_MASK.offset + i] = 0xff }
+    row
+}
+
+priv fn check_modifier(table: engine.memory.List, names: TokenNames, key: u32, name: str) -> Result<(), engine.memory.Refused> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = table.element(key, engine.world.ModifierDefinition.STRIDE) else { return wrong("definition row missing") }
+    let words: [u8; 8] = [0; 8]
+    // The token lies behind the index.
+    fill(address.wrapping_add(engine.world.ModifierDefinition.INDEX.offset), mut words, "definition index/token unreadable")?
+    let token = std.bytes.load_u32_le(words, 4)
+    if std.bytes.load_u32_le(words, 0) != key || token == 0 { return wrong("definition index/token inconsistent") }
+    if names.text(token)?.is_word(name)? { .Ok(()) } else { wrong("definition token spells a different script name") }
+}
+
+priv fn check_word(words: exe.keywords.KeywordTables, names: TokenNames, token: game.values.fixed_tokens.FixedToken, static_maximum: u32) -> Result<(), engine.memory.Refused> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name = words.fixed(token) catch { exe.Invalid { why } => return wrong(why) }
+    if token.id() > static_maximum { return wrong("exceeds the static token maximum") }
+    if names.text(token.id())?.is_word(name)? { .Ok(()) } else { wrong("token spells a different name") }
+}
+
+pub fn FixedReport.is_verified(report: FixedReport) -> bool { report.gap.is_ok() && report.modifiers.all { row => row.is_ok() } && token_failures(report).is_empty() }
+
+/// Everything that failed: the gap, the modifiers, the words.
+pub fn FixedReport.failures(report: FixedReport) -> Vec<FixedFailure> {
+    let all = layout_failures(report)
+    all.append_move(token_failures(report))
+    all
+}
+
+/// The first failure that matters to somebody who uses these modifiers and these words. One wrong place puts every
+/// modifier in doubt.
+pub fn FixedReport.failure(report: FixedReport, keys: [u32], tokens: [game.values.fixed_tokens.FixedToken]) -> Option<FixedFailure> {
+    if keys.len() > 0 {
+        let layout = layout_failures(report)
+        if layout.len() > 0 { return .Some(layout[0].clone()) }
+    }
+    for failure in token_failures(report) {
+        for token in tokens { if token.id() == failure.index { return .Some(failure.clone()) } }
+    }
+    .None
+}
+
+priv fn layout_failures(report: FixedReport) -> Vec<FixedFailure> {
+    let all: Vec<FixedFailure> = []
+    if report.gap is .Err(refused) { all.push(FixedFailure { name: "modifier definition gap", index: exe.build.FIXED_MODIFIER_GAP, reason: refused.why.clone() }) }
+    let named: u64 = 0
+    for key in 0..report.modifiers.len() {
+        if report.modifiers[key] is .Err(refused) {
+            all.push(FixedFailure { name: report.names[named].clone(), index: key.to_u32(), reason: refused.why.clone() })
+            named += 1
+        }
+    }
+    all
+}
+priv fn token_failures(report: FixedReport) -> Vec<FixedFailure> {
+    let all: Vec<FixedFailure> = []
+    let tokens = Fixed.tokens()
+    for i in 0..tokens.len() { if report.tokens[i] is .Err(refused) { all.push(FixedFailure { name: tokens[i].label(), index: tokens[i].id(), reason: refused.why.clone() }) } }
+    all
+}

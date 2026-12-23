@@ -1,0 +1,117 @@
+/// What stands on a base that belongs to a ship: whose planes, and the ship's name.
+namespace engine.air
+
+/// What a country's planes at a base were given to burn, and what they asked for.
+@derive(Eq)
+pub struct ContainerFuel { pub demand: Result<i64, engine.memory.Refused>, pub allocated: Result<i64, engine.memory.Refused> }
+
+/// A country in a base's list of those that stand there.
+@derive(Copy, Eq)
+pub struct CountryOccurrence { pub country: u32, pub slot: u32 }
+
+/// A country's planes at a base, as found through the base's table by slot.
+@derive(Copy, Eq)
+pub struct IndexedContainer { pub base: u64, pub pointer: u64, pub country: u32, pub slot: u32 }
+
+/// The countries that were looked up, by their number in the game.
+pub struct Resolved { priv countries: Map<u32, engine.memory.Country> }
+
+pub fn Resolved.new() -> Resolved { Resolved { countries: Map.new() } }
+fn Resolved.country(mut resolved: Resolved, countries: engine.country.CountryReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if resolved.countries.lookup(raw) is .Some(known) { return known }
+    let country = countries.resolve(raw)?
+    resolved.countries.insert(raw, country)
+    country
+}
+/// The slot of a country, 0 for nobody and for a number that leads nowhere.
+fn Resolved.slot(mut resolved: Resolved, countries: engine.country.CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 || countries.link(raw)?.is_none() { 0 } else { resolved.country(countries, raw)?.canonical_slot }
+}
+
+/// The game's list of the countries at a base, in its order. Each must be the one that the table by slot has.
+fn dense_countries(base: engine.memory.Object<engine.parts.AirBase>, handle: u64, countries: engine.country.CountryReader, mut resolved: Resolved, indexed: Map<u32, IndexedContainer>, mut output: Vec<CountryOccurrence>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if base.address == 0 || !engine.memory.read_bytes(base.address_of(engine.parts.AirBase.REGISTERED_CONTAINERS), mut header) { return refused(NO_CARRIER_FIELD)? }
+    need(engine.memory.List.from_header(header, 8), "carrier dense country header invalid")?.pointers("carrier dense country pointer unreadable or overflow") { _, pointer =>
+        if pointer == 0 { return refused("carrier dense country occurrence is null")? }
+        let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address: pointer }
+        let country = container.expect(engine.parts.CountryAirContainer.COUNTRY, NO_CARRIER_FIELD)?
+        let slot = resolved.slot(countries, country)?
+        let found = need(indexed.lookup(slot), "carrier dense country has no authenticated indexed registration")?
+        if found != (IndexedContainer { base: handle, pointer, country, slot }) { return refused("carrier dense country differs from indexed registration")? }
+        output.push(CountryOccurrence { country, slot })
+    }?
+}
+priv const NO_CARRIER_FIELD: str = "carrier inventory field unreadable or address overflow"
+
+/// A pool as a base registers it, and where its wings begin among those of its country.
+struct PoolObservation { pointer: u64, registration: IndexedContainer, members: engine.memory.List, wings_start: u64 }
+
+/// What is known of a pool besides its wings.
+@derive(Copy, Eq)
+struct PoolMetadata { owner: u64, definition: u64, type_index: i32, subunit_index: u32 }
+
+/// The game's list of kinds of plane, read once when the first pool wants it.
+pub struct PoolDatabase { priv kinds: Option<Result<engine.army.SubUnitDefinitionDatabase, engine.memory.Refused>> = .None }
+pub fn PoolDatabase.new() -> PoolDatabase { PoolDatabase {} }
+
+fn PoolDatabase.read(mut database: PoolDatabase) -> engine.army.SubUnitDefinitionDatabase needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if database.kinds is .None { database.kinds = .Some(try engine.army.SubUnitDefinitionDatabase.read()) }
+    let .Some(kept) = database.kinds else { return refused("")? }
+    settled(kept)?
+}
+
+fn pool_metadata(observed: PoolObservation, countries: engine.country.CountryReader, mut resolved: Resolved, mut database: PoolDatabase) -> PoolMetadata needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "carrier air-base field unreadable"
+    let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address: observed.pointer }
+    if pool.expect(engine.parts.AirWingPool.AIR_BASE_REFERENCE, unreadable)? != observed.registration.base { return refused("carrier registered pool belongs to another base")? }
+    let owner: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: pool.expect(engine.parts.AirWingPool.OWNER, unreadable)? }
+    if owner.address == 0 { return refused("carrier air-base pointer invalid")? }
+    if need(engine.memory.read<u64>(owner.address), unreadable)? != site(engine.world.StrategicAir.VTABLE_RVA, NO_CARRIER_SITE)? { return refused("carrier registered pool owner identity mismatch")? }
+    let raw = owner.expect(engine.world.StrategicAir.COUNTRY, unreadable)?
+    if resolved.slot(countries, raw)? != observed.registration.slot { return refused("carrier registered pool country differs from its container")? }
+    let definition: engine.memory.Object<engine.army.SubUnitDefinition> = engine.memory.Object { address: pool.expect(engine.parts.AirWingPool.DEFINITION, unreadable)? }
+    if definition.address == 0 { return refused("carrier air-base pointer invalid")? }
+    let subunit_index = kind_of_plane(definition, mut database)?
+    PoolMetadata { owner: owner.address, definition: definition.address, type_index: definition.expect(PLANE_TYPE_INDEX, NO_CARRIER_FIELD)?, subunit_index }
+}
+priv const NO_CARRIER_SITE: str = "carrier module address overflow"
+priv const PLANE_TYPE_INDEX: engine.memory.Field<engine.army.SubUnitDefinition, i32> = engine.memory.Field { offset: 0x60 }
+
+/// Which entry of the game's list a definition is, 0 for the one that stands for none.
+priv fn kind_of_plane(definition: engine.memory.Object<engine.army.SubUnitDefinition>, mut database: PoolDatabase) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (token, is_real) = definition_header(definition)?
+    let kinds = database.read()?
+    if is_real {
+        let index: i32 = field(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: exe.sites.after_strength(engine.army.SubUnitDefinition.DATABASE_INDEX.offset) }, NO_CARRIER_FIELD)?
+        let entry = kinds.entry(index)?
+        if entry != definition.address {
+            let (other, other_is_real) = definition_header(engine.memory.Object { address: entry })?
+            if !other_is_real || other != token { return refused("carrier pool definition differs from its content database entry")? }
+        }
+        return index.to_u32()
+    }
+    let no_singleton = "carrier null definition singleton unreadable"
+    let singleton = need(engine.memory.read<u64>(need(exe.sites.at(engine.army.SubUnitDefinition.NULL_OBJECT_RVA), no_singleton)?), no_singleton)?
+    let no_entry = "carrier null definition content entry unreadable"
+    let first = need(engine.memory.read<u64>(need(kinds.vector().element(0, 8), no_entry)?), no_entry)?
+    if definition.address != singleton || definition.address != first { return refused("carrier null definition differs from the native content singleton")? }
+    0
+}
+/// A definition's keyword, and whether it is one of the game's or the one that stands for none.
+priv fn definition_header(definition: engine.memory.Object<engine.army.SubUnitDefinition>) -> (u32, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if definition.address == 0 { return refused(NO_CARRIER_FIELD)? }
+    let table = need(engine.memory.read<u64>(definition.address), NO_CARRIER_FIELD)?
+    let token = definition.expect(engine.army.SubUnitDefinition.TOKEN, NO_CARRIER_FIELD)?
+    let is_real = definition.expect(engine.army.SubUnitDefinition.IS_REAL, NO_CARRIER_FIELD)?
+    if is_real == 1 && table == site(engine.army.SubUnitDefinition.VTABLE_RVA, NO_CARRIER_SITE)? { return (token, true) }
+    if is_real == 0 && table == site(engine.army.SubUnitDefinition.NULL_VTABLE_RVA, NO_CARRIER_SITE)? && token == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition) { return (token, false) }
+    refused("carrier pool definition identity mismatch")?
+}
+
+/// The name of the ship that a base belongs to, put behind `names`. An empty one when the ship is gone.
+fn host_name(source: AirBaseRow, mut references: engine.equipment.ScopedResolver, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source.state.is_some() { return refused("carrier host-name query reached a state base")? }
+    let .Some(ship) = references.resolve(source.host)? else { return engine.memory.Span { start: names.len(), length: 0 } }
+    engine.ship.Ship.cached_name(ship, source.host, mut names)?
+}

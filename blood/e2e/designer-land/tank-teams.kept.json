@@ -1,0 +1,28 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-upgrade-hovered.nodes.json": "1c0e0458ac60566a0f2478eda5e9c7aed5780a666ec0267b0180739b92bc0485",
+   "01-upgrade-hovered.png": "1500x950 fda6c74bfef0e7974fdc8970704735ef0d977850deecec51e75be03d7f833318",
+   "01-upgrade-hovered.state.json": "7b6761df65e7140ae038973f41026a6416abb01081b5fcdb38ec7347c44e6f38",
+   "02-teams.nodes.json": "af2d1374b8ab959fc6fd88dc10cfb32ee82ae0a23eab903a34a55c9f1df6f981",
+   "02-teams.png": "1500x950 b212770c454d734610d0b7d4ae5a7241ff92983c7ab06533a13f662863e673af",
+   "02-teams.state.json": "7b6761df65e7140ae038973f41026a6416abb01081b5fcdb38ec7347c44e6f38",
+   "replies.json": "01ef27ae8bd922e987acbe7dc4b0fd38103c7223a1401be03bdf95a387294bea"
+  },
+  "light@1.5": {
+   "01-upgrade-hovered.nodes.json": "5d62e74cc16e4a1340a790ee5a6378ef9727b48da332f787175423d71cb4450d",
+   "01-upgrade-hovered.png": "2250x1425 a89ca0874034f76a8e8ac20db2af6b7bdff054476cad5117df73493365626545",
+   "01-upgrade-hovered.state.json": "0c51572f983c2c9ac7e3a8152f1edffd121d27440beb498528edb9517b003e2a",
+   "02-teams.nodes.json": "8afde8f3d57507e7a5cd2be80773703a1f887f18a6062f391827511aa3afd1b7",
+   "02-teams.png": "2250x1425 8d19563d403cb1dd2269d77d6d5ec3de25bdcbbb42bc0f7eedc373a91b0945a0",
+   "02-teams.state.json": "0c51572f983c2c9ac7e3a8152f1edffd121d27440beb498528edb9517b003e2a",
+   "replies.json": "b378af30c46f7c49caff62d4f9a9bf0c1445e1aaf1f5e7cb429730aaaa6b9310"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "19f46a0997"
+}

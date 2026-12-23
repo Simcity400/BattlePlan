@@ -1,0 +1,171 @@
+namespace engine.country
+
+priv const STATUS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const FACTION_AT: u64 = 0x1000
+priv const DEFINITIONS: u64 = 0x3000
+priv const GOALS_AT: u64 = 0x4000
+priv const HISTORY: u64 = 0x6000
+priv const EXTRA: u64 = 0x6100
+priv const DATES: u64 = 0x6200
+priv const STATUS_AT: u64 = FACTION_AT + FactionGoalStatus.STATUS.offset
+
+priv fn put_date(mut made: Made, address: u64, hour: i32) {
+    made.put_table(address, engine.parts.GameDate.VTABLE_RVA)
+    made.put_i32(address + engine.parts.GameDate.DATE_BASE.offset, hour)
+    made.put_table(address + engine.parts.GameDate.PERSISTENT_BASE.offset, engine.parts.GameDate.PERSISTENT_VTABLE_RVA)
+}
+
+priv fn goals() -> Made {
+    let made = Made.new(0, 0x7000)
+    made.put_table(STATUS_AT, FactionGoalStatus.VTABLE_RVA)
+    made.put_64(STATUS_AT + FactionGoalStatus.OWNER.offset, FACTION_AT)
+    made.put_64(STATUS_AT + FactionGoalStatus.MANIFEST.offset, DEFINITIONS)
+    for (offset, token) in [(0u64, 991u32), (16, 1234)] {
+        made.put_table(DEFINITIONS + offset, FactionGoalDefinition.VTABLE_RVA)
+        made.put_32(DEFINITIONS + offset + FactionGoalDefinition.TOKEN.offset, token)
+    }
+    made.put_list(STATUS_AT + FactionGoalStatus.GOALS.offset, GOALS_AT, 2)
+    for i in 0u64..2 {
+        let goal = GOALS_AT + i * FactionGoalStatus.GOAL_STRIDE
+        made.put_64(goal, DEFINITIONS + i * 16)
+        made.put_i32(goal + FactionGoalStatus.GOAL_STATUS.offset, 3 + i.to_i32())
+        made.put_i64(goal + FactionGoalStatus.GOAL_PROGRESS.offset, 12345 + i.to_i64())
+        put_date(mut made, goal + FactionGoalStatus.GOAL_DATE.offset, -123 + i.to_i32())
+    }
+    made.put_list(STATUS_AT + FactionGoalStatus.COMPLETED.offset, HISTORY, 3)
+    made.put_64(HISTORY, DEFINITIONS)
+    made.put_64(HISTORY + 16, DEFINITIONS)
+    made.put_list(STATUS_AT + FactionGoalStatus.CANCELLED.offset, HISTORY + 8, 1)
+    made.put_list(STATUS_AT + FactionGoalStatus.EXTRA_SLOTS.offset, EXTRA, 3)
+    for (i, value) in [(0u64, 0i32), (1, -2), (2, 17)] { made.put_i32(EXTRA + i * 4, value) }
+    made.put_list(STATUS_AT + FactionGoalStatus.TERM_DATES.offset, DATES, 3)
+    for (i, hour) in [(0u64, engine.parts.GameDate.NULL_RAW_HOUR), (1, 8), (2, -1)] { put_date(mut made, DATES + i * 0x18, hour) }
+    made
+}
+priv fn read_faction_goals() -> FactionGoalStatusSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let output: FactionGoalStatusSnapshot = std.Default.default()
+    FactionGoalStatus.read_structure_into(FACTION_AT, mut output)?
+    for i in 0..output.goals.len() { FactionGoalStatus.read_progress_into(output.goal_addresses[i], mut output.goals[i], mut output.active_sections[i])? }
+    output
+}
+
+test "a faction's goals keep their state, their dates and the order of what is done" {
+    let made = goals()
+    made.put_list(GOALS_AT + FactionGoalStatus.GOAL_PROGRESS_STATUS.offset, 0x6600, 3)
+    for (i, value) in [(0u64, std.u32.MAX), (1, 7), (2, 3)] { made.put_32(0x6600 + i * 4, value) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        assert read_faction_goals()? == FactionGoalStatusSnapshot {
+            manifest: .Some(991)
+            goals: [FactionGoalStatusGoal { token: 991, status: 3, progress_raw: 12345, date: -123 }, FactionGoalStatusGoal { token: 1234, status: 4, progress_raw: 12346, date: -122 }]
+            goal_addresses: [GOALS_AT, GOALS_AT + FactionGoalStatus.GOAL_STRIDE]
+            active_sections: [[std.u32.MAX, 7, 3], []]
+            completed: [.Some(991), .None, .Some(991)]
+            cancelled: [.None]
+            extra_slots: [0, -2, 17]
+            term_dates: [engine.parts.GameDate.NULL_RAW_HOUR, 8, -1]
+        }
+    }
+}
+
+test "goals that cannot be read or belong to another faction are refused" {
+    let made = goals()
+    for address in [STATUS_AT, STATUS_AT + FactionGoalStatus.OWNER.offset, DEFINITIONS, GOALS_AT + FactionGoalStatus.GOAL_STATUS.offset, GOALS_AT + FactionGoalStatus.GOAL_DATE.offset, HISTORY, EXTRA, DATES + engine.parts.GameDate.PERSISTENT_BASE.offset] {
+        provide { engine.memory.Memory.Recorded(made.without(address, 1).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_faction_goals()) != "" }
+    }
+    let date = GOALS_AT + FactionGoalStatus.GOAL_DATE.offset
+    for address in [STATUS_AT + FactionGoalStatus.OWNER.offset, date, date + engine.parts.GameDate.PERSISTENT_BASE.offset] {
+        provide { engine.memory.Memory.Recorded(made.with_64(address, 7).image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert why(try read_faction_goals()) != "" }
+    }
+}
+
+test "a faction without goals has empty lists" {
+    let made = goals().with_64(STATUS_AT + FactionGoalStatus.MANIFEST.offset, 0)
+    for list in [FactionGoalStatus.GOALS, FactionGoalStatus.COMPLETED, FactionGoalStatus.CANCELLED, FactionGoalStatus.EXTRA_SLOTS, FactionGoalStatus.TERM_DATES] { made.put_list(STATUS_AT + list.offset, std.u64.MAX, 0) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } { assert read_faction_goals()? == std.Default.default() }
+}
+
+priv const ACCOUNT_AT: u64 = 0x1000
+priv const NODES_AT: u64 = 0x2200
+priv const CHOICE: u64 = 0x2300
+priv const GOAL_AT: u64 = 0x2500
+
+priv fn account_of_one() -> Made {
+    let made = Made.new(0, 0x3000)
+    made.put_32(ACCOUNT_AT, 4999)
+    made.put_list(ACCOUNT_AT + FactionMemberStatus.INFLUENCE.offset, 0x2000, 5)
+    made.put_list(ACCOUNT_AT + FactionMemberStatus.POWER_PROJECTION.offset, 0x2100, 4)
+    for (i, value) in [(0u64, std.i64.MIN), (1, -1), (2, 0), (3, 100001), (4, std.i64.MAX), (32, 3), (33, -7), (34, 99), (35, 1)] { made.put_i64(0x2000 + i * 8, value) }
+    for (field, value) in [
+        (FactionMemberStatus.INFLUENCE_SHARE, -5i64)
+        (FactionMemberStatus.POWER_PROJECTION_SHARE, 100001)
+        (FactionMemberStatus.INITIATIVE, 17)
+        (FactionMemberStatus.CONTRIBUTION, 31)
+        (FactionMemberStatus.CONTRIBUTION_GAIN, -9)
+        (FactionMemberStatus.SECOND_CONTRIBUTION_GAIN, 123456)
+        (FactionMemberStatus.PREVIOUS_WAR_SCORE, 877)
+    ] { made.put_i64(ACCOUNT_AT + field.offset, value) }
+    let table = ACCOUNT_AT + FactionMemberStatus.UPGRADES.offset
+    made.put_64(table + FactionUpgradeTable.NODES.offset, NODES_AT)
+    made.put_32(table + FactionUpgradeTable.COUNT.offset, 1)
+    made.put_32(table + FactionUpgradeTable.MASK.offset, 7)
+    made.put_8(table + FactionUpgradeTable.TAIL.offset, 5)
+    made.put_8(NODES_AT + FactionUpgradeNode.DISTANCE.offset, 1)
+    made.put_32(NODES_AT + FactionUpgradeNode.GROUP.offset, 901)
+    made.put_64(NODES_AT + FactionUpgradeNode.DEFINITION.offset, CHOICE)
+    made.put_table(CHOICE, FactionUpgradeDefinition.VTABLE_RVA)
+    made.put_32(CHOICE + FactionUpgradeDefinition.TOKEN.offset, 1123)
+    made.put_list(ACCOUNT_AT + FactionMemberStatus.COMPLETED_GOALS.offset, 0x2400, 3)
+    made.put_64(0x2400, GOAL_AT)
+    made.put_64(0x2410, GOAL_AT)
+    made.put_table(GOAL_AT, FactionGoalDefinition.VTABLE_RVA)
+    made.put_32(GOAL_AT + FactionGoalDefinition.TOKEN.offset, 888)
+    made
+}
+
+test "a member's account keeps each balance, each choice and each goal it had a part in" {
+    provide { engine.memory.Memory.Recorded(account_of_one().image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        let output = FactionMemberStatusSnapshot.blank()
+        FactionMemberStatus.read_into(engine.memory.List { data: ACCOUNT_AT, count: 1 }, 0, mut output)?
+        assert output == FactionMemberStatusSnapshot {
+            country: 4999
+            influence: [std.i64.MIN, -1, 0, 100001, std.i64.MAX]
+            power_projection: [3, -7, 99, 1]
+            influence_share_raw: -5
+            power_projection_share_raw: 100001
+            initiative_raw: 17
+            power_projection_rank: 0
+            contribution_raw: 31
+            contribution_gain: [-9, 123456]
+            previous_war_score_raw: 877
+            upgrades: [FactionMemberStatusUpgrade { group: 901, token: 1123 }]
+            completed_goals: [.Some(888), .None, .Some(888)]
+        }
+        assert why(try FactionMemberStatus.read_into(engine.memory.List { data: ACCOUNT_AT, count: 1 }, 1, mut output)) == "faction member account outside its array"
+    }
+}
+
+test "choices that do not fit their table are refused" {
+    let table = ACCOUNT_AT + FactionMemberStatus.UPGRADES.offset
+    let ended = account_of_one()
+    ended.put_8(NODES_AT + FactionUpgradeNode.DISTANCE.offset, 0xff)
+    for (made, reason) in [
+        (account_of_one().with_32(table + FactionUpgradeTable.COUNT.offset, 2), "faction upgrade selection is short of its count")
+        (account_of_one().with_32(table + FactionUpgradeTable.COUNT.offset, 14), "faction upgrade selection geometry invalid")
+        (account_of_one().with_32(table + FactionUpgradeTable.MASK.offset, 6), "faction upgrade bucket geometry invalid")
+        (account_of_one().with_64(CHOICE, 7), "faction member upgrade definition vtable mismatch")
+        (ended, "faction upgrade selection ended before its count")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+            let output: Vec<FactionMemberStatusUpgrade> = []
+            assert why(try FactionMemberStatus.read_upgrades(table, mut output)) == reason
+        }
+    }
+}
+
+test "the weights of power projection are those of the running game" {
+    let made = Made.new(0, 8)
+    for i in 0u64..7 { made.put_elsewhere(FactionMemberStatus.PROJECTION_FACTORS[i].at, (-17i64 + i.to_i64()).to_u64()) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STATUS_HERE), engine.memory.Known.Nothing } {
+        assert FactionMemberStatus.projection_factors()? == [-17, -16, -15, -14, -13, -12, -11]
+    }
+}

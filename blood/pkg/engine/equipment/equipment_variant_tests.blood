@@ -1,0 +1,772 @@
+namespace engine.equipment
+
+const VARIANT_TYPE: u64 = 70
+
+/// A design at 0x1000 of the kind at 0x1500, which is its own archetype.
+fn variant_made() -> Made {
+    let made = Made.with(0x1000, 0xb00)
+    made.word(0x1000, EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.word(0x1008, (0xffff_ffffu64 << 32) | VARIANT_TYPE)
+    made.half(0x1000 + EquipmentVariant.EQUIPMENT_TOKEN.offset, 0x8000_0042)
+    made.half(0x1000 + EquipmentVariant.CREATOR_LINK.offset, 900)
+    made.number(0x1000 + EquipmentVariant.ORIGIN_LINK.offset, 901)
+    made.word(0x1000 + EquipmentVariant.DEFINITION.original, 0x1500)
+    made.word(0x1500, EquipmentType.VTABLE_RVA.at)
+    made.half(0x1508, 0x8000_0042)
+    made.word(0x1500 + EquipmentType.ARCHETYPE.original, 0x1500)
+    for offset in [EquipmentVariant.DISPLAY_NAME.offset, EquipmentVariant.VARIANT_NAME.offset, EquipmentVariant.EXPLICIT_ENTITY.original, EquipmentVariant.ICON_OVERRIDE_TOKEN.original] { made.word(0x1000 + offset + 24, 15) }
+    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.original, 1)
+    made
+}
+/// Moves what lies from `at` to before `end` 8 bytes on and puts `value` there, as Postern 1.20.2 did.
+fn Made.insert(mut made: Made, at: u64, end: u64, value: i64) {
+    let (room, from) = made.place(at, end - at)
+    let length = end - at - 8
+    let kept = made.rooms[room].bytes[from..from + length].to_vec()
+    for i in 0..length { made.rooms[room].bytes[from + 8 + i] = kept[i] }
+    made.amount(at, value)
+}
+const VARIANT_SOURCE: RegistryRow = RegistryRow { id: 0xffff_ffff_0000_0046, address: 0x1000 }
+
+/// Reads definitions with their whole inner state.
+priv fn definitions(variants: [RegistryRow], mut rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>>, mut names: Vec<u8>) -> TextOutcome needs { engine.memory.Game } {
+    EquipmentVariant.walk_definitions_carried(variants, mut rows, mut names, { _source => Option.None }, { move design => Option.Some(move design) })
+}
+priv fn definitions_refused(made: Made) -> str {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+        let names: Vec<u8> = []
+        let walk = definitions([VARIANT_SOURCE], mut rows, mut names)
+        if walk.outcome is .Unavailable(why) { why.clone() } else { "${rows.len()} rows" }
+    }
+}
+priv fn design_of(made: Made, is_postern: bool) -> game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } {
+        let references = ScopedResolver.new()
+        let rows = engine.memory.gather([0x1000u64], DESIGN_SHAPE.now())
+        let (design, _, _) = read_design(0x1000, rows, 0, mut references)?
+        design
+    }
+}
+
+/// A list of `count` designs of 32 bytes each from 0x4000 on, in the game state at 0x1000.
+priv fn registry_made(count: u64) -> Made {
+    let made = Made.with(0x1000, 0x3000 + count * 32)
+    made.room(engine.world.GameState.SINGLETON_RVA.at, 8)
+    made.word(engine.world.GameState.SINGLETON_RVA.at, 0x1000)
+    let designs: Vec<u64> = [0x4000 + i * 32 for i in 0..count]
+    made.pointers(0x1000 + engine.world.GameState.EQUIPMENT_VARIANTS.offset, 0x2000, designs)
+    for i in 0..count {
+        made.word(0x4000 + i * 32, EquipmentVariantIdentity.VTABLE_RVA.at)
+        made.word(0x4008 + i * 32, ((if i == 64 { 0 } else { 0xffff_ffff - i }) << 32) | VARIANT_TYPE)
+    }
+    made
+}
+priv fn registry_read(made: Made, module: u64, state: u64) -> Result<Vec<RegistryRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: module }), engine.memory.Known.Nothing } {
+        let rows: Vec<RegistryRow> = []
+        let read = try EquipmentVariant.walk_registry(state, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+
+test "the list of designs keeps its order and whole handles" {
+    let .Ok(rows) = registry_read(registry_made(129), 0, 0x1000) else { assert false; return }
+    assert rows.len() == 129
+    for i in 0..129u64 { assert rows[i].id == ((if i == 64 { 0 } else { 0xffff_ffff - i }) << 32) | VARIANT_TYPE && rows[i].pointer() == 0x4000 + i * 32 }
+}
+
+test "the list of designs refuses wrong roots, lists and handles" {
+    let changed = "variant registry game state unreadable or changed"
+    let rootless = registry_made(1)
+    rootless.rooms.truncate(1)
+    assert is_refused(registry_read(rootless, 0, 0x1000), changed) && is_refused(registry_read(registry_made(1), 0, 0), changed)
+    for root in [0u64, 0x1001] {
+        let made = registry_made(1)
+        made.word(engine.world.GameState.SINGLETON_RVA.at, root)
+        assert is_refused(registry_read(made, 0, 0x1000), changed)
+    }
+    let header = 0x1000 + engine.world.GameState.EQUIPMENT_VARIANTS.offset
+    for (offset, value) in [(8u64, std.u32.MAX), (12, 2)] {
+        let made = registry_made(1)
+        made.half(header + offset, value)
+        assert is_refused(registry_read(made, 0, 0x1000), "variant registry array unreadable or invalid")
+    }
+    let far = registry_made(1)
+    far.word(header, std.u64.MAX - 3)
+    assert registry_read(far, 0, 0x1000).is_err()
+    let null = registry_made(1)
+    null.word(0x2000, 0)
+    assert is_refused(registry_read(null, 0, 0x1000), "variant registry pointer null or invalid")
+    let cut = registry_made(1)
+    cut.cut(0x400f)
+    assert is_refused(registry_read(cut, 0, 0x1000), "variant identity unreadable")
+    for offset in [0u64, 8] {
+        let made = registry_made(1)
+        made.half(0x4000 + offset, 0)
+        assert is_refused(registry_read(made, 0, 0x1000), "variant vtable or reference type mismatch")
+    }
+}
+
+test "a design that stands twice in the list, and two with one handle, are all kept" {
+    let made = registry_made(3)
+    made.word(0x2008, 0x4000)
+    made.word(0x4048, 0xffff_ffff_0000_0046)
+    let .Ok(rows) = registry_read(made, 0, 0x1000) else { assert false; return }
+    assert rows.len() == 3 && rows.all { row => row.id == 0xffff_ffff_0000_0046 }
+    assert rows[0].pointer() == rows[1].pointer() && rows[0].pointer() != rows[2].pointer()
+}
+
+test "a design keeps its parent, its maker, its role and its flags as they stand" {
+    let made = variant_made()
+    made.room(ReferenceRegistry.LOW_ROOTS_RVA.at + 8, 8)
+    made.word(0x1000 + EquipmentVariantDesign.PARENT.original, 0x1000)
+    made.word(0x1000 + DESIGN_TEAM.original, 0xffff_ffff_0000_0001)
+    made.number(0x1000 + ROLE_ICON_INDEX.original, std.i32.MAX)
+    made.short(0x1000 + PENDING_PARENT_VERSION.original, -17)
+    made.byte(0x1000 + IS_FRAME.original, 0xff)
+    made.byte(0x1000 + AUTO_UPGRADED.original, 0x80)
+    made.number(0x1000 + MANPOWER.original, std.i32.MIN)
+    for i in 0..78u64 { made.amount(0x1100 + i * 8, i.to_i64() * 100_000 - 7) }
+    let design = design_of(made, false)?
+    assert design.named_bonuses.is_empty() && design.stat_cache.len() == 68
+    let at: u64 = 0
+    for i in 0..78u64 {
+        if lane_of(i).is_some() { continue }
+        assert design.stat_cache[at] == game.values.equipment.VariantStatEntry { index: i.to_u32(), value: i.to_i64() * 100_000 - 7 }
+        at += 1
+    }
+    assert design.parent == .Some(0xffff_ffff_0000_0046) && design.design_team == 0xffff_ffff_0000_0001 && !design.design_team_serialized
+    assert design.role_icon_index == std.i32.MAX && design.pending_parent_version == -17 && design.is_frame == 0xff && design.auto_upgraded == 0x80 && design.manpower == std.i32.MIN
+    made.word(0x1000 + EquipmentVariantDesign.PARENT.original, 0x1100)
+    assert is_refused(try design_of(made, false), "variant vtable or reference type mismatch")
+}
+
+test "a resource's amount comes before its number" {
+    let made = variant_made()
+    made.room(0x3000, 32)
+    made.list(0x1000 + BUILD_RESOURCES.original, 0x3000, 2)
+    made.amount(0x3000, std.i64.MIN)
+    made.word(0x3008, 0xffff_ffff_0000_1388)
+    made.amount(0x3010, 123_457)
+    made.word(0x3018, 0xffff_ffff_0000_0007)
+    let design = design_of(made, false)?
+    assert design.build_resources == [game.values.equipment.VariantStatEntry { index: 5000, value: std.i64.MIN }, game.values.equipment.VariantStatEntry { index: 7, value: 123_457 }]
+}
+
+test "an archetype that stands for none keeps its number" {
+    let made = variant_made()
+    made.room(0x2000, 0x20)
+    made.word(0x1500 + EquipmentType.ARCHETYPE.original, 0x2000)
+    made.half(0x2008, 0xffff_fffe)
+    for table in [EquipmentType.NULL_VTABLE_RVA.at, EquipmentType.VTABLE_RVA.at] {
+        made.word(0x2000, table)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+            let names: Vec<u8> = []
+            let sources: Vec<RegistryRow> = [VARIANT_SOURCE for _ in 0..100u64]
+            let walk = definitions(sources, mut rows, mut names)
+            assert walk.outcome == .Rows(100) && rows.len() == 100 && rows.all { row => row.identity.archetype_token == 0xffff_fffe }
+        }
+    }
+    made.word(0x2000, 0x1234)
+    assert definitions_refused(made) == "variant equipment archetype identity mismatch"
+}
+
+test "a definition keeps handles, links and bytes, and a known one is not read again" {
+    let made = variant_made()
+    made.put(0x1000 + EquipmentVariant.DISPLAY_NAME.offset, [65u8, 0xff, 90])
+    made.word(0x1000 + EquipmentVariant.DISPLAY_NAME.offset + 16, 3)
+    made.byte(0x1000 + EquipmentVariant.APPEND_VARIANT_NAME.offset, 0xfe)
+    made.byte(0x1000 + EquipmentVariant.OBSOLETE.original, 0x7f)
+    made.byte(0x1000 + EquipmentVariant.VERSION.original, 255)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+        let names: Vec<u8> = []
+        assert definitions([VARIANT_SOURCE], mut rows, mut names) == TextOutcome { outcome: .Rows(1), bytes_len: 3, required_bytes: 3 }
+        let identity = rows[0].identity
+        assert identity.id == 0xffff_ffff_0000_0046 && identity.creator_link == 900 && identity.origin_link == 901 && identity.append_variant_name == 0xfe && identity.obsolete == 0x7f
+        assert names == [65u8, 0xff, 90] && rows[0].display_name == TextSpan { start: 0, len: 3 } && rows[0].variant_name.len == 0 && rows[0].icon.len == 0
+        assert rows[0].icon_active == 0 && rows[0].icon_kind == 1 && rows[0].version == 255 && rows[0].archetype_pointer == 0x1500 && rows[0].design.is_some() && rows[0].source_links.is_some()
+        let known: Vec<DefinitionRow<u32>> = []
+        let walk = EquipmentVariant.walk_definitions_carried([VARIANT_SOURCE, VARIANT_SOURCE], mut known, mut names, { _source => Option.Some(7u32) }, { move _design => 8u32 })
+        assert walk.outcome == .Rows(2) && known[1].design == 7 && known[1].source_links.is_none() && known[1].display_name == TextSpan { start: 6, len: 3 }
+    }
+}
+
+test "an icon keeps its raw flag, kind and text" {
+    let made = variant_made()
+    made.byte(0x1000 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.original, 0x7f)
+    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.original, std.u32.MAX)
+    made.text(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.original, "GFX_x")
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+        let names: Vec<u8> = []
+        assert definitions([VARIANT_SOURCE], mut rows, mut names).outcome == .Rows(1)
+        assert rows[0].icon_active == 0x7f && rows[0].icon_kind == std.u32.MAX && names[rows[0].icon.start..rows[0].icon.start + rows[0].icon.len] == std.bytes.of_str("GFX_x")
+    }
+    made.word(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.original + 24, 0)
+    assert definitions_refused(made) == "equipment string header invalid"
+    made.cut(0x1001 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.original)
+    assert definitions_refused(made) == "variant icon entry unreadable"
+}
+
+test "a definition of another kind and broken texts are refused" {
+    let made = variant_made()
+    made.half(0x1508, 0x8000_0043)
+    assert definitions_refused(made) == "variant equipment definition identity mismatch"
+    made.half(0x1508, 0x8000_0042)
+    made.word(0x1000 + EquipmentVariant.DISPLAY_NAME.offset + 16, 16)
+    assert definitions_refused(made) == "equipment string header invalid"
+}
+
+test "a trait's bonus carries its name, and a plain one is not read past its end" {
+    for (table, is_trait) in [(BonusSource.SPECIFIC_VTABLE_RVA, false), (BonusSource.TRAIT_VTABLE_RVA, true)] {
+        let made = variant_made()
+        made.room(0x2000, BonusSource.IDEA.offset)
+        if is_trait { made.room(0x2000 + BonusSource.IDEA.offset, 0x28) }
+        made.room(0x2200, 0x20)
+        made.room(0x2f00, 8)
+        made.pointers(0x1000 + EquipmentVariant.BONUS_SOURCES.offset, 0x2f00, [0x2000u64])
+        made.word(0x2000, table.at)
+        if is_trait { made.text(0x2000 + BonusSource.TRAIT_NAME.offset, "Tank Expert") }
+        let design = design_of(made, false)?
+        assert design.bonus_sources.len() == 1 && design.bonus_sources[0].idea.is_none()
+        assert design.bonus_sources[0].trait_name == (if is_trait { Option.Some(std.bytes.of_str("Tank Expert")) } else { Option.None })
+        // The stat that Postern 1.20.2 put in gets the number behind the others. The tokens of an organisation stay.
+        made.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 0x1500, 0)
+        made.list(0x2000 + BonusSource.STATS.offset, 0x2200, 2)
+        made.list(0x1008 + DESIGN_TEAM_BONUS.original, 0x2200, 2)
+        made.half(0x2200, 62)
+        made.half(0x2210, 63)
+        let updated = design_of(made, true)?
+        assert updated.bonus_sources[0].stats[0].index == 78 && updated.bonus_sources[0].stats[1].index == 62
+        assert updated.design_team_bonus[0].index == 62 && updated.design_team_bonus[1].index == 63
+    }
+    let foreign = variant_made()
+    foreign.room(0x2000, 0x100)
+    foreign.room(0x2f00, 8)
+    foreign.pointers(0x1000 + EquipmentVariant.BONUS_SOURCES.offset, 0x2f00, [0x2000u64])
+    assert is_refused(try design_of(foreign, false), "variant bonus source identity mismatch")
+}
+
+/// Hears of every figure that is withheld. The first question gets `before`, every later one `after`.
+struct Recorder { before: Result<QuietToken, engine.memory.Refused>, after: Result<QuietToken, engine.memory.Refused>, calls: std.cell.Cell<u64>, withheld: Vec<(u64, str)> }
+fn Recorder.new() -> Recorder { Recorder { before: .Ok(QuietToken.new(1, 7)), after: .Ok(QuietToken.new(1, 7)), calls: std.cell.Cell.new(0u64), withheld: [] } }
+fn Recorder.heard(recorder: Recorder, lane: u64, why: str) -> bool {
+    for (withheld, reason) in recorder.withheld { if withheld == lane && reason == why { return true } }
+    false
+}
+fn Recorder.heard_only(recorder: Recorder, why: str) -> bool {
+    for (_, reason) in recorder.withheld { if reason != why { return false } }
+    recorder.withheld.len() > 0
+}
+impl StatWitness for Recorder {
+    fn quiet(own: Recorder) -> QuietToken fails { engine.memory.Refused } {
+        let call = own.calls.get()
+        own.calls.set(call + 1)
+        match if call == 0 { own.before } else { own.after } {
+            .Ok(token) => token
+            .Err(refused) => refuse(refused.why)?
+        }
+    }
+    fn record_withheld(mut own: Recorder, lane: u64, reason: str) { own.withheld.push((lane, reason.clone())) }
+}
+
+fn Made.lanes(mut made: Made, stats: u64, values: [i64; 10]) { for lane in 0..10u64 { made.amount(stats + LANE_STATS[lane] * 8, values[lane]) } }
+fn all_of(values: [i64; 10]) -> [Option<i64>; 10] {
+    let all: [Option<i64>; 10] = [.None; 10]
+    for lane in 0..10u64 { all[lane] = .Some(values[lane]) }
+    all
+}
+const PLANE_STATS: [i64; 10] = [100_000_000, 1_200_000, 1_800_000, 4_500_000, 42_000_000, 80_000, 1_000_000, 1_500_000, 21_000, 2_400_000]
+const NOTHING: [Option<i64>; 10] = [.None; 10]
+
+/// The same design in the game of every test here, with the flags of the expansions and the factor of the thrust.
+fn Made.with_defines(mut made: Made, dlc: Option<u32>, thrust: Option<i64>) {
+    if dlc is .Some(mask) {
+        made.room(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA.at, 4)
+        made.half(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA.at, mask)
+    }
+    if thrust is .Some(factor) {
+        made.room(THRUST_FACTOR_RVA.at, 8)
+        made.amount(THRUST_FACTOR_RVA.at, factor)
+    }
+}
+/// Reads the figures of designs anew.
+fn stats_read(made: Made, variants: [RegistryRow], mut recorder: Recorder) -> Vec<StatsRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<StatsRow> = []
+        let carry = NoCarry {}
+        EquipmentVariant.walk_stats_carried(variants, mut rows, mut carry, mut recorder)?
+        rows
+    }
+}
+
+test "figures keep the ends of the range, and Postern 1.20.2's place for each" {
+    let values = [std.i64.MIN, std.i64.MAX, -1i64, 0, 1i64 << 40, 50, 100_001, 123, 9, 42]
+    let made = variant_made()
+    made.lanes(0x1100, values)
+    made.lanes(0x1500 + TYPE_STATS, values)
+    made.amount(0x1000 + BUILD_COST.original, 42)
+    let recorder = Recorder.new()
+    let rows = stats_read(made, [VARIANT_SOURCE, VARIANT_SOURCE], mut recorder)?
+    assert rows.len() == 2 && rows[0].values == all_of(values) && rows[1].values == all_of(values) && recorder.withheld.is_empty()
+    let fewer = stats_read(made, [VARIANT_SOURCE, RegistryRow { id: 0, address: std.u64.MAX }], mut recorder)?
+    assert fewer.len() == 1 && fewer[0].variant == VARIANT_SOURCE.id && fewer[0].values == all_of(values)
+
+    let updated = variant_made()
+    updated.lanes(0x1100, values)
+    updated.lanes(0x1500 + TYPE_STATS, values)
+    updated.amount(0x1000 + BUILD_COST.original, 42)
+    updated.byte(0x1000 + EquipmentVariant.VERSION.original, 17)
+    updated.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 0x1500, -173)
+    updated.insert(0x1500 + EquipmentType.MAX_STRENGTH_FACTOR.original, 0x1b00, -173)
+    provide { engine.memory.Memory.Recorded(updated.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }), engine.memory.Known.Nothing } {
+        let known: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+        let names: Vec<u8> = []
+        assert definitions([VARIANT_SOURCE], mut known, mut names).outcome == .Rows(1) && known[0].version == 17
+        if known[0].design is .Some(design) {
+            let cache: view Vec<game.values.equipment.VariantStatEntry> = design.stat_cache
+            assert cache[cache.len() - 1] == game.values.equipment.VariantStatEntry { index: 78, value: -173 }
+            for i in 1..cache.len() { assert cache[i - 1].index < cache[i].index }
+        } else { assert false }
+        let again: Vec<StatsRow> = []
+        let carry = NoCarry {}
+        let witness = Recorder.new()
+        EquipmentVariant.walk_stats_carried([VARIANT_SOURCE], mut again, mut carry, mut witness)?
+        assert again[0].values == all_of(values)
+        assert EquipmentVariant.verified_cached_stat(0x1000, 4, Recorder.new())?.value == values[4]
+        assert is_refused(try EquipmentVariant.verified_cached_stat(0x1000, 4, NoWitness {}), "variant stat writer witness unavailable")
+        assert is_refused(try EquipmentVariant.verified_cached_stat(0x1000, 10, Recorder.new()), "variant stat lane index out of bounds")
+    }
+    made.cut(0x1000 + 0x368 + 7)
+    assert (try stats_read(made, [VARIANT_SOURCE], mut recorder)).is_err()
+}
+
+/// Says that no design has changed.
+@derive(Copy)
+priv struct KeepsAll {}
+impl OrganisationCarry for KeepsAll { fn fresh(mut _own: KeepsAll, _index: u64, _source: RegistryRow) -> bool fails { engine.memory.Refused } { false } }
+
+test "an organisation keeps its maker, its count and the order of its bonuses, and is read only when it is fresh" {
+    let made = variant_made()
+    made.room(0x3000, 48)
+    let author = (912u64 << 32) | 79
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, author)
+    made.number(0x1000 + ORGANISATION_TRAIT_COUNT.original, -7)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x3000, 3)
+    let bonuses = [(77u32, std.i64.MIN), (12, std.i64.MAX), (77, -21)]
+    for i in 0..3u64 {
+        made.half(0x3000 + i * 16, bonuses[i].0)
+        made.amount(0x3008 + i * 16, bonuses[i].1)
+    }
+    let recorder = Recorder.new()
+    let rows = stats_read(made, [VARIANT_SOURCE], mut recorder)?
+    let organisation: view EquipmentVariantOrganisation = rows[0].organisation
+    assert organisation.author == author && organisation.trait_count == -7 && organisation.bonuses.len() == 3
+    for i in 0..3u64 { assert organisation.bonuses[i] == game.values.equipment.OrganisationBonus { key: bonuses[i].0, value_raw: bonuses[i].1 } }
+    made.rooms.truncate(1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let kept = rows.clone()
+        let carry = KeepsAll {}
+        let nobody = NoWitness {}
+        EquipmentVariant.walk_stats_carried([VARIANT_SOURCE], mut kept, mut carry, mut nobody)?
+        assert kept[0].organisation == rows[0].organisation && kept[0].values == NOTHING
+    }
+    assert is_refused(try stats_read(made, [VARIANT_SOURCE], mut recorder), "design MIO bonus key unreadable")
+}
+
+/// A plane whose thrust exceeds its weight.
+priv fn plane_made() -> Made {
+    let made = variant_made()
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, (912u64 << 32) | 79)
+    made.word(0x1000 + EquipmentVariant.CLASSIFIER_FLAGS.original, 0x400)
+    made.lanes(0x1500 + TYPE_STATS, PLANE_STATS)
+    made.lanes(0x1100, PLANE_STATS)
+    made.amount(0x1100 + LANE_STATS[AIR_AGILITY] * 8, 4_750_000)
+    made.amount(0x1000 + BUILD_COST.original, 2_400_000)
+    made.with_defines(.Some(0x100), .Some(50_000))
+    made
+}
+
+test "figures that do not come from the design's parts are withheld, each with its reason" {
+    let lanes = EquipmentVariant.stat_lanes()
+    for (lane, offset) in [(0u64, 0x270u64), (1, 0x278), (2, 0x280), (3, 0x288), (4, 0x2f0), (5, 0x308), (6, 0x318), (7, 0x320), (8, 0x328), (9, 0x368)] { assert lanes[lane].offset == offset }
+    let author = (912u64 << 32) | 79
+    let recorder = Recorder.new()
+    let rows = stats_read(plane_made(), [VARIANT_SOURCE], mut recorder)?
+    assert recorder.withheld.is_empty() && rows[0].values[1] == .Some(1_200_000) && rows[0].values[3] == .Some(4_750_000) && rows[0].values[9] == .Some(2_400_000)
+
+    let stale = plane_made()
+    stale.amount(0x1100 + LANE_STATS[WEIGHT] * 8, 1_234_567)
+    stale.amount(0x1000 + BUILD_COST.original, 9_999_999)
+    let of_stale = Recorder.new()
+    let stale_rows = stats_read(stale, [VARIANT_SOURCE], mut of_stale)?
+    assert stale_rows[0].values[0] == .Some(100_000_000) && stale_rows[0].values[6].is_none() && stale_rows[0].values[9].is_none()
+    assert of_stale.heard(6, "variant stat weight disagrees with base definition") && of_stale.heard(9, "variant stat build_cost_ic disagrees with resource build cost")
+
+    // One module is said to be there, and the list is empty: the figures are those of the kind.
+    let modified = plane_made()
+    modified.half(0x1000 + MODULES_COUNT.offset, 1)
+    modified.amount(0x1100 + LANE_STATS[AIR_DEFENCE] * 8, 50_000)
+    modified.amount(0x1100 + LANE_STATS[MAXIMUM_SPEED] * 8, -1)
+    let of_modified = Recorder.new()
+    assert stats_read(modified, [VARIANT_SOURCE], mut of_modified)?[0].values == NOTHING
+    assert of_modified.heard(1, "variant stat module array unreadable") && of_modified.heard(4, "variant stat module array unreadable")
+
+    let foreign = plane_made()
+    foreign.word(0x1500, EquipmentType.VTABLE_RVA.at ^ 1)
+    let of_foreign = Recorder.new()
+    let foreign_rows = stats_read(foreign, [VARIANT_SOURCE], mut of_foreign)?
+    assert foreign_rows[0].values == NOTHING && foreign_rows[0].organisation.author == author && of_foreign.withheld.len() == 10 && of_foreign.heard_only(UNVERIFIED)
+
+    let active = Recorder.new()
+    active.before = .Err(refusal("variant stat writer active"))
+    let crossed = Recorder.new()
+    crossed.after = .Ok(QuietToken.new(1, 8))
+    let of_active = stats_read(plane_made(), [VARIANT_SOURCE], mut active)?
+    let of_crossed = stats_read(plane_made(), [VARIANT_SOURCE], mut crossed)?
+    assert of_active[0].values == NOTHING && of_active[0].organisation.author == author && active.withheld.len() == 10 && active.heard_only("variant stat writer active")
+    assert of_crossed[0].values == NOTHING && of_crossed[0].organisation.author == author && crossed.withheld.len() == 10 && crossed.heard_only("variant stat writer crossed read")
+}
+
+test "the bounds of a plane's figures are the game's" {
+    for (lane, value, why) in [(AIR_DEFENCE, 99_999i64, "variant stat air_defence below plane minimum"), (AIR_AGILITY, 99_999, "variant stat air_agility below plane minimum"), (MAXIMUM_SPEED, -1, "variant stat maximum_speed is negative"), (RELIABILITY, -1, "variant stat reliability is negative")] {
+        let made = plane_made()
+        made.amount(0x1100 + LANE_STATS[lane] * 8, value)
+        let recorder = Recorder.new()
+        let rows = stats_read(made, [VARIANT_SOURCE], mut recorder)?
+        assert rows[0].values[lane].is_none() && recorder.heard(lane, why) && recorder.withheld.len() == 1
+    }
+}
+
+/// Two planes at 0x1000 and 0x1600 of the kind at 0x1c00. The first has the agility without the thrust, the second with it.
+priv fn planes_made(dlc: u32) -> Made {
+    let made = Made.with(0x1000, 0x3000)
+    made.word(0x1c00, EquipmentType.VTABLE_RVA.at)
+    made.half(0x1c08, 77)
+    made.lanes(0x1c00 + TYPE_STATS, PLANE_STATS)
+    for (at, id, agility) in [(0x1000u64, 1u64, 4_500_000i64), (0x1600, 2, 4_750_000)] {
+        made.word(at, EquipmentVariantIdentity.VTABLE_RVA.at)
+        made.word(at + 8, (id << 32) | VARIANT_TYPE)
+        made.half(at + EquipmentVariant.EQUIPMENT_TOKEN.offset, 77)
+        made.word(at + EquipmentVariant.DEFINITION.original, 0x1c00)
+        made.word(at + INDUSTRIAL_ORGANISATION.original, 412)
+        made.word(at + EquipmentVariant.CLASSIFIER_FLAGS.original, 0x400)
+        made.lanes(at + 0x100, PLANE_STATS)
+        made.amount(at + 0x100 + LANE_STATS[AIR_AGILITY] * 8, agility)
+        made.amount(at + BUILD_COST.original, 2_400_000)
+    }
+    made.with_defines(.Some(dlc), .Some(50_000))
+    made
+}
+const PLANES: [RegistryRow; 2] = [RegistryRow { id: 0x1_0000_0046, address: 0x1000 }, RegistryRow { id: 0x2_0000_0046, address: 0x1600 }]
+/// Gives the design at `variant` one module at 0x2300 that adds `value` to the figure with the number `stat`.
+fn Made.module(mut made: Made, variant: u64, stat: u32, value: i64) {
+    made.list(variant + EquipmentVariant.MODULES.offset + 8, 0x2200, 1)
+    made.word(0x2208, 0x2300)
+    made.word(0x2300, engine.parts.EquipmentModule.VTABLE_RVA.at)
+    made.list(0x2300 + engine.parts.EquipmentModule.ADD_STATS.offset, 0x2600, 1)
+    made.half(0x2600, stat)
+    made.amount(0x2608, value)
+}
+
+test "thrust makes a plane agile only with By Blood Alone" {
+    let recorder = Recorder.new()
+    let rows = stats_read(planes_made(0x100), PLANES, mut recorder)?
+    assert rows[0].values[3].is_none() && rows[1].values[3] == .Some(4_750_000)
+    let without = stats_read(planes_made(0), PLANES, mut recorder)?
+    assert without[0].values[3] == .Some(4_500_000) && without[1].values[3].is_none()
+}
+
+test "a kind with another number, a figure that cannot be read, and a module" {
+    let recorder = Recorder.new()
+    let other = planes_made(0x100)
+    other.half(0x1c08, 99)
+    assert stats_read(other, [PLANES[1]], mut recorder)?[0].values == NOTHING
+
+    // The first design ends in the middle of its figures, but for what lies behind them.
+    let whole = planes_made(0x100)
+    let hidden = 0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original
+    let split = Made { rooms: [
+        engine.memory.Stretch { address: 0x1000, bytes: whole.rooms[0].bytes[..hidden - 0x1000].to_vec() }
+        engine.memory.Stretch { address: hidden + 8, bytes: whole.rooms[0].bytes[hidden + 8 - 0x1000..].to_vec() }
+    ] }
+    split.with_defines(.Some(0x100), .Some(50_000))
+    let of_split = Recorder.new()
+    let partial = stats_read(split, PLANES, mut of_split)?
+    assert partial[0].values[0] == .Some(100_000_000) && partial[0].values[4].is_none() && partial[0].organisation.author == 412 && of_split.heard(4, "variant stat lane unreadable")
+    assert partial[1].values[4] == .Some(42_000_000) && partial[1].organisation.author == 412
+
+    let made = planes_made(0x100)
+    made.module(0x1600, 62, 5_000_000)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 999_999)
+    assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4].is_none()
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 47_000_000)
+    assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(47_000_000)
+    // The kind makes half as much again of a module's speed: the first entry of a figure counts.
+    made.room(0x4100, 0x20)
+    made.list(0x1c00 + TYPE_ADD_MULTIPLIERS.original, 0x4100, 2)
+    made.half(0x4100, 62)
+    made.amount(0x4108, 50_000)
+    made.half(0x4110, 62)
+    made.amount(0x4118, 90_000)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 49_500_000)
+    assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(49_500_000)
+}
+
+test "upgrades add, multiply and average by their level" {
+    let made = planes_made(0x100)
+    made.room(0x5000, 0x400)
+    made.list(0x1600 + EquipmentVariant.UPGRADES.offset + 8, 0x5000, 2)
+    for (entry, upgrade, level) in [(0x5000u64, 0x5100u64, 2u8), (0x5010, 0x5200, 3)] {
+        made.word(entry, upgrade)
+        made.byte(entry + 8, level)
+        made.word(upgrade, engine.parts.EquipmentUpgrade.VTABLE_RVA.at)
+        for (offset, data, value) in [(engine.parts.EquipmentUpgrade.ADD_STATS.offset, 0x5300u64, 1_000_000i64), (engine.parts.EquipmentUpgrade.MULTIPLY_STATS.offset, 0x5310, 10_000), (engine.parts.EquipmentUpgrade.AVERAGE_STATS.offset, 0x5320, 7)] {
+            made.list(upgrade + offset, data, 1)
+            made.half(data, 62)
+            made.amount(data + 8, value)
+        }
+    }
+    // (42,000,000 + 5 * 1,000,000 + (14 + 21) / 2) * 1.5, both divisions cut
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 70_500_025)
+    let recorder = Recorder.new()
+    assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(70_500_025)
+    made.amount(0x5308, std.i64.MAX)
+    let full = Recorder.new()
+    assert stats_read(made, [PLANES[1]], mut full)?[0].values == NOTHING && full.heard_only(OVERFLOW)
+}
+
+test "bonuses that hang on the reliability" {
+    let made = planes_made(0x100)
+    made.room(0x5000, 0x20)
+    made.list(0x1c00 + TYPE_RELIABILITY_BONUSES.original, 0x5000, 2)
+    made.half(0x5000, 62)
+    made.amount(0x5008, 1_000_000)
+    made.half(0x5010, 46)
+    made.amount(0x5018, -3)
+    // The reliability is 80 percent: 800,000 more speed, and 2.4 less range, cut to 2.
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 42_800_000)
+    made.amount(0x1700 + LANE_STATS[0] * 8, 99_999_998)
+    let recorder = Recorder.new()
+    let rows = stats_read(made, [PLANES[1]], mut recorder)?
+    assert rows[0].values[4] == .Some(42_800_000) && rows[0].values[0] == .Some(99_999_998) && recorder.withheld.is_empty()
+}
+
+test "a missing site withholds figures and leaves no mark" {
+    let made = planes_made(0x100)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(THRUST_FACTOR_RVA) }), engine.memory.Known.Nothing } {
+        let rows: Vec<StatsRow> = []
+        let carry = NoCarry {}
+        let recorder = Recorder.new()
+        EquipmentVariant.walk_stats_carried([PLANES[1]], mut rows, mut carry, mut recorder)?
+        assert rows[0].values[3].is_none() && rows[0].values[0] == .Some(100_000_000) && recorder.heard(3, "variant stat thrust agility factor unreadable")
+        assert exe.sites.Sites.take_taint().is_none()
+    }
+}
+
+const COST_STATS: [i64; 10] = [0, 100_000, 0, 100_000, 400_000, 80_000, 0, 0, 0, 2_400_000]
+/// A design at 0x1000 of the kind at 0x1c00 that is no plane.
+priv fn cost_made() -> Made {
+    let made = Made.with(0x1000, 0x3000)
+    made.word(0x1c00, EquipmentType.VTABLE_RVA.at)
+    made.half(0x1c08, 77)
+    made.lanes(0x1c00 + TYPE_STATS, COST_STATS)
+    made.word(0x1000, EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.word(0x1008, PLANES[0].id)
+    made.half(0x1000 + EquipmentVariant.EQUIPMENT_TOKEN.offset, 77)
+    made.word(0x1000 + EquipmentVariant.DEFINITION.original, 0x1c00)
+    made
+}
+priv fn Made.cost(mut made: Made, values: [i64; 10]) {
+    made.lanes(0x1100, values)
+    made.amount(0x1000 + BUILD_COST.original, values[9])
+}
+/// The words of a game at 0x2800, their texts at 0x2900.
+fn Made.words(mut made: Made, words: [str]) {
+    let block = PdxLexer.INITIALIZED_RVA.at
+    made.room(block, 64)
+    made.byte(block, 1)
+    made.half(PdxLexer.MAX_TOKEN_ID_RVA.at, words.len().to_u32() - 1)
+    made.half(PdxLexer.STATIC_MAX_TOKEN_ID_RVA.at, words.len().to_u32() - 1)
+    made.word(PdxLexer.TOKEN_NAMES_RVA.at, 0x2800)
+    made.half(PdxLexer.TOKEN_ALLOCATION_RVA.at, words.len().to_u32())
+    made.half(PdxLexer.TOKEN_CAPACITY_RVA.at, words.len().to_u32())
+    for i in 0..words.len() { made.text(0x2800 + i * PdxLexer.TOKEN_NAME_STRIDE, words[i]) }
+}
+
+test "an organisation's bonus multiplies the figure that its word names" {
+    let made = cost_made()
+    let wanted = COST_STATS
+    wanted[5] = 84_000
+    wanted[9] = 2_280_000
+    made.cost(wanted)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x2700, 4)
+    for (i, token, value) in [(0u64, 3u32, -5_000i64), (1, 4, 5_000), (2, 5, 25_000), (3, 6, 0)] {
+        made.half(0x2700 + i * 16, token)
+        made.amount(0x2708 + i * 16, value)
+    }
+    let without = Recorder.new()
+    assert stats_read(made, [PLANES[0]], mut without)?[0].values == NOTHING && without.withheld.len() == 10 && without.heard_only("variant stat organisation bonus names unreadable")
+    made.words(["", "", "", "build_cost_ic", "reliability", "soft_attack", "maximum_speed"])
+    let recorder = Recorder.new()
+    assert stats_read(made, [PLANES[0]], mut recorder)?[0].values == all_of(wanted) && recorder.withheld.is_empty()
+    made.amount(0x1100 + LANE_STATS[9] * 8, 2_400_000)
+    let rows = stats_read(made, [PLANES[0]], mut recorder)?
+    assert rows[0].values[9].is_none() && rows[0].values[5] == .Some(84_000)
+    made.module(0x1000, 77, 1_000_000)
+    made.amount(0x1100 + LANE_STATS[9] * 8, 3_230_000)
+    let built = stats_read(made, [PLANES[0]], mut recorder)?
+    assert built[0].values[9] == .Some(3_230_000) && built[0].values[5] == .Some(84_000)
+}
+
+/// A memory whose lexer moves its table as soon as somebody has looked at the lexer once. The old table is gone then.
+layer engine.memory.Memory.Moving(move image: Made, moved: Made): engine.memory.Memory {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        let made = if looks.get() > 0 { moved } else { image }
+        if made_copy(made, address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let made = if looks.get() > 0 { moved } else { image }
+        let done = made_copy(made, address, mut to)
+        if address == PdxLexer.INITIALIZED_RVA.at { looks.set(looks.get() + 1) }
+        done
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !made_copy(if looks.get() > 0 { moved } else { image }, objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+test "a word that is read while the lexer moves is not trusted, and the next design reads the new table" {
+    let made = cost_made()
+    let wanted = COST_STATS
+    wanted[9] = 2_280_000
+    made.cost(wanted)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x2700, 1)
+    made.half(0x2700, 1)
+    made.amount(0x2708, -5_000)
+    made.words(["", "build_cost_ic"])
+    let moved_made = Made { rooms: made.rooms.clone() }
+    moved_made.room(0x7000, 64)
+    moved_made.text(0x7020, "build_cost_ic")
+    moved_made.word(PdxLexer.TOKEN_NAMES_RVA.at, 0x7000)
+    provide { engine.memory.Memory.Moving(made, moved_made), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<StatsRow> = []
+        let carry = NoCarry {}
+        let recorder = Recorder.new()
+        EquipmentVariant.walk_stats_carried([PLANES[0], PLANES[0]], mut rows, mut carry, mut recorder)?
+        assert rows[0].values == NOTHING && recorder.withheld.len() == 10 && recorder.heard_only("lexer changed during lookup")
+        assert rows[1].values == all_of(wanted)
+    }
+}
+
+test "a named bonus multiplies through its owner, and handles that name none need no owner" {
+    let world = MadeWorld.new(1)
+    let made = cost_made()
+    made.cost(COST_STATS)
+    for room in world.made.rooms { made.rooms.push(room.clone()) }
+    made.half(0x1000 + EquipmentVariant.CREATOR_LINK.offset, 1)
+    made.list(0x1000 + EquipmentVariant.NAMED_BONUSES.offset, 0x2700, 2)
+    made.half(0x2700, std.u32.MAX)
+    made.half(0x2704, std.u32.MAX)
+    let recorder = Recorder.new()
+    assert stats_read(made, [PLANES[0]], mut recorder)?[0].values == all_of(COST_STATS)
+
+    made.room(0x8000, 0x1000)
+    made.word(country_at(1) + engine.country.Country.PRODUCTION_STATUS.offset, 0x8000)
+    made.word(0x8000, ProductionStatus.VTABLE_RVA.at)
+    made.word(0x8000 + ProductionStatus.COUNTRY.offset, country_at(1))
+    made.list(0x8000 + COUNTRY_NAMED_BONUSES.offset, 0x8800, 1)
+    made.word(0x8800, NamedBonus.VTABLE_RVA.at)
+    made.word(0x8808, BonusSource.SPECIFIC_VTABLE_RVA.at)
+    made.half(0x8800 + NamedBonus.HANDLE.offset, 7)
+    made.list(0x8808 + BonusSource.STATS.offset, 0x8a00, 1)
+    made.half(0x8a00, 77)
+    made.amount(0x8a08, -10_000)
+    made.half(0x2704, 7)
+    let ownerless = Recorder.new()
+    assert stats_read(made, [PLANES[0]], mut ownerless)?[0].values == NOTHING && ownerless.withheld.len() == 10
+    made.room(engine.world.GameState.SINGLETON_RVA.at, 8)
+    made.word(engine.world.GameState.SINGLETON_RVA.at, MADE_STATE)
+    let ignored = Recorder.new()
+    assert stats_read(made, [PLANES[0]], mut ignored)?[0].values[9].is_none()
+    let cheaper = COST_STATS
+    cheaper[9] = 2_160_000
+    made.cost(cheaper)
+    assert stats_read(made, [PLANES[0]], mut recorder)?[0].values[9] == .Some(2_160_000)
+}
+
+test "either way of capping the reliability is the game's" {
+    for (kept, is_published) in [(100_000i64, true), (150_000, true), (120_000, false)] {
+        let made = planes_made(0x100)
+        made.amount(0x1c00 + TYPE_STATS + LANE_STATS[RELIABILITY] * 8, 150_000)
+        made.amount(0x1700 + LANE_STATS[RELIABILITY] * 8, kept)
+        let recorder = Recorder.new()
+        let rows = stats_read(made, [PLANES[1]], mut recorder)?
+        assert rows[0].values[5] == (if is_published { Option.Some(kept) } else { Option.None }) && rows[0].values[4] == .Some(42_000_000)
+        assert recorder.heard(5, "variant stat reliability disagrees with base definition") != is_published
+    }
+}
+
+test "a figure of the kind that cannot be read costs only its own" {
+    let whole = planes_made(0x100)
+    let hidden = 0x1c00 + TYPE_STATS + LANE_STATS[0] * 8
+    let split = Made { rooms: [
+        engine.memory.Stretch { address: 0x1000, bytes: whole.rooms[0].bytes[..hidden - 0x1000].to_vec() }
+        engine.memory.Stretch { address: hidden + 8, bytes: whole.rooms[0].bytes[hidden + 8 - 0x1000..].to_vec() }
+    ] }
+    split.with_defines(.Some(0x100), .Some(50_000))
+    let recorder = Recorder.new()
+    let rows = stats_read(split, [PLANES[1]], mut recorder)?
+    assert rows[0].values[0].is_none() && rows[0].values[4] == .Some(42_000_000) && rows[0].values[9] == .Some(2_400_000) && recorder.heard(0, BASE_UNREADABLE) && recorder.withheld.len() == 1
+}
+
+test "a design that was replaced since the list was read is left out, and its neighbour is not" {
+    let made = planes_made(0x100)
+    made.word(0x1008, (99u64 << 32) | VARIANT_TYPE)
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, 999)
+    let recorder = Recorder.new()
+    let rows = stats_read(made, PLANES, mut recorder)?
+    assert rows.len() == 1 && rows[0].variant == PLANES[1].id && rows[0].organisation.author == 412 && rows[0].values[4] == .Some(42_000_000)
+    assert recorder.withheld.len() == 10 && recorder.heard_only("variant identity changed before stat read")
+}
+
+/// Keeps the figures of one design, and counts how often it is asked.
+priv struct KeepsStats { kept: Option<([Option<i64>; 10], [Option<str>; 10])>, remembered: u64, asked: u64 }
+impl OrganisationCarry for KeepsStats {
+    fn fresh(mut _own: KeepsStats, _index: u64, _source: RegistryRow) -> bool fails { engine.memory.Refused } { false }
+    fn stats_carried(mut own: KeepsStats, _source_index: u64, _source: RegistryRow, _before: QuietToken, fingerprint: VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> {
+        own.asked += 1
+        if fingerprint.dlc_mask == .Some(0x100) && fingerprint.thrust_factor == .Some(50_000) { own.kept.clone() } else { .None }
+    }
+    fn remember_stats(mut own: KeepsStats, _index: u64, _source: RegistryRow, move _fingerprint: VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) {
+        own.remembered += 1
+        own.kept = .Some((values, refusals.clone()))
+    }
+}
+
+test "figures that were checked are kept, and those with a reason are checked again" {
+    let made = planes_made(0x100)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<StatsRow> = []
+        let carry = KeepsStats { kept: .None, remembered: 0, asked: 0 }
+        let recorder = Recorder.new()
+        EquipmentVariant.walk_stats_carried([PLANES[1]], mut rows, mut carry, mut recorder)?
+        assert carry.remembered == 1 && carry.asked == 1 && rows[0].variant == PLANES[1].id
+        EquipmentVariant.walk_stats_carried([PLANES[1]], mut rows, mut carry, mut recorder)?
+        assert carry.remembered == 1 && carry.asked == 2 && rows[0].values[3] == .Some(4_750_000)
+        let refused = KeepsStats { kept: .None, remembered: 0, asked: 0 }
+        EquipmentVariant.walk_stats_carried([PLANES[0]], mut rows, mut refused, mut recorder)?
+        assert refused.remembered == 0
+    }
+}

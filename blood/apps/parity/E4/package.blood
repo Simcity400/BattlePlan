@@ -1,0 +1,7 @@
+/// Our side of the comparison of unit E4: countries, factions, relations and wars over a recorded run of the game.
+Package {
+    name: "parity_e4"
+    entry: "parity_e4.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }]
+}

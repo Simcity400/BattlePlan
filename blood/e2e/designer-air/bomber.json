@@ -1,0 +1,25 @@
+{
+ "about": "A bomber in the plane designer: mission groups, one slot by category, its pictures and its role icons",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "equipment-designs/default"],
+  ["app", "widget", "Equipment Designs", "--option", "country=GER"],
+  ["app", "widget", "Equipment Designs", "--expand"],
+  {"row": "He 111", "in": "Equipment Designs"},
+  {"keep": "design"},
+  {"hover": "Module Slot: Main Armament", "in": "Equipment Designer"},
+  {"keep": "slot-hovered"},
+  {"click": "Module Slot: Engine Type", "in": "Equipment Designer"},
+  {"keep": "engines"},
+  {"click": "Back", "in": "Equipment Designer"},
+  {"click": "Select Icon", "in": "Equipment Designer"},
+  {"keep": "pictures"},
+  {"click": "Back", "in": "Equipment Designer"},
+  {"click": "Select Equipment Tag", "in": "Equipment Designer"},
+  {"keep": "role-icons"}
+ ]
+}

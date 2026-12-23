@@ -1,0 +1,18 @@
+{
+ "about": "The design teams of a tank and the hover of an upgrade",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "equipment-designs/default"],
+  ["app", "widget", "Equipment Designs", "--option", "country=GER"],
+  ["app", "widget", "Equipment Designs", "--expand"],
+  {"row": "Improved Heavy Tank", "in": "Equipment Designs"},
+  {"hover": "{\"l\":{\"tank_nsb_armor_upgrade\":1}}", "in": "Equipment Designer"},
+  {"keep": "upgrade-hovered"},
+  {"click": "Skoda Works-Prague", "in": "Equipment Designer"},
+  {"keep": "teams"}
+ ]
+}

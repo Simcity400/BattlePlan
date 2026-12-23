@@ -1,0 +1,195 @@
+/// Wings, their missions, and the losses that the game writes down.
+namespace parity_e7
+
+fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperands>, mut out: str) -> Vec<engine.air.AirWingSource> needs { engine.memory.Game } {
+    let all: Vec<engine.air.AirWingSource> = []
+    let operands = std.mem.replace(mut kept, .None) ?? engine.air.AirWingOperands.new()
+    for (is_scored, first, end) in [(true, 0u32, std.u32.MAX), (false, 0, std.u32.MAX), (false, 2, 9), (true, 9, 40)] {
+        let is_whole = is_scored && first == 0
+        if !is_whole && !every { continue }
+        operands.begin()
+        let references = engine.equipment.ScopedResolver.new()
+        let sources: Vec<engine.air.AirWingSource> = []
+        let names: Vec<u8> = []
+        // What the three callbacks say, in the order in which they are called.
+        let said: Shared<Mutex<str>> = Shared.new_mutex("")
+        let walk = engine.air.AirWing.walk_scored(state, first, end, is_scored, mut sources
+            { mut source, fields => {
+                let line = ""
+                if is_whole { push_wing_operands(mut source, fields, mut operands, mut references, mut names, mut line) }
+                line.push("wing seen ${source.pointer} ${source.pool} ${source.row.id}\n")
+                note(said, line)
+            } }
+            { wing, leaf => {
+                let line = "wing score $wing ${leaf.id}"
+                leaf.planes.cells(mut line)
+                line.push("\n")
+                say(mut line, "wing figures", engine.air.GameScoreInputs.read_wing(wing, leaf))
+                note(said, line)
+            } }
+            { slot, entry => note_owner(said, slot, entry) })
+        out.push(Shared.with_mutex(said) { mut text => std.mem.replace(mut text, "") })
+        Shared.release_mutex(move said)
+        out.push("wings")
+        walk.rows.cells(mut out)
+        walk.score.cells(mut out)
+        walk.has_ended.cells(mut out)
+        out.push(" ${operands.failures}\n")
+        if is_whole {
+            for row in sources { say(mut out, "wing", row) }
+            all = sources
+        } else {
+            for row in sources {
+                say_two(mut out, "wing again", (row.pointer, row.row.id), row.row.name)
+            }
+        }
+    }
+    kept = .Some(move operands)
+    all
+}
+
+priv fn note(said: Shared<Mutex<str>>, line: str) { Shared.with_mutex(said) { mut text => text.push(line) } }
+priv fn note_owner(said: Shared<Mutex<str>>, slot: u32, entry: Option<u64>) {
+    let line = ""
+    say_two(mut line, "wing owner", slot, entry)
+    note(said, line)
+}
+priv fn push_wing_operands(mut source: engine.air.AirWingSource, fields: engine.air.AirWingFields, mut operands: engine.air.AirWingOperands, mut references: engine.equipment.ScopedResolver, mut names: Vec<u8>, mut out: str) needs { engine.memory.Game } {
+    // As the collector does: what was not read ahead is read by itself.
+    let crew = if fields.crew.is_some() { fields.crew } else { crew_of(source.pointer) }
+    if crew is .Some(numbers) {
+        source.row.acquired_manpower = .Some(numbers[0])
+        source.row.exile_country = .Some(numbers[1])
+    }
+    let before = names.len()
+    let name = try engine.air.AirWing.push_name(source.pointer, fields.name_header, mut names)
+    match name {
+        .Ok(place) => {
+            source.row.name = .Some(place)
+            say_text(mut out, "wing name", names[place.start..place.start + place.length])
+        }
+        .Err(error) => {
+            names.truncate(before)
+            say(mut out, "wing name", engine.air.AirWing.NAME_REASONS[engine.air.AirWing.name_reason(error)])
+        }
+    }
+    let raid = operands.capture(source.pointer, source.pool, fields, mut source.row)
+    say(mut out, "wing raid", raid)
+    source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { engine.memory.read<u8>(source.pointer + exe.sites.after_strength(engine.air.AirWingReplacement.SETTING.offset)) }
+    let fuel = engine.air.AirWing.fuel_inputs(source.pointer, source.row, fields.fuel, mut references)
+    source.row.fuel_inputs = .Some(fuel)
+}
+
+priv fn crew_of(wing: u64) -> Option<[i32; 2]> needs { engine.memory.Game } {
+    let own = engine.memory.read<i32>(wing + engine.parts.AirWing.ACQUIRED_MANPOWER.offset)?
+    .Some([own, engine.memory.read<i32>(wing + exe.sites.after_strength(engine.parts.AirWing.EXILE_COUNTRY.offset))?])
+}
+
+fn push_wing_details(wings: [engine.air.AirWingSource], mut out: str) needs { engine.memory.Game } {
+    for wing in wings {
+        let pool = try engine.air.AirWing.equipment_pool(wing.pointer)
+        let sums = try engine.air.AirWing.read_cumulative(wing.pointer, wing.row)
+        let member = try engine.air.AirWing.read_wing_membership(wing.pointer, wing.row)
+        out.push("wing more")
+        sums.cells(mut out)
+        pool.cells(mut out)
+        member.cells(mut out)
+        out.push("\n")
+        for enemy in 0..3u8 {
+            let family = try engine.air.AirLossSites.selected_family(wing.pointer, enemy)
+            say(mut out, "wing family", family)
+        }
+    }
+}
+
+/// Countries whose lists stand as they did get their missions from before.
+struct Missions { held: Vec<HeldMissions> = [], said: str = "" }
+struct HeldMissions { root: u64, headers: Vec<u8>, rows: Vec<engine.air.AirRegionalMissionRegistration> }
+impl engine.air.AirRegionalMissionCarry for Missions {
+    fn plan(mut own: Missions, root: engine.air.AirRegionalMissionRoot) -> (u64, bool) {
+        let token: u64 = 0
+        while token < own.held.len() && own.held[token].root != root.address { token += 1 }
+        if token == own.held.len() { own.held.push(HeldMissions { root: root.address, headers: [], rows: [] }) }
+        let headers = root.headers.to_vec()
+        let is_same = own.held[token].headers == headers && root.canonical_slot % 3 != 0
+        if !is_same { own.held[token].rows.clear() }
+        own.said.push("plan ${root.address} ${root.canonical_slot}")
+        put_text(mut own.said, headers)
+        is_same.cells(mut own.said)
+        own.said.push("\n")
+        own.held[token].headers = move headers
+        (token, is_same)
+    }
+    fn held(own: Missions, token: u64) -> [engine.air.AirRegionalMissionRegistration] { own.held[token].rows.view_of() }
+    fn carried(mut own: Missions, token: u64) { own.said.push("carried $token\n") }
+    fn record(mut own: Missions, token: u64, registration: engine.air.AirRegionalMissionRegistration) { own.held[token].rows.push(registration) }
+    fn read(mut own: Missions, token: u64) {
+        let count = own.held[token].rows.len()
+        own.said.push("read $token $count\n")
+    }
+}
+
+fn push_missions(state: u64, sources: [engine.air.AirWingSource], mut carry: Missions, mut out: str) needs { engine.memory.Game } {
+    let wings = [engine.air.WingIdentity.new(source) for source in sources]
+    wings.sort_by_key { wing => wing.mission_pointer }
+    for i in 0..wings.len() {
+        if i % 7 != 0 { continue }
+        out.push("effective ${wings[i].effective_country()} ${wings[i].mission_pointer}")
+        wings[i].area.cells(mut out)
+        out.push("\n")
+    }
+    let fresh = engine.air.NoCarry.new()
+    for carries in [false, true] {
+        let rows: Vec<engine.air.AirRegionalMissionRow> = []
+        let walked = if carries { try engine.air.AirRegionalMission.walk(state, wings, mut rows, mut carry) } else { try engine.air.AirRegionalMission.walk(state, wings, mut rows, mut fresh) }
+        out.push(std.mem.replace(mut carry.said, ""))
+        match walked {
+            .Ok(_) => all(mut out, "mission", .Rows(rows.len()), rows)
+            .Err(refused) => {
+                say_two(mut out, "missions failed", refused.country_slot, refused.area)
+                say(mut out, "mission", refused.why)
+            }
+        }
+    }
+}
+
+fn push_losses(state: u64, sources: [engine.air.AirWingSource], found: [(u64, u32)], mut out: str) needs { engine.memory.Game } {
+    let count = try engine.air.AirLossSites.wing_count(state)
+    say(mut out, "loss wings", count)
+    let rows: Vec<engine.air.RosterRow> = []
+    let done = try engine.air.AirLossSites.roster(state, mut rows)
+    listed(mut out, "loss roster", done, rows)
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0
+    for nth in 0..sources.len() {
+        if nth % 23 != 0 { continue }
+        let wing = sources[nth].pointer
+        // Where the game remembers fights, or somewhere else.
+        let (receiver, area) = if found.len() == 0 { (sources[nth].row.owner_pointer, nth.to_u32() % 200) } else { found[nth / 23 * 7 % found.len()] }
+        let tags = [wing + 0x7c, wing + 0x80]
+        for (enemy, cause) in [(0u8, 0i32), (1, 1), (0, 2), (1, 3), (2, 0), (0, 9)] {
+            let family = (try engine.air.AirLossSites.selected_family(wing, enemy)).ok() ?? 3
+            let before = try engine.air.AirLossSites.before(state, receiver, area, enemy, cause, family)
+            out.push("loss before $receiver $area $enemy $cause")
+            before.cells(mut out)
+            out.push("\n")
+            if before is .Ok(snapshot) {
+                let change = try engine.air.AirLossSites.after_checked(singleton, state, snapshot)
+                say(mut out, "loss after", change)
+            }
+            say(mut out, "loss", engine.air.AirLossSites.gather(singleton, receiver, wing, sources[nth].row.region_pointer, enemy, cause, tags))
+            let opponent = try engine.air.AirLossSites.opponent(tags, enemy)
+            say(mut out, "loss opponent", opponent)
+        }
+    }
+    for family in [0u32, 3, 10, 17, 24, 30, 40, 44, 51, 58, 65, 71, 81, 88, 5] {
+        for cause in -1i32..8 {
+            let columns = try engine.air.AirLossSites.selected_indices(family, cause)
+            out.push("loss columns $family $cause")
+            match columns {
+                .Ok(found) => each(mut out, found)
+                .Err(refused) => refused.why.cells(mut out)
+            }
+            out.push("\n")
+        }
+    }
+}

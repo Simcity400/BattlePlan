@@ -1,3 +1,5 @@
+/// The game's object for a country, and where its parts lie. A constant with the name of a list or a text says where
+/// that begins.
 namespace engine.country
 
 @derive(Copy)
@@ -36,7 +38,7 @@ pub const Country.FOCUS_TREE: engine.memory.Field<Country, u64> = engine.memory.
 pub const Country.FOG_NETWORK_TABLE_COUNT: engine.memory.Field<Country, i32> = engine.memory.Field { offset: 0x484 }
 pub const Country.FUEL_STATUS: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x1580 }
 pub const Country.GRAPHICAL_CULTURE_2D: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0x1050 }
-pub const Country.ID: u64 = 8
+pub const Country.ID: engine.memory.Field<Country, u32> = engine.memory.Field { offset: 8 }
 pub const Country.INCOMING_ACTION_QUEUE: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0xff8 }
 pub const Country.INTELLIGENCE_AGENCY: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0xfc0 }
 pub const Country.INTEL_TABLE: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0xfe8 }
@@ -63,199 +65,10 @@ pub const Country.SURRENDER_TARGET: engine.memory.Field<Country, u32> = engine.m
 pub const Country.TECHNOLOGY_STATUS: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0xf60 }
 pub const Country.THEATRES: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x168 }
 pub const Country.VARIABLES: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x218 }
-pub const Country.VOLUNTEER_HOSTS: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x1428 }
+pub const Country.VOLUNTEER_HOSTS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x1428 }
 pub const Country.VOLUNTEER_HOSTS_COUNT: engine.memory.Field<Country, i32> = engine.memory.Field { offset: 0x1434 }
 pub const Country.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2864730 }
 pub const Country.WAR_OVERVIEW_CORE_STATES: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x4a8 }
 pub const Country.WAR_OVERVIEW_OFFSITE: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x1350 }
 pub const Country.WAR_SUPPORT: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x10d8 }
 pub const Country.WEEKLY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x760e30 }
-
-@derive(Copy)
-pub struct AppearanceGlobals { pub naming: NamingContext, pub links: engine.memory.List }
-
-pub struct AppearanceRow {
-    pub country: u32
-    pub subjects: engine.memory.List
-    pub rgba: [u32; 4]
-    pub ui_rgba: [u32; 4]
-    pub cosmetic_tag: Vec<u8>
-    pub name_tag: Vec<u8>
-    pub leader_ideology: Vec<u8>
-    pub leader_character: Option<u32>
-    pub graphical_culture: Vec<u8>
-    pub graphical_culture_2d: Vec<u8>
-    pub overlord: i32
-    pub old_names: Option<[Vec<u8>; 3]>
-    pub original_tag_reference: i32
-    pub original_tag: Option<RelationSubjectName>
-    pub original_tag_failure: Option<str>
-}
-
-@derive(Copy, Eq)
-pub struct CivilWarRow { pub country: u32, pub ordinal: u32, pub target: u32 }
-
-pub struct CoreSupplyAccessCache {}
-
-@derive(Eq)
-pub struct CounterInputsRow {
-    pub country: u32
-    pub pride_of_the_fleet: u64
-    pub owned_state_count: i32
-    pub controlled_state_count: i32
-    pub first_division: u64
-    pub state_rosters: Option<[RosterSpan; 3]>
-    pub leader_rosters: Option<[RosterSpan; 2]>
-    pub sent_expeditionaries: Option<RosterSpan>
-    pub roster_reason: Option<str>
-    pub neighbors: Option<RosterSpan>
-    pub mio_policies: Option<RosterSpan>
-    pub neighbor_reason: Option<str>
-    pub policy_reason: Option<str>
-    pub attack_modifiers: Option<[Option<i64>; 2]>
-    pub movement_modifiers: Option<[Option<i64>; 10]>
-    pub recruitment_modifiers: Option<[Option<i64>; 4]>
-    pub air_modifiers: Option<Vec<Option<i64>>>
-    pub air_combat_modifiers: Option<Vec<Option<i64>>>
-    pub mines_effect_reduction: Option<Option<i64>>
-    pub naval_detection: Option<Option<i64>>
-}
-
-@derive(Copy, Eq)
-pub struct CountryLinkRow { pub id: u32, pub canonical_slot: u32 }
-
-pub struct CountryReader {}
-
-@derive(Eq)
-pub struct CountryRow {
-    pub politics_witness: Option<(u32, Option<u32>)>
-    pub id: u32
-    pub canonical_slot: u32
-    pub tag: Vec<u8>
-    pub political_power_raw: Option<i64>
-    pub command_power_raw: i64
-    pub stability_raw: i64
-    pub war_support_raw: i64
-    pub convoys_raw: Option<i64>
-    pub peace_conference_participant: u8
-    pub manpower_residual: i32
-    pub border_land_doctrine_level: Option<i32>
-}
-
-@derive(Eq)
-pub struct LocalCountry { pub name: str, pub tag: str, pub cosmetic: str, pub original_or_own: str, pub group: Option<str> }
-
-@derive(Copy, Eq)
-pub enum MovementRelation { Friendly, Enemy, Neither }
-
-@derive(Copy)
-pub struct NamingContext { pub tags: engine.memory.List, pub dynamic_boundary: u32 }
-
-@derive(Eq)
-pub struct ReservedNamingRow {
-    pub tag: RelationSubjectName
-    pub name_tag: RelationSubjectName
-    pub cosmetic_tag: RelationSubjectName
-    pub leader_ideology: RelationSubjectName
-    pub group: Option<RelationSubjectName>
-    pub overlord: i32
-    pub autonomy: Option<RelationSubjectName>
-    pub built: u8
-    pub original_tag: Option<RelationSubjectName>
-    pub original_tag_failure: Option<str>
-    pub original_tag_reference: i32
-    pub dynamic_tag_boundary: i32
-    pub owned_state_count: Option<i32>
-    pub owned_state_count_failure: Option<str>
-    pub faction: Option<u64>
-    pub faction_failure: Option<str>
-}
-
-pub struct ReservedNamingWalk {
-    pub row: ReservedNamingRow
-    pub outcome: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub launch_states: Option<ReservedOwnedStates>
-    pub visibility: Option<ReservedVisibilityObservation>
-}
-
-pub struct ReservedVisibilityObservation {}
-
-pub struct RosterSnapshot {}
-
-@derive(Copy, Eq)
-pub struct SentVolunteerRow { pub country: u32, pub ordinal: u32, pub division: u64 }
-
-@derive(Copy, Eq)
-pub struct VolunteerHostRow {
-    pub country: u32
-    pub position: u32
-    pub host: u32
-    pub deployed_divisions: i32
-    pub air_capacity_modifier: Option<i64>
-}
-
-pub fn Country.cached_reserved_observation(game_state: u64) -> Option<engine.memory.ReservedCountry> needs { engine.memory.Game } { sys.missing() }
-pub fn Country.capture_appearance_original_tags(game_state: u64, mut rows: [AppearanceRow], mut names: Vec<u8>, mut used: u64, mut required: u64) needs { engine.memory.Game } { sys.missing() }
-pub fn Country.copy_links_and_roster(game_state: u64, mut out: Vec<u8>) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn Country.count_civil_wars(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.count_sent_volunteers(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.count_volunteer_hosts(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.dynamic_boundary() -> Option<u32> needs { engine.memory.Game } { sys.missing() }
-pub fn Country.has_core_supply_access(state: u64, owner_raw: u32, area: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.identity(pointer: u64, vtable: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.local_country(game_state: u64) -> Option<LocalCountry> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.movement_enemy(state: u64, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.movement_enemy_with(countries: CountryReader, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.movement_friendly(state: u64, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.movement_relation_with(countries: CountryReader, owner_raw: u32, target_raw: u32) -> MovementRelation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.observe_reserved_from_array(countries: engine.memory.List) -> engine.memory.ReservedCountry needs { engine.memory.Game } { sys.missing() }
-pub fn Country.read_country_naming_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.read_reserved_naming(game_state: u64, mut names: Vec<u8>) -> ReservedNamingWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Country.read_reserved_observation(game_state: u64) -> engine.memory.ReservedCountry needs { engine.memory.Game } { sys.missing() }
-pub fn Country.reserved_from_array(countries: engine.memory.List) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.river_crossing_against_with(countries: CountryReader, owner: engine.memory.Country, target_raw: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk(game_state: u64, mut output: Vec<CountryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_appearance_carrying(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>, carry: (AppearanceGlobals, engine.memory.Country, mut AppearanceRow) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_appearance(game_state: u64, dynamic_boundary: u32, mut output: Vec<AppearanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_civil_wars(game_state: u64, mut output: Vec<CivilWarRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_counter_inputs_carried(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>, carry: (engine.memory.Country, mut CounterRosters, mut EffectRosters) -> Option<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_counter_inputs_with_effect_rosters(game_state: u64, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, mut observed: Option<Result<CountryReader, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_links(game_state: u64, mut output: Vec<CountryLinkRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_sent_volunteers_buffer(game_state: u64, mut output: Vec<SentVolunteerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Country.walk_volunteer_hosts_with_air_buffer(game_state: u64, mut output: Vec<VolunteerHostRow>, air_modifiers: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache needs { engine.memory.Game } { sys.missing() }
-pub fn CoreSupplyAccessCache.has_access(mut cache: CoreSupplyAccessCache, owner_raw: u32, area: u64) -> bool fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.new(game_state: u64) -> CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.from_arrays(game_state: u64, parts: [engine.memory.List; 2]) -> CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.reserved(reader: CountryReader) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.reserved_observation(reader: CountryReader) -> engine.memory.ReservedCountry { sys.missing() }
-pub fn CountryReader.arrays(reader: CountryReader) -> [engine.memory.List; 2] { sys.missing() }
-pub fn CountryReader.count(reader: CountryReader) -> u32 { sys.missing() }
-pub fn CountryReader.known(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> { sys.missing() }
-pub fn CountryReader.at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.resolve(reader: CountryReader, raw: u32) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.verify_canonical_pointer(reader: CountryReader, pointer: u64, id: u32) -> Option<engine.memory.Country> { sys.missing() }
-pub fn CountryReader.of_pointer(reader: CountryReader, pointer: u64) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.link(reader: CountryReader, raw: u32) -> Option<u32> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.read_at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.read_physical_at(reader: CountryReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.field<T: engine.memory.Raw>(reader: CountryReader, pointer: u64, offset: u64) -> T fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.pointer(reader: CountryReader, pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.vtable(reader: CountryReader, pointer: u64, rva: exe.Rva, reason: str) fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryReader.diplomacy(reader: CountryReader, country: engine.memory.Country) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn ReservedVisibilityObservation.root(observation: ReservedVisibilityObservation) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn ReservedVisibilityObservation.faction(observation: ReservedVisibilityObservation) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn RosterSnapshot.try_with_capacity(slots: u64) -> RosterSnapshot { sys.missing() }
-pub fn RosterSnapshot.clear(mut snapshot: RosterSnapshot) { sys.missing() }
-pub fn RosterSnapshot.capture(mut snapshot: RosterSnapshot, roster: engine.memory.CountryLists, game_state: u64) -> bool needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.roster(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.CountryLists> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.capture_reserved_observation(mut snapshot: RosterSnapshot, game_state: u64, observation: engine.memory.ReservedCountry) needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.reserved(snapshot: RosterSnapshot, game_state: u64) -> Option<Result<engine.memory.Country, engine.memory.Refused>> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.reserved_observation(snapshot: RosterSnapshot, game_state: u64) -> Option<engine.memory.ReservedCountry> needs { exe.sites.Sites } { sys.missing() }
-pub fn RosterSnapshot.required(snapshot: RosterSnapshot) -> u64 { sys.missing() }
-pub fn RosterSnapshot.capacity(snapshot: RosterSnapshot) -> u64 { sys.missing() }
-pub fn RosterSnapshot.reserve(mut snapshot: RosterSnapshot, slots: u64) { sys.missing() }
-pub fn RosterSnapshot.allocated_bytes(snapshot: RosterSnapshot) -> u64 { sys.missing() }
-pub fn CountryRow.is_zero(row: CountryRow) -> bool { sys.missing() }

@@ -1,16 +1,104 @@
+/// The game's list of factions, and which country is a member of which.
 namespace engine.country
 
 @derive(Copy)
 pub struct FactionSystem {}
 
-pub const FactionSystem.EXTRACTED_RESOURCES: engine.memory.Field<FactionSystem, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
 pub const FactionSystem.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e2fd0 }
+pub const FactionSystem.FACTIONS: engine.memory.Field<FactionSystem, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const FactionSystem.EXTRACTED_RESOURCES: engine.memory.Field<FactionSystem, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
 
 @derive(Copy, Eq)
 pub struct MemberRow { pub country: u32, pub faction: u64, pub ordinal: u32 }
 
-pub fn FactionSystem.accounts(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionSystem.count_members(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionSystem.faction(roster: engine.memory.List, index: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionSystem.roster(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionSystem.walk_members(game_state: u64, mut output: Vec<MemberRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv fn faction_system(game_state: u64, missing: str, withheld: str, mismatch: str) -> engine.memory.Object<FactionSystem> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let system = object<FactionSystem>(object<engine.world.GameState>(game_state).expect(engine.world.GameState.FACTION_SYSTEM, missing)?)
+    if system.address == 0 { return refused(missing)? }
+    expect_table(system, FactionSystem.VTABLE_RVA, withheld, mismatch)?
+    system
+}
+
+/// The addresses of the factions.
+pub fn FactionSystem.roster(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let system = faction_system(game_state, "faction system unreadable or null", NO_MODULE, "faction system vtable mismatch")?
+    let .Some(factions) = system.list(FactionSystem.FACTIONS, 8) else { return refused("faction roster unreadable or invalid")? }
+    factions
+}
+
+/// The accounts of all countries with their factions, one of `FactionMemberStatus` each.
+pub fn FactionSystem.accounts(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mismatch = "faction account system vtable mismatch"
+    let system = faction_system(state, "faction account system unavailable", mismatch, mismatch)?
+    let .Some(accounts) = engine.memory.List.read(system.address.wrapping_add(FactionMemberStatus.ACCOUNTS.offset), FactionMemberStatus.STRIDE) else { return refused("faction account array invalid")? }
+    accounts
+}
+
+priv fn faction_pointer(roster: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "faction roster pointer unreadable or null"
+    let pointer = pointer_word(roster, index, missing)?
+    if pointer == 0 { return refused(missing)? }
+    pointer
+}
+/// The address and the number of a faction, which must differ from those before it.
+pub fn FactionSystem.faction(roster: engine.memory.List, index: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = faction_pointer(roster, index)?
+    let id = Faction.identity(pointer)?
+    for previous in 0..index {
+        let other = object<Faction>(faction_pointer(roster, previous)?)
+        let other_id = other.expect(Faction.REFERENCE, "faction handle unreadable")?
+        if other.address == pointer || other_id == id { return refused("duplicate faction pointer or handle")? }
+    }
+    (pointer, id)
+}
+
+/// Every member of every faction. The lists of the factions and what the countries say must agree.
+pub fn FactionSystem.walk_members(game_state: u64, mut output: Vec<MemberRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = FactionSystem.roster(game_state)?
+    let countries = CountryReader.new(game_state)?
+    let before = output.len()
+    for index in 0..roster.count {
+        let (faction, id) = FactionSystem.faction(roster, index)?
+        let .Some(members) = object<Faction>(faction).list(Faction.MEMBERS, 8) else { return refused("faction members unreadable or invalid")? }
+        for ordinal in 0..members.count {
+            let country = member_country(countries, game_state, members, ordinal)?
+            if faction_of(country.pointer)? != faction { return refused("country faction differs from membership roster")? }
+            if member_of(output[before..], country.id).is_some() { return refused("country has duplicate faction membership")? }
+            output.push(MemberRow { country: country.id, faction: id, ordinal })
+        }
+    }
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let faction = faction_of(country.pointer)?
+        let member = member_of(output[before..], country.id)
+        if faction == 0 && member.is_none() { continue }
+        if faction == 0 { return refused("faction member country has no faction")? }
+        let .Some(expected) = member else { return refused("country faction is missing from member roster")? }
+        if Faction.identity(faction)? != expected { return refused("country faction handle differs from member roster")? }
+    }
+}
+/// The faction that a country is a member of, among these rows.
+priv fn member_of(rows: [MemberRow], country: u32) -> Option<u64> {
+    for row in rows { if row.country == country { return .Some(row.faction) } }
+    .None
+}
+priv fn member_country(countries: CountryReader, game_state: u64, members: engine.memory.List, ordinal: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "faction member pointer unreadable or null"
+    let pointer = pointer_word(members, ordinal, missing)?
+    if pointer == 0 { return refused(missing)? }
+    let id = object<Country>(pointer).expect(Country.ID, "faction member country id unreadable")?
+    let country = if id == 0 { Country.read_reserved_observation(game_state).country()? } else { countries.resolve(id)? }
+    if country.pointer != pointer { return refused("faction member differs from canonical country object")? }
+    country
+}
+
+priv const MEMBER_DIPLOMACY: DiplomacyWords = DiplomacyWords {
+    unreadable: "country diplomacy unreadable or null"
+    null: "country diplomacy unreadable or null"
+    withheld: "module address overflow"
+    table: "country diplomacy vtable mismatch"
+    owner_unreadable: "country diplomacy owner differs from country"
+    owner: "country diplomacy owner differs from country"
+}
+priv fn faction_of(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    diplomacy_of(country, MEMBER_DIPLOMACY)?.expect(engine.parts.DiplomacyStatus.FACTION, "country faction pointer unreadable")?
+}

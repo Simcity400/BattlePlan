@@ -1,6 +1,234 @@
+/// Where the modifiers of ships come from: the terrain below them, their admiral's traits and the doctrines.
 namespace engine.ship
 
 @derive(Copy)
 pub struct ShipModifierSources {}
 
-pub fn ShipModifierSources.terrain(definition: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const WEAPON: Words = Words { withheld: "naval weapon source site withheld", mismatch: "naval weapon source identity mismatch" }
+priv const NO_ELEMENT: str = "naval weapon array element invalid"
+priv const NO_LIST: str = "naval weapon array invalid"
+
+/// `offset` behind an object that must be there.
+priv fn weapon_part(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if object == 0 || offset > std.u64.MAX - object { fail engine.memory.Refused { why: "naval weapon pointer invalid" } }
+    object + offset
+}
+priv fn weapon_global(place: exe.Rva) -> engine.memory.Object<NavalObject> needs { engine.memory.Game } fails { engine.memory.Refused } { the<NavalObject>(site(place, WEAPON.withheld)?) }
+/// The eight bytes at a place of the program, or at the start of an object.
+priv const FIRST_WORD: engine.memory.Field<NavalObject, u64> = engine.memory.Field { offset: 0 }
+priv const FIRST_HALF: engine.memory.Field<NavalObject, u32> = engine.memory.Field { offset: 0 }
+
+/// What a leader or a terrain adds to attack, defence and movement of one kind of unit.
+@derive(Copy)
+priv struct Adjuster {}
+priv const Adjuster.ATTACK: engine.memory.Field<Adjuster, i64> = engine.memory.Field { offset: 0x10 }
+priv const Adjuster.DEFENCE: engine.memory.Field<Adjuster, i64> = engine.memory.Field { offset: 0x18 }
+priv const Adjuster.MOVEMENT: engine.memory.Field<Adjuster, i64> = engine.memory.Field { offset: 0x20 }
+
+/// Attack and defence of an adjuster.
+priv fn adjuster_weights(address: u64) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let adjuster = the<Adjuster>(address)
+    let attack = naval(adjuster, Adjuster.ATTACK)?
+    [attack, naval(adjuster, Adjuster.DEFENCE)?]
+}
+priv fn adjuster_movement(address: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { naval(the<Adjuster>(address), Adjuster.MOVEMENT)? }
+
+/// A terrain keeps a modifier and an adjuster for all ships, and in a hash table others for single classes.
+priv const TERRAIN_MODIFIER: u64 = 0xa8
+priv const TERRAIN_ADJUSTER: u64 = 0x168
+priv const TERRAIN_CLASSES: engine.memory.Field<engine.parts.TerrainType, engine.memory.List> = engine.memory.Field { offset: 0x198 }
+priv const TERRAIN_CLASS_STRIDE: u64 = 0x110
+priv const TERRAIN_CLASS_MODIFIER: u64 = 0x28
+priv const TERRAIN_CLASS_ADJUSTER: u64 = 0xe8
+priv const TERRAIN_CLASS_TABLE: engine.memory.Field<engine.parts.TerrainType, engine.memory.Place> = engine.memory.Field { offset: 0x1b8 }
+
+/// A place in the table: how far it lies from where the class belongs, plus one, then the class and its index.
+@derive(Copy)
+priv struct ClassBucket {}
+priv const ClassBucket.STRIDE: u64 = 12
+priv const ClassBucket.DISTANCE: engine.memory.Field<ClassBucket, u8> = engine.memory.Field { offset: 0 }
+priv const ClassBucket.CLASS: engine.memory.Field<ClassBucket, u32> = engine.memory.Field { offset: 4 }
+priv const ClassBucket.INDEX: engine.memory.Field<ClassBucket, u32> = engine.memory.Field { offset: 8 }
+
+/// The game's own hash. It wraps on purpose.
+@overflow(wrap)
+priv fn class_hash(class: u32) -> u32 {
+    let first = ((class >> 16) ^ class) * 0x45d9f3b
+    let second = ((first >> 16) ^ first) * 0x45d9f3b
+    second ^ (second >> 16)
+}
+
+/// Where the modifier and the adjuster of a ship class lie in a terrain.
+priv fn terrain_class(terrain: u64, class: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = the<engine.parts.TerrainType>(terrain)
+    let header: [u8; 17] = [0; 17]
+    naval_bytes(kept, TERRAIN_CLASS_TABLE, mut header)?
+    let data = std.bytes.load_u64_le(header, 0)
+    let mask = std.bytes.load_u32_le(header, 12)
+    if mask == std.u32.MAX || (mask + 1) & mask != 0 { fail engine.memory.Refused { why: "naval terrain class hash invalid" } }
+    let extent = mask.to_u64() + 1 + header[16].to_u64()
+    let first = (class_hash(class) & mask).to_u64()
+    for probe in 1u64..=255 {
+        let index = first + probe - 1
+        if index >= extent { fail engine.memory.Refused { why: "naval terrain class hash extent invalid" } }
+        let bucket = the<ClassBucket>(weapon_part(data, index * ClassBucket.STRIDE)?)
+        if naval(bucket, ClassBucket.DISTANCE)?.to_u64() < probe { break }
+        if naval(bucket, ClassBucket.CLASS)? == class {
+            let at = naval(bucket, ClassBucket.INDEX)?
+            let entry = element_or(naval_list(kept, TERRAIN_CLASSES, TERRAIN_CLASS_STRIDE, NO_LIST)?, at, TERRAIN_CLASS_STRIDE, NO_ELEMENT)?
+            let modifier = weapon_part(entry, TERRAIN_CLASS_MODIFIER)?
+            return (modifier, weapon_part(entry, TERRAIN_CLASS_ADJUSTER)?)
+        }
+        if probe == 255 { fail engine.memory.Refused { why: "naval terrain class probe bound exceeded" } }
+    }
+    let modifier = weapon_part(terrain, TERRAIN_MODIFIER)?
+    (modifier, weapon_part(terrain, TERRAIN_ADJUSTER)?)
+}
+
+/// The terrain of a strategic region. A region without one of its own lies in the ocean.
+pub fn ShipModifierSources.terrain(definition: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ocean: Option<u64> = .None
+    terrain_kept(definition, mut ocean)?
+}
+/// The same, with the ocean remembered once it was looked for.
+priv fn terrain_kept(definition: u64, mut ocean: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    template_terrain(naval(the<engine.world.StrategicRegion>(definition), engine.world.StrategicRegion.TEMPLATE)?, mut ocean)?
+}
+
+@derive(Copy)
+priv struct RegionTemplate {}
+priv const RegionTemplate.TERRAIN: engine.memory.Field<RegionTemplate, u64> = engine.memory.Field { offset: 0x130 }
+
+priv fn template_terrain(template: u64, mut ocean: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = naval(the<RegionTemplate>(template), RegionTemplate.TERRAIN)?
+    if own != 0 && naval(the<engine.parts.TerrainType>(own), engine.parts.TerrainType.VALID)? != 0 {
+        check_table(own, engine.parts.TerrainType.VTABLE_RVA, WEAPON)?
+        return own
+    }
+    if ocean is .Some(terrain) { return terrain }
+    let terrain = ocean_terrain()?
+    ocean = .Some(terrain)
+    terrain
+}
+
+/// The name of the terrain that the game falls back to, five letters in the program.
+priv const OCEAN_NAME: exe.Rva = exe.Rva { at: 0x29f5b58 }
+@derive(Copy)
+priv struct TerrainRoot {}
+priv const TerrainRoot.TYPES: engine.memory.Field<TerrainRoot, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+
+priv fn ocean_terrain() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name: [u8; 5] = [0; 5]
+    naval_bytes(weapon_global(OCEAN_NAME)?, FIRST_WORD, mut name)?
+    let root = naval(weapon_global(engine.world.TerrainDatabase.SINGLETON_RVA)?, FIRST_WORD)?
+    let types = naval_list(the<TerrainRoot>(root), TerrainRoot.TYPES, 8, NO_LIST)?
+    let found: Option<u64> = .None
+    for index in 0..types.count {
+        let terrain = naval(the<NavalObject>(element_or(types, index, 8, NO_ELEMENT)?), FIRST_WORD)?
+        let kept = the<engine.parts.TerrainType>(terrain)
+        if naval(kept, engine.parts.TerrainType.VALID)? == 0 { continue }
+        check_table(terrain, engine.parts.TerrainType.VTABLE_RVA, WEAPON)?
+        if text_or(weapon_part(terrain, engine.parts.TerrainType.NAME.offset)?, "naval terrain name invalid")? == name {
+            if found.is_some() { fail engine.memory.Refused { why: "naval terrain duplicate fallback" } }
+            found = .Some(terrain)
+        }
+    }
+    let .Some(terrain) = found else { fail engine.memory.Refused { why: "naval terrain fallback absent" } }
+    terrain
+}
+
+/// What a leader adds for one kind of ship, sorted by the kind, and what he adds for all others.
+@derive(Copy)
+priv struct LeaderClasses { list: engine.memory.Field<engine.parts.NavyLeader, engine.memory.List>, stride: u64, others: u64 }
+priv const LEADER_MODIFIERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x148 }, stride: 0xd0, others: 0x188 }
+priv const LEADER_ADJUSTERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x130 }, stride: 0x38, others: 0x160 }
+@derive(Copy)
+priv struct LeaderClass {}
+priv const LeaderClass.SUBUNIT: engine.memory.Field<LeaderClass, i32> = engine.memory.Field { offset: 0x8 }
+priv const LeaderClass.VALUE: u64 = 0x10
+
+priv fn leader_class(leader: u64, subunit: u32, classes: LeaderClasses) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = naval_list(the<engine.parts.NavyLeader>(leader), classes.list, classes.stride, NO_LIST)?
+    let found: Option<u64> = .None
+    let before: Option<i32> = .None
+    for index in 0..list.count {
+        let entry = element_or(list, index, classes.stride, NO_ELEMENT)?
+        let of = naval(the<LeaderClass>(entry), LeaderClass.SUBUNIT)?
+        if before is .Some(last) && last >= of { fail engine.memory.Refused { why: "naval commander class order invalid" } }
+        before = .Some(of)
+        if of == subunit.to_i32() { found = .Some(weapon_part(entry, LeaderClass.VALUE)?) }
+    }
+    let others = weapon_part(leader, classes.others)?
+    found ?? others
+}
+
+/// The modifiers whose names are put together from a doctrine's: how much of it applies, and how strongly.
+priv const DOCTRINE_GENERATORS: [exe.Rva; 2] = [exe.Rva { at: 0x3439158 }, exe.Rva { at: 0x3439150 }]
+@derive(Copy)
+priv struct NameGenerator {}
+priv const NameGenerator.PREFIX: u64 = 0x10
+priv const NameGenerator.SUFFIX: u64 = 0x30
+/// The game's ring of modifier names. Its first node belongs to no modifier.
+priv const MODIFIER_NAMES: exe.Rva = exe.Rva { at: 0x30feba8 }
+@derive(Copy)
+priv struct NameNode {}
+priv const NameNode.BEFORE: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0 }
+priv const NameNode.NEXT: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0x8 }
+priv const NameNode.TOKEN: engine.memory.Field<NameNode, u32> = engine.memory.Field { offset: 0x10 }
+priv const NameNode.KEY: engine.memory.Field<NameNode, u32> = engine.memory.Field { offset: 0x14 }
+
+/// The game's table of words, while nobody adds to it.
+@derive(Copy)
+priv struct WordTable { table: u64, maximum: u32 }
+priv fn WordTable.read() -> WordTable needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if naval(weapon_global(engine.equipment.PdxLexer.WRITER_FLAG_RVA)?, FIRST_HALF)? != 0 { fail engine.memory.Refused { why: "naval doctrine lexer writer active" } }
+    let witness: [u8; 64] = [0; 64]
+    naval_bytes(the<NavalObject>(engine.equipment.PdxLexer.witness_address()?), FIRST_WORD, mut witness)?
+    let _ = engine.equipment.PreparedWitness.from_header(witness)?
+    let maximum = naval(weapon_global(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA)?, FIRST_HALF)?
+    WordTable { table: naval(weapon_global(engine.equipment.PdxLexer.TOKEN_NAMES_RVA)?, FIRST_WORD)?, maximum }
+}
+priv fn WordTable.word(words: WordTable, token: u32) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if token > words.maximum { fail engine.memory.Refused { why: "naval doctrine token outside dictionary" } }
+    text_or(weapon_part(words.table, token.to_u64() * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE)?, "naval doctrine token string invalid")?
+}
+
+/// The keys of the two modifiers of a doctrine. A name that no modifier has gives the key 0.
+priv fn doctrine_keys(selector: u32) -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let words = WordTable.read()?
+    let doctrine = words.word(selector)?
+    let names: [Vec<u8>; 2] = [[], []]
+    let generators = [naval(weapon_global(DOCTRINE_GENERATORS[0])?, FIRST_WORD)?, naval(weapon_global(DOCTRINE_GENERATORS[1])?, FIRST_WORD)?]
+    for lane in 0u64..2 {
+        names[lane] = text_or(weapon_part(generators[lane], NameGenerator.PREFIX)?, "naval doctrine prefix invalid")?
+        names[lane].push_bytes(doctrine)
+        names[lane].push_bytes(text_or(weapon_part(generators[lane], NameGenerator.SUFFIX)?, "naval doctrine suffix invalid")?)
+    }
+    let head = naval(weapon_global(MODIFIER_NAMES)?, FIRST_WORD)?
+    let keys: [u32; 2] = [0, 0]
+    let before = head
+    let node = naval(the<NameNode>(head), NameNode.NEXT)?
+    while node != head {
+        let entry = the<NameNode>(node)
+        if naval(entry, NameNode.BEFORE)? != before { fail engine.memory.Refused { why: "naval doctrine modifier dictionary link invalid" } }
+        let name = words.word(naval(entry, NameNode.TOKEN)?)?
+        for lane in 0u64..2 {
+            if name != names[lane] { continue }
+            if keys[lane] != 0 { fail engine.memory.Refused { why: "naval doctrine modifier key duplicate" } }
+            keys[lane] = naval(entry, NameNode.KEY)?
+        }
+        before = node
+        node = naval(entry, NameNode.NEXT)?
+    }
+    if naval(the<NameNode>(head), NameNode.BEFORE)? != before { fail engine.memory.Refused { why: "naval doctrine modifier dictionary link invalid" } }
+    keys
+}
+
+/// The keys of the doctrines that were asked for before.
+priv struct DoctrineKeys { known: Map<u32, [u32; 2]> }
+priv fn keys_of(mut kept: DoctrineKeys, selector: u32) -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if kept.known.lookup(selector) is .Some(keys) { return keys }
+    let keys = doctrine_keys(selector)?
+    let _ = kept.known.insert(selector, keys)
+    keys
+}

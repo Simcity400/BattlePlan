@@ -1,0 +1,199 @@
+/// What is read of a wing besides its row.
+namespace engine.air
+
+@derive(Copy, Eq)
+pub struct CumulativeRow { pub id: u64, pub accidents: i32, pub experience: i64 }
+
+/// What a wing has gathered since it was made.
+pub fn AirWing.read_cumulative(pointer: u64, wing: AirWingRow) -> CumulativeRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: pointer }
+    let why = "air wing cumulative field unreadable or address overflow"
+    CumulativeRow { id: wing.id, accidents: field(plane, engine.parts.AirWing.AIR_ACCIDENTS, why)?, experience: field(plane, engine.parts.AirWing.EXPERIENCE, why)? }
+}
+
+/// The kinds of plane that a wing is made of.
+pub fn AirWing.equipment_pool(pointer: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: pointer }
+    engine.equipment.EquipmentVariantPool.entries(plane.address_of(engine.parts.AirWing.EQUIPMENT_POOL))?
+}
+
+/// The theatre's group that a wing is in.
+@derive(Copy, Eq)
+pub struct WingMembership { pub wing: u64, pub group: u64 }
+
+pub fn AirWing.read_wing_membership(pointer: u64, wing: AirWingRow) -> WingMembership needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: pointer }
+    WingMembership { wing: wing.id, group: plane.expect(engine.parts.AirWing.GROUP_HANDLE, "air wing theatre group reference unreadable")? }
+}
+
+/// Why a wing has no name, as the collector counts them.
+pub const AirWing.NAME_REASONS: [str; 8] = ["air wing name native string header invalid", "air wing name native string data pointer null", "air wing name native string terminator invalid", "air wing name native string address or length overflow", "air wing name native string header or bytes unreadable", "air wing name arena capacity refused", "air wing name arena allocation failed", "air wing name arena demand or address overflow"]
+/// The place of a reason in that list. The last three are the Rust app's own and no longer happen.
+pub fn AirWing.name_reason(error: game.values.raids.operands.NameReadError) -> u64 {
+    match error {
+        .Header => 0
+        .NullPointer => 1
+        .Terminator => 2
+        .Overflow => 3
+        .Unreadable => 4
+    }
+}
+
+/// Puts the name of a wing behind `names`. `header` is a copy of the name's 32 bytes, if there is one.
+pub fn AirWing.push_name(pointer: u64, header: Option<[u8; 32]>, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } {
+    let at = pointer.wrapping_add(wing_field<u8>(engine.parts.AirWing.NAME.offset).offset)
+    let text = if header is .Some(copied) { engine.equipment.StoredString.from_whole_header(at, copied)? } else { engine.equipment.StoredString.read_whole(at)? }
+    let start = names.len()
+    if text.inline_bytes() is .Some(bytes) {
+        if bytes[text.len] != 0 { fail .Terminator }
+        names.push_bytes(bytes[..text.len])
+    } else {
+        let end = engine.memory.read<u8>(text.source() + text.len)
+        if end is .None { fail .Unreadable }
+        if end != .Some(0) { fail .Terminator }
+        engine.memory.push_bytes(text.source(), text.len, mut names, "") catch { engine.memory.Refused { .. } => fail .Unreadable }
+    }
+    engine.memory.Span { start, length: text.len }
+}
+
+/// The words of a wing's mission that decide what it burns. One that is missing is read when it is wanted.
+@derive(Copy, Eq)
+pub struct AirWingFuelWords {
+    pub base_fuel: Option<i64> = .None
+    pub mission_table: Option<u64> = .None
+    pub current_type: Option<i32> = .None
+    pub effective_aircraft: Option<i32> = .None
+    pub context_mode: Option<u8> = .None
+    pub wing_backlink: Option<u64> = .None
+    pub capacity_class: Option<i32> = .None
+}
+
+/// What the fuel of a wing depends on: its mission's planes when it flies one, or its base's room when it trains. What
+/// does not count for this wing stays empty, also when the game left something there.
+pub fn AirWing.fuel_inputs(wing: u64, row: AirWingRow, words: AirWingFuelWords, mut references: engine.equipment.ScopedResolver) -> engine.equipment.AirWingFuelInputs needs { engine.memory.Game } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    let mission = plane.part(MISSION)
+    let base_fuel = known_or(words.base_fuel, plane.address_of(wing_field<i64>(engine.parts.AirWing.BASE_FUEL.offset)))
+    let inputs = engine.equipment.AirWingFuelInputs { base_fuel, current_type: .None, effective_aircraft: .None, context_mode: .None, capacity_class: .None, override_resolved: .None }
+    let table = known_or(words.mission_table, mission.address)
+    if table is .None || table != exe.sites.at(engine.parts.AirMission.VTABLE_RVA) { return inputs }
+    inputs.current_type = known_or(words.current_type, mission.address_of(engine.parts.AirMission.CURRENT_TYPE))
+    let mode_at = mission.address_of(engine.parts.AirMission.CONTEXT_MODE)
+    let .Some(current) = inputs.current_type else { return inputs }
+    if current != 0 {
+        inputs.effective_aircraft = known_or(words.effective_aircraft, mission.address_of(engine.parts.AirMission.EFFECTIVE_AIRCRAFTS))
+        inputs.context_mode = known_or(words.context_mode, mode_at)
+        return inputs
+    }
+    let trains = row.mission_mask & engine.parts.AirMission.TRAINING_MASK != 0 && row.eligibility_veto == 0 && row.eligibility_counter <= row.eligibility_limit && row.planes > 0
+    if !trains { return inputs }
+    if row.base_override == 0 { inputs.override_resolved = .Some(false) }
+    else {
+        let away = try references.resolve(row.base_override)
+        if away is .Ok(found) { inputs.override_resolved = .Some(found.is_some()) }
+    }
+    if inputs.override_resolved == .Some(false) && known_or(words.wing_backlink, mission.address_of(engine.parts.AirMission.WING)) == .Some(wing) {
+        inputs.capacity_class = known_or(words.capacity_class, mission.address_of(engine.parts.AirMission.CAPACITY_CLASS))
+        inputs.context_mode = known_or(words.context_mode, mode_at)
+    }
+    inputs
+}
+priv fn known_or<T: engine.memory.Raw>(move known: Option<T>, address: u64) -> Option<T> needs { engine.memory.Memory } { if known.is_some() { known } else { engine.memory.read<T>(address) } }
+
+/// What a pool's planes are: their place in the game's list of kinds, and whether they are transports.
+@derive(Copy)
+priv struct PlaneKind { index: Option<u32>, is_transport: Option<bool> }
+
+/// Finds the kind of plane of each wing, and the raid that an idle transport wing flies. The kinds are kept as long as
+/// this is; pools and raids are forgotten by `begin`, before each walk.
+pub struct AirWingOperands {
+    priv pools: Map<u64, PlaneKind>
+    priv kinds: Map<u64, PlaneKind>
+    priv raids: Map<u64, Option<u64>>
+    priv database: PoolDatabase
+    priv references: engine.equipment.ScopedResolver
+    /// Wings for which one of the two could not be told.
+    pub failures: u64
+}
+
+pub fn AirWingOperands.new() -> AirWingOperands needs { exe.sites.Sites } {
+    AirWingOperands { pools: Map.new(), kinds: Map.new(), raids: Map.new(), database: PoolDatabase.new(), references: engine.equipment.ScopedResolver.new(), failures: 0 }
+}
+pub fn AirWingOperands.begin(mut operands: AirWingOperands) needs { exe.sites.Sites } {
+    operands.pools.clear()
+    operands.raids.clear()
+    let kept: Map<u64, PlaneKind> = Map.new()
+    operands.kinds.for_each { address, kind => if kind.index.is_some() && kind.is_transport.is_some() { kept.insert(address, kind) } }
+    operands.kinds = move kept
+    operands.database = PoolDatabase.new()
+    operands.references = engine.equipment.ScopedResolver.new()
+    operands.failures = 0
+}
+
+/// Fills `pool_subunit` and `raid_reference` of a wing's row. Answers the address of the raid, 0 for none, or `.None`
+/// when it was not asked for or cannot be told.
+pub fn AirWingOperands.capture(mut operands: AirWingOperands, wing: u64, pool: u64, fields: AirWingFields, mut row: AirWingRow) -> Option<u64> needs { engine.memory.Game } {
+    row.pool_subunit = .None
+    row.raid_reference = .None
+    let kind = operands.kind_of(pool, fields.pool_definition)
+    row.pool_subunit = kind.index
+    if kind.index.is_none() { operands.failures += 1 }
+    if row.mission_mask != 0 || row.eligibility_veto != 0 || row.eligibility_counter > row.eligibility_limit || kind.is_transport == .Some(false) { return .None }
+    if kind.is_transport.is_none() {
+        operands.failures += 1
+        return .None
+    }
+    let raw = known_or(fields.raid_reference, wing.wrapping_add(wing_field<u64>(engine.parts.AirWing.RAID_REFERENCE.offset).offset))
+    let raid = if raw is .Some(reference) { operands.raid_of(reference) } else { .None }
+    if raw is .Some(reference) && raid is .Some(pointer) { row.raid_reference = .Some(RaidReference { raw: reference, resolves: pointer != 0 }) }
+    else { operands.failures += 1 }
+    raid
+}
+
+/// The raid behind a reference, 0 when the game has forgotten it.
+priv fn AirWingOperands.raid_of(mut operands: AirWingOperands, reference: u64) -> Option<u64> needs { engine.memory.Game } {
+    if reference == 0 { return .Some(0) }
+    if operands.raids.lookup(reference) is .Some(known) { return known }
+    let found = (try operands.find_raid(reference)).ok()
+    operands.raids.insert(reference, found)
+    found
+}
+priv fn AirWingOperands.find_raid(mut operands: AirWingOperands, reference: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = operands.references.resolve(reference)? else { return 0 }
+    let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address }
+    let mismatch = "air wing raid identity mismatch"
+    let table = need(engine.memory.read<u64>(address), NO_OPERAND)?
+    if table != site(RaidInstance.VTABLE_RVA, "raid module overflow")? || raid.expect(RaidInstance.HANDLE, NO_OPERAND)? != reference || reference.to_u32() != RaidInstance.TYPE { return refused(mismatch)? }
+    address
+}
+priv const NO_OPERAND: str = "air transport operand unreadable or address overflow"
+
+priv fn AirWingOperands.kind_of(mut operands: AirWingOperands, pool: u64, known: Option<u64>) -> PlaneKind needs { engine.memory.Game } {
+    if operands.pools.lookup(pool) is .Some(kind) { return kind }
+    let unknown = PlaneKind { index: .None, is_transport: .None }
+    let from: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address: pool }
+    let definition = known_or(known, from.address_of(engine.parts.AirWingPool.DEFINITION))
+    let kind = if definition is .Some(address) { operands.kind_at(address) } else { unknown }
+    operands.pools.insert(pool, kind)
+    kind
+}
+priv fn AirWingOperands.kind_at(mut operands: AirWingOperands, address: u64) -> PlaneKind needs { engine.memory.Game } {
+    if operands.kinds.lookup(address) is .Some(kind) { return kind }
+    let found = try read_kind(engine.memory.Object { address }, mut operands.database)
+    let kind = if found is .Ok(known) { known } else { PlaneKind { index: .None, is_transport: .None } }
+    operands.kinds.insert(address, kind)
+    kind
+}
+priv fn read_kind(definition: engine.memory.Object<engine.army.SubUnitDefinition>, mut database: PoolDatabase) -> PlaneKind needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (token, is_real) = definition_header(definition)?
+    if !is_real { return PlaneKind { index: .Some(0), is_transport: .Some(false) } }
+    let index = need(engine.memory.read<i32>(definition.address.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.DATABASE_INDEX.offset))), NO_OPERAND)?
+    let flags = engine.memory.read<u32>(definition.address.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.AIR_FLAGS.offset)))
+    let entry = database.read()?.entry(index)?
+    if entry != definition.address {
+        let (other, other_is_real) = definition_header(engine.memory.Object { address: entry })?
+        if !other_is_real || other != token { return refused("air pool definition differs from its content database entry")? }
+    }
+    PlaneKind { index: .Some(index.to_u32()), is_transport: if index == 0 { .Some(false) } else if flags is .Some(bits) { .Some(bits & TRANSPORT_PLANE != 0) } else { .None } }
+}
+priv const TRANSPORT_PLANE: u32 = 0x10_0000

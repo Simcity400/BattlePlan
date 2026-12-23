@@ -1,3 +1,4 @@
+/// An entry of the game's lists of manpower: a country and how many of its people.
 namespace engine.country
 
 @derive(Copy)

@@ -1,16 +1,59 @@
+/// The kinds of raids, `CRaidDatabase`.
 namespace engine.world
 
 @derive(Copy)
 pub struct RaidDatabase {}
 
-pub const RaidDatabase.ADDITIONAL_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0xa28 }
+pub const RaidDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd448 }
 pub const RaidDatabase.DEFINITIONS: engine.memory.Field<RaidDatabase, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
 pub const RaidDatabase.DEFINITIONS_COUNT: engine.memory.Field<RaidDatabase, i32> = engine.memory.Field { offset: 0xbc }
-pub const RaidDatabase.ESSENTIAL_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0xa40 }
-pub const RaidDatabase.NODE_AMOUNT: engine.memory.Field<RaidDatabase, i32> = engine.memory.Field { offset: 0x28 }
-pub const RaidDatabase.NODE_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
-pub const RaidDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd448 }
-pub const RaidDatabase.TYPE_TOKEN: engine.memory.Field<RaidDatabase, u32> = engine.memory.Field { offset: 0x8 }
 pub const RaidDatabase.TYPE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29be3f8 }
+pub const RaidDatabase.TYPE_TOKEN: engine.memory.Field<RaidDatabase, u32> = engine.memory.Field { offset: 0x8 }
+pub const RaidDatabase.ADDITIONAL_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0xa28 }
+pub const RaidDatabase.ESSENTIAL_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0xa40 }
+pub const RaidDatabase.NODE_EQUIPMENT: engine.memory.Field<RaidDatabase, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const RaidDatabase.NODE_AMOUNT: engine.memory.Field<RaidDatabase, i32> = engine.memory.Field { offset: 0x28 }
 
-pub fn RaidDatabase.equipment_map(at: u64, unreadable: str, counted: (u64) -> () fails E, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+/// Calls `visit` with each node of a map of equipment, in the order of its keys. `counted` hears before how many
+/// nodes there are.
+pub fn RaidDatabase.equipment_map(at: u64, unreadable: str, counted: (u64) -> () fails E, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let head = node_link(at, 0, unreadable)?
+    let count = if at == 0 { refused(unreadable)? } else { some(engine.memory.read<u64>(at.wrapping_add(8)), unreadable)? }
+    if node_nil(head, unreadable)? != 1 { fail engine.memory.Refused { why: "raid equipment order sentinel invalid" } }
+    let node = node_link(head, engine.memory.TreeNode.LEFT.offset, unreadable)?
+    counted(count)?
+    for _ in 0..count {
+        if node == head || node_nil(node, unreadable)? != 0 { fail engine.memory.Refused { why: "raid equipment order ended early" } }
+        visit(node)?
+        let right = node_link(node, engine.memory.TreeNode.RIGHT.offset, unreadable)?
+        let steps: u64 = 0
+        if node_nil(right, unreadable)? == 0 {
+            node = right
+            loop {
+                let left = node_link(node, engine.memory.TreeNode.LEFT.offset, unreadable)?
+                if node_nil(left, unreadable)? != 0 { break }
+                node = left
+                steps += 1
+                if steps > count { fail engine.memory.Refused { why: "raid equipment order cycle" } }
+            }
+        } else {
+            let parent = node_link(node, engine.memory.TreeNode.PARENT.offset, unreadable)?
+            while node_nil(parent, unreadable)? == 0 && node == node_link(parent, engine.memory.TreeNode.RIGHT.offset, unreadable)? {
+                node = parent
+                parent = node_link(node, engine.memory.TreeNode.PARENT.offset, unreadable)?
+                steps += 1
+                if steps > count { fail engine.memory.Refused { why: "raid equipment order parent cycle" } }
+            }
+            node = parent
+        }
+    }
+    if node != head { fail engine.memory.Refused { why: "raid equipment order exceeds stored count" } }
+}
+priv fn node_link(node: u64, offset: u64, unreadable: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if node == 0 { return refused(unreadable)? }
+    some(engine.memory.read<u64>(node.wrapping_add(offset)), unreadable)?
+}
+priv fn node_nil(node: u64, unreadable: str) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if node == 0 { return refused(unreadable)? }
+    some(engine.memory.read<u8>(node.wrapping_add(engine.memory.TreeNode.NIL.offset)), unreadable)?
+}

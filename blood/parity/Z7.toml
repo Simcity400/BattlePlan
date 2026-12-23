@@ -1,0 +1,53 @@
+# The comparison compared: one small case of each kind that the exporter answers today. `our side` is the exporter itself, or
+# a stand-in that changes one value, given with --program. It is the pattern for a unit's own file.
+folders = []
+
+[[case]]
+name = "rows-of-ships"
+kind = "bytes"
+rust = ["reference", "rows", "Ships"]
+blood = ["rows", "Ships"]
+
+[[case]]
+name = "digests-of-42-days"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture8}"]
+blood = ["digests", "{recording:fixture8}"]
+
+[[case]]
+name = "cells-at-20-hours"
+kind = "cells"
+rust = ["reference", "cells", "{recording:fixture8}", "--hours", "{hours:fixture8.20}"]
+blood = ["cells", "{recording:fixture8}", "--hours", "{hours:fixture8.20}"]
+
+[[case]]
+name = "answers-of-one-dataset"
+kind = "answers"
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "land.army", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "land.army", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "content-of-vanilla"
+kind = "content"
+rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "passes-of-europe"
+kind = "passes"
+passes = "map world,post copy"
+rust = ["viewer", "--dump", "{recording:fixture8}", "--hour", "60759600", "--free-camera", "3150,420,1200,0,-60", "--width", "1280", "--height", "720", "--layers", "counters,labels,trees,borders,gradient,rivers,weather,orders,models,sprawl,buildings,rails", "--no-water", "--no-trees", "--no-shadows", "--postfx", "off", "--fog", "off", "--day-night", "off", "--game-dir", "{game:vanilla}", "--user-dir", "{user:vanilla}"]
+blood = ["passes", "{answer:passes-of-europe}"]
+files = ["picture.png", "scene.rgba16f"]
+
+[[case]]
+name = "reply-of-a-refusal"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "info", "{recording:old1}"]
+blood = ["recording", "info", "{recording:old1}"]
+
+[[case]]
+name = "reply-with-histories"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "branches", "{recording:joined7}"]
+blood = ["recording", "branches", "{recording:joined7}"]

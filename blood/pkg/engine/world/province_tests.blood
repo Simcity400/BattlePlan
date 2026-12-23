@@ -1,0 +1,389 @@
+/// Provinces: rows, what is taken over from hour to hour, names, battles and conflicts, with the cases of their Rust tests.
+namespace engine.world
+
+/// Where province `id` of `many_provinces` lies.
+priv fn place_of(id: u64) -> u64 { 0x2000 + (id - 1) * 0x200 }
+
+/// A game at 0x1000 with provinces of the state 89, which lies at 0x13000.
+priv fn many_provinces(count: u64, length: u64) -> Made {
+    let made = Made.new(0x1000, length)
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x1300, count.to_u32() + 1)
+    for id in 1..=count {
+        let at = place_of(id)
+        made.put_u64(0x1300 + id * 8, at)
+        made.put_u64(at, Province.VTABLE_RVA.at)
+        made.put_u32(at + Province.ID.offset, id.to_u32())
+        made.put_u64(at + Province.STATE.offset, 0x13000)
+        made.put_u32(at + Province.CONTROLLER.offset, std.u32.MAX - id.to_u32())
+        put_definition(mut made, at, id.to_u32(), 0xb000 + (id - 1) * 0x100)
+    }
+    put_state(mut made, 0x13000, 89, std.u32.MAX)
+    made
+}
+priv fn put_definition(mut made: Made, province: u64, id: u32, at: u64) {
+    made.put_u64(province + Province.DEFINITION.offset, at)
+    made.put_u32(at + ProvinceDefinition.ID.offset, id)
+    made.put_u8(at + ProvinceDefinition.TERRAIN_FLAGS.offset, (id % 4).to_u8())
+}
+priv fn put_state(mut made: Made, at: u64, id: u32, owner: u32) {
+    made.put_u64(at, State.VTABLE_RVA.at)
+    made.put_u32(at + State.ID.offset, id)
+    made.put_u32(at + State.OWNER.offset, owner)
+}
+
+test "a row holds the province, its state's owner and what gates its border" {
+    let made = many_provinces(3, 0x13000)
+    made.put_u32(place_of(2) + Province.CONTROLLER.offset, 0)
+    made.put_u64(place_of(2) + Province.STATE.offset, 0)
+    made.put_u64(place_of(1) + Province.CONTROLLER_AREA.offset, 0x5000)
+    made.put_u64(place_of(1) + Province.OWNER_AREA.offset, 0x6000)
+    made.put_i32(0xb000 + ProvinceDefinition.PORT_SEA.offset, 77)
+    for value in [std.i32.MAX, std.i32.MIN, -1, 0] {
+        made.put_i32(place_of(1) + Province.VICTORY_POINTS.offset, value)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            capture.walk(0x1000)?
+            assert capture.rows.len() == 3
+            assert capture.rows[0] == ProvinceRow { id: 1, state: 89, owner: std.u32.MAX, controller: std.u32.MAX - 1, victory_points: value, fort_positive: 0, move_gate: 0, port_sea: 77 }
+            assert capture.rows[1] == ProvinceRow { id: 2, state: 0, owner: 0, controller: 0, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0 }
+            assert capture.areas[0] == ProvinceControllerAreasPointers { province: 0x2000, definition: 0xb000, controller: 0x5000, owner: 0x6000 }
+            assert capture.areas[1] == ProvinceControllerAreasPointers { province: 0x2200, definition: 0xb100, controller: 0, owner: 0 }
+            assert capture.conflict_walk == ConflictWalk { outcome: .Rows(0), groups_len: 0, required_groups: 0 }
+        }
+    }
+    made.put_u64(place_of(1) + Province.OWNER_AREA.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        capture.walk(0x1000)?
+        assert capture.rows[0].move_gate == ProvinceRow.NULL_OWNER_AREA
+    }
+}
+
+test "provinces that are not there or not provinces are refused by name" {
+    for (at, word, why) in [
+        (place_of(1), 7u64, "province vtable mismatch")
+        (place_of(1) + Province.ID.offset, 9, "province id differs from slot")
+        (0x13000u64, 7, "state vtable mismatch")
+        (0x13000 + State.ID.offset, 0, "non-null state has zero id")
+        (place_of(2) + Province.DEFINITION.offset, 0, "province definition pointer invalid")
+        (0xb100 + ProvinceDefinition.ID.offset, 9, "province definition identity mismatch")
+        (place_of(3) + ACTIVE_BUILDINGS + 8, 0x1_0000_0000, "province building array invalid")
+        (0x1000 + GameState.PROVINCES.offset + 8, 0x1_0000_0001, "province table has no province slots")
+        (0x1000 + GameState.PROVINCES.offset, 0, "province array unreadable or invalid")
+    ] {
+        let made = many_provinces(3, 0x13000)
+        made.put_u64(at, word)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            assert why_of(try capture.walk(0x1000)) == why
+            assert capture.rows.is_empty() && capture.conflict_walk.outcome == unavailable(why)
+        }
+    }
+    for (hole, why) in [
+        (place_of(2) + Province.STATE.offset, "province state unreadable")
+        (place_of(2) + Province.CONTROLLER.offset, "province controller unreadable")
+        (0x13000u64 + State.OWNER.offset, "state owner unreadable")
+        (place_of(2) + Province.VICTORY_POINTS.offset, "province victory points unreadable")
+        (place_of(2) + Province.CONTROLLER_AREA.offset, "province movement fields unreadable")
+        (0xb000 + ProvinceDefinition.PORT_SEA.offset, "province definition fields unreadable")
+        (0x1300u64 + 3 * 8, "table pointer unreadable")
+    ] {
+        provide { engine.memory.Memory.Recorded(many_provinces(3, 0x13000).image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            assert why_of(try capture.walk(0x1000)) == why
+        }
+    }
+    let empty = many_provinces(2, 0x13000)
+    empty.put_u64(0x1308, 0)
+    empty.put_u64(0x1310, 0)
+    provide { engine.memory.Memory.Recorded(empty.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        assert why_of(try capture.walk(0x1000)) == "province table has no readable provinces"
+    }
+}
+
+/// Gives a province two buildings with these healthy levels and one template.
+priv fn put_forts(mut made: Made, province: u64, at: u64, first: i16, second: i16, weight: i32) {
+    made.put_list(province + ACTIVE_BUILDINGS, at, 2)
+    made.put_u64(at, at + 0x100)
+    made.put_u64(at + 8, at + 0x400)
+    for (building, healthy) in [(at + 0x100, first), (at + 0x400, second)] {
+        made.put_i16(building + Building.HEALTHY_LEVEL.offset, healthy)
+        made.put_u64(building + Building.TEMPLATE.offset, at + 0x800)
+    }
+    made.put_i32(at + 0x800 + engine.parts.BuildingTemplate.MOVEMENT_FORT_WEIGHT.offset, weight)
+}
+
+test "a fort is the sum of the levels times what each kind counts" {
+    for (first, second, weight, positive) in [(2i16, -1i16, 3i32, 1u8), (1, -1, 3, 0), (0, 0, 3, 0), (5, 0, 0, 0)] {
+        let made = many_provinces(2, 0x15000)
+        put_forts(mut made, place_of(1), 0x14000, first, second, weight)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            capture.walk(0x1000)?
+            assert capture.rows[0].fort_positive == positive && capture.rows[1].fort_positive == 0
+        }
+    }
+}
+
+/// 67 provinces. The third has a fort and no state. 10 and 11 lie in the state 90, 30 and 31 in the state 91.
+priv fn carried_game() -> Made {
+    let made = many_provinces(67, 0x20000)
+    made.put_u64(place_of(3) + Province.STATE.offset, 0)
+    made.put_u32(place_of(3) + Province.CONTROLLER.offset, 7)
+    put_forts(mut made, place_of(3), 0x15000, 1, 0, 1)
+    put_state(mut made, 0x13800, 90, 5)
+    put_state(mut made, 0x13a00 + 0x200, 91, 6)
+    for id in [10u64, 11] { made.put_u64(place_of(id) + Province.STATE.offset, 0x13800) }
+    for id in [30u64, 31] { made.put_u64(place_of(id) + Province.STATE.offset, 0x13c00) }
+    made
+}
+priv fn carrying() -> ProvinceCapture {
+    let capture = ProvinceCapture.new()
+    capture.is_carrying = true
+    capture
+}
+priv const TAKEN: Option<[u64; 2]> = .Some([3, 4])
+
+/// Whether a walk that takes nothing over gives the same.
+priv fn is_like_new(capture: ProvinceCapture) -> bool needs { engine.memory.Game } {
+    let full = ProvinceCapture.new()
+    if (try full.walk(0x1000)).is_err() { return false }
+    capture.rows == full.rows && capture.areas == full.areas && capture.conflicts == full.conflicts && capture.groups == full.groups && capture.conflict_walk == full.conflict_walk
+}
+
+test "marked provinces, marked states and provinces that moved are read again" {
+    let made = carried_game()
+    let capture = carrying()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { capture.walk_carrying(0x1000, TAKEN)? }
+    assert capture.province_store.counts() == ProvinceCarryCounts { read: 67, full: true }
+    assert capture.rows[2].fort_positive == 1 && capture.rows[2].fort_bunker == .Some(0)
+    made.put_u32(place_of(5) + Province.CONTROLLER.offset, 44)
+    made.put_u32(0x13800 + State.OWNER.offset, 8)
+    for id in [30u64, 31] { made.put_u64(place_of(id) + Province.STATE.offset, 0) }
+    for i in 0..0x200u64 {
+        let byte = made.bytes[place_of(4) - 0x1000 + i]
+        made.put_u8(0x17000 + i, byte)
+    }
+    made.put_i32(0x17000 + Province.VICTORY_POINTS.offset, 12)
+    made.put_u64(0x1300 + 4 * 8, 0x17000)
+    capture.province_store.marks = [5]
+    capture.province_store.state_marks = [91, 90]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        capture.walk_carrying(0x1000, TAKEN)?
+        let counts = capture.province_store.counts()
+        assert counts.read == 6 && counts.carried == 61 && !counts.quiet && !counts.full
+        assert capture.rows[4].controller == 44 && capture.rows[9].owner == 8 && capture.rows[10].owner == 8
+        assert (capture.rows[29].state, capture.rows[29].owner) == (0, 0)
+        assert capture.rows[3].victory_points == 12
+        assert is_like_new(capture)
+        capture.walk_carrying(0x1000, TAKEN)?
+        assert capture.province_store.counts().read == 0 && capture.province_store.counts().carried == 67
+        assert capture.carried_rows() == 67
+        assert is_like_new(capture)
+    }
+}
+
+test "a failed walk or an hour without marks lets nothing stand" {
+    let capture = carrying()
+    provide { engine.memory.Memory.Recorded(carried_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { capture.walk_carrying(0x1000, TAKEN)? }
+    let broken = carried_game()
+    broken.put_u64(place_of(10), 0)
+    capture.province_store.marks = [10]
+    provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try capture.walk_carrying(0x1000, TAKEN)) == "province vtable mismatch" }
+    assert !capture.province_store.holds() && capture.rows.is_empty()
+    provide { engine.memory.Memory.Recorded(carried_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for (take, is_full, holds_after) in [(TAKEN, true, true), (.None, true, false), (TAKEN, true, true), (.Some([3, 5]), true, true), (.Some([3, 5]), false, true)] {
+            capture.walk_carrying(0x1000, take)?
+            assert capture.province_store.counts().full == is_full
+            assert capture.province_store.holds() == holds_after
+        }
+        capture.province_store.force_full = true
+        capture.walk_carrying(0x1000, .Some([3, 5]))?
+        assert capture.province_store.counts().full
+        capture.province_store.set_building_take(.Some(1))
+        assert !capture.province_store.holds()
+        capture.walk_carrying(0x1000, .Some([3, 5]))?
+        assert is_like_new(capture)
+    }
+}
+
+test "areas of rows that were taken over are read again when asked" {
+    let made = carried_game()
+    let capture = carrying()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { capture.walk_carrying(0x1000, TAKEN)? }
+    made.put_u64(place_of(5) + Province.CONTROLLER_AREA.offset, 0x18000)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        capture.walk_carrying(0x1000, TAKEN)?
+        assert capture.areas[4].controller == 0
+        capture.refresh_carried_areas { id => id == 5 }?
+        assert capture.areas[4].controller == 0x18000
+        assert is_like_new(capture)
+        capture.walk_carrying(0x1000, TAKEN)?
+        assert capture.areas[4].controller == 0x18000
+    }
+}
+
+test "names are only those that were changed" {
+    let made = many_provinces(3, 0x13000)
+    for id in 1..=3u64 { made.put_u64(place_of(id) + Province.NAME_OVERRIDE.offset + 24, 15) }
+    let inside = place_of(2) + Province.NAME_OVERRIDE.offset
+    made.put_bytes(inside, [65, 0, 255, 0])
+    made.put_u64(inside + 16, 3)
+    let outside = place_of(3) + Province.NAME_OVERRIDE.offset
+    made.put_u64(outside, 0x9000)
+    made.put_u64(outside + 16, 6)
+    made.put_u64(outside + 24, 31)
+    made.put_bytes(0x9000, std.bytes.of_str("Sample"))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<NameRow> = []
+        let bytes: Vec<u8> = []
+        assert Province.walk_names(0x1000, mut rows, mut bytes) == ProvinceNames { outcome: .Rows(2), bytes_len: 9, required_bytes: 9 }
+        assert rows == [NameRow { province: 2, start: 0, len: 3 }, NameRow { province: 3, start: 3, len: 6 }]
+        assert bytes.view_of()[..3] == [65u8, 0, 255] && bytes.view_of()[3..] == std.bytes.of_str("Sample")
+    }
+    for (at, word) in [(place_of(3), 0u64), (place_of(3) + Province.ID.offset, 4), (outside + 16, 32), (outside, 0), (0x9006, 1)] {
+        let broken = Made { base: made.base, bytes: made.bytes.clone(), beside: [] }
+        broken.put_u64(at, word)
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows: Vec<NameRow> = []
+            let bytes: Vec<u8> = []
+            let names = Province.walk_names(0x1000, mut rows, mut bytes)
+            assert names.outcome.count() == 0 && names.outcome != .Rows(0) && bytes.is_empty()
+        }
+    }
+    let empty = many_provinces(1, 0x13000)
+    empty.put_u64(0x1308, 0)
+    provide { engine.memory.Memory.Recorded(empty.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<NameRow> = []
+        let bytes: Vec<u8> = []
+        assert Province.walk_names(0x1000, mut rows, mut bytes).outcome == unavailable("province names census contains no provinces")
+    }
+}
+
+/// Provinces 1 and 2. The second has a battle at sea, one on land and another at sea.
+priv fn battles() -> Made {
+    let made = many_provinces(2, 0x13000)
+    made.put_list(place_of(2) + Province.COMBATS.offset, 0x4000, 3)
+    for (i, combat, kind, handle) in [(0u64, 0x5000u64, engine.ship.NavalCombat.VTABLE_RVA, 7u64 << 32 | 4713), (1, 0x5200, engine.army.LandCombat.VTABLE_RVA, 9u64 << 32 | 62), (2, 0x5100, engine.ship.NavalCombat.VTABLE_RVA, 8u64 << 32 | 4713)] {
+        made.put_u64(0x4000 + i * 8, combat)
+        made.put_u64(combat, kind.at)
+        made.put_u64(combat + 0x18, handle)
+    }
+    made
+}
+priv fn walked_battles(made: Made, listed: Option<[u32]>) -> (DirectCombatsWalk, Vec<DirectCombatsRow>, Vec<u64>, Vec<u8>) {
+    let rows: Vec<DirectCombatsRow> = []
+    let handles: Vec<u64> = []
+    let kinds: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let walk = Province.walk_direct_combats(0x1000, mut rows, mut handles, mut kinds, listed)
+        (walk, move rows, move handles, move kinds)
+    }
+}
+
+test "every battle keeps its place and its kind, also when provinces are listed" {
+    let made = battles()
+    let (walk, rows, handles, kinds) = walked_battles(made, .None)
+    assert walk == DirectCombatsWalk { outcome: .Rows(1), required: 3 }
+    assert rows == [DirectCombatsRow { province: 2, combats: [0, 3] }]
+    assert handles == [7u64 << 32 | 4713, 9u64 << 32 | 62, 8u64 << 32 | 4713]
+    assert kinds == [Province.COMBAT_NAVAL, Province.COMBAT_LAND, Province.COMBAT_NAVAL]
+    let numbers: Vec<u32> = [1, 2]
+    let listed = walked_battles(made, .Some(numbers.view_of()))
+    assert listed.0 == walk && listed.1 == rows && listed.2 == handles && listed.3 == kinds
+    let first: Vec<u32> = [1]
+    let outside: Vec<u32> = [3]
+    let none: Vec<u32> = []
+    assert walked_battles(made, .Some(none.view_of())).0.outcome == .Rows(0)
+    assert walked_battles(made, .Some(outside.view_of())).0.outcome == unavailable("province combat listed province outside census")
+    made.put_u64(0x5200, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    assert walked_battles(made, .None).3[1] == Province.COMBAT_BORDER_WAR
+    made.put_u64(0x5200, 1)
+    let unknown = walked_battles(made, .None)
+    assert unknown.0.outcome == unavailable("province combat class unknown") && unknown.2.is_empty() && unknown.3.is_empty()
+    made.put_u64(place_of(2), 0)
+    assert walked_battles(made, .Some(first.view_of())).0.outcome == .Rows(0)
+}
+
+/// Province 2 of three has a border conflict between the groups 57 and 58, of which only 57 is at war over it.
+priv fn conflicted() -> Made {
+    let made = many_provinces(3, 0x1c000)
+    let province = place_of(2)
+    made.put_i32(0xb100 + ProvinceDefinition.PORT_SEA.offset, 77)
+    made.put_u64(province + Province.OWNER_AREA.offset, 0x12000)
+    made.put_u64(province + Province.BORDER_CONFLICT_TREE.offset, 0x11000)
+    made.put_u64(province + Province.BORDER_CONFLICT_COUNT.offset, 1)
+    for link in [0u64, 8, 0x10] {
+        made.put_u64(0x11000 + link, 0x11040)
+        made.put_u64(0x11040 + link, 0x11000)
+    }
+    made.put_u8(0x11000 + engine.memory.TreeNode.NIL.offset, 1)
+    made.put_u64(0x11040 + engine.memory.TreeNode.PAYLOAD.offset, 0x11100)
+    made.put_u64(0x11100, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    let kind = game.values.native.orders_group.REFERENCE_TYPE.to_u64()
+    made.put_u64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8, 0x1b000)
+    made.put_u64(0x1b008, 0x1b100)
+    made.put_u32(0x1b010, 2)
+    made.put_u32(0x1b014, 7)
+    made.put_u8(0x1b018, 5)
+    made.put_u8(0x1b100 + 13 * 0x18 + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    for (side, from, group, id, border_war) in [(0x17000u64, engine.army.LandCombat.DEFENDER.offset, 0x19000u64, 57u64, 1u64), (0x18000, engine.army.LandCombat.ATTACKER.offset, 0x1a000, 58, 0)] {
+        made.put_u64(0x11100 + from, side)
+        made.put_u64(side, engine.parts.LandBorderWarCombatant.VTABLE_RVA.at)
+        let handle = id << 32 | kind
+        made.put_u64(side + SIDE_GROUP, handle)
+        made.put_u64(group, engine.army.OrdersGroup.VTABLE_RVA.at)
+        made.put_u64(group + engine.army.OrdersGroup.HANDLE.offset, handle)
+        made.put_u64(group + engine.army.OrdersGroup.BORDER_WAR.offset, border_war)
+        let hash = (handle << 32 | handle >> 32).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let cell = 0x1b100 + (((hash >> 32) ^ hash) & 7) * 0x18
+        made.put_u8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        made.put_u64(cell + engine.parts.ReferenceBucket.TYPE.offset, handle)
+        made.put_u64(cell + engine.parts.ReferenceBucket.OBJECT.offset, group)
+    }
+    made
+}
+
+test "a conflict names the groups that are at war over the border" {
+    let made = conflicted()
+    let handle = 57u64 << 32 | game.values.native.orders_group.REFERENCE_TYPE.to_u64()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        capture.walk(0x1000)?
+        assert (capture.rows[1].move_gate, capture.rows[1].port_sea) == (ProvinceRow.BORDER_CONFLICT, 77)
+        assert capture.rows[0].move_gate == ProvinceRow.NULL_OWNER_AREA
+        assert capture.conflict_walk == ConflictWalk { outcome: .Rows(1), groups_len: 1, required_groups: 1 }
+        assert capture.conflicts == [ConflictRow { province: 2, groups_start: 0, groups_len: 1 }]
+        assert capture.groups == [handle]
+    }
+    made.put_u64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + game.values.native.orders_group.REFERENCE_TYPE.to_u64() * 8, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        capture.walk(0x1000)?
+        assert capture.conflicts == [ConflictRow { province: 2, groups_start: 0, groups_len: 0 }]
+    }
+}
+
+test "a broken conflict fails alone, and a sound one is read every hour" {
+    for (at, word) in [(place_of(2) + Province.BORDER_CONFLICT_COUNT.offset, 2u64), (0x11018, 0), (0x11100, 0)] {
+        let made = conflicted()
+        made.put_u64(at, word)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            capture.walk(0x1000)?
+            assert capture.rows.len() == 3 && capture.conflicts.is_empty() && capture.groups.is_empty()
+            assert capture.conflict_walk.outcome.count() == 0 && capture.conflict_walk.outcome != .Rows(0)
+        }
+    }
+    let made = conflicted()
+    let capture = carrying()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { capture.walk_carrying(0x1000, TAKEN)? }
+    made.put_u64(0x1a000 + engine.army.OrdersGroup.BORDER_WAR.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        capture.walk_carrying(0x1000, TAKEN)?
+        assert capture.province_store.counts().read == 1 && capture.province_store.counts().carried == 2
+        assert capture.groups.len() == 2
+        assert is_like_new(capture)
+    }
+}

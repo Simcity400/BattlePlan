@@ -1,0 +1,68 @@
+/// The border conflicts in a province: which groups of divisions are at war over a border there.
+namespace engine.world
+
+/// The groups of a province in conflict: where they begin, and how many there are.
+@derive(Copy, Eq)
+pub struct ConflictRow { pub province: u32, pub groups_start: u64, pub groups_len: u64 }
+
+@derive(Eq)
+pub struct ConflictWalk { pub outcome: engine.memory.Outcome, pub groups_len: u64, pub required_groups: u64 }
+
+/// Where a side of a battle keeps its group.
+priv const SIDE_GROUP: u64 = 0x4e8
+
+/// Pushes the row of a province with a conflict, and its groups in the order in which they are met.
+priv fn push_conflicts(province: engine.memory.Object<Province>, number: u32, mut rows: Vec<ConflictRow>, mut groups: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = province.expect(Province.BORDER_CONFLICT_COUNT, "border conflict size unreadable")?
+    let head = province.expect(Province.BORDER_CONFLICT_TREE, "border conflict pointer unreadable")?
+    let combats = [site(engine.army.LandCombat.VTABLE_RVA, NO_TABLE)?, site(engine.parts.LandBorderWarCombat.VTABLE_RVA, NO_TABLE)?]
+    let sides = [site(engine.army.LandCombatant.VTABLE_RVA, NO_TABLE)?, site(engine.parts.LandBorderWarCombatant.VTABLE_RVA, NO_TABLE)?]
+    let kinds = [site(engine.army.OrdersGroup.VTABLE_RVA, NO_TABLE)?, site(engine.parts.ArmyGroup.VTABLE_RVA, NO_TABLE)?]
+    let start = groups.len()
+    each_conflict(head, count, "") { combat =>
+        if !is_one_of(combat, combats) { fail engine.memory.Refused { why: "border conflict combat identity mismatch" } }
+        for from in [engine.army.LandCombat.DEFENDER.offset, engine.army.LandCombat.ATTACKER.offset] {
+            let side = some(engine.memory.read<u64>(combat.wrapping_add(from)), "border conflict pointer unreadable")?
+            if !is_one_of(side, sides) { fail engine.memory.Refused { why: "border conflict combat side identity mismatch" } }
+            let reference = some(engine.memory.read<u64>(side.wrapping_add(SIDE_GROUP)), "border conflict side reference unreadable")?
+            let found = engine.equipment.ReferenceRegistry.resolve(reference)?
+            let .Some(group) = found else { continue }
+            let handle = conflict_group(group, kinds)?
+            if handle is .Some(handle) && !has(groups.view_of()[start..], handle) { groups.push(handle) }
+        }
+    }?
+    rows.push(ConflictRow { province: number, groups_start: start, groups_len: groups.len() - start })
+}
+priv fn is_one_of(pointer: u64, tables: [u64; 2]) -> bool needs { engine.memory.Game } {
+    let own = if pointer == 0 { 0u64 } else { engine.memory.read<u64>(pointer) ?? 0 }
+    own != 0 && (own == tables[0] || own == tables[1])
+}
+priv fn has(handles: [u64], handle: u64) -> bool {
+    for one in handles { if one == handle { return true } }
+    false
+}
+
+/// The handle of a group of divisions that is at war over a border.
+priv fn conflict_group(group: u64, kinds: [u64; 2]) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = some(engine.memory.read<u64>(group), "border conflict group identity unreadable")?
+    if own != kinds[0] && own != kinds[1] { return .None }
+    let object = engine.memory.Object<engine.army.OrdersGroup> { address: group }
+    let handle = object.expect(engine.army.OrdersGroup.HANDLE, "border conflict group handle unreadable")?
+    if handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { fail engine.memory.Refused { why: "border conflict group handle type mismatch" } }
+    if object.expect(engine.army.OrdersGroup.BORDER_WAR, "border conflict group border war unreadable")? == 0 { .None } else { .Some(handle) }
+}
+
+/// Calls `visit` with each battle of a set of border conflicts. `of` begins the reasons: "" or "state ".
+priv fn each_conflict(head: u64, count: u64, of: str, visit: u64 -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    engine.memory.walk_set(head, count) { combat => visit(combat)? } catch {
+        engine.memory.SetError.NullLink => fail engine.memory.Refused { why: "${of}border conflict tree link null" }
+        engine.memory.SetError.UnreadableNode => fail engine.memory.Refused { why: "${of}border conflict tree node unreadable" }
+        engine.memory.SetError.InvalidHead => fail engine.memory.Refused { why: "${of}border conflict tree head is not its sentinel" }
+        engine.memory.SetError.ForeignSentinel => fail engine.memory.Refused { why: "${of}border conflict tree reached a foreign sentinel" }
+        engine.memory.SetError.ExcessNodes => fail engine.memory.Refused { why: "${of}border conflict tree exceeds its size" }
+        engine.memory.SetError.MissingNodes => fail engine.memory.Refused { why: "${of}border conflict tree shorter than its size" }
+        engine.memory.SetError.Cycle => fail engine.memory.Refused { why: "${of}border conflict tree links cycle" }
+        engine.memory.SetError.BudgetOverflow => fail engine.memory.Refused { why: "${of}border conflict traversal budget overflow" }
+        _ => ?
+    }
+}

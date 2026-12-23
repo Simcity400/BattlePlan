@@ -1,0 +1,24 @@
+{
+ "about": "A tank maker: its tree of traits, a trait hovered, the attributes scrolled, the history and the policies",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "industrial-organisations/default"],
+  ["app", "widget", "Industrial Organisations", "--option", "country=GER"],
+  ["app", "widget", "Industrial Organisations", "--expand"],
+  {"row": "Henschel", "in": "Industrial Organisations"},
+  {"keep": "traits"},
+  {"hover": "Involve Henschel in Special Projects", "in": "Military Industrial Organisation"},
+  {"keep": "trait-hovered"},
+  {"hover": "Cutting Corners", "in": "Military Industrial Organisation"},
+  {"keep": "policy-hovered"},
+  {"click": "History", "in": "Military Industrial Organisation"},
+  {"keep": "history"},
+  {"click": "Traits", "in": "Military Industrial Organisation"},
+  {"click": "Cutting Corners", "in": "Military Industrial Organisation"},
+  {"keep": "policies"}
+ ]
+}
