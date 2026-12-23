@@ -1,0 +1,318 @@
+use super::*;
+use crate::made::Random;
+use engine_executable::modifier_keys as keys;
+use engine_native::{ccharacter, ccountry_intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant, creference_registry as registry, crelation::status as relation, cstrategic_region, cunit_leader, modifier_definition as md};
+use engine_native_parts::{cdiplomacy_status_layout as diplomacy, cland_border_war_combat as border, cland_border_war_combatant, cstatic_modifier, cterrain_type};
+use engine_sites::{Rva, after_strength};
+use std::collections::{BTreeMap, BTreeSet};
+
+const AREA: std::ops::Range<usize> = 0x5000_0000_0000..0x5100_0000_0000;
+const KEYS: [u32; 12] = [
+    keys::NAVAL_SPEED_FACTOR, keys::NAVAL_RANGE, keys::NAVAL_RANGE_FACTOR, keys::NAVY_WEATHER_PENALTY, keys::UNDERWAY_REPLENISHMENT_RANGE_FACTOR, keys::SPOTTING_CHANCE_AGAINST,
+    keys::NAVAL_MINES_EFFECT_REDUCTION, keys::NAVY_ORG, keys::NAVY_ORG_FACTOR, keys::MAX_ORGANISATION, keys::NAVAL_CRITICAL_EFFECT_FACTOR, 0x300,
+];
+const BATTLE: u64 = 98;
+const FIXED_MODIFIERS: Rva = Rva(0x033d_e590);
+const NAVAL_BODY: Rva = Rva(0x02a5_6e70);
+const NUMBERS: [(Rva, i64, i64); 8] = [
+    (transports::BASE_SPEED_RVA, 50_000, 300_000), (Rva(0x033e_1d68), 0, 150_000), (Rva(0x033e_1000), 0, 40_000), (Rva(0x033e_1088), 30_000, 100_000), (Rva(0x033e_2200), 0, 90_000),
+    (Rva(0x033d_f978), -100_000, 0), (Rva(0x033d_fa08), -100_000, 0), (Rva(0x033d_fbc0), 0, 200_000),
+];
+
+pub struct Grafted<'a, M> { inner: &'a M, objects: Vec<(usize, Vec<u8>)>, changed: BTreeMap<usize, u8> }
+impl<M: Memory> Memory for Grafted<'_, M> {
+    fn copy(&self, address: usize, to: &mut [u8]) -> bool {
+        if to.is_empty() { return true }
+        let Some(end) = address.checked_add(to.len()) else { return false };
+        if AREA.contains(&address) {
+            let nth = self.objects.partition_point(|object| object.0 <= address);
+            let Some((start, bytes)) = nth.checked_sub(1).map(|nth| &self.objects[nth]) else { return false };
+            let Some(part) = bytes.get(address - start..end - start) else { return false };
+            to.copy_from_slice(part);
+            return true;
+        }
+        if !self.inner.copy(address, to) && self.changed.range(address..end).count() != to.len() { return false }
+        for (at, value) in self.changed.range(address..end) { to[at - address] = *value }
+        true
+    }
+    fn prefetch(&self, _address: usize, _len: usize) {}
+}
+
+struct Graft<'a, M> { memory: Grafted<'a, M>, base: usize, r: Random, battles: Vec<(u64, usize)> }
+
+pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Grafted<'_, M> {
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), battles: Vec::new() };
+    let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
+    let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
+    let mut owners = Vec::new();
+    let (mut fleets, mut tasks) = (Vec::new(), Vec::new());
+    for &country in &known {
+        let own = g.read_list(country.pointer + ccountry::FLEETS);
+        if !own.is_empty() { owners.push(country) }
+        for &fleet in &own { tasks.extend(g.read_list(fleet + cfleet::TASK_FORCES)) }
+        fleets.extend(own);
+    }
+    let ships: Vec<usize> = tasks.iter().flat_map(|task| g.read_list(task + ctask_force::SHIPS)).collect();
+    let places: Vec<usize> = tasks.iter().map(|task| g.read(task + cunit::LOCATION)).filter(|&place| place != 0).collect::<BTreeSet<_>>().into_iter().collect();
+    let handles: Vec<u64> = tasks.iter().map(|task| g.read(task + cunit::HANDLE) as u64).collect();
+    let characters = g.admirals(&fleets);
+    g.program();
+    let holders: Vec<Country> = (0..6).map(|_| g.r.pick(&owners)).collect();
+    for &place in &places { let holder = if g.r.one_in(9) { 0 } else { g.r.pick(&holders).id }; g.u32(place + cprovince::CONTROLLER, holder) }
+    g.countries(state, &owners, &holders);
+    let classes: Vec<u32> = ships.iter().map(|ship| g.read(ship + cship::CLASS_DATABASE_ID) as u32).collect::<BTreeSet<_>>().into_iter().collect();
+    g.terrains(&places, &classes);
+    for &task in &tasks { g.task(task, &places, &owners, &characters, &handles) }
+    for &ship in &ships { g.ship(ship) }
+    g.register();
+    g.memory
+}
+
+impl<M: Memory> Graft<'_, M> {
+    fn room(&mut self, len: usize) -> usize {
+        let at = self.memory.objects.last().map_or(AREA.start, |(at, bytes)| (at + bytes.len() + 127) & !63);
+        self.memory.objects.push((at, vec![0; len]));
+        at
+    }
+    fn put(&mut self, at: usize, bytes: &[u8]) {
+        if AREA.contains(&at) {
+            let nth = self.memory.objects.partition_point(|object| object.0 <= at) - 1;
+            let (start, own) = &mut self.memory.objects[nth];
+            own[at - *start..at - *start + bytes.len()].copy_from_slice(bytes);
+        } else { self.memory.changed.extend(bytes.iter().enumerate().map(|(i, byte)| (at + i, *byte))) }
+    }
+    fn u8(&mut self, at: usize, value: u8) { self.put(at, &[value]) }
+    fn u32(&mut self, at: usize, value: u32) { self.put(at, &value.to_le_bytes()) }
+    fn u64(&mut self, at: usize, value: u64) { self.put(at, &value.to_le_bytes()) }
+    fn raw(&mut self, at: usize) { let value = self.r.raw(); self.u64(at, value as u64) }
+    fn site(&self, rva: Rva) -> usize { engine_sites::at(self.base, rva).expect("a place of the program") }
+    fn object(&mut self, len: usize, table: Rva) -> usize { let at = self.room(len); let table = self.site(table); self.u64(at, table as u64); at }
+    fn list(&mut self, at: usize, count: usize, stride: usize) -> usize {
+        let data = self.room(count.max(1) * stride);
+        self.u64(at, data as u64); self.u32(at + 8, count as u32 + 1); self.u32(at + 12, count as u32);
+        data
+    }
+    fn longs(&mut self, at: usize, values: &[u64]) { let data = self.list(at, values.len(), 8); for (i, value) in values.iter().enumerate() { self.u64(data + i * 8, *value) } }
+    fn modifiers(&mut self, at: usize) {
+        let mut some: Vec<u32> = KEYS.into_iter().filter(|_| self.r.one_in(2)).collect();
+        some.sort_unstable();
+        let data = self.list(at, some.len(), 16);
+        for (i, key) in some.iter().enumerate() { self.u32(data + i * 16, *key); self.raw(data + i * 16 + 8) }
+    }
+    fn read(&self, at: usize) -> usize { engine_native_memory::read::<u64>(&self.memory, at).unwrap_or(0) as usize }
+    fn read_list(&self, at: usize) -> Vec<usize> {
+        let Some(list) = Array::read(&self.memory, at, 8) else { return Vec::new() };
+        (0..list.count).filter_map(|i| list.element(i, 8)).map(|at| self.read(at)).filter(|&object| object != 0).collect()
+    }
+
+    fn admirals(&mut self, fleets: &[usize]) -> Vec<u64> {
+        let mut characters = Vec::new();
+        for &fleet in fleets {
+            let handle = self.read(fleet + cfleet::LEADER) as u64;
+            let Ok(Some(leader)) = registry::resolve(self.memory.inner, self.base, handle) else { continue };
+            let reference = self.read(leader + cunit_leader::CHARACTER_TYPE) as u64;
+            if self.r.one_in(2) { self.modifiers(leader + 0x418) }
+            if self.r.one_in(4) {
+                let count = self.r.below(4) as usize;
+                let kinds = self.list(leader + 0x148, count, 0xd0);
+                for i in 0..count { let kind = self.r.below(40) as u32; self.u32(kinds + i * 0xd0 + 8, kind); self.modifiers(kinds + i * 0xd0 + 0x20) }
+            }
+            for offset in [0xf70, 0xf80, 0xf90, 0xfa0] { let source = self.read(leader + offset); if source != 0 && self.r.one_in(3) { self.modifiers(source + 0xe0) } }
+            let Ok(Some(character)) = registry::resolve(self.memory.inner, self.base, reference) else { continue };
+            if self.r.one_in(4) { self.u64(character + ccharacter::UNIT_LEADER, 0); self.u64(character + 0xc8, handle) }
+            characters.push(reference);
+        }
+        if characters.is_empty() || self.r.one_in(4) { characters.push(7 << 32 | u64::from(ccharacter::REFERENCE_TYPE)) }
+        characters
+    }
+
+    fn program(&mut self) {
+        for (rva, least, most) in NUMBERS { let at = self.site(rva); let value = least + self.r.below((most - least) as u64) as i64; self.u64(at, value as u64) }
+        let at = self.site(md::TRADE_FEATURE_FLAGS_RVA);
+        let flags = self.r.next() as u32 | if self.r.one_in(5) { 0 } else { 1 << 4 };
+        self.u32(at, flags);
+        let table = self.read(self.site(md::TABLE_RVA));
+        for key in KEYS {
+            let row = table + key as usize * md::STRIDE;
+            let (flags, category, selector) = (self.r.pick(&[0, 0, 0x10, 0x20, 1, 0x8000_0000]), u32::from(!self.r.one_in(8)), if self.r.one_in(3) { self.r.below(8) as u32 } else { 0 });
+            self.u32(row + md::FLAGS, flags); self.u32(row + md::CATEGORY_MASK, category); self.u32(row + md::FEATURE_SELECTOR, selector);
+        }
+        let root = self.site(FIXED_MODIFIERS);
+        let mut fixed = self.read(root);
+        if fixed == 0 { fixed = self.room(0x100); self.u64(root, fixed as u64) }
+        let threat = self.object(0x200, cstatic_modifier::VTABLE_RVA);
+        let slows = self.list(threat + 0x10, 1, 16);
+        let value = self.r.below(120_000) as i64 - 100_000;
+        self.u32(slows, keys::NAVAL_SPEED_FACTOR); self.u64(slows + 8, value as u64);
+        let absent = self.r.one_in(8);
+        self.u64(fixed + 0xf8, if absent { 0 } else { threat as u64 });
+    }
+
+    fn countries(&mut self, state: usize, owners: &[Country], holders: &[Country]) {
+        let regions = Array::read(&self.memory, state + cgame_state::STRATEGIC_REGIONS, 8).map_or(0, |list| list.count as usize);
+        let slots = |of: &[Country]| of.iter().map(|country| country.canonical_slot as usize).max().unwrap_or(0) + 1;
+        let (all, held) = (slots(owners), slots(holders));
+        for country in owners {
+            let at = country.pointer;
+            let status = self.object(0x3c0, diplomacy::VTABLE_RVA);
+            self.u64(at + ccountry::DIPLOMACY_STATUS, status as u64); self.u64(status + 0x2d0, at as u64);
+            let capitulated = u8::from(self.r.one_in(8));
+            self.u8(status + cdiplomacy_status::CAPITULATED, capitulated);
+            let count = self.r.below(5) as usize;
+            let enemies = self.list(status + diplomacy::ENEMY_COUNTRIES, count, 4);
+            for i in 0..count { let enemy = self.r.pick(owners).id; self.u32(enemies + i * 4, enemy) }
+            let relations = self.list(status + diplomacy::RELATIONS, held, 8);
+            for holder in holders {
+                if self.r.one_in(12) { continue }
+                let own = self.object(0x210, relation::VTABLE_RVA);
+                self.u32(own + relation::TARGET_COUNTRY, holder.id); self.u64(own + relation::DIPLOMACY_STATUS, status as u64); self.modifiers(own + relation::MODIFIER_ACCUMULATOR);
+                self.u64(relations + holder.canonical_slot as usize * 8, own as u64);
+            }
+            let intel = self.object(0x100, ccountry_intel::VTABLE_RVA);
+            let owner = if self.r.one_in(12) { 0 } else { country.id };
+            self.u32(intel + 8, owner); self.u64(at + ccountry::INTEL_TABLE, intel as u64);
+            let some = if self.r.one_in(4) { all / 2 } else { all };
+            let rows = self.list(intel + 0x10, some, 0x20);
+            for i in 0..some { let value = self.r.below(100_000); self.u64(rows + i * 0x20 + 0x10, value) }
+            let networks = self.r.below(6) as u32;
+            self.u32(at + ccountry::FOG_NETWORK_TABLE_COUNT, networks);
+            if self.r.one_in(3) { self.modifiers(at + 0x5b8) }
+            let Ok(navy) = cstrategic_navy_manager::navy(self.memory.inner, self.base, state, *country) else { continue };
+            let strengths: Vec<u64> = (0..regions).map(|_| if self.r.one_in(3) { 0 } else { self.r.below(60_000).wrapping_sub(5_000) }).collect();
+            self.longs(navy + cstrategic_navy::REGIONAL_OPERANDS, &strengths);
+            let (modes, missions) = (self.list(navy + cstrategic_navy::ACCESS_MODES, regions, 1), self.r.below(9) as usize);
+            for i in 0..regions { let mode = self.r.pick(&[0, 0, 0, 0, 1, 2, 3, 255]); self.u8(modes + i, mode) }
+            let convoys = self.list(navy + 0x98, regions / 2, cstrategic_navy::REGIONAL_CONVOYS_STRIDE);
+            for i in 0..regions / 2 { self.raw(convoys + i * cstrategic_navy::REGIONAL_CONVOYS_STRIDE + cstrategic_navy::REGIONAL_CONVOY_EFFICIENCY) }
+            self.list(navy + cstrategic_navy::REGISTERED_MISSIONS, missions, 8);
+        }
+    }
+
+    fn terrains(&mut self, places: &[usize], classes: &[u32]) {
+        for &place in places {
+            if self.r.one_in(3) { continue }
+            let template = self.read(self.read(place + cprovince::STRATEGIC_REGION) + cstrategic_region::TEMPLATE);
+            if template == 0 { continue }
+            let land = self.object(0x1e0, cterrain_type::VTABLE_RVA);
+            self.u64(template + 0x130, land as u64);
+            self.u8(land + 0x10, 1); self.u64(land + 0x30, 15);
+            self.modifiers(land + 0xb8);
+            let mut some = classes.to_vec();
+            some.retain(|_| !self.r.one_in(3));
+            some.truncate(200);
+            let rows = self.list(land + 0x198, some.len(), 0x110);
+            let buckets = self.room((some.len() + 1) * 12);
+            for (i, class) in some.iter().enumerate() {
+                self.modifiers(rows + i * 0x110 + 0x38);
+                self.u8(buckets + i * 12, i as u8 + 1); self.u32(buckets + i * 12 + 4, *class); self.u32(buckets + i * 12 + 8, i as u32);
+            }
+            self.u64(land + 0x1b8, buckets as u64); self.u8(land + 0x1c8, some.len() as u8);
+        }
+    }
+
+    fn task(&mut self, at: usize, places: &[usize], owners: &[Country], characters: &[u64], handles: &[u64]) {
+        if self.r.one_in(3) {
+            let officers: Vec<u64> = (0..1 + self.r.below(3)).map(|_| {
+                let (officer, influence) = (self.room(0x48), self.room(0x10));
+                let character = self.r.pick(characters);
+                if !self.r.one_in(8) { self.u64(officer + 0x40, influence as u64) }
+                self.u64(influence + 8, character);
+                officer as u64
+            }).collect();
+            self.longs(at + 0x728, &officers);
+        }
+        if self.r.one_in(2) { let (usage, fuel) = (self.r.below(400_000), self.r.below(400_000)); self.u64(at + 0x500, usage); self.u64(at + 0x4f8, fuel) }
+        if self.r.one_in(3) { self.modifiers(at + 0x668) }
+        if self.r.one_in(4) { let place = self.r.pick(places); self.u64(at + cunit::LOCATION, place as u64) }
+        if self.r.one_in(4) {
+            let (days, convoys, lender) = (self.r.below(9) as u32, self.r.below(9) as u32, self.r.pick(owners).id);
+            self.u8(at + 0x468, 1); self.u32(at + 0x478, days.wrapping_sub(2)); self.u32(at + 0x47c, convoys); self.u32(at + cunit::EXPEDITIONARY_OWNER, lender);
+        }
+        match self.r.below(4) {
+            0 => { let battles: Vec<u64> = (0..1 + self.r.below(3)).map(|_| self.battle(places, owners) as u64).collect(); self.longs(at + cunit::COMBAT_REFERENCE_DATA, &battles) }
+            1 | 2 => {
+                let target = match self.r.below(4) { 0 => 0, 1 => 77 << 32 | 61, _ => self.r.pick(handles) };
+                self.u32(at + ctask_force::MISSION, 2); self.u32(at + 0x4b8, 0); self.u32(at + cunit::COMBAT_REFERENCE_COUNT, 0); self.u64(at + 0x400, target);
+                let searchers: Vec<u64> = (0..self.r.below(4)).map(|_| if self.r.one_in(6) { 0 } else { self.r.pick(handles) }).collect();
+                self.longs(at + 0x610, &searchers);
+                let count = self.r.below(4) as usize;
+                let names = self.list(at + 0x740, count, 32);
+                for i in 0..count {
+                    let len = self.r.pick(&[0, 3, 15, 16, 40]);
+                    let bytes: Vec<u8> = (0..len).map(|_| self.r.below(256) as u8).collect();
+                    let from = if len > 15 { let far = self.room(len + 1); self.u64(names + i * 32, far as u64); far } else { names + i * 32 };
+                    self.put(from, &bytes);
+                    self.u64(names + i * 32 + 16, len as u64); self.u64(names + i * 32 + 24, len.max(15) as u64);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn battle(&mut self, places: &[usize], owners: &[Country]) -> usize {
+        let (table, body, side_table) = self.r.pick(&[
+            (cnaval_combat::VTABLE_RVA, NAVAL_BODY, cnaval_combatant::VTABLE_RVA), (cland_combat::VTABLE_RVA, cland_combat::BODY_VTABLE_RVA, cland_combatant::VTABLE_RVA),
+            (border::VTABLE_RVA, border::BODY_VTABLE_RVA, cland_border_war_combatant::VTABLE_RVA),
+        ]);
+        let at = self.object(0x140, table);
+        let handle = (1 + self.battles.len() as u64) << 32 | BATTLE;
+        let (body, place) = (self.site(body), self.r.pick(places));
+        self.u64(at + 0x10, body as u64); self.u64(at + cnaval_combat::HANDLE, handle); self.u64(at + 0x38, place as u64);
+        for offset in [0x28, 0x30] {
+            let side = self.object(0x180, side_table);
+            self.u64(at + offset, side as u64); self.u64(side + 0x18, at as u64);
+            let count = self.r.below(12);
+            let mut from = side + 0x38;
+            for _ in 0..count { let node = self.room(24); let country = self.r.pick(owners).id; self.u32(node, country); self.u64(from, node as u64); from = node + 16 }
+            self.u32(side + 0x48, count as u32);
+        }
+        if !self.r.one_in(9) { self.battles.push((handle, at + 0x10)) }
+        at
+    }
+
+    fn ship(&mut self, at: usize) {
+        if self.r.one_in(12) {
+            let count = 1 + self.r.below(3) as usize;
+            let hits = self.list(at + after_strength(0x918), count, 16);
+            for i in 0..count { let kind = self.room(0x120); self.modifiers(kind + 0x98); let times = self.r.below(5) as u32; self.u64(hits + i * 16, kind as u64); self.u32(hits + i * 16 + 8, times) }
+        }
+        if self.r.one_in(12) { self.modifiers(at + after_strength(0x750)) }
+        let medals = self.read(at + after_strength(0x8f8));
+        if medals != 0 && self.r.one_in(20) { self.modifiers(medals + 0x1b0) }
+    }
+
+    fn register(&mut self) {
+        let capacity = (self.battles.len() * 2).next_power_of_two().max(8);
+        let overflow = capacity.trailing_zeros() as usize + 8;
+        let mut cells: Vec<Option<(usize, u64, usize)>> = vec![None; capacity + overflow];
+        for &(handle, object) in &self.battles {
+            let hash = handle.rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
+            let mut held = (0, handle, object);
+            for at in ((hash >> 32) as u32 ^ hash as u32) as usize & (capacity - 1).. {
+                match &mut cells[at] {
+                    empty @ None => { *empty = Some(held); break }
+                    Some(own) => if own.0 < held.0 { std::mem::swap(own, &mut held) },
+                }
+                held.0 += 1;
+            }
+        }
+        let entries = self.room((cells.len() + 1) * 24);
+        for (i, cell) in cells.iter().enumerate() {
+            if let Some((distance, handle, object)) = cell { self.u8(entries + i * 24 + 4, *distance as u8 + 1); self.u64(entries + i * 24 + 8, *handle); self.u64(entries + i * 24 + 16, *object as u64) }
+        }
+        self.u8(entries + cells.len() * 24 + 4, 0xff);
+        let table = self.room(0x20);
+        let count = self.battles.len() as u32;
+        self.u64(table + 8, entries as u64); self.u32(table + 0x10, count); self.u32(table + 0x14, capacity as u32 - 1); self.u8(table + 0x18, overflow as u8);
+        let root = self.site(registry::LOW_ROOTS_RVA) + BATTLE as usize * 8;
+        self.u64(root, table as u64);
+    }
+}
+
+pub fn write(of: &Grafted<'_, impl Memory>, out: &mut Vec<u8>) {
+    let long = |out: &mut Vec<u8>, value: usize| out.extend_from_slice(&(value as u64).to_le_bytes());
+    long(out, of.objects.len());
+    for (at, bytes) in &of.objects { long(out, *at); long(out, bytes.len()); out.extend_from_slice(bytes) }
+    long(out, of.changed.len());
+    for (at, value) in &of.changed { long(out, *at); out.push(*value) }
+}
