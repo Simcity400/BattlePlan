@@ -6,7 +6,8 @@ use content_reader_localisation::localisation::Localisation;
 use content_reader_parser::DiagnosticKind;
 use content_reader_settings::keybinds::{self, Keybinds};
 use dashboard_core::{config::Config, findings::{Finding, Kind}, map_settings, protocol};
-use dashboard_tables::state_resources;
+use dashboard_tables::{state_resources, table_access::{TokenKeys, TokenNames}};
+use replay_data::rows::LexicalTokenRow;
 use std::{fmt::Write as _, fs, path::{Path, PathBuf}};
 
 /// Players' folders with a profile of their own, one of the game's, one that is nowhere, and broken files.
@@ -82,6 +83,7 @@ pub fn answers(out: &mut String, work: &Path, game: &str) {
     configs(out, work, game);
     findings(out);
     revisions(out, work, game);
+    tokens(out, work);
     for user in players(work) { writeln!(out, "installed keys {} | {}", user.file_name().unwrap().display(), said(keybinds::read_keybinds(Path::new(game), &user), |binds| show_binds(&binds))).unwrap(); }
     let mut random = Random(0x5555_1234_0000_4321);
     for turn in 0..400 {
@@ -98,6 +100,30 @@ pub fn answers(out: &mut String, work: &Path, game: &str) {
         writeln!(out, "{turn} stored | {}", said(dashboard_tables::stored_text(&texts, recorded, bytes, "a name"), |text| text)).unwrap();
     }
     let _ = hex(&[]);
+}
+/// The tokens of an hour: some spelled alike, some no text, some not recorded.
+fn tokens(out: &mut String, work: &Path) {
+    let words = super::read_blocks(&work.join("spelled.bin"));
+    let mut random = Random(0x1357_0000_2468_0001);
+    for turn in 0..120 {
+        let mut token = random.below(2) as u32;
+        let mut rows = Vec::new();
+        for _ in 0..random.below(60) {
+            let mut literal = words[random.below(words.len())].clone();
+            match random.below(12) { 0 => literal.push(0), 1 => literal.push(0xff), _ => {} }
+            rows.push(LexicalTokenRow { token, literal });
+            token += 1 + random.below(3) as u32;
+        }
+        let complete = random.below(2) == 0;
+        let names = TokenNames::from_rows(&rows, complete);
+        for asked in 0..token + 2 { writeln!(out, "{turn} token {asked} | {}", said(names.name(asked), one_line)).unwrap(); }
+        let pick = |random: &mut Random| String::from_utf8(words[random.below(words.len())].clone()).unwrap();
+        let keys: [String; 4] = std::array::from_fn(|_| if rows.is_empty() || random.below(3) == 0 { pick(&mut random) } else { String::from_utf8_lossy(&rows[random.below(rows.len())].literal).to_ascii_uppercase() });
+        let shown = |all: Vec<(u32, &str)>| all.iter().map(|(token, name)| format!("{token} {}", one_line(name))).collect::<Vec<_>>().join(", ");
+        writeln!(out, "{turn} all tokens | {}", shown(names.iter().collect())).unwrap();
+        writeln!(out, "{turn} matching tokens | {}", shown(names.iter_matching(&TokenKeys::new(&keys)).collect())).unwrap();
+        for (key, found) in keys.iter().zip(names.tokens_of([&keys[0], &keys[1], &keys[2], &keys[3]])) { writeln!(out, "{turn} token of {} | {}", one_line(key), said(found, |found| option(found, |token| token.to_string()))).unwrap(); }
+    }
 }
 /// What buildings give, with made-up numbers for the tokens. One name in so many is unknown or refused.
 pub fn resources(out: &mut String, layers: &ResolvedLayers) {

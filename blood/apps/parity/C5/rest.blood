@@ -74,6 +74,9 @@ fn small_cases(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { std.s
     findings(mut out)
     for name in ["common/defines/00_defines.lua", "hoi4.exe", "common", "no such file", "history/states/1-Corsica.txt"] { out.push_str("revision $name | ${revision_of("$game_dir/$name")}\n") }
     for at in 0..4 { out.push_str("revision odd $at | ${revision_of("$work/odd-time-$at.txt")}\n") }
+    let spelled = parity_c2.blocks("$work/spelled.bin")?
+    let some = Random { state: 0x1357_0000_2468_0001 }
+    for turn in 0u64..120 { push_tokens(mut out, turn, mut some, spelled) catch { failure => failed(mut out, "$turn tokens", failure) } }
     for at in 0..PLAYERS {
         let binds = try content.settings.keybinds.read_keybinds(game_dir, "$work/players/$at")
         out.push_str("installed keys $at | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
@@ -99,6 +102,40 @@ fn push_small(mut out: std.bytes.Bytes, turn: u64, mut random: Random) {
     out.push_str("$turn stored | ${match text { .Ok(text) => text, .Err(refusal) => refused(refusal.why) }}\n")
 }
 
+/// The tokens of an hour: some spelled alike, some no text, some not recorded.
+fn push_tokens(mut out: std.bytes.Bytes, turn: u64, mut random: Random, words: [Vec<u8>]) fails { content.Failure } {
+    let token = random.below(2).to_u32()
+    let numbers: Vec<u32> = []
+    let literals: Vec<Vec<u8>> = []
+    for _ in 0..random.below(60) {
+        let literal = words[random.below(words.len())].clone()
+        match random.below(12) {
+            0 => literal.push(0)
+            1 => literal.push(0xff)
+            _ => ()
+        }
+        numbers.push(token)
+        literals.push(literal)
+        token += 1 + random.below(3).to_u32()
+    }
+    let names = content.tables.table_access.TokenNames.new(numbers, literals, random.below(2) == 0)?
+    for asked in 0..token + 2 {
+        let name = try names.name(asked)
+        out.push_str("$turn token $asked | ${match name { .Ok(name) => one_line(name), .Err(why) => refused(why.text()) }}\n")
+    }
+    let keys: Vec<str> = []
+    for _ in 0..4 {
+        if literals.is_empty() || random.below(3) == 0 { keys.push(lossy(words[random.below(words.len())])) } else { keys.push(std.text.ascii_upper_str(lossy(literals[random.below(literals.len())]))) }
+    }
+    let all: Vec<str> = []
+    names.for_each { token, name => all.push("$token ${one_line(name)}") }
+    out.push_str("$turn all tokens | ${std.text.join(all, ", ")}\n")
+    let matching: Vec<str> = []
+    names.for_each_matching(content.tables.table_access.TokenKeys.new(keys), { token, name => matching.push("$token ${one_line(name)}") })
+    out.push_str("$turn matching tokens | ${std.text.join(matching, ", ")}\n")
+    let found = names.tokens_of(keys)
+    for at in 0..4 { out.push_str("$turn token of ${one_line(keys[at])} | ${match found[at] { .Ok(token) => some_u32(token), .Err(why) => refused(why) }}\n") }
+}
 /// What buildings give, with made-up numbers for the tokens. One name in so many is unknown or refused.
 fn resources(mut out: std.bytes.Bytes, layers: content.layers.Layers, products: content.names.key_name_products.KeyNameProducts) needs { content.Reading, lua.Native } fails { content.Failure } {
     let bonuses = try content.tables.state_resources.resource_bonuses(content.defines.read(layers)?)

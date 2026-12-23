@@ -23,6 +23,8 @@ fn answer(seed: u64, items: [content.parser.Item]) -> bool {
 }
 fn items_of(items: [content.parser.Item]) -> str { parity_c2.show_items(items) }
 
+fn failed(mut out: std.bytes.Bytes, name: str, failure: content.Failure) { out.push_str("$name | ${refused(failure.why)}\n") }
+
 fn cases(key: content.script.scripted_keys.ScriptedKey) -> str { listed(key.cases, "; ", { own => "${one_line(own.key)}:${if own.trigger is .Some(items) { items_of(items) } else { "-" }}" }) }
 fn icon_of(focus: content.focus.FocusDefinition, alternate: Option<bool>) -> str {
     let icon = try focus.icon(alternate, { items => answer(5, items) })
@@ -41,13 +43,13 @@ fn show_static(focus: content.focus.StaticFocus, id: str) -> str {
 fn focuses(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
     let days = try content.focus.point_days(layers)
     out.push_str("days | ${match days { .Ok(days) => cost_of(days), .Err(failure) => refused(failure.why) }}\n")
-    let (all, told) = content.focus.read(layers, names)?
+    let (all, told) = content.focus.read(layers, names) catch { failure => return failed(mut out, "focuses", failure) }
     notes(mut out, "focus", told)
-    let (national, own) = content.focus.read_national(layers, names)?
+    let (national, own) = content.focus.read_national(layers, names) catch { failure => return failed(mut out, "national", failure) }
     out.push_str("national | ${national.ids().len()} ${own.len()}\n")
     for database in [content.focus.Database.National, content.focus.Database.Continuous] {
         let called = match database { .National => "National", .Continuous => "Continuous" }
-        let shown = content.focus.read_static(layers, database, names)?
+        let shown = content.focus.read_static(layers, database, names) catch { failure => return failed(mut out, "static", failure) }
         for id in all.ids_in(database) {
             let focus = try all.get_in(database, id)
             out.push_str("focus $called $id | ${match focus { .Ok(focus) => if focus is .Some(focus) { show_focus(focus) } else { "-" }, .Err(gap) => refused(gap.text()) }}\n")
@@ -105,7 +107,7 @@ fn show_looks(d: content.raids.RaidGraphicsDefines) -> str {
     "${debug_bits(floats)} ${d.ballistic_max_segments} ${d.air_max_segments} ${show_path(d.naval)} ${show_path(d.land)} ${d.speed_multiplier_raw}"
 }
 fn raids_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, products: content.names.key_name_products.KeyNameProducts) needs { content.Reading, lua.Native } fails { content.Failure } {
-    let catalog = content.raids.read(layers, products.names, products.equipment, products.buildings ?? content.names.buildings.Buildings.default())?
+    let catalog = content.raids.read(layers, products.names, products.equipment, products.buildings ?? content.names.buildings.Buildings.default()) catch { failure => return failed(mut out, "raids", failure) }
     catalog.categories.for_each { name, category => out.push_str("raid category $name | ${category.name} | ${items_of(category.visible)} | ${items_of(category.available)} | ${yes(category.free_targeting)}\n") }
     for kind in catalog.types { out.push_str("raid ${kind.name} | ${std.text.join(show_raid(kind), " | ")}\n") }
     for name in catalog.refused { out.push_str("raid refused | $name\n") }
@@ -119,7 +121,9 @@ fn raids_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, products:
     let numbers = content.defines.read(layers)?
     let looks = try content.raids.RaidGraphicsDefines.read(numbers)
     out.push_str("raid looks | ${match looks { .Ok(looks) => show_looks(looks), .Err(failure) => refused(failure.why) }}\n")
-    let groups = content.raids.names.Groups.read(layers, products.names)?
+}
+fn name_groups(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } {
+    let groups = content.raids.names.Groups.read(layers, names) catch { failure => return failed(mut out, "name groups", failure) }
     notes(mut out, "name group", groups.warnings)
     for (name, why) in groups.refused() { out.push_str("name group refused | $name | $why\n") }
     for key in ["GER_INF_01", "GER_Inf_01", "USA_INF_01", "SOV_INF_01", "no such group", ""] {
@@ -132,8 +136,8 @@ fn raids_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, products:
     }
 }
 
-fn small_ones(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
-    let all = content.units.abilities.read(layers, names)?
+fn abilities_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } {
+    let all = content.units.abilities.read(layers, names) catch { failure => return failed(mut out, "abilities", failure) }
     notes(mut out, "ability", all.warnings)
     all.definitions.for_each { token, definition =>
         let adjusters = listed(definition.adjusters, ", ", { a => "${a.key} ${a.attack} ${a.defence} ${a.movement}" })
@@ -141,7 +145,9 @@ fn small_ones(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: co
         let effects = listed(definition.effects, " / ", { items => items_of(items) })
         out.push_str("ability ${lossy(token)} | ${some_text(all.sprite(token))} ${some_text(all.name_key(token))} ${lossy(definition.description)} | $modifiers | $adjusters | $effects\n")
     }
-    let categories = content.units.state_categories.read(layers, names)?
+}
+fn categories_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } {
+    let categories = content.units.state_categories.read(layers, names) catch { failure => return failed(mut out, "categories", failure) }
     for note in categories.notes { out.push_str("category note | ${one_line(note)}\n") }
     let asked: Vec<Vec<u8>> = categories.names.clone()
     asked.push(std.bytes.of_str("none such"))
@@ -153,6 +159,8 @@ fn small_ones(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: co
         let shown = match color { .Ok(color) => if color is .Some(color) { debug_bits(color) } else { "-" }, .Err(refusal) => refused(refusal.why) }
         out.push_str("category ${lossy(name)} | $named | $shown\n")
     }
+}
+fn small_ones(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
     let areas = content.tables.province_area.ProvinceAreas.read(layers)?
     let sum: i64 = 0
     let told = std.bytes.Bytes.new()
@@ -246,7 +254,7 @@ fn pools(mut out: std.bytes.Bytes, layers: content.layers.Layers, key_names: con
     let countries = names.countries.to_vec_cloned()
     let continents = names.continents.to_vec_cloned()
     out.push_str("pool names | ${debug_set(countries)} | ${debug_set(continents)}\n")
-    let own = content.graphics.equipment_graphics.Content.load(layers, names, .Some(key_names))?
+    let own = content.graphics.equipment_graphics.Content.load(layers, names, .Some(key_names)) catch { failure => return failed(mut out, "pools", failure) }
     let kinds: std.BTreeSet<str> = std.BTreeSet.new()
     for model in own.models() {
         out.push_str("model | ${model.bucket.text()} | ${model.equipment} | ${model.file} | ${model.model}\n")
@@ -272,6 +280,9 @@ fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: s
     let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
     focuses(mut out, layers, products.names)?
     raids_told(mut out, layers, products)?
+    name_groups(mut out, layers, products.names)
+    abilities_told(mut out, layers, products.names)
+    categories_told(mut out, layers, products.names)
     small_ones(mut out, layers, products.names)?
     pools(mut out, layers, products.names)?
     resources(mut out, layers, products)?

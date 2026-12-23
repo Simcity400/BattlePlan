@@ -45,6 +45,11 @@ fn text(value: &Option<String>) -> String { option(value.as_ref(), |value| one_l
 fn notes(out: &mut String, what: &str, notes: &[Diagnostic]) { for (kind, note) in notes { writeln!(out, "{what} note | {kind:?} | {}", one_line(note)).unwrap(); } }
 fn answer(seed: u64, items: &[Item]) -> bool { let mut bytes = Vec::new(); push_items(&mut bytes, items); mixed(seed, 200, bytes.len() as u64, items.len() as u64) % 2 == 0 }
 
+/// What was read, or a line with the reason and the end of what follows from it.
+macro_rules! tried {
+    ($out:expr, $name:expr, $read:expr) => { match $read { Ok(value) => value, Err(why) => { writeln!($out, "{} | !{}", $name, one_line(&why.to_string())).unwrap(); return; } } };
+}
+
 fn cases(key: &ScriptedKey) -> String { key.cases.iter().map(|case| format!("{}:{}", one_line(&case.key), option(case.trigger.as_ref(), |items| show_items(items)))).collect::<Vec<_>>().join("; ") }
 fn show_focus(focus: &FocusDefinition) -> String {
     let icons: Vec<String> = [Some(false), Some(true), None].into_iter().map(|alternate| said(focus.icon(alternate, |items| Ok(answer(5, items))), |icon| option(icon, |icon| icon.to_owned()))).collect();
@@ -53,12 +58,12 @@ fn show_focus(focus: &FocusDefinition) -> String {
 fn focuses(out: &mut String, layers: &ResolvedLayers) {
     let source = key_names_source(defines::read);
     writeln!(out, "days | {}", said(focus::point_days(layers), |days| option(days, |days| days.to_bits().to_string()))).unwrap();
-    let (all, told) = focus::read(layers, &source).unwrap();
+    let (all, told) = tried!(out, "focuses", focus::read(layers, &source));
     notes(out, "focus", &told);
-    let (national, own) = focus::read_national(layers, &source).unwrap();
+    let (national, own) = tried!(out, "national", focus::read_national(layers, &source));
     writeln!(out, "national | {} {}", national.ids().count(), own.len()).unwrap();
     for database in [Database::National, Database::Continuous] {
-        let shown = focus::read_static(layers, database, &source).unwrap();
+        let shown = tried!(out, "static", focus::read_static(layers, database, &source));
         for id in all.ids_in(database) {
             writeln!(out, "focus {database:?} {id} | {}", said(all.get_in(database, id), |focus| option(focus, show_focus))).unwrap();
             writeln!(out, "still {database:?} {id} | {}", said(shown.get(id), |focus| option(focus, |focus| format!("{} {} {} {} {:?}", one_line(focus.localisation(id)), option(focus.cost, |cost| cost.to_bits().to_string()), focus.icon_present, match &focus.icon { StaticIcon::Chosen(icon) => option(icon.as_deref(), |icon| icon.to_owned()), StaticIcon::TriggerDependent(key) => format!("by trigger {}", key.cases.len()), StaticIcon::Error(why) => format!("!{why}") }, focus.button_sprite_overrides(id, None))))).unwrap();
@@ -94,7 +99,7 @@ fn show_raid(kind: &RaidType) -> Vec<String> {
     ]
 }
 fn raids_told(out: &mut String, layers: &ResolvedLayers) {
-    let catalog = raids::read(layers).unwrap();
+    let catalog = tried!(out, "raids", raids::read(layers));
     for (name, category) in &catalog.categories { writeln!(out, "raid category {name} | {} | {} | {} | {}", category.name, show_items(&category.visible), show_items(&category.available), category.free_targeting).unwrap(); }
     for kind in &catalog.types { writeln!(out, "raid {} | {}", kind.name, show_raid(kind).join(" | ")).unwrap(); }
     for name in &catalog.refused { writeln!(out, "raid refused | {name}").unwrap(); }
@@ -111,25 +116,31 @@ fn raids_told(out: &mut String, layers: &ResolvedLayers) {
         let path = |p: &raids::PathArrowDefines| format!("{} {} {}", p.subdivisions, p.sharp_turn_smoothness.to_bits(), p.use_midpoints);
         format!("{:?} {} {} {} {} {}", floats.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), d.ballistic_max_segments, d.air_max_segments, path(&d.naval), path(&d.land), d.speed_multiplier_raw)
     })).unwrap();
-    let groups = Groups::read(layers).unwrap();
+}
+fn name_groups(out: &mut String, layers: &ResolvedLayers) {
+    let groups = tried!(out, "name groups", Groups::read(layers));
     notes(out, "name group", &groups.warnings);
     for (name, why) in groups.refused() { writeln!(out, "name group refused | {name} | {why}").unwrap(); }
     for key in ["GER_INF_01", "GER_Inf_01", "USA_INF_01", "SOV_INF_01", "no such group", ""] { for order in [-1, 0, 1, 3, 77] { for ordered in [false, true] { writeln!(out, "name {key} {order} {ordered} | {}", said(groups.name(key, order, ordered), |name| one_line(&name))).unwrap(); } } }
 }
 
-fn small_ones(out: &mut String, layers: &ResolvedLayers) {
-    let all = abilities::read(layers).unwrap();
+fn abilities_told(out: &mut String, layers: &ResolvedLayers) {
+    let all = tried!(out, "abilities", abilities::read(layers));
     notes(out, "ability", &all.warnings);
     for (token, definition) in &all.definitions {
         let adjusters: Vec<String> = definition.adjusters.iter().map(|a| format!("{} {} {} {}", a.key, a.attack, a.defence, a.movement)).collect();
         writeln!(out, "ability {} | {} {} {} | {} | {} | {}", String::from_utf8_lossy(token), option(all.sprite(token), |sprite| sprite.to_owned()), option(all.name_key(token), |key| key.to_owned()), String::from_utf8_lossy(&definition.description), definition.modifiers.iter().map(show_modifiers).collect::<Vec<_>>().join(" "), adjusters.join(", "), definition.effects.iter().map(|items| show_items(items)).collect::<Vec<_>>().join(" / ")).unwrap();
     }
-    let categories = state_categories::read(layers).unwrap();
+}
+fn categories_told(out: &mut String, layers: &ResolvedLayers) {
+    let categories = tried!(out, "categories", state_categories::read(layers));
     for note in &categories.notes { writeln!(out, "category note | {}", one_line(note)).unwrap(); }
     for name in categories.names.iter().map(Vec::as_slice).chain([b"none such".as_slice()]) {
         let bits = |color: [f32; 4]| format!("{:?}", color.map(f32::to_bits));
         writeln!(out, "category {} | {} | {}", String::from_utf8_lossy(name), said(categories.find(&name.to_ascii_uppercase()), |found| option(found, |found| String::from_utf8_lossy(found).into_owned())), said(categories.color(name), |color| option(color, bits))).unwrap();
     }
+}
+fn small_ones(out: &mut String, layers: &ResolvedLayers) {
     let areas = ProvinceAreas::read(layers).unwrap();
     writeln!(out, "areas | {} {} {}", areas.land.len(), areas.land.iter().sum::<i64>(), sha(areas.land.iter().map(|area| format!("{area} ")).collect::<String>().as_bytes())).unwrap();
     writeln!(out, "sea | {}", said(naval_combat_defines::read(layers), |d| format!("{:?} {:?} {:?} {} {} {:?} {} {} {} {:?} {:?}", d.summary_fixed, d.summary_integer, d.silhouette_planes, d.screen_cap_reduction_factor, d.plane_stacking_penalty_effect, d.sortie_stance_ratios, d.base_carrier_sortie_efficiency, d.selected_sortie_initial_time, said(d.piercing.clone(), |p| format!("{:?} {:?}", p.thresholds, p.critical_values)), d.positioning_impacts, [-1, 0, 2, 99].map(|mission| d.mission_factor(mission))))).unwrap();
@@ -147,7 +158,7 @@ fn pools(out: &mut String, layers: &ResolvedLayers) {
     let names = graphics::Names::read(layers, &default_map, &mut warnings).unwrap();
     for warning in &warnings { writeln!(out, "pool warning | {}", one_line(warning)).unwrap(); }
     writeln!(out, "pool names | {:?} | {:?}", names.countries, names.continents).unwrap();
-    let content = graphics::Content::load(layers, &names).unwrap();
+    let content = tried!(out, "pools", graphics::Content::load(layers, &names));
     let models: Vec<_> = content.models().collect();
     for model in &models { writeln!(out, "model | {} | {} | {} | {}", model.bucket, model.equipment, model.file, model.model).unwrap(); }
     for (file, why) in content.refusals() { writeln!(out, "pool refusal | {file} | {}", one_line(&why)).unwrap(); }
@@ -185,6 +196,9 @@ pub fn answers(out: &mut String, layers: &ResolvedLayers, user: &Path) {
     let _ = KeyNameProducts::read(layers, |layers| defines::read(layers)).unwrap();
     focuses(out, layers);
     raids_told(out, layers);
+    name_groups(out, layers);
+    abilities_told(out, layers);
+    categories_told(out, layers);
     small_ones(out, layers);
     pools(out, layers);
     super::rest::resources(out, layers);

@@ -1,0 +1,51 @@
+# What unit C5 compares. BUILD is target/release/build of the checkout of blood-reference; NAMES is the work folder of
+# unit C2's comparison with tables.txt and `stacks`; WORK is a folder of its own, where everything is written.
+# WORK/pack.bin is a recording's content pack, as unit C1's comparison makes them (its pack-0.bin).
+# From blood/:
+#   blood build parity_c5.main -o build/parity_c5.exe
+#   python apps/parity/C5/compare.py --rust BUILD --names NAMES --work WORK --game GAME --blood build/parity_c5.exe
+#   python apps/parity/C5/compare.py --wrong-tree COPY: a copy of blood/ with a wrong value in 37 files; for the program built
+#   there, --wrong shows that each is found
+# The Rust side (oracle.rs) calls the Rust app's own crates; both sides write one line for each thing and they must be equal.
+# Stacks: the game alone, with a campaign's mod, and with six mods made from the game's files that break them a little.
+folders = ["pkg/content/units", "pkg/content/graphics", "pkg/content/focus", "pkg/content/raids", "pkg/content/settings", "pkg/content/tables", "pkg/content/aircraft"]
+
+[[case]]
+kind = "settings"
+inputs = "the game's settings.txt with each value missing once, with other values in its place, cut and with bytes changed; pdx_settings.txt; six sets of monitors"
+compares = "every key as text, number, flag and point, the display with its window, frame and scale, sound, the map's own options and what they refuse"
+
+[[case]]
+kind = "documents"
+inputs = "3,014 files of saved map settings, right, wrong and damaged"
+compares = "what each place shows, takes over and sets; switches turned around, saved and read again, byte for byte. Of damaged JSON only that it is refused"
+
+[[case]]
+kind = "pure"
+inputs = "40,000 states, 12,000 spellings of tokens, 200 lists of aircraft"
+compares = "amounts of resources, what buildings give, keys behind spellings, the order, counts and pages of the list"
+
+[[case]]
+kind = "rest"
+inputs = "sixteen files of chosen folders, 400 findings, times of files, nine players with keys of their own, 400 small cases"
+compares = "folders, options and refusals, the order of findings, a recording's revision, keys, sample counts, a campaign's name, texts stored in another language"
+
+[[case]]
+kind = "moves"
+inputs = "the map of the game and of the campaign's mod; made-up owners, wars, access, armies, fleets and orders; in `-odd` one fact in so many is unknown"
+compares = "which provinces an army reaches, routes by land, over straits, in invasions, of railway guns and fleets, transport with its reasons, the pointer, distances over the sea"
+
+[[case]]
+kind = "content"
+inputs = "focuses, raids, name groups, abilities, state categories, pools of equipment graphics, provinces, the numbers of naval combat, buildings, keys; 20,000 made-up pieces of equipment"
+compares = "every field and note, icons by condition, models, icons and their weights, the continent of 1,200 states, areas, resources of buildings, the keys of nine players"
+
+[[case]]
+kind = "sprites"
+inputs = "every sprite by name, in small and in large letters; recordings whose mod or one DLC may not have been loaded"
+compares = "texture, frames, file, whether it is declared, every wording of a refusal"
+
+[[case]]
+kind = "aircraft"
+inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn"
+compares = "the list of the recording, of the files shown over it and of the installed mod: names, titles, country, references, refusals, origin, warnings, order"
