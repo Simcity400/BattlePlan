@@ -88,7 +88,7 @@ priv fn work() -> u64 {
 /// off by some steps either way. Only the fine one can be held against the clock.
 test "processor time counts work" {
     provide { Native, std.sys.Host } {
-        let meter = Meter.new()
+        let meter = Anchor.now().meter()
         let (process, thread) = (process_ns(), thread_ns())
         let _ = work()
         let (wall, fine) = (std.sys.Clock.now(), meter.thread_ns())
@@ -98,6 +98,26 @@ test "processor time counts work" {
         assert finely > 1_000_000 && finely <= passed + passed / 50
         while thread_ns() == thread { let _ = work() }
         assert process_ns() > process
+    }
+}
+
+/// An error in the length of a cycle counts for all the cycles a thread ever used, so only a thread that has long been at
+/// work shows it. The coarse time stands still for 15.6 ms at a time.
+test "fine processor time never falls and never jumps on a thread that has worked for long" {
+    provide { Native, std.sys.Host } {
+        let start = thread_ns()
+        while thread_ns() < start + 2_000_000_000 { let _ = work() }
+        let meter = Anchor.now().meter()
+        let (wall, first) = (std.sys.Clock.now(), meter.thread_ns())
+        let (last, steps) = (first, 0u64)
+        for _ in 0..200_000 {
+            let now = meter.thread_ns()
+            assert now >= last
+            if now > last { steps += 1 }
+            last = now
+        }
+        let passed = std.sys.Clock.now() - wall
+        assert steps > 10_000 && last - first <= passed + passed / 50
     }
 }
 

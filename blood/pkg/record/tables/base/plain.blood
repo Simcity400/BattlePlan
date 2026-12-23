@@ -1,0 +1,279 @@
+/// Nested values that several subjects share and that are only a list of fields.
+namespace record.tables.base
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CountryAttackModifiers {
+    pub land_night_attack: Option<i64>
+    pub land_bunker_effectiveness_factor: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CountryMovementModifiers {
+    pub army_speed_factor: Option<i64>
+    pub army_armor_speed_factor: Option<i64>
+    pub attrition: Option<i64>
+    pub winter_attrition_factor: Option<i64>
+    pub heat_attrition_factor: Option<i64>
+    pub out_of_supply_factor: Option<i64>
+    pub special_forces_out_of_supply_factor: Option<i64>
+    pub army_attack_speed_factor: Option<i64>
+    pub army_retreat_speed_factor: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct RegionCombatWeather {
+    pub army_attack_factor: Option<i64>
+    pub breakthrough_factor: Option<i64>
+    pub army_speed_factor: Option<i64>
+    pub army_attack_speed_factor: Option<i64>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OrdersGroupAttackInputs {
+    pub sample_hour: PacketHour
+    pub commander: Option<Option<CommanderAttackInputs>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct WeatherRegionAttackInputs {
+    pub sample_hour: PacketHour
+    pub attack: Option<i64>
+    pub breakthrough: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CountryAttackInputs {
+    pub sample_hour: PacketHour
+    pub land_night_attack: Option<i64>
+    pub land_bunker_effectiveness_factor: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProvinceAttackInputs {
+    pub sample_hour: PacketHour
+    pub fort_sum: Option<i32>
+    pub land_bunker_effectiveness_factor: Option<i64>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateHqContext {
+    pub target: u64
+    pub deployed: u8
+    pub queued: u8
+    pub deployment: Option<HqDeployment>
+    pub equipment: Vec<HqEquipment>
+    pub required: Vec<HqRequirement>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct HqDeployment {
+    pub country: u32
+    pub priority: i32
+    pub allow_zero: u8
+    pub assembled_manpower: i32
+    pub requested_manpower: i32
+    pub order: i32
+    pub requisitioned: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct HqEquipment {
+    pub variant: u64
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct HqRequirement {
+    pub token: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TemplateSubunit {
+    pub token: u32
+    pub local: u8
+    pub count: i32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TemplateCell {
+    pub token: u32
+    pub local: u8
+    pub occupied: bool
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateGrid {
+    pub columns: u32
+    pub rows: u32
+    pub cells: Vec<TemplateCell>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateLayout {
+    pub regiments: TemplateGrid
+    pub support: TemplateGrid
+    pub regimental_support: TemplateGrid
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateSettings {
+    pub roster_ordinal: u32
+    pub names_group: Option<Vec<u8>>
+    pub priority: i32
+    pub is_army_hq: u8
+    pub locked: u8
+    pub obsolete: u8
+    pub obsolete_change_date: i32
+    pub force_allow_recruiting: u8
+    pub allow_new_equipment: u8
+    pub allow_foreign_equipment: u8
+    pub parent: u64
+    pub creator_country: i32
+    pub origin_type: i32
+    pub fake_intel: u8
+    pub division_cap: Option<i32>
+    pub equipment_niche: u8
+    pub role: Option<u32>
+    pub ai_role: Option<u32>
+    pub ai_role_fallback: u32
+    pub total_manpower: i32
+    pub command_power_cost: i64
+    pub training_time: i32
+    pub forbidden_equipment: Option<Vec<u32>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TemplateGrids {
+    pub regiments: Vec<TemplateSubunit>
+    pub support: Vec<TemplateSubunit>
+    pub regimental_support: Vec<TemplateSubunit>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OccupationAddedTarget {
+    pub value: i64
+    pub controller: i32
+    pub occupied: i32
+    pub localisation: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OccupationEffect {
+    pub key: u32
+    pub value: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OccupationHover {
+    pub exile_host: i32
+    pub legitimacy: i64
+    pub flow_from: u32
+    pub flow: i64
+    pub gain_ratio: i64
+    pub added: Vec<OccupationAddedTarget>
+    pub resistance_effects: Vec<OccupationEffect>
+    pub compliance_effects: Vec<OccupationEffect>
+    pub resistance_extra: game.values.occupation.EffectExtra
+    pub compliance_extra: game.values.occupation.EffectExtra
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OccupationModifierSource {
+    pub section: u8
+    pub source: u8
+    pub key: u32
+    pub total: Option<i64>
+    pub nodes: Vec<game.values.modifier_breakdown.Node>
+    pub failure: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct PoliticalRuntimeScalars {
+    pub sample_hour: PacketHour
+    pub river_small: Option<i64>
+    pub river_large: Option<i64>
+    pub night: Option<i64>
+    pub fort: Option<i64>
+    pub move_strength_threshold: Option<i64>
+    pub move_organisation_threshold: Option<i64>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct RailwaySelectionInputs {
+    pub levels: Option<Vec<i32>>
+    pub pair_count: Option<i32>
+    pub building_level: Option<Option<i16>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OrderedEnemyInputs {
+    pub sample_hour: PacketHour
+    pub entries: Vec<u32>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ControllerAreaNode {
+    pub first_land: Option<u32>
+    pub neighbours: Option<Vec<u32>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct SunkShipEntry {
+    pub ship_name: Vec<u8>
+    pub attribution_name: Vec<u8>
+    pub class_name: Vec<u8>
+    pub attribution_class_name: Vec<u8>
+    pub victim_country: u32
+    pub attacker_country: u32
+    pub sink_hour: i32
+    pub class_token: u32
+    pub attribution_class_token: u32
+    pub attribution_class_present: u8
+    pub model_level: i32
+    pub victim_equipment_variant: u64
+    pub damage_source_reference: u64
+    pub province: u32
+    pub province_present: u8
+    pub battle: u64
+    pub cause_record: u8
+    pub assisted_kill: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct UnitCombatReferences {
+    pub sample_hour: PacketHour
+    pub entries: Vec<UnitCombatReference>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct UnitSupplyDemand {
+    pub count: i32
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub value: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct UnitSupplyOrigin {
+    pub province: i32
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub requested: i64
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub received: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct UnitSupplyInputs {
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub asked: i64
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub received: i64
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub from_state: i64
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub air_drops: i64
+    @record.rows.Value(step: 1000, rounding: .HalfAwayFromZeroNonzero) pub disruption: i64
+    pub division_demand: UnitSupplyDemand
+    pub airplane_demand: UnitSupplyDemand
+    pub ship_demand: UnitSupplyDemand
+    pub origins: Option<Vec<UnitSupplyOrigin>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ZeroSubjectInputs {
+    pub relation_type: Option<u32>
+    pub parties: Option<[Option<u32>; 2]>
+}

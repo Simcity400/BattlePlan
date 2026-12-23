@@ -1,0 +1,329 @@
+/// How the recording keeps those values of `game` that have a form of their own.
+namespace record.tables.base
+
+impl record.rows.Cell for game.values.building_damage.Cause {
+    fn kind() -> record.rows.Kind { .U8 }
+    fn blank() -> game.values.building_damage.Cause { .Unknown }
+    fn put(x: game.values.building_damage.Cause, mut cells: record.rows.Cells) fails { record.Invalid } { record.rows.put_code(x, mut cells) }
+    fn take(cells: record.rows.Cells, column: u64) -> game.values.building_damage.Cause fails { record.Invalid } {
+        record.rows.take_code(cells, column, 8, "unsupported building bombing damage cause")?
+    }
+}
+
+priv const DESTRUCTION_CAUSES: u64 = 27
+
+impl record.rows.Cell for game.values.equipment_destruction.Cause {
+    fn kind() -> record.rows.Kind { .U8 }
+    fn blank() -> game.values.equipment_destruction.Cause { .Unknown }
+    fn put(x: game.values.equipment_destruction.Cause, mut cells: record.rows.Cells) fails { record.Invalid } { record.rows.put_code(x, mut cells) }
+    fn take(cells: record.rows.Cells, column: u64) -> game.values.equipment_destruction.Cause fails { record.Invalid } {
+        record.rows.take_code(cells, column, DESTRUCTION_CAUSES, "unsupported equipment destruction cause")?
+    }
+}
+
+/// 255 stands for none. A new row holds `Unknown`, not none, as in the Rust app: the first change of the column is
+/// written as the difference from 0.
+impl record.rows.Cell for Option<game.values.equipment_destruction.Cause> {
+    fn kind() -> record.rows.Kind { .U8 }
+    fn blank() -> Option<game.values.equipment_destruction.Cause> { .Some(.Unknown) }
+    fn put(x: Option<game.values.equipment_destruction.Cause>, mut cells: record.rows.Cells) fails { record.Invalid } {
+        if x is .Some(cause) { record.rows.put_code(cause, mut cells) } else { cells.push_number(255) }
+    }
+    fn take(cells: record.rows.Cells, column: u64) -> Option<game.values.equipment_destruction.Cause> fails { record.Invalid } {
+        if cells.number(column)? == 255 { return .None }
+        .Some(record.rows.take_code(cells, column, DESTRUCTION_CAUSES, "unsupported equipment destruction cause")?)
+    }
+}
+
+pub fn is_air(cause: game.values.equipment_destruction.Cause) -> bool {
+    cause is .AirNuclear | .AirAccident | .AirStrategic | .AirMissionAa | .AirLandCombatCas | .AirRaid | .AirNavalAa
+}
+
+/// Losses that come with a whole division going.
+pub fn is_division_deletion(cause: game.values.equipment_destruction.Cause) -> bool {
+    cause is .Unknown | .DivisionDestroyed | .DivisionOverrun | .DivisionDeleted | .DivisionDisbanded | .DivisionCapitulation
+        | .DivisionScripted | .DivisionTemplateRemoved
+}
+
+/// A node of a modifier's breakdown: its children follow it.
+impl record.rows.Value for game.values.modifier_breakdown.Node {
+    fn zero() -> game.values.modifier_breakdown.Node { game.values.modifier_breakdown.Node { children: 0, value: 0, name: [] } }
+    fn least() -> u64 { 3 }
+    fn put(x: game.values.modifier_breakdown.Node, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_varint_u64(mut out, x.children.to_u64())
+        record.codec.push_zigzag(mut out, x.value)
+        record.codec.push_counted(mut out, x.name)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.modifier_breakdown.Node fails { record.Invalid } {
+        let children = record.codec.take_varint_u32(bytes, mut at)?
+        let value = record.codec.take_zigzag(bytes, mut at)?
+        game.values.modifier_breakdown.Node { children, value, name: record.codec.take_counted(bytes, mut at)?.to_vec() }
+    }
+}
+
+/// The nodes are one tree: every child that is announced is there, and nothing else.
+pub fn check_tree(nodes: [game.values.modifier_breakdown.Node]) fails { record.Invalid } {
+    let pending: u64 = 1
+    for node in nodes {
+        if pending == 0 { fail record.Invalid { why: "modifier breakdown has extra roots" } }
+        pending += node.children.to_u64()
+        pending -= 1
+    }
+    if pending != 0 { fail record.Invalid { why: "modifier breakdown is incomplete" } }
+}
+
+/// The part of a tree that the game prints: nodes that are not zero, and those above them. Only a printed leaf keeps its
+/// name.
+pub fn printed_tree(nodes: [game.values.modifier_breakdown.Node]) -> Vec<game.values.modifier_breakdown.Node> fails { record.Invalid } {
+    check_tree(nodes)?
+    let printed: Vec<game.values.modifier_breakdown.Node> = []
+    let next: u64 = 0
+    let _ = print_node(nodes, mut next, true, mut printed)
+    if nodes[0].children != 0 && printed[0].children == 0 {
+        printed[0].children = 1
+        printed.push(game.values.modifier_breakdown.Node {})
+    }
+    printed
+}
+
+/// Copies the node at `next` with what it holds. False when nothing of it is printed.
+priv fn print_node(nodes: [game.values.modifier_breakdown.Node], mut next: u64, root: bool, mut printed: Vec<game.values.modifier_breakdown.Node>) -> bool {
+    let place = next
+    next += 1
+    let start = printed.len()
+    printed.push(game.values.modifier_breakdown.Node {})
+    let kept: u32 = 0
+    for _ in 0..nodes[place].children {
+        let shown = print_node(nodes, mut next, false, mut printed)
+        if shown { kept += 1 }
+    }
+    let (children, value) = (nodes[place].children, nodes[place].value)
+    if !root && (children != 0 || value == 0) && kept == 0 {
+        printed.truncate(start)
+        return false
+    }
+    printed[start] = game.values.modifier_breakdown.Node { children: kept, value, name: if children == 0 && value != 0 { nodes[place].name.clone() } else { [] } }
+    true
+}
+
+/// The modifiers of one source, each key as the distance from the one before.
+impl record.rows.Value for game.values.modifier_breakdown.SourceNode {
+    fn zero() -> game.values.modifier_breakdown.SourceNode { game.values.modifier_breakdown.SourceNode { children: 0, name: [], values: [] } }
+    fn least() -> u64 { 3 }
+    fn put(x: game.values.modifier_breakdown.SourceNode, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_varint_u64(mut out, x.children.to_u64())
+        record.codec.push_counted(mut out, x.name)?
+        record.codec.push_count(mut out, x.values.len())?
+        let before: i64 = 0
+        for entry in x.values {
+            record.codec.push_zigzag(mut out, entry.key.to_i64() - before)
+            before = entry.key.to_i64()
+            record.codec.push_zigzag(mut out, entry.raw)
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.modifier_breakdown.SourceNode fails { record.Invalid } {
+        let children = record.codec.take_varint_u32(bytes, mut at)?
+        let name = record.codec.take_counted(bytes, mut at)?.to_vec()
+        let count = record.codec.take_count(bytes, mut at, 2)?
+        let values: Vec<game.values.modifier_breakdown.SourceValue> = Vec.with_capacity(count)
+        let key: u32 = 0
+        for _ in 0..count {
+            let step = record.codec.take_zigzag(bytes, mut at)?
+            key = record.codec.moved(key, step, "division panel source key out of range")?
+            values.push(game.values.modifier_breakdown.SourceValue { key, raw: record.codec.take_zigzag(bytes, mut at)? })
+        }
+        game.values.modifier_breakdown.SourceNode { children, name, values }
+    }
+}
+
+impl record.rows.Value for game.values.strategic_action.StrategicAction {
+    fn zero() -> game.values.strategic_action.StrategicAction { .Unreached }
+    fn put(x: game.values.strategic_action.StrategicAction, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Unreached => out.push_byte(0)
+            .Available(inputs) => {
+                out.push_byte(1)
+                record.rows.Value.put(inputs, mut out)?
+            }
+            .Withheld(reason) => {
+                out.push_byte(2)
+                out.push_byte(match reason { .Owner => 0, .CountryModifier => 1, .CurrentState => 2, .StateModifier => 3, .Friendly => 4, .FriendlyStateModifier => 5 })
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.strategic_action.StrategicAction fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Unreached
+            1 => .Available(record.rows.Value.take(bytes, mut at)?)
+            2 => .Withheld(match record.codec.take_byte(bytes, mut at)? {
+                0 => .Owner
+                1 => .CountryModifier
+                2 => .CurrentState
+                3 => .StateModifier
+                4 => .Friendly
+                5 => .FriendlyStateModifier
+                _ => fail record.Invalid { why: "strategic action refusal code invalid" }
+            })
+            _ => fail record.Invalid { why: "strategic action status invalid" }
+        }
+    }
+}
+
+/// `trait_name` is not written here: `VariantBonusSnapshots` has a column for it.
+impl record.rows.Value for game.values.equipment.VariantBonusSource {
+    fn zero() -> game.values.equipment.VariantBonusSource {
+        game.values.equipment.VariantBonusSource { named: .None, idea: .None, idea_token: .None, stats: [], terrain_attrition: [], trait_name: .None }
+    }
+    fn least() -> u64 { 5 }
+    fn put(x: game.values.equipment.VariantBonusSource, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.named, mut out)?
+        record.rows.Value.put(x.idea, mut out)?
+        record.rows.Value.put(x.idea_token, mut out)?
+        record.rows.Value.put(x.stats, mut out)?
+        record.rows.Value.put(x.terrain_attrition, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.equipment.VariantBonusSource fails { record.Invalid } {
+        let named: Option<game.values.equipment.VariantNamedBonus> = record.rows.Value.take(bytes, mut at)?
+        let idea: Option<Vec<u8>> = record.rows.Value.take(bytes, mut at)?
+        let idea_token: Option<u32> = record.rows.Value.take(bytes, mut at)?
+        let stats: Vec<game.values.equipment.VariantStatEntry> = record.rows.Value.take(bytes, mut at)?
+        let terrain_attrition: Vec<i64> = record.rows.Value.take(bytes, mut at)?
+        game.values.equipment.VariantBonusSource { named, idea, idea_token, stats, terrain_attrition, trait_name: .None }
+    }
+}
+
+/// `effective` follows only where it is not what `raw` says.
+impl record.rows.Value for game.values.fuel_demand.RequestedOperand {
+    fn zero() -> game.values.fuel_demand.RequestedOperand { game.values.fuel_demand.RequestedOperand { raw: .None, present: false, effective: 0 } }
+    fn put(x: game.values.fuel_demand.RequestedOperand, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let differs = x.effective != (x.raw ?? 0)
+        out.push_byte((record.rows.flag(x.present, 0) | record.rows.flag(x.raw.is_some(), 1) | record.rows.flag(differs, 2)).to_u8())
+        record.rows.put_maybe(x.raw, mut out)?
+        if differs { record.codec.push_zigzag(mut out, x.effective) }
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.fuel_demand.RequestedOperand fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags > 7 { fail record.Invalid { why: "invalid fuel demand modifier flags" } }
+        let raw: Option<i64> = record.rows.take_maybe(flags, 1, bytes, mut at)?
+        let effective = raw ?? 0
+        if flags & 4 != 0 {
+            effective = record.codec.take_zigzag(bytes, mut at)?
+            if effective == raw ?? 0 { fail record.Invalid { why: "noncanonical fuel demand modifier effective value" } }
+        }
+        game.values.fuel_demand.RequestedOperand { raw, present: flags & 1 != 0, effective }
+    }
+}
+
+priv const NO_OPERAND: game.values.fuel_demand.RequestedOperand = game.values.fuel_demand.RequestedOperand { raw: .None, present: false, effective: 0 }
+priv const ZERO_FIELD: str = "noncanonical zero air fuel demand field"
+priv const ZERO_HANDLE: str = "noncanonical zero air fuel demand handle"
+
+priv fn put_operand(x: game.values.fuel_demand.RequestedOperand, mut out: std.bytes.Bytes) fails { record.Invalid } { if x != NO_OPERAND { record.rows.Value.put(x, mut out)? } }
+
+priv fn take_operand(flags: u64, bit: u64, bytes: [u8], mut at: u64) -> game.values.fuel_demand.RequestedOperand fails { record.Invalid } {
+    if (flags >> bit) & 1 == 0 { return NO_OPERAND }
+    let x: game.values.fuel_demand.RequestedOperand = record.rows.Value.take(bytes, mut at)?
+    if x == NO_OPERAND { fail record.Invalid { why: "noncanonical default air fuel demand modifier" } }
+    x
+}
+
+/// 24 numbers, mostly zeros: which of them follow, then those.
+priv fn held_of<T: record.rows.Value>(values: [T]) -> u64 {
+    let held: u64 = 0
+    for i in 0..values.len() { held |= record.rows.flag_of(values[i], i) }
+    held
+}
+
+priv fn put_sparse<T: record.rows.Value>(values: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let held = held_of(values)
+    if held == 0 { return }
+    record.codec.push_varint_u64(mut out, held)
+    for value in values { record.rows.put_held(value, mut out)? }
+}
+
+/// `refusals`: what is wrong with the mask, then what is wrong with a zero.
+priv fn take_sparse<T: record.rows.Value>(mut values: [T], bytes: [u8], mut at: u64, refusals: (str, str)) fails { record.Invalid } {
+    let held = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+    if held == 0 || held >> 24 != 0 { fail record.Invalid { why: refusals.0.clone() } }
+    for i in 0..values.len() { values[i] = record.rows.take_held(held, i, bytes, mut at, refusals.1)? }
+}
+
+/// What the fuel a wing needs is worked out from.
+impl record.rows.Value for game.values.fuel_demand.AirInputs {
+    fn zero() -> game.values.fuel_demand.AirInputs { game.values.fuel_demand.AirInputs {} }
+    fn put(x: game.values.fuel_demand.AirInputs, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag(x.reached, 0) | record.rows.flag(x.override_resolved, 1) | record.rows.flag_of(x.mission_first, 2)
+            | record.rows.flag_of(x.mission_selected, 3) | record.rows.flag_of(x.mask, 4) | record.rows.flag_of(x.veto, 5) | record.rows.flag_of(x.counter, 6)
+            | record.rows.flag_of(x.limit, 7) | record.rows.flag_of(x.override_reference, 8) | record.rows.flag_of(x.planes, 9)
+            | record.rows.flag_of(x.capacity_threshold, 10) | record.rows.flag_of(x.capacity_divisor, 11) | record.rows.flag_of(x.active_count, 12)
+            | record.rows.flag_of(x.base_fuel, 13) | record.rows.flag(x.country_modifier != NO_OPERAND, 14) | record.rows.flag_of(x.ace, 15)
+            | record.rows.flag_of(x.ace_alive, 16) | record.rows.flag_of(x.ace_assigned_wing, 17) | record.rows.flag(x.ace_assigned_planes.is_some(), 18)
+            | record.rows.flag_of(x.ace_count, 19) | record.rows.flag_of(x.ace_cap, 20) | record.rows.flag(x.ace_modifier != NO_OPERAND, 21)
+            | record.rows.flag(x.ace_country_modifier != NO_OPERAND, 22) | record.rows.flag_of(x.air_weight, 23) | record.rows.flag_of(x.mission_cost, 24)
+            | record.rows.flag_of(x.period, 25) | record.rows.flag(x.area.is_some(), 26) | record.rows.flag(held_of(x.context_counts) != 0, 27)
+            | record.rows.flag(held_of(x.context_thresholds) != 0, 28)
+        record.codec.push_varint_u64(mut out, flags)
+        for word in [x.mission_first, x.mission_selected, x.mask] { record.rows.put_held(word, mut out)? }
+        record.rows.put_held(x.veto, mut out)?
+        record.rows.put_held(x.counter, mut out)?
+        record.rows.put_held(x.limit, mut out)?
+        record.rows.put_held(x.override_reference, mut out)?
+        record.rows.put_held(x.planes, mut out)?
+        record.rows.put_held(x.capacity_threshold, mut out)?
+        record.rows.put_held(x.capacity_divisor, mut out)?
+        record.rows.put_held(x.active_count, mut out)?
+        record.rows.put_held(x.base_fuel, mut out)?
+        put_operand(x.country_modifier, mut out)?
+        record.rows.put_held(x.ace, mut out)?
+        record.rows.put_held(x.ace_alive, mut out)?
+        record.rows.put_held(x.ace_assigned_wing, mut out)?
+        record.rows.put_maybe(x.ace_assigned_planes, mut out)?
+        record.rows.put_held(x.ace_count, mut out)?
+        record.rows.put_held(x.ace_cap, mut out)?
+        put_operand(x.ace_modifier, mut out)?
+        put_operand(x.ace_country_modifier, mut out)?
+        record.rows.put_held(x.air_weight, mut out)?
+        record.rows.put_held(x.mission_cost, mut out)?
+        record.rows.put_held(x.period, mut out)?
+        record.rows.put_maybe(x.area, mut out)?
+        put_sparse(x.context_counts, mut out)?
+        put_sparse(x.context_thresholds, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.values.fuel_demand.AirInputs fails { record.Invalid } {
+        let flags = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if flags >> 29 != 0 { fail record.Invalid { why: "invalid air fuel demand input flags" } }
+        let x = game.values.fuel_demand.AirInputs { reached: flags & 1 != 0, override_resolved: flags & 2 != 0 }
+        x.mission_first = record.rows.take_held(flags, 2, bytes, mut at, ZERO_FIELD)?
+        x.mission_selected = record.rows.take_held(flags, 3, bytes, mut at, ZERO_FIELD)?
+        x.mask = record.rows.take_held(flags, 4, bytes, mut at, ZERO_FIELD)?
+        x.veto = record.rows.take_held(flags, 5, bytes, mut at, ZERO_FIELD)?
+        x.counter = record.rows.take_held(flags, 6, bytes, mut at, ZERO_FIELD)?
+        x.limit = record.rows.take_held(flags, 7, bytes, mut at, ZERO_FIELD)?
+        x.override_reference = record.rows.take_held(flags, 8, bytes, mut at, ZERO_HANDLE)?
+        x.planes = record.rows.take_held(flags, 9, bytes, mut at, ZERO_FIELD)?
+        x.capacity_threshold = record.rows.take_held(flags, 10, bytes, mut at, ZERO_FIELD)?
+        x.capacity_divisor = record.rows.take_held(flags, 11, bytes, mut at, ZERO_FIELD)?
+        x.active_count = record.rows.take_held(flags, 12, bytes, mut at, ZERO_FIELD)?
+        x.base_fuel = record.rows.take_held(flags, 13, bytes, mut at, ZERO_FIELD)?
+        x.country_modifier = take_operand(flags, 14, bytes, mut at)?
+        x.ace = record.rows.take_held(flags, 15, bytes, mut at, ZERO_HANDLE)?
+        x.ace_alive = record.rows.take_held(flags, 16, bytes, mut at, ZERO_FIELD)?
+        x.ace_assigned_wing = record.rows.take_held(flags, 17, bytes, mut at, ZERO_HANDLE)?
+        x.ace_assigned_planes = record.rows.take_maybe(flags, 18, bytes, mut at)?
+        x.ace_count = record.rows.take_held(flags, 19, bytes, mut at, ZERO_FIELD)?
+        x.ace_cap = record.rows.take_held(flags, 20, bytes, mut at, ZERO_FIELD)?
+        x.ace_modifier = take_operand(flags, 21, bytes, mut at)?
+        x.ace_country_modifier = take_operand(flags, 22, bytes, mut at)?
+        x.air_weight = record.rows.take_held(flags, 23, bytes, mut at, ZERO_FIELD)?
+        x.mission_cost = record.rows.take_held(flags, 24, bytes, mut at, ZERO_FIELD)?
+        x.period = record.rows.take_held(flags, 25, bytes, mut at, ZERO_FIELD)?
+        x.area = record.rows.take_maybe(flags, 26, bytes, mut at)?
+        if flags & (1u64 << 27) != 0 {
+            take_sparse(mut x.context_counts, bytes, mut at, ("invalid air fuel demand context counts mask", "noncanonical zero air fuel demand context count"))?
+        }
+        if flags & (1u64 << 28) != 0 {
+            take_sparse(mut x.context_thresholds, bytes, mut at, ("invalid air fuel demand context thresholds mask", "noncanonical zero air fuel demand context threshold"))?
+        }
+        x
+    }
+}

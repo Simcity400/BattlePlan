@@ -126,5 +126,4 @@ int32_t sys_process_alive(uint64_t process) {
 void sys_process_close(uint64_t process) { close((int)(process >> 32) - 1); }
 
 uint64_t sys_heap_committed(void) { struct mallinfo2 held = mallinfo2(); return held.arena + held.hblkhd; }
-int32_t sys_heap_compact(void) { return malloc_trim(0); }
 int32_t sys_heap_segmented(void) { return 0; }

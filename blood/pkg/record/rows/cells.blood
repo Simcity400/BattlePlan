@@ -1,0 +1,245 @@
+/// The cells of one row, and their two written forms: whole, and as the change from the row before.
+namespace record.rows
+
+/// What one column can hold. It decides how a cell is written.
+@derive(Copy, Eq, std.Name)
+pub enum Kind { U8, I8, U16, I16, U32, I32, U64, I64, Bool, OptionalI32, OptionalU32, OptionalI64, OptionalU64, Bytes, U32List, U64List, Opaque }
+
+/// Columns of these kinds hold numbers. The others hold bytes.
+pub fn Kind.is_number(kind: Kind) -> bool { !(kind is .Bytes | .U32List | .U64List | .Opaque) }
+
+priv fn Kind.is_optional(kind: Kind) -> bool { kind is .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 }
+
+/// The lowest and the highest number of a kind. For U64 they are bits, not numbers.
+priv fn Kind.bounds(kind: Kind) -> (i64, i64) {
+    match kind {
+        .U8 => (0, 0xff)
+        .I8 => (-0x80, 0x7f)
+        .U16 => (0, 0xffff)
+        .I16 => (-0x8000, 0x7fff)
+        .U32 | .OptionalU32 => (0, 0xffff_ffff)
+        .I32 | .OptionalI32 => (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        .I64 | .OptionalI64 => (std.i64.MIN, std.i64.MAX)
+        .Bool => (0, 1)
+        .U64 | .OptionalU64 | .Bytes | .U32List | .U64List | .Opaque => (0, -1)
+    }
+}
+
+/// The cells of one row, by column, as a recording keeps them. One value serves row after row.
+pub struct Cells {
+    /// `Absent` for a column that was not asked for.
+    pub states: Vec<record.file.State>
+    /// The number of a number column. A U64 stands here as its bits. 0 where there is none.
+    pub numbers: Vec<i64>
+    /// Where the bytes of each column end. They begin where those of the column before end.
+    pub ends: Vec<u64>
+    pub heap: std.bytes.Bytes
+}
+
+pub fn Cells.new() -> Cells { Cells { states: [], numbers: [], ends: [], heap: std.bytes.Bytes.new() } }
+
+pub fn Cells.clear(mut cells: Cells) {
+    cells.states.clear()
+    cells.numbers.clear()
+    cells.ends.clear()
+    cells.heap.clear()
+}
+
+pub fn Cells.len(cells: Cells) -> u64 { cells.states.len() }
+
+@inline
+pub fn Cells.push(mut cells: Cells, state: record.file.State, number: i64) {
+    cells.states.push(state)
+    cells.numbers.push(number)
+    cells.ends.push(cells.heap.len())
+}
+
+@inline
+pub fn Cells.push_number(mut cells: Cells, number: i64) { cells.push(.Value, number) }
+
+pub fn Cells.push_optional(mut cells: Cells, number: Option<i64>) {
+    if number is .Some(value) { cells.push(.Value, value) } else { cells.push(.Missing, 0) }
+}
+
+pub fn Cells.push_bytes(mut cells: Cells, bytes: [u8]) {
+    cells.heap.push_bytes(bytes)
+    cells.push(.Value, 0)
+}
+
+/// The cell of a row that a plane holds.
+pub fn Cells.push_from(mut cells: Cells, plane: record.file.Plane, row: u64) {
+    let state = plane.state(row)
+    if state == .Value && plane.kind == .Bytes { cells.push_bytes(plane.bytes(row)) } else { cells.push(state, if state == .Value { plane.numbers[row] } else { 0 }) }
+}
+
+pub fn Cells.bytes(cells: Cells, column: u64) -> [u8] from { cells } {
+    let from = if column == 0 { 0u64 } else { cells.ends[column - 1] }
+    cells.heap.view_of()[from..cells.ends[column]]
+}
+
+/// A number column's cell. A missing one reads as 0, as in the Rust app.
+pub fn Cells.number(cells: Cells, column: u64) -> i64 fails { record.Invalid } {
+    match cells.states[column] {
+        .Value | .Missing => cells.numbers[column]
+        .Unrecorded | .Absent => fail record.Invalid { why: "uncatalogued absent row field" }
+    }
+}
+
+pub fn Cells.optional(cells: Cells, column: u64) -> Option<i64> fails { record.Invalid } {
+    match cells.states[column] {
+        .Value => .Some(cells.numbers[column])
+        .Missing => .None
+        .Unrecorded | .Absent => fail record.Invalid { why: "uncatalogued absent row field" }
+    }
+}
+
+/// The bytes of a cell that must have some.
+pub fn Cells.value(cells: Cells, column: u64) -> [u8] from { cells } fails { record.Invalid } {
+    match cells.states[column] {
+        .Value => cells.bytes(column)
+        .Missing => fail record.Invalid { why: "a missing cell in a bytes column" }
+        .Unrecorded | .Absent => fail record.Invalid { why: "uncatalogued absent row field" }
+    }
+}
+
+/// A column that must be written has something to write.
+priv fn Cells.check_told(cells: Cells, column: u64) fails { record.Invalid } {
+    if cells.states[column] is .Unrecorded | .Absent { fail record.Invalid { why: "row fields not recorded" } }
+}
+
+/// Writes a cell whole.
+pub fn put_whole(kind: Kind, cells: Cells, column: u64, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    cells.check_told(column)?
+    if kind.is_optional() {
+        if cells.states[column] == .Missing {
+            out.push_byte(0)
+            return
+        }
+        out.push_byte(1)
+    }
+    let number = cells.numbers[column]
+    match kind {
+        .U8 | .I8 | .Bool => out.push_byte(number.to_u8())
+        .U16 | .U32 | .OptionalU32 => record.codec.push_varint_u64(mut out, number.to_u64())
+        .I16 | .I32 | .I64 | .OptionalI32 | .OptionalI64 => record.codec.push_zigzag(mut out, number)
+        .U64 | .OptionalU64 => record.codec.push_handle(mut out, number.to_u64())
+        .Bytes | .Opaque => put_counted(cells.bytes(column), 1, mut out)?
+        .U32List => put_counted(cells.bytes(column), 4, mut out)?
+        .U64List => put_counted(cells.bytes(column), 8, mut out)?
+    }
+}
+
+/// How many items of `width` bytes, then the items.
+priv fn put_counted(bytes: [u8], width: u64, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    out.push_u32_le(record.codec.count_u32(bytes.len() / width)?)
+    out.push_bytes(bytes)
+}
+
+priv fn take_counted(bytes: [u8], mut at: u64, width: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+    if count > (bytes.len() - at) / width { fail record.Invalid { why: if width == 1 { "truncated field" } else { "collection length exceeds remaining payload" } } }
+    record.codec.take(bytes, mut at, count * width)?
+}
+
+/// Reads a cell that `put_whole` wrote.
+pub fn take_whole(kind: Kind, bytes: [u8], mut at: u64, mut cells: Cells) fails { record.Invalid } {
+    if kind.is_optional() && !take_tag(bytes, mut at)? {
+        cells.push(.Missing, 0)
+        return
+    }
+    let number: i64 = match kind {
+        .U8 => record.codec.take_byte(bytes, mut at)?.to_i64()
+        .I8 => record.codec.take_byte(bytes, mut at)?.to_i8().to_i64()
+        .Bool => if Value.take<bool>(bytes, mut at)? { 1 } else { 0 }
+        .U16 => Value.take<u16>(bytes, mut at)?.to_i64()
+        .I16 => Value.take<i16>(bytes, mut at)?.to_i64()
+        .U32 | .OptionalU32 => record.codec.take_varint_u32(bytes, mut at)?.to_i64()
+        .I32 | .OptionalI32 => record.codec.take_zigzag_i32(bytes, mut at)?.to_i64()
+        .I64 | .OptionalI64 => record.codec.take_zigzag(bytes, mut at)?
+        .U64 | .OptionalU64 => record.codec.take_handle(bytes, mut at)?.to_i64()
+        .Bytes | .Opaque => {
+            cells.heap.push_bytes(take_counted(bytes, mut at, 1)?)
+            0
+        }
+        .U32List => {
+            cells.heap.push_bytes(take_counted(bytes, mut at, 4)?)
+            0
+        }
+        .U64List => {
+            cells.heap.push_bytes(take_counted(bytes, mut at, 8)?)
+            0
+        }
+    }
+    cells.push(.Value, number)
+}
+
+/// Whether an optional number follows.
+priv fn take_tag(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => false
+        1 => true
+        _ => fail record.Invalid { why: "invalid optional integer tag" }
+    }
+}
+
+/// Writes a cell as the change from the same column of `old`: a number as `new - old`, anything else whole. A column
+/// that `old` holds no number for counts as 0.
+pub fn put_change(kind: Kind, cells: Cells, old: Cells, column: u64, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if !kind.is_number() { return put_whole(kind, cells, column, mut out)? }
+    cells.check_told(column)?
+    if kind.is_optional() {
+        if cells.states[column] == .Missing {
+            out.push_byte(0)
+            return
+        }
+        out.push_byte(1)
+    }
+    let (new, was) = (cells.numbers[column], old.numbers[column])
+    let less = if kind is .U64 | .OptionalU64 { new.to_u64() < was.to_u64() } else { new < was }
+    push_difference(mut out, less, if less { was.wrapping_sub(new).to_u64() } else { new.wrapping_sub(was).to_u64() })
+}
+
+/// Reads a cell that `put_change` wrote against the same `old`.
+pub fn take_change(kind: Kind, old: Cells, column: u64, bytes: [u8], mut at: u64, mut cells: Cells) fails { record.Invalid } {
+    if !kind.is_number() { return take_whole(kind, bytes, mut at, mut cells)? }
+    if kind.is_optional() && !take_tag(bytes, mut at)? {
+        cells.push(.Missing, 0)
+        return
+    }
+    let (less, size) = take_difference(kind, bytes, mut at)?
+    let (low, high) = kind.bounds()
+    let was = old.numbers[column]
+    let room = if less { was.wrapping_sub(low).to_u64() } else { high.wrapping_sub(was).to_u64() }
+    if size > room { fail record.Invalid { why: "numeric delta exceeds native field range" } }
+    cells.push(.Value, if less { was.wrapping_sub(size.to_i64()) } else { was.wrapping_add(size.to_i64()) })
+}
+
+/// Passes over a cell that `put_change` wrote, and refuses what no old row could make right.
+pub fn skip_change(kind: Kind, bytes: [u8], mut at: u64) fails { record.Invalid } {
+    match kind {
+        .Bytes | .Opaque => { let _ = take_counted(bytes, mut at, 1)? }
+        .U32List => { let _ = take_counted(bytes, mut at, 4)? }
+        .U64List => { let _ = take_counted(bytes, mut at, 8)? }
+        _ => if !kind.is_optional() || take_tag(bytes, mut at)? { let _ = take_difference(kind, bytes, mut at)? }
+    }
+}
+
+/// `new - old` needs 65 bits, so it travels as its sign and its size.
+priv fn push_difference(mut out: std.bytes.Bytes, less: bool, size: u64) {
+    if size >> 63 == 0 {
+        record.codec.push_varint_u64(mut out, if less { size * 2 - 1 } else { size * 2 })
+    } else {
+        let twice = uint.U128.from_u64(size).shl(1)
+        record.codec.push_varint(mut out, if less { twice.wrapping_sub(uint.U128.ONE) } else { twice })
+    }
+}
+
+/// The sign and size `push_difference` wrote, refused when no value of the column could differ so much.
+priv fn take_difference(kind: Kind, bytes: [u8], mut at: u64) -> (bool, u64) fails { record.Invalid } {
+    let coded = record.codec.take_varint(bytes, mut at)?
+    let less = coded.is_odd()
+    let size = coded.shr(1).wrapping_add(if less { uint.U128.ONE } else { uint.U128.ZERO })
+    let (low, high) = kind.bounds()
+    if size.gt(uint.U128.from_u64(high.wrapping_sub(low).to_u64())) { fail record.Invalid { why: "numeric difference exceeds native field range" } }
+    (less, size.low_u64())
+}

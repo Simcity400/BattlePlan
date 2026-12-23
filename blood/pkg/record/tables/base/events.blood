@@ -1,0 +1,261 @@
+/// What the event feed keeps of one event: who and what it is about, and the window it opened.
+namespace record.tables.base
+
+/// Names of a country in an event are cut off here by the collector, which has no room for more.
+pub const EVENT_TEXT_BYTES: u64 = 256
+
+/// The scope that an event or decision ran in.
+@derive(Eq)
+pub struct EventFeedScope {
+    pub country: u32
+    pub random: [u32; 2]
+    pub bindings: [u32; 3]
+    pub state: i32
+    pub references: [u64; 9]
+    pub strategic_region: Option<u32>
+    pub combat_context_unrecorded: bool
+    pub target_storage_unrecorded: bool
+    pub tooltip_storage_unrecorded: bool
+    pub country_attempted: bool
+    pub country_id: Option<u32>
+    /// Each at most `EVENT_TEXT_BYTES` long.
+    pub country_names: Option<[Vec<u8>; 3]>
+}
+
+impl record.rows.Value for EventFeedScope {
+    fn zero() -> EventFeedScope {
+        EventFeedScope {
+            country: 0, random: [0, 0], bindings: [0, 0, 0], state: 0, references: [0, 0, 0, 0, 0, 0, 0, 0, 0], strategic_region: .None
+            combat_context_unrecorded: false, target_storage_unrecorded: false, tooltip_storage_unrecorded: false, country_attempted: false
+            country_id: .None, country_names: .None
+        }
+    }
+    fn least() -> u64 { 9 }
+    fn put(x: EventFeedScope, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_varint_u64(mut out, x.country.to_u64())
+        record.rows.Value.put(x.random, mut out)?
+        record.rows.Value.put(x.bindings, mut out)?
+        record.codec.push_zigzag(mut out, x.state.to_i64())
+        let held: u64 = 0
+        for i in 0..x.references.len() { held |= record.rows.flag_of(x.references[i], i) }
+        record.codec.push_varint_u64(mut out, held)
+        for reference in x.references { record.rows.put_held(reference, mut out)? }
+        let flags = record.rows.flag(x.strategic_region.is_some(), 0) | record.rows.flag(x.combat_context_unrecorded, 1)
+            | record.rows.flag(x.target_storage_unrecorded, 2) | record.rows.flag(x.tooltip_storage_unrecorded, 3)
+            | record.rows.flag(x.country_id.is_some(), 4) | record.rows.flag(x.country_names.is_some(), 5) | record.rows.flag(x.country_attempted, 6)
+        out.push_byte(flags.to_u8())
+        record.rows.put_maybe(x.strategic_region, mut out)?
+        record.rows.put_maybe(x.country_id, mut out)?
+        if x.country_names is .Some(names) {
+            for name in names {
+                if name.len() > EVENT_TEXT_BYTES { fail record.Invalid { why: "Event feed scope name exceeds its capacity" } }
+                record.codec.push_counted(mut out, name)?
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> EventFeedScope fails { record.Invalid } {
+        let country = record.codec.take_varint_u32(bytes, mut at)?
+        let random: [u32; 2] = record.rows.Value.take(bytes, mut at)?
+        let bindings: [u32; 3] = record.rows.Value.take(bytes, mut at)?
+        let state = record.codec.take_zigzag_i32(bytes, mut at)?
+        let held: u16 = record.rows.Value.take(bytes, mut at)?
+        if held >> 9 != 0 { fail record.Invalid { why: "Event feed scope reference mask differs" } }
+        let references: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for i in 0u64..9 { if held >> i.to_u16() & 1 != 0 { references[i] = record.codec.take_handle(bytes, mut at)? } }
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 7 != 0 { fail record.Invalid { why: "Event feed scope flags differ" } }
+        let strategic_region: Option<u32> = record.rows.take_maybe(flags, 0, bytes, mut at)?
+        let country_id: Option<u32> = record.rows.take_maybe(flags, 4, bytes, mut at)?
+        let country_names: Option<[Vec<u8>; 3]> = .None
+        if flags & 0x20 != 0 {
+            let first = take_event_text(bytes, mut at)?
+            let second = take_event_text(bytes, mut at)?
+            let third = take_event_text(bytes, mut at)?
+            country_names = .Some([first, second, third])
+        }
+        EventFeedScope {
+            country, random, bindings, state, references, strategic_region
+            combat_context_unrecorded: flags & 2 != 0, target_storage_unrecorded: flags & 4 != 0, tooltip_storage_unrecorded: flags & 8 != 0
+            country_attempted: flags & 0x40 != 0, country_id, country_names
+        }
+    }
+}
+
+priv fn take_event_text(bytes: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+    let text = record.codec.take(bytes, mut at, length)?
+    if length > EVENT_TEXT_BYTES { fail record.Invalid { why: "Event feed scope name exceeds its capacity" } }
+    text.to_vec()
+}
+
+/// What the game decided about showing a window. Its number in a recording is its place plus one.
+@derive(Copy, Eq, std.Ord, std.Hash, std.arena.Ordinal)
+pub enum WindowVerdict {
+    Requested, AiControlled, HiddenOrAiControlled, NotViewingCountry, SenderExcluded, PlayerRestrictedNotMajor, PlayerRestrictedOptionTrigger
+    ExistingInstance, AlreadyOpen
+}
+
+pub fn WindowVerdict.code(x: WindowVerdict) -> u8 { std.arena.Ordinal.index(x).to_u8() + 1 }
+
+pub fn WindowVerdict.from_code(code: u32) -> Option<WindowVerdict> { if code >= 1 && code <= 9 { .Some(std.arena.Ordinal.of(code.to_u64() - 1)) } else { .None } }
+
+impl record.rows.Value for WindowVerdict {
+    fn zero() -> WindowVerdict { .Requested }
+    fn put(x: WindowVerdict, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x.code()) }
+    fn take(bytes: [u8], mut at: u64) -> WindowVerdict fails { record.Invalid } {
+        let .Some(verdict) = WindowVerdict.from_code(record.codec.take_byte(bytes, mut at)?.to_u32()) else { fail record.Invalid { why: "event window verdict differs" } }
+        verdict
+    }
+}
+
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "event window kind differs")
+pub enum WindowKind { Normal, News, Leader, Operative }
+
+/// An option that the window showed.
+@derive(Eq)
+pub struct OfferedOption { pub ordinal: Option<u32>, pub label: Option<Vec<u8>> }
+
+impl record.rows.Value for OfferedOption {
+    fn zero() -> OfferedOption { OfferedOption { ordinal: .None, label: .None } }
+    fn least() -> u64 { 2 }
+    fn put(x: OfferedOption, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.ordinal, mut out)?
+        record.rows.Value.put(x.label, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> OfferedOption fails { record.Invalid } {
+        let ordinal: Option<u32> = record.rows.Value.take(bytes, mut at)?
+        OfferedOption { ordinal, label: record.rows.Value.take(bytes, mut at)? }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct VerdictEntry { pub sequence: u64, pub verdict: WindowVerdict }
+
+impl record.rows.Value for VerdictEntry {
+    fn zero() -> VerdictEntry { VerdictEntry { sequence: 0, verdict: .Requested } }
+    fn least() -> u64 { 3 }
+    fn put(x: VerdictEntry, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_handle(mut out, x.sequence)
+        record.rows.Value.put(x.verdict, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> VerdictEntry fails { record.Invalid } {
+        let sequence = record.codec.take_handle(bytes, mut at)?
+        VerdictEntry { sequence, verdict: record.rows.Value.take(bytes, mut at)? }
+    }
+}
+
+/// The window of an event as the player saw it.
+@derive(Eq)
+pub struct EventPresentation {
+    pub native_hour: Option<i32>
+    pub instance: u32
+    pub event_kind: u32
+    pub event_id: u32
+    pub actor: u32
+    pub rebuild: bool
+    pub kind: WindowKind
+    pub shown: Option<bool>
+    pub option_count: u32
+    pub token: record.rows.Recorded<Vec<u8>>
+    pub title: record.rows.Recorded<Vec<u8>>
+    pub description: record.rows.Recorded<Vec<u8>>
+    pub picture: record.rows.Recorded<Option<Vec<u8>>>
+    pub options: record.rows.Recorded<Vec<OfferedOption>>
+}
+
+/// A value behind a byte that says whether it was recorded.
+priv fn put_told<T: record.rows.Value>(x: record.rows.Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if x is .Value(value) {
+        out.push_byte(1)
+        record.rows.Value.put(value, mut out)?
+    } else { out.push_byte(0) }
+}
+
+priv fn take_told<T: record.rows.Value>(bytes: [u8], mut at: u64) -> record.rows.Recorded<T> from {} fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => .NotRecorded
+        1 => .Value(record.rows.Value.take(bytes, mut at)?)
+        _ => fail record.Invalid { why: "event window recorded tag differs" }
+    }
+}
+
+impl record.rows.Value for EventPresentation {
+    fn zero() -> EventPresentation {
+        EventPresentation {
+            native_hour: .None, instance: 0, event_kind: 0, event_id: 0, actor: 0, rebuild: false, kind: .Normal, shown: .None, option_count: 0
+            token: .Value([]), title: .Value([]), description: .Value([]), picture: .Value(.None), options: .Value([])
+        }
+    }
+    fn least() -> u64 { 14 }
+    fn put(x: EventPresentation, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.native_hour, mut out)?
+        for word in [x.instance, x.event_kind, x.event_id, x.actor] { record.rows.Value.put(word, mut out)? }
+        record.rows.Value.put(x.rebuild, mut out)?
+        record.rows.Value.put(x.kind, mut out)?
+        record.rows.Value.put(x.shown, mut out)?
+        record.rows.Value.put(x.option_count, mut out)?
+        put_told(x.token, mut out)?
+        put_told(x.title, mut out)?
+        put_told(x.description, mut out)?
+        put_told(x.picture, mut out)?
+        put_told(x.options, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> EventPresentation fails { record.Invalid } {
+        let native_hour: Option<i32> = record.rows.Value.take(bytes, mut at)?
+        let instance = record.codec.take_varint_u32(bytes, mut at)?
+        let event_kind = record.codec.take_varint_u32(bytes, mut at)?
+        let event_id = record.codec.take_varint_u32(bytes, mut at)?
+        let actor = record.codec.take_varint_u32(bytes, mut at)?
+        let rebuild: bool = record.rows.Value.take(bytes, mut at)?
+        let kind: WindowKind = record.rows.Value.take(bytes, mut at)?
+        let shown: Option<bool> = record.rows.Value.take(bytes, mut at)?
+        let option_count = record.codec.take_varint_u32(bytes, mut at)?
+        let token: record.rows.Recorded<Vec<u8>> = take_told(bytes, mut at)?
+        let title: record.rows.Recorded<Vec<u8>> = take_told(bytes, mut at)?
+        let description: record.rows.Recorded<Vec<u8>> = take_told(bytes, mut at)?
+        let picture: record.rows.Recorded<Option<Vec<u8>>> = take_told(bytes, mut at)?
+        let options: record.rows.Recorded<Vec<OfferedOption>> = take_told(bytes, mut at)?
+        EventPresentation { native_hour, instance, event_kind, event_id, actor, rebuild, kind, shown, option_count, token, title, description, picture, options }
+    }
+}
+
+/// The windows of an hour, or why nobody looked.
+@derive(Eq)
+pub struct EventWindows {
+    pub verdicts: Result<Vec<VerdictEntry>, Vec<u8>>
+    pub presentations: Vec<EventPresentation>
+    pub presentations_unrecorded: Option<Vec<u8>>
+}
+
+pub const WINDOWS_NOT_ARMED: str = "event window capture was not armed"
+
+impl record.rows.Value for EventWindows {
+    fn zero() -> EventWindows {
+        EventWindows { verdicts: .Err(std.bytes.of_str(WINDOWS_NOT_ARMED)), presentations: [], presentations_unrecorded: .Some(std.bytes.of_str(WINDOWS_NOT_ARMED)) }
+    }
+    fn least() -> u64 { 4 }
+    fn put(x: EventWindows, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x.verdicts {
+            .Ok(verdicts) => {
+                out.push_byte(1)
+                record.rows.Value.put(verdicts, mut out)?
+            }
+            .Err(reason) => {
+                out.push_byte(0)
+                record.rows.Value.put(reason, mut out)?
+            }
+        }
+        record.rows.Value.put(x.presentations, mut out)?
+        record.rows.Value.put(x.presentations_unrecorded, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> EventWindows fails { record.Invalid } {
+        let verdicts: Result<Vec<VerdictEntry>, Vec<u8>> = match record.codec.take_byte(bytes, mut at)? {
+            0 => .Err(record.rows.Value.take(bytes, mut at)?)
+            1 => .Ok(record.rows.Value.take(bytes, mut at)?)
+            _ => fail record.Invalid { why: "event window outcome tag differs" }
+        }
+        let presentations: Vec<EventPresentation> = record.rows.Value.take(bytes, mut at)?
+        EventWindows { verdicts, presentations, presentations_unrecorded: record.rows.Value.take(bytes, mut at)? }
+    }
+}
