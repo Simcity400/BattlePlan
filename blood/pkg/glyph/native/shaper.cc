@@ -1,9 +1,10 @@
-// HarfBuzz as one source file, without the parts that no text of ours reaches: reading and writing buffers as text,
+// HarfBuzz as one source file, without the parts that no text of ours reaches: reading and writing buffers as text, drawing,
 // names and formulas of a font, and what the environment could change behind our back.
 #define HB_NO_ATEXIT
 #define HB_NO_BUFFER_MESSAGE
 #define HB_NO_BUFFER_SERIALIZE
 #define HB_NO_BUFFER_VERIFY
+#define HB_NO_DRAW
 #define HB_NO_ERRNO
 #define HB_NO_GETENV
 #define HB_NO_MATH
@@ -12,7 +13,86 @@
 #define HB_NO_NAME
 #define HB_NO_OPEN
 #define HB_NO_OT_FETCH
+#define HB_NO_PAINT
 #define HB_NO_SETLOCALE
 #define HB_NO_STYLE
 
+// The change of a kern between two weights is rounded away from zero when it lies halfway, as harfrust does it, which laid the
+// text of the Rust app. HarfBuzz rounds it up, with a macro in place of C's function. Everywhere else both round up.
+#include "hb.hh"
+#include "hb-face.hh"
+#undef roundf
+#include "hb-font.hh"
+#define roundf(x) _hb_roundf(x)
+
 #include "harfbuzz.cc"
+
+// The advance and the box of a glyph as harfrust takes them. A mark that the font cannot place itself goes by the box in the
+// glyph's head, and stays where it is in a font that varies or has no `glyf` table.
+struct glyph_measures {
+  hb_blob_t *outlines, *places;
+  bool wide_places;
+  unsigned count;
+  int32_t advances[1];
+};
+
+static void glyph_measures_free(void *data) {
+  glyph_measures *m = (glyph_measures *) data;
+  hb_blob_destroy(m->outlines);
+  hb_blob_destroy(m->places);
+  free(m);
+}
+
+static hb_position_t glyph_advance(hb_font_t *, void *data, hb_codepoint_t glyph, void *) {
+  const glyph_measures *m = (const glyph_measures *) data;
+  return glyph < m->count ? m->advances[glyph] : 0;
+}
+
+static uint32_t glyph_place(const uint8_t *at, bool wide) {
+  return wide ? (uint32_t) at[0] << 24 | at[1] << 16 | at[2] << 8 | at[3] : (uint32_t) (at[0] << 8 | at[1]) * 2;
+}
+
+static hb_bool_t glyph_box(hb_font_t *, void *data, hb_codepoint_t glyph, hb_glyph_extents_t *box, void *) {
+  const glyph_measures *m = (const glyph_measures *) data;
+  unsigned places_len, len;
+  const uint8_t *places = (const uint8_t *) hb_blob_get_data(m->places, &places_len);
+  const uint8_t *outlines = (const uint8_t *) hb_blob_get_data(m->outlines, &len);
+  unsigned size = m->wide_places ? 4 : 2;
+  if (m->count || !len || (uint64_t) (glyph + 2ull) * size > places_len) return false;
+  uint32_t from = glyph_place(places + (size_t) glyph * size, m->wide_places);
+  uint32_t to = glyph_place(places + (size_t) (glyph + 1) * size, m->wide_places);
+  memset(box, 0, sizeof *box);
+  if (from == to) return true;
+  if (from > to || to > len || to - from < 10) return false;
+  const uint8_t *head = outlines + from;
+  int side[4];
+  for (int i = 0; i < 4; i++) side[i] = (int16_t) (head[2 + i * 2] << 8 | head[3 + i * 2]);
+  box->x_bearing = side[0];
+  box->y_bearing = side[3];
+  box->width = side[2] - side[0];
+  box->height = side[1] - side[3];
+  return true;
+}
+
+// `advances` is empty where nothing varies: HarfBuzz reads the font's own then.
+extern "C" hb_font_t *glyph_font_measured(hb_font_t *font, const int32_t *advances, unsigned count) {
+  glyph_measures *m = (glyph_measures *) malloc(sizeof(glyph_measures) + (size_t) count * sizeof(int32_t));
+  if (!m) return hb_font_reference(font);
+  hb_face_t *face = hb_font_get_face(font);
+  m->outlines = hb_face_reference_table(face, HB_TAG('g', 'l', 'y', 'f'));
+  m->places = hb_face_reference_table(face, HB_TAG('l', 'o', 'c', 'a'));
+  hb_blob_t *head = hb_face_reference_table(face, HB_TAG('h', 'e', 'a', 'd'));
+  unsigned head_len;
+  const char *at = hb_blob_get_data(head, &head_len);
+  m->wide_places = head_len >= 52 && (at[50] || at[51]);
+  hb_blob_destroy(head);
+  m->count = count;
+  if (count) memcpy(m->advances, advances, (size_t) count * sizeof(int32_t));
+  hb_font_funcs_t *funcs = hb_font_funcs_create();
+  if (count) hb_font_funcs_set_glyph_h_advance_func(funcs, glyph_advance, nullptr, nullptr);
+  hb_font_funcs_set_glyph_extents_func(funcs, glyph_box, nullptr, nullptr);
+  hb_font_t *measured = hb_font_create_sub_font(font);
+  hb_font_set_funcs(measured, funcs, m, glyph_measures_free);
+  hb_font_funcs_destroy(funcs);
+  return measured;
+}

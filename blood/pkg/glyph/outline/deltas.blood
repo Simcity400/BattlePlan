@@ -208,12 +208,12 @@ priv fn part_moves(font: Font, glyph: u32, place: [i16], count: u64) -> (Vec<i32
     (dx, dy)
 }
 
-/// How the place changes the advance where the font has no table for it: through the points that stand for it.
-priv fn phantom_change(font: Font, glyph: u32, place: [i16]) -> i32 {
-    if place.len() == 0 { return 0 }
-    let (own, count) = metrics_glyph(font, glyph, 0) catch { Broken {} => return 0 }
+/// How the place moves the two points that stand for a glyph's start and its advance, where the font has no table for it.
+priv fn phantom_moves(font: Font, glyph: u32, place: [i16]) -> (i32, i32) {
+    if place.len() == 0 { return (0, 0) }
+    let (own, count) = metrics_glyph(font, glyph, 0) catch { Broken {} => return (0, 0) }
     let (dx, _dy) = part_moves(font, own, place, count + 4)
-    whole(wrapping(dx[count + 1], 0 - dx[count]))
+    (dx[count], dx[count + 1])
 }
 
 /// Points that no move names go along with the named ones beside them.

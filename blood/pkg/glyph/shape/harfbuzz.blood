@@ -10,7 +10,9 @@ pub shareable extern service HarfBuzz {
     fn font_create(face: u64) -> u64 = "hb_font_create"
     fn font_destroy(font: u64) = "hb_font_destroy"
     fn font_make_immutable(font: u64) = "hb_font_make_immutable"
-    fn font_set_variations(font: u64, @ptr variations: [Variation], count: u32) = "hb_font_set_variations"
+    fn font_set_place(font: u64, @ptr place: [i32], count: u32) = "hb_font_set_var_coords_normalized"
+    /// Ours, in `native/shaper.cc`: a font on top of another whose glyphs have these advances, if any, and our boxes.
+    fn font_measured(font: u64, @ptr advances: [i32], count: u32) -> u64 = "glyph_font_measured"
     fn buffer_create() -> u64 = "hb_buffer_create"
     fn buffer_destroy(buffer: u64) = "hb_buffer_destroy"
     /// The text goes as its address and its length, which C takes as an `int`.
@@ -18,6 +20,7 @@ pub shareable extern service HarfBuzz {
     fn buffer_guess(buffer: u64) = "hb_buffer_guess_segment_properties"
     fn buffer_set_flags(buffer: u64, flags: u32) = "hb_buffer_set_flags"
     fn buffer_set_direction(buffer: u64, direction: i32) = "hb_buffer_set_direction"
+    fn buffer_script(buffer: u64) -> u32 = "hb_buffer_get_script"
     fn buffer_set_script(buffer: u64, script: u32) = "hb_buffer_set_script"
     fn buffer_set_language(buffer: u64, language: u64) = "hb_buffer_set_language"
     fn shape(font: u64, buffer: u64, @ptr features: [Feature], count: u32) = "hb_shape"
@@ -28,7 +31,6 @@ pub shareable extern service HarfBuzz {
     fn copy_positions(@ptr mut to: [Position], from: u64, bytes: u64) -> u64 = "memcpy"
 }
 
-@repr(C) @derive(Copy) pub struct Variation { tag: u32, value: f32 }
 @repr(C) @derive(Copy) pub struct Feature { tag: u32, value: u32, start: u32, end: u32 }
 /// `hb_glyph_info_t` and `hb_glyph_position_t`.
 @repr(C) @derive(Copy) pub struct Info { glyph: u32, mask: u32, cluster: u32, own: u32, own_too: u32 }
@@ -37,6 +39,9 @@ pub shareable extern service HarfBuzz {
 priv const READ_ONLY: i32 = 1
 priv const LEFT_TO_RIGHT: i32 = 4
 priv const RIGHT_TO_LEFT: i32 = 5
+/// `HB_SCRIPT_RUNIC`: one of the few that HarfBuzz lets run both ways. Signs that belong to no script would else be laid from
+/// left to right first and turned around whole, with their marks and joiners on the wrong side.
+priv const EITHER_WAY: u32 = 0x5275_6e72
 priv const EQUAL_DIGITS: [Feature; 1] = [Feature { tag: 0x746e_756d, value: 1, start: 0, end: 0xffff_ffff }]
 
 /// The text around a run is at an end there.
@@ -52,11 +57,21 @@ pub fn Shaper.open(file: [u8], index: u32, weight: Option<u16>) -> Shaper needs 
     let blob = HarfBuzz.blob_create(file, file.len().to_u32(), READ_ONLY, 0, 0)
     let face = HarfBuzz.face_create(blob, index)
     let font = HarfBuzz.font_create(face)
-    if weight is .Some(weight) { HarfBuzz.font_set_variations(font, [Variation { tag: 0x7767_6874, value: weight.to_f32() }], 1) }
-    HarfBuzz.font_make_immutable(font)
+    let advances: Vec<i32> = []
+    if weight is .Some(weight) && (try glyph.outline.Font.read(file, index)).ok() is .Some(outlines) {
+        let place = outlines.place(weight.to_f32())
+        if place.len() > 0 {
+            let wide: Vec<i32> = [at.to_i32() for at in place]
+            HarfBuzz.font_set_place(font, wide, wide.len().to_u32())
+            advances = outlines.advances(place)
+        }
+    }
+    let measured = HarfBuzz.font_measured(font, advances, advances.len().to_u32())
+    HarfBuzz.font_make_immutable(measured)
+    HarfBuzz.font_destroy(font)
     HarfBuzz.face_destroy(face)
     HarfBuzz.blob_destroy(blob)
-    Shaper { font }
+    Shaper { font: measured }
 }
 pub fn Shaper.close(shaper: Shaper) needs { HarfBuzz } { HarfBuzz.font_destroy(shaper.font) }
 
@@ -77,6 +92,7 @@ pub fn Shaper.shape(shaper: Shaper, text: str, from: u64, to: u64, ask: Ask) -> 
     HarfBuzz.buffer_set_language(buffer, 0)
     HarfBuzz.buffer_set_direction(buffer, if ask.right_to_left { RIGHT_TO_LEFT } else { LEFT_TO_RIGHT })
     if ask.script is .Some(script) { HarfBuzz.buffer_set_script(buffer, script.tag()) }
+    else if ask.right_to_left && HarfBuzz.buffer_script(buffer) == 0 { HarfBuzz.buffer_set_script(buffer, EITHER_WAY) }
     HarfBuzz.shape(shaper.font, buffer, EQUAL_DIGITS, if ask.equal_digits { 1 } else { 0 })
     let count = HarfBuzz.buffer_length(buffer).to_u64()
     let infos: Vec<Info> = [Info { glyph: 0, mask: 0, cluster: 0, own: 0, own_too: 0 } for _ in 0..count]
