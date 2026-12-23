@@ -7,7 +7,7 @@ command line. Unit tests live only in the collector and engine crates, whose gam
 no end-to-end test can reach without the game, and in the recording format crates
 (recording-format, recording-writer, replay-data, replay-journal), whose codecs, compaction and
 recovery have more byte-level cases than a recorded campaign meets (crates/test-unify is the
-crate that gives the collector and engine test builds one feature set). Anywhere else
+crate that gives most collector and engine test builds shared features). Anywhere else
 this fails, by file and line, on:
 
   a test, bench or test-only item in Rust source (`#[test]`, `#[cfg(test)]`, `cfg!(test)`,

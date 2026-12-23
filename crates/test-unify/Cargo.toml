@@ -1,4 +1,4 @@
-# Dev-only feature union, kept by hand. The collector and engine crates dev-depend on this
+# Dev-only feature union, kept by hand. Most collector and engine crates dev-depend on this
 # package, so their test builds share these features; each platform's host-<os> proc-macro
 # package does the same for build scripts and proc-macros.
 [package]
