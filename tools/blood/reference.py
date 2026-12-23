@@ -186,21 +186,21 @@ def build(part, checkout):
         raise Refused(f"{checkout} is at {head[:10]}, but blood/parity/inputs.toml names {wanted}")
     if git("status", "--porcelain"):
         raise Refused(f"{checkout} has changes; the programs would not be those of {wanted}")
-    target = Path(json.loads(subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=checkout,
-                                            capture_output=True, text=True, check=True).stdout)["target_directory"])
-    chosen = [word for name, package in PROGRAMS[part].items() for word in ("-p", package, "--bin", name)]
-    with blood.ticket(["heavy"], f"the Rust programs of {wanted}"):
-        code = subprocess.call([sys.executable, "tools/cargo.py", "--local", "build", "--release", *chosen], cwd=checkout)
-    if code:
-        return code
-    kept = home() / "programs" / wanted
-    kept.mkdir(parents=True, exist_ok=True)
-    for name in PROGRAMS[part]:
-        shutil.copy2(target / "release" / f"{name}{EXE}", kept / f"{name}{EXE}")
-    shaders = Path(os.environ.get("BATTLEPLAN_SHADER_COMPILER_DIR") or target / "shader-compiler")
+    shaders = Path(os.environ.get("BATTLEPLAN_SHADER_COMPILER_DIR") or home() / "programs" / commit())
     for name in COMPILER:
         if not (shaders / name).is_file():
             raise Refused(f"{shaders} holds no {name}: name the pinned shader compiler's folder in BATTLEPLAN_SHADER_COMPILER_DIR")
+    chosen = [word for name, package in PROGRAMS[part].items() for word in ("-p", package, "--bin", name)]
+    with tempfile.TemporaryDirectory(dir=home()) as built:
+        # Rust compiles on Boat, Blood here (the user's decision of 24 December).
+        code = subprocess.call([sys.executable, "tools/boat.py", "build", "--release", *chosen, "--out", built], cwd=checkout)
+        if code:
+            return code
+        kept = home() / "programs" / wanted
+        kept.mkdir(parents=True, exist_ok=True)
+        for name in PROGRAMS[part]:
+            shutil.copy2(next(Path(built).rglob(f"{name}{EXE}")), kept / f"{name}{EXE}")
+    for name in COMPILER:
         shutil.copy2(shaders / name, kept / name)
     print(f"{', '.join(PROGRAMS[part])} of {wanted} in {kept}")
     return 0

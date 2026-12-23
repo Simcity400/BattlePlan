@@ -15,6 +15,7 @@ import numpy
 
 TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
 SHOWN = 400
+SWINGS = ".swings.json"
 
 
 @dataclass
@@ -156,7 +157,8 @@ def slow_row(how, line, above, channels):
     return line
 
 
-def picture(ours, theirs, name):
+def picture(ours, theirs, name, swinging=()):
+    """Two pictures, texel by texel. At the places in `swinging` one step of difference is none."""
     found = Found()
     left = pixels(ours)
     right = left if ours == theirs else pixels(theirs)
@@ -165,6 +167,10 @@ def picture(ours, theirs, name):
         found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
         return found
     parted = (left != right).any(axis=2)
+    for x, y in swinging:
+        parted[y, x] &= bool((numpy.abs(left[y, x].astype(int) - right[y, x]) > 1).any())
+    if swinging:
+        found.add("swinging texels", len(swinging))
     if count := int(parted.sum()):
         y, x = (int(at) for at in numpy.argwhere(parted)[0])
         rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
@@ -193,17 +199,20 @@ def png_of(texels):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + chunk(b"IEND", b"")
 
 
-def settled(first, second, most):
-    """One picture out of two that a program at rest shows in turns: a rounding error can swing between two values for ever,
-    and which one a picture catches is chance. Each texel takes the larger. None if more than `most` texels swing, or any by
-    more than one step."""
+def swings(first, second, most):
+    """The texels, as column and row, at which two pictures of the same thing differ by one step: a rounding error can fall
+    either way, and which one a picture catches is chance. None if there are more than `most`, or any differs by more."""
     left, right = pixels(first), pixels(second)
     if left.shape != right.shape:
         return None
-    swings = numpy.abs(left.astype(int) - right)
-    if swings.max() > 1 or numpy.count_nonzero(swings.any(axis=2)) > most:
-        return None
-    return png_of(numpy.maximum(left, right))
+    apart = numpy.abs(left.astype(int) - right)
+    places = numpy.argwhere(apart.any(axis=2))
+    return None if apart.max() > 1 or len(places) > most else [[int(x), int(y)] for y, x in places]
+
+
+def settled(first, second, most):
+    """One picture out of two that a program at rest shows in turns: each texel that swings takes the larger value."""
+    return None if swings(first, second, most) is None else png_of(numpy.maximum(pixels(first), pixels(second)))
 
 
 def files(folder):
@@ -216,9 +225,11 @@ def rules(entries):
 
 
 def folders(ours, theirs, allowed=(), diffs=None):
-    """Compares two answers file by file. `diffs` is a folder for pictures of what differs."""
+    """Compares two answers file by file. `diffs` is a folder for pictures of what differs. NAME.png.swings.json beside a
+    picture of theirs names the texels at which they themselves showed two values."""
     found = Found()
     left, right = files(ours), files(theirs)
+    swinging = {name.removesuffix(SWINGS): json.loads(right.pop(name).read_text(encoding="utf-8")) for name in list(right) if name.endswith(SWINGS)}
     for name in sorted(left.keys() | right.keys()):
         if name not in left or name not in right:
             found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
@@ -226,7 +237,7 @@ def folders(ours, theirs, allowed=(), diffs=None):
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
         if left[name].suffix == ".png":
-            one = picture(mine, wanted, name)
+            one = picture(mine, wanted, name, swinging.get(name, ()))
             if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
                 target = Path(diffs) / name
                 target.parent.mkdir(parents=True, exist_ok=True)

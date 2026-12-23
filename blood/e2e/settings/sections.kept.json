@@ -1,0 +1,31 @@
+{
+ "looks": {
+  "light@1.5": {
+   "01-folders.nodes.json": "e5a299663f9dc9240ecc74f423331338ab6e1a71847716499c39fa4f96b8792a",
+   "01-folders.png": "2250x1425 9e4858434d759ed2decda15c2cbc9689d46f1db511ceb216bdd29978c650d54a",
+   "01-folders.state.json": "c2f2e6372839f7c70e7e22f8e2c1eb67b6e2741b078acd4524497d3cb6a2b00e",
+   "02-appearance.nodes.json": "8e65848d9b8799ffbd92cfee1003ca0f8b9c31a67bf7c35657c03b26a57491bb",
+   "02-appearance.png": "2250x1425 cd25e25f0592bb54dd473572955c1003fca58a2f368b93c83466eec88ca280f8",
+   "02-appearance.state.json": "d1ef138c6c25e4600ff09a128a997d5914d1dde7dbe1fea71e6a0f455f5c6fbf",
+   "03-map.nodes.json": "bf94217637048cad17771e4cf9c61f41a6970ac65c95c390bf4f7c097e178a18",
+   "03-map.png": "2250x1425 419fb74f7de51704c735f9455e08a27193fdd04c1acf9cd3fac7a7f982b3c630",
+   "03-map.state.json": "89fca2d930efbfa27e09095a77224add5221f5765069ae9aca3769410fc4b130",
+   "04-widgets.nodes.json": "8d2ab457cbe78c3dc1350f93048740250bced321b471623c3fbd216ffdb5d925",
+   "04-widgets.png": "2250x1425 efd29b0136dfd6cd95f7da3dac7858259ce207ae05160a58e5b181ec17ffa6d8",
+   "04-widgets.state.json": "9183cdf7faf316de24044a59f1ed680d023becd8283116539d73d1d12fe9f9fd",
+   "05-key-bindings.nodes.json": "f84f0aae4a1c29070b054fea388ac8f04d68c3d268d09d946b4fb271e69063d8",
+   "05-key-bindings.png": "2250x1425 885fd9bec459ca49fa023015b26c5d50f262b342a4d76655621ccb015897f9c5",
+   "05-key-bindings.state.json": "38f12bdb6025bce90aecbb7697e1d0eeab8fc98a6c72b4e22e620e99c9dbad63",
+   "06-about.nodes.json": "ff812a751f1f96784ea6f4a8a0001bebc6fcab57ab877a3fed094799cebfd4b2",
+   "06-about.png": "2250x1425 ae855c5b82498ce9dc1e14efa4054e33e9798b7d7c4afb6d76142a3e79531ec4",
+   "06-about.state.json": "ce4a16f356efda68b412685b10b4e752e5fd3b1d5e6665b4292233051743ee7d",
+   "replies.json": "58233fa9693f47cc8d9cdd99158d8535ab91608c7915f88462047e6127c2235a"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "d6849fc515"
+}
