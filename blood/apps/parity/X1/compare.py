@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -112,14 +111,15 @@ def on_card(ask, card, plans):
     # The one thing ours leaves out on purpose is wgpu's check of indirect draws, which has a buffer of its own.
     its = run(ask.oracle, "memory", **env, WGPU_VALIDATION_INDIRECT_CALL="0")
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
-    its, mine = run(ask.oracle, "cache", plans, out / "theirs" / "cache.bin", **env), run(ask.program, "cache", plans, out / "ours" / "cache.bin", **env)
-    print(f"  theirs {its.stdout.splitlines()}\n  ours   {mine.stdout.splitlines()}")
-    for told in (its, mine):
-        # NVIDIA's packed code differs by some bytes from program to program; below it has to serve both.
-        told.stdout = re.sub(r"\b" + (re.findall(r"cache filled (\d+)", told.stdout) or ["none"])[0] + r"\b", "ALL", told.stdout)
-    same_lines(f"{where}: the store of pipelines", its, mine)
+    # Drivers go by the program's name as well: AMD's finds nothing in the store of a program that is called otherwise.
+    named = out / "named" / ask.oracle.name
+    named.parent.mkdir(exist_ok=True)
+    for file in (ask.program, *ask.program.parent.glob("*wgpu_native.[ds]*")):
+        shutil.copy2(file, named if file == ask.program else named.parent / file.name)
+    its, mine = run(ask.oracle, "cache", plans, out / "theirs" / "cache.bin", **env), run(named, "cache", plans, out / "ours" / "cache.bin", **env)
+    print("  " + "\n  ".join(same_lines(f"{where}: the store of pipelines", its, mine)))
     if "cache none" not in its.stdout:
-        told = run(ask.program, "kept", plans, out / "theirs" / "cache.bin", **env).stdout.split()
+        told = run(named, "kept", plans, out / "theirs" / "cache.bin", **env).stdout.split()
         size = (out / "theirs" / "cache.bin").stat().st_size
         say(size > 1000 and told[1:2] + told[4:5] + told[-1:] == [str(size), f"{size},", str(size)], f"{where}: the {size} bytes that Rust saved are taken again and hold our pipelines: {' '.join(told)}")
     window = run(ask.program, "window", **env)
@@ -127,6 +127,7 @@ def on_card(ask, card, plans):
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
         checks(f"{where}: pictures in a window", window)
+        checks(f"{where}: a card lost while its window is resized", run(ask.program, "lost", **env))
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
     checks(f"{where}: words that name nothing", run(ask.program, "asks", **env))
     if ask.z5:

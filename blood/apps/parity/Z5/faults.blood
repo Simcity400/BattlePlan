@@ -3,10 +3,10 @@ namespace z5
 
 /// A window nobody sees.
 pub extern service Windows {
-    priv fn module(name: u64) -> u64 = "GetModuleHandleW";
-    priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW";
-    priv fn resize(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
-    priv fn destroy(window: u64) -> i32 = "DestroyWindow";
+    @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW";
+    @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW";
+    @target(os = "windows") priv fn resize(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow";
 }
 
 /// The system's class for the desktop's own dialogs, by number; it needs no text.
@@ -228,14 +228,17 @@ pub fn faults(mut card: wgpu.Card, out: str) -> bool needs { wgpu.Gpu, Windows, 
     let tally = Tally {}
     mistakes(mut tally, mut card)?
     blame(mut tally, card)?
-    tally.refused("a window that is not there", nowhere(card), "", false)?
-    let window = open_window()
-    tally.say(window != 0, "the system opened a hidden window")?
-    with_window(mut tally, mut card, window)?
+    // On Linux X1's program opens the window (`x1 lost`).
+    if std.os.target() is .Windows {
+        tally.refused("a window that is not there", nowhere(card), "", false)?
+        let window = open_window()
+        tally.say(window != 0, "the system opened a hidden window")?
+        with_window(mut tally, mut card, window)?
+        let _ = Windows.destroy(window)
+    }
     let again = wgpu.Card.open(ask())?
     defer wgpu.Card.close(move again)
     let same = draw_and_compare(mut again, known_frame(), out)?
     tally.say(same, "a new card draws the known picture after the loss")?
-    let _ = Windows.destroy(window)
     tally.failed == 0
 }

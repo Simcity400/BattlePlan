@@ -194,6 +194,7 @@ pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault }
 
 /// What the driver has made of the shaders so far. Empty where the card keeps nothing.
 pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    card.check()?
     if card.store.at == 0 { return [] }
     let room = Room.open()
     defer Room.close(move room)

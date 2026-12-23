@@ -5,7 +5,8 @@
 /// `x1 kept PLANS FILE`    takes up a store that another program saved, and says how large it is and what more pipelines add.
 /// `x1 memory`             what the device holds after things of many sizes were made.
 /// `x1 window`             what a hidden window offers, and pictures shown in it with every way of presenting.
-/// The five above are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 lost`               loses the card while its window is resized, and opens another for the same window.
+/// Those up to `window` are asked of the oracle too, in the same words. The rest has no other side:
 /// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
 /// `x1 asks`               words that name nothing, which must come back as values.
 /// `x1 stale KIND`         uses a released object, which must end the program and name its kind.
@@ -98,6 +99,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
             return true
         }
         "window" => return window(ask())?
+        "lost" => return lost(ask())?
         "asks" => return asks(ask())?
         _ => ()
     }
@@ -138,7 +140,7 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | wait | asks | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | wait | asks | stale KIND") }
     try {
         provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {

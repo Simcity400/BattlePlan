@@ -4,10 +4,12 @@ namespace x1
 pub extern service Windows {
     @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW"
     @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
+    @target(os = "windows") priv fn place(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow"
     @target(os = "linux") priv fn open_display(name: u64) -> u64 = "XOpenDisplay"
     @target(os = "linux") priv fn root(display: u64) -> u64 = "XDefaultRootWindow"
     @target(os = "linux") priv fn create_simple(display: u64, parent: u64, x: i32, y: i32, width: u32, height: u32, border: u32, border_color: u64, color: u64) -> u64 = "XCreateSimpleWindow"
+    @target(os = "linux") priv fn resize_simple(display: u64, window: u64, width: u32, height: u32) -> i32 = "XResizeWindow"
     @target(os = "linux") priv fn flush(display: u64, discard: i32) -> i32 = "XSync"
     @target(os = "linux") priv fn destroy_simple(display: u64, window: u64) -> i32 = "XDestroyWindow"
     @target(os = "linux") priv fn close_display(display: u64) -> i32 = "XCloseDisplay"
@@ -16,6 +18,8 @@ pub extern service Windows {
 /// The system's class for the desktop's own dialogs, by number; it needs no text.
 const DIALOG_CLASS: u64 = 32_770
 const POPUP: u32 = 0x8000_0000
+/// Neither moves, nor changes order, nor takes the focus.
+const ONLY_SIZE: u32 = 0x16
 
 /// None where the system has no screen.
 priv fn open_window() -> Option<wgpu.Window> needs { Windows } {
@@ -39,6 +43,17 @@ priv fn close_window(shown: wgpu.Window) needs { Windows } {
         if shown is .X11 { display, window } {
             let _ = Windows.destroy_simple(display, window)
             let _ = Windows.close_display(display)
+        }
+    }
+}
+
+priv fn resize(shown: wgpu.Window, width: u32, height: u32) needs { Windows } {
+    if std.os.target() is .Windows {
+        if shown is .Windows { window, .. } { let _ = Windows.place(window, 0, 0, 0, width.to_i32(), height.to_i32(), ONLY_SIZE) }
+    } else {
+        if shown is .X11 { display, window } {
+            let _ = Windows.resize_simple(display, window, width, height)
+            let _ = Windows.flush(display, 0)
         }
     }
 }
@@ -146,5 +161,47 @@ pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     rules(mut marks)?
     let held = wgpu.held_objects()
     marks.mark(held == own, "nothing was left on the card but its own $held")?
+    marks.failed == 0
+}
+
+/// Loses the card in the middle of a drag at the window's edge. Every call afterwards must say so and none may end the
+/// program; a new card then shows in the same window.
+pub fn lost(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let marks = Marks {}
+    {
+        let (card, surface) = wgpu.Card.open_for(ask, place)?
+        defer wgpu.Card.close(move card)
+        defer wgpu.Surface.close(move surface)
+        let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+        let (shown, told): (u64, u64) = (0, 0)
+        let first = ""
+        for step in 0u32..40 {
+            if step == 20 { card.destroy() }
+            let (width, height) = (320 + step * 7, 200 + step * 5)
+            resize(place, width, height)
+            let drawn = try show(mut card, mut surface, wgpu.SurfaceAsk { width, height, format })
+            match drawn {
+                .Ok(pictures) => if pictures > 0 { shown += 1 }
+                .Err(fault) => {
+                    if fault.lost { told += 1 }
+                    if first.is_empty() { first = fault.why.clone() }
+                }
+            }
+        }
+        marks.mark(shown == 20 && told == 20, "of 40 sizes $shown were shown, then the lost card was named $told times: ${first.replace("\n", " ")}")?
+        let held = try card.pipelines()
+        marks.mark(held is .Err(fault) && fault.lost, "the store of pipelines of a lost card is a failure")?
+    }
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width: 600, height: 400, format })?
+    marks.mark(shown == 3, "a new card shows $shown of 3 pictures in the same window")?
     marks.failed == 0
 }

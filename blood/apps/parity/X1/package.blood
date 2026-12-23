@@ -4,7 +4,7 @@ Package {
     entry: "x1.main"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {
-        symbols: ["CreateWindowExW", "DestroyWindow", "GetModuleHandleW", "X*"]
+        symbols: ["CreateWindowExW", "SetWindowPos", "DestroyWindow", "GetModuleHandleW", "X*"]
         windows: Link { libs: ["user32"] }
         linux: Link { libs: ["X11"] }
     }
