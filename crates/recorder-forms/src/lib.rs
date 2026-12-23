@@ -77,11 +77,11 @@ fn seed_of(registration: Registration) -> Seed {
 }
 
 pub(crate) const CHAIN_ATTRIBUTES: u32 = 1 << 16;
-const READS_CONTENT: u32 = 1 << 17;
 const CONTENT_STEP: u32 = 0;
+pub const READS_CONTENT: u32 = CONTENT_STEP * (1 << 17);
 
 pub fn version_of_answers(dataset: &Descriptor) -> u32 {
-    if dataset.content { dataset.version + CONTENT_STEP * READS_CONTENT } else { dataset.version }
+    if dataset.content { dataset.version + READS_CONTENT } else { dataset.version }
 }
 
 pub fn version_of_dataset(registration: Registration) -> u32 {
