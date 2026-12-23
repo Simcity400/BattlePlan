@@ -66,7 +66,7 @@ pub fn OrderInstanceChildFronts.walk_areas(game_state: u64, roots: [engine.army.
         report.area_failures = plans.len()
         return report
     }
-    let provinces: Option<Result<engine.memory.List, engine.memory.Refused>> = .None
+    let provinces: Option<Option<engine.memory.List>> = .None
     let slots = OrderInstance.census_orders(visits, census)
     for ordinal in 0..slots.len() {
         let visit = visits[slots[ordinal].to_u64()]
@@ -91,8 +91,11 @@ pub fn OrderInstanceChildFronts.walk_areas(game_state: u64, roots: [engine.army.
             report.area_failures += 1
             continue
         }
-        if provinces.is_none() { provinces = .Some(try engine.world.Province.invasion_provinces(game_state)) }
-        let area: Option<i32> = if provinces is .Some(.Ok(list)) { (try area_count(list, paths[order.path_start])).ok() } else { .None }
+        if provinces.is_none() {
+            let at = plus(game_state, engine.world.GameState.PROVINCES.offset)
+            provinces = .Some(if at is .Some(address) { engine.memory.List.read(address, 8) } else { .None })
+        }
+        let area: Option<i32> = if provinces is .Some(.Some(list)) { (try area_count(list, paths[order.path_start])).ok() } else { .None }
         let .Some(area_province_count) = area else {
             report.area_failures += 1
             continue

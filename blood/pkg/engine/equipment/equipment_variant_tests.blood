@@ -54,7 +54,8 @@ priv fn registry_made(count: u64) -> Made {
     let made = Made.with(0x1000, 0x3000 + count * 32)
     made.room(engine.world.GameState.SINGLETON_RVA.at, 8)
     made.word(engine.world.GameState.SINGLETON_RVA.at, 0x1000)
-    made.pointers(0x1000 + engine.world.GameState.EQUIPMENT_VARIANTS.offset, 0x2000, [0x4000 + i * 32 for i in 0..count])
+    let designs: Vec<u64> = [0x4000 + i * 32 for i in 0..count]
+    made.pointers(0x1000 + engine.world.GameState.EQUIPMENT_VARIANTS.offset, 0x2000, designs)
     for i in 0..count {
         made.word(0x4000 + i * 32, EquipmentVariantIdentity.VTABLE_RVA.at)
         made.word(0x4008 + i * 32, ((if i == 64 { 0 } else { 0xffff_ffff - i }) << 32) | VARIANT_TYPE)
@@ -163,7 +164,8 @@ test "an archetype that stands for none keeps its number" {
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
             let names: Vec<u8> = []
-            let walk = definitions([VARIANT_SOURCE for _ in 0..100u64], mut rows, mut names)
+            let sources: Vec<RegistryRow> = [VARIANT_SOURCE for _ in 0..100u64]
+            let walk = definitions(sources, mut rows, mut names)
             assert walk.outcome == .Rows(100) && rows.len() == 100 && rows.all { row => row.identity.archetype_token == 0xffff_fffe }
         }
     }

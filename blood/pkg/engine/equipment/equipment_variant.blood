@@ -163,6 +163,8 @@ pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [Regi
     let bytes_before = bytes.len()
     let refused: Option<str> = .None
     let references = ScopedResolver.new()
+    let definition = moved(EquipmentVariant.DEFINITION)
+    let archetype = moved(EquipmentType.ARCHETYPE)
     let first: u64 = 0
     while first < variants.len() && refused.is_none() {
         let sources = variants[first..std.num.min(first + VARIANT_BATCH, variants.len())]
@@ -173,7 +175,17 @@ pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [Regi
             wanted.push(known.is_none())
             carried.push(move known)
         }
-        let batch = gather_definitions(sources, wanted)
+        let design_rows: Vec<u64> = []
+        let deep: Vec<u64> = []
+        for i in 0..sources.len() {
+            design_rows.push(deep.len())
+            if wanted[i] { deep.push(sources[i].address) }
+        }
+        let variants = engine.memory.gather([source.address for source in sources], DEFINITION_SHAPE.current())
+        let kinds = engine.memory.gather([variants.get(i, definition) ?? 0 for i in 0..sources.len()], TYPE_SHAPE.current())
+        let archetypes = engine.memory.gather([kinds.get(i, archetype) ?? 0 for i in 0..sources.len()], TYPE_HEAD)
+        let designs = engine.memory.gather(move deep, DESIGN_SHAPE.current())
+        let batch = DefinitionBatch { variants: move variants, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
         let i: u64 = 0
         for known in move carried {
             let read = try push_definition(sources[i], i, batch, mut bytes)
@@ -214,22 +226,6 @@ priv struct DefinitionBatch {
     archetypes: engine.memory.Gathered<EquipmentType>
     designs: engine.memory.Gathered<EquipmentVariant>
     design_rows: Vec<u64>
-}
-
-priv fn gather_definitions(sources: [RegistryRow], wanted: [bool]) -> DefinitionBatch needs { engine.memory.Game } {
-    let variants = engine.memory.gather([source.address for source in sources], DEFINITION_SHAPE.current())
-    let deep: Vec<u64> = []
-    let design_rows: Vec<u64> = []
-    for i in 0..sources.len() {
-        design_rows.push(deep.len())
-        if wanted[i] { deep.push(sources[i].address) }
-    }
-    let designs = engine.memory.gather(move deep, DESIGN_SHAPE.current())
-    let definition = moved(EquipmentVariant.DEFINITION)
-    let kinds = engine.memory.gather([variants.get(i, definition) ?? 0 for i in 0..sources.len()], TYPE_SHAPE.current())
-    let archetype = moved(EquipmentType.ARCHETYPE)
-    let archetypes = engine.memory.gather([kinds.get(i, archetype) ?? 0 for i in 0..sources.len()], TYPE_HEAD)
-    DefinitionBatch { variants: move variants, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
 }
 
 /// A definition without its inner state.
