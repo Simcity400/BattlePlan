@@ -197,16 +197,18 @@ priv fn push_wing(wing: u64, game_state: u64, mut sink: OperandSink) needs { eng
     }
     let slot = need(countries.link(owner)?, "raid tooltip wing country unresolved")?
     let country = need(countries.at(slot)?, "raid tooltip wing country absent")?
-    push_tip_modifiers(wing.wrapping_add(engine.parts.AirWing.MODIFIERS.offset), game.values.raids.operands.WING_MODIFIERS, [
+    let wing_keys: [u32; 4] = [
         game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR
         game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY
-    ], mut sink)?
-    push_tip_modifiers(country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.WING_COUNTRY_MODIFIERS, [
+    ]
+    push_tip_modifiers(wing.wrapping_add(engine.parts.AirWing.MODIFIERS.offset), game.values.raids.operands.WING_MODIFIERS, wing_keys, mut sink)?
+    let country_keys: [u32; 11] = [
         game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR
         game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR
         game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY
         game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR
-    ], mut sink)?
+    ]
+    push_tip_modifiers(country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.WING_COUNTRY_MODIFIERS, country_keys, mut sink)?
     let reference: u64 = tip(wing, engine.parts.AirWing.ACE_REFERENCE.offset)?
     sink.push(game.values.raids.operands.WING, game.values.raids.operands.WING_ACE_REFERENCE, reference.to_i64())
     let .Some(ace) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return }
@@ -223,7 +225,8 @@ priv fn push_wing(wing: u64, game_state: u64, mut sink: OperandSink) needs { eng
     push_tip_modifiers(kind.wrapping_add(ACE_TYPE_MODIFIERS), game.values.raids.operands.ACE_TYPE_MODIFIERS, ace_keys, mut sink)?
     let ace_owner: u64 = tip(ace, engine.parts.Ace.OWNER_COUNTRY.offset)?
     let _ = countries.of_pointer(ace_owner)?
-    push_tip_modifiers(ace_owner.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.ACE_OWNER_MODIFIERS, [game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR], mut sink)?
+    let owner_keys: [u32; 1] = [game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR]
+    push_tip_modifiers(ace_owner.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.raids.operands.ACE_OWNER_MODIFIERS, owner_keys, mut sink)?
     let assigned: u64 = tip(ace, engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset)?
     if tip_unit(assigned, engine.parts.AirWing.VTABLE_RVA)? is .Some(its_wing) {
         sink.push(game.values.raids.operands.ACE_WING, game.values.raids.operands.ACE_WING_PLANES, tip<i32>(its_wing, engine.parts.AirWing.PLANE_COUNT.offset)?.to_i64())

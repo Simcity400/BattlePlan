@@ -27,10 +27,10 @@ priv const SubUnitDefinition.AIR_DEFENSE: engine.memory.Field<SubUnitDefinition,
 pub const SubUnitDefinition.MAXIMUM_ORGANISATION: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x280 }
 pub const SubUnitDefinition.MAXIMUM_STRENGTH: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x288 }
 
-/// From here on Postern 1.20.2 holds everything eight bytes further: read these fields at `exe.sites.after_strength`.
-pub const SubUnitDefinition.MAXIMUM_SPEED: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x290 }
-pub const SubUnitDefinition.TRANSPORT_WEIGHT: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x2b8 }
-pub const SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA: engine.memory.Field<SubUnitDefinition, engine.memory.List> = engine.memory.Field { offset: 0x318 }
+/// Postern 1.20.2 has one number more in front of the speed.
+pub const SubUnitDefinition.MAXIMUM_SPEED: engine.memory.Moved<SubUnitDefinition, i64> = engine.memory.Moved { original: 0x290 }
+pub const SubUnitDefinition.TRANSPORT_WEIGHT: engine.memory.Moved<SubUnitDefinition, i64> = engine.memory.Moved { original: 0x2b8 }
+pub const SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA: engine.memory.Moved<SubUnitDefinition, engine.memory.List> = engine.memory.Moved { original: 0x318 }
 pub const SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE: u64 = 0x10
 /// The adjusters for night, forts, rivers, landings and snow. The attack on night begins the span that is read at once.
 pub const SubUnitDefinition.DESIGNER_ADJUSTERS: [u64; 5] = [0x330, 0x358, 0x380, 0x3a8, 0x3d0]
@@ -41,25 +41,25 @@ priv const SubUnitDefinition.ADJUSTER_RIVER: u64 = 0x380
 priv const SubUnitDefinition.ATTACK_RIVER: u64 = 0x390
 priv const SubUnitDefinition.ADJUSTER_SNOW: u64 = 0x3d0
 priv const SubUnitDefinition.ATTACK_SNOW: u64 = 0x3e0
-pub const SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS: engine.memory.Field<SubUnitDefinition, engine.memory.List> = engine.memory.Field { offset: 0x3f8 }
-pub const SubUnitDefinition.CATEGORIES: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x508 }
-pub const SubUnitDefinition.ESSENTIAL_ARCHETYPES: engine.memory.Field<SubUnitDefinition, engine.memory.List> = engine.memory.Field { offset: 0x520 }
-pub const SubUnitDefinition.MODULE_NEEDS: engine.memory.Field<SubUnitDefinition, engine.memory.List> = engine.memory.Field { offset: 0x538 }
+pub const SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS: engine.memory.Moved<SubUnitDefinition, engine.memory.List> = engine.memory.Moved { original: 0x3f8 }
+pub const SubUnitDefinition.CATEGORIES: engine.memory.Moved<SubUnitDefinition, engine.memory.Place> = engine.memory.Moved { original: 0x508 }
+pub const SubUnitDefinition.ESSENTIAL_ARCHETYPES: engine.memory.Moved<SubUnitDefinition, engine.memory.List> = engine.memory.Moved { original: 0x520 }
+pub const SubUnitDefinition.MODULE_NEEDS: engine.memory.Moved<SubUnitDefinition, engine.memory.List> = engine.memory.Moved { original: 0x538 }
 pub const SubUnitDefinition.MODULE_NEED_GROUP_STRIDE: u64 = 0x18
 pub const SubUnitDefinition.MODULE_NEED_STRIDE: u64 = 8
-pub const SubUnitDefinition.DATABASE_INDEX: engine.memory.Field<SubUnitDefinition, i32> = engine.memory.Field { offset: 0x58c }
-pub const SubUnitDefinition.GROUP: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5a4 }
-pub const SubUnitDefinition.AIR_FLAGS: engine.memory.Field<SubUnitDefinition, u64> = engine.memory.Field { offset: 0x5a8 }
-pub const SubUnitDefinition.CATEGORY: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x5b0 }
+pub const SubUnitDefinition.DATABASE_INDEX: engine.memory.Moved<SubUnitDefinition, i32> = engine.memory.Moved { original: 0x58c }
+pub const SubUnitDefinition.GROUP: engine.memory.Moved<SubUnitDefinition, u32> = engine.memory.Moved { original: 0x5a4 }
+pub const SubUnitDefinition.AIR_FLAGS: engine.memory.Moved<SubUnitDefinition, u64> = engine.memory.Moved { original: 0x5a8 }
+pub const SubUnitDefinition.CATEGORY: engine.memory.Moved<SubUnitDefinition, engine.memory.Place> = engine.memory.Moved { original: 0x5b0 }
 /// How many bytes `category_of` wants from `CATEGORY` on.
 pub const SubUnitDefinition.CATEGORY_LEN: u64 = 13
-pub const SubUnitDefinition.SPECIAL_FORCES: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x5b7 }
-pub const SubUnitDefinition.AFFECTS_SPEED: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x5be }
-pub const SubUnitDefinition.UNLOCKED: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x5bf }
+pub const SubUnitDefinition.SPECIAL_FORCES: engine.memory.Moved<SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5b7 }
+pub const SubUnitDefinition.AFFECTS_SPEED: engine.memory.Moved<SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5be }
+pub const SubUnitDefinition.UNLOCKED: engine.memory.Moved<SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5bf }
 pub const SubUnitDefinition.DESIGN_SPAN: u64 = 0x5c0
-pub const SubUnitDefinition.CAN_EXFILTRATE_FROM_COAST: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x5c0 }
-pub const SubUnitDefinition.SPEED_MODIFIER_KEY: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5d8 }
-pub const SubUnitDefinition.DESIGN_COST_MODIFIER: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5f0 }
+pub const SubUnitDefinition.CAN_EXFILTRATE_FROM_COAST: engine.memory.Moved<SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5c0 }
+pub const SubUnitDefinition.SPEED_MODIFIER_KEY: engine.memory.Moved<SubUnitDefinition, u32> = engine.memory.Moved { original: 0x5d8 }
+pub const SubUnitDefinition.DESIGN_COST_MODIFIER: engine.memory.Moved<SubUnitDefinition, u32> = engine.memory.Moved { original: 0x5f0 }
 pub const SubUnitDefinition.DESIGNER_SPAN: u64 = 0x5f4
 
 pub const SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA: exe.Rva = exe.Rva { at: 0x033e_18b8 }
@@ -83,23 +83,11 @@ pub struct DivisionMaxima { pub pointer: u64, pub organisation: i64, pub strengt
 /// Strength, then organisation.
 pub fn DivisionMaxima.effective(maxima: DivisionMaxima) -> (i64, i64) { (std.num.max(maxima.strength, 100), std.num.max(maxima.organisation, 100)) }
 
-priv const MAXIMA: engine.memory.Shape<SubUnitDefinition> = maxima_shape(0x5c0)
-priv const MAXIMA_POSTERN: engine.memory.Shape<SubUnitDefinition> = maxima_shape(0x5c8)
-priv fn maxima_shape(exfiltrates: u64) -> engine.memory.Shape<SubUnitDefinition> {
-    engine.memory.Shape.new([
-        SubUnitDefinition.VTABLE_FIELD.part()
-        engine.memory.Part { from: SubUnitDefinition.MAXIMUM_ORGANISATION.offset, length: 16 }
-        engine.memory.Part { from: exfiltrates, length: 1 }
-    ])
-}
-priv fn exfiltrates() -> engine.memory.Field<SubUnitDefinition, u8> needs { exe.sites.Sites } {
-    engine.memory.Field { offset: exe.sites.after_strength(SubUnitDefinition.CAN_EXFILTRATE_FROM_COAST.offset) }
-}
+priv const MAXIMA: engine.memory.MovedShape<SubUnitDefinition> = engine.memory.MovedShape.new([SubUnitDefinition.VTABLE_FIELD.part(), SubUnitDefinition.MAXIMUM_ORGANISATION.span(16)], [SubUnitDefinition.CAN_EXFILTRATE_FROM_COAST.part()])
 
 /// The maxima of many divisions by the addresses of their sums, one answer for each.
 pub fn SubUnitDefinition.stage_division_maxima(pointers: [u64], mut out: Vec<Result<DivisionMaxima, engine.memory.Refused>>) needs { engine.memory.Game } {
-    let shape: view engine.memory.Shape<SubUnitDefinition> = if exe.sites.Sites.is_postern_1_20_2() { MAXIMA_POSTERN } else { MAXIMA }
-    let rows = engine.memory.gather(pointers.to_vec(), shape)
+    let rows = engine.memory.gather(pointers.to_vec(), MAXIMA.now())
     for i in 0..pointers.len() { out.push(try maxima_in(rows, i)) }
 }
 priv fn maxima_in(rows: engine.memory.Gathered<SubUnitDefinition>, row: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -108,7 +96,7 @@ priv fn maxima_in(rows: engine.memory.Gathered<SubUnitDefinition>, row: u64) -> 
     if pointer == 0 || expected.is_none() || rows.read(row, SubUnitDefinition.VTABLE_FIELD) != expected { return refused("division stat block identity mismatch")? }
     let .Some(organisation) = rows.read(row, SubUnitDefinition.MAXIMUM_ORGANISATION) else { return refused("division maxima unreadable")? }
     let .Some(strength) = rows.read(row, SubUnitDefinition.MAXIMUM_STRENGTH) else { return refused("division maxima unreadable")? }
-    let .Some(can_exfiltrate_from_coast) = rows.read(row, exfiltrates()) else { return refused("division maxima unreadable")? }
+    let .Some(can_exfiltrate_from_coast) = rows.read(row, SubUnitDefinition.CAN_EXFILTRATE_FROM_COAST.now()) else { return refused("division maxima unreadable")? }
     DivisionMaxima { pointer, organisation, strength, can_exfiltrate_from_coast }
 }
 pub fn SubUnitDefinition.division_maxima(stats: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -158,7 +146,7 @@ pub fn SubUnitDefinitionDatabase.entry(database: SubUnitDefinitionDatabase, inde
 pub struct SubUnitDefinitionRequirement { pub archetype: u64, pub amount: i64 }
 
 pub fn SubUnitDefinition.requirements(definition: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let at = definition.wrapping_add(exe.sites.after_strength(SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset))
+    let at = object<SubUnitDefinition>(definition).address_of(SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.now())
     let .Some(list) = engine.memory.List.read(at, SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE) else { return refused("subunit requirement vector invalid")? }
     list
 }
@@ -174,7 +162,7 @@ pub fn SubUnitDefinition.requirement(list: engine.memory.List, index: u32) -> Su
 /// The symbol a template shows for its kind of battalion.
 pub fn SubUnitDefinition.template_category(pointer: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bytes: [u8; 13] = [0; 13]
-    if !engine.memory.read_bytes(pointer.wrapping_add(exe.sites.after_strength(SubUnitDefinition.CATEGORY.offset)), mut bytes) { return refused("subunit category unreadable")? }
+    if !engine.memory.read_bytes(object<SubUnitDefinition>(pointer).address_of(SubUnitDefinition.CATEGORY.now()), mut bytes) { return refused("subunit category unreadable")? }
     SubUnitDefinition.category_of(bytes)
 }
 pub fn SubUnitDefinition.category_of(bytes: [u8; 13]) -> i32 {
@@ -206,8 +194,7 @@ pub fn SubUnitDefinition.movement_terrain(stats: u64, terrain: u64) -> i64 needs
     let vtable = place.expect(TERRAIN_VTABLE, unreadable)?
     if vtable != site(engine.parts.TerrainType.VTABLE_RVA, "terrain vtable overflow")? { return refused("movement terrain identity mismatch")? }
     let index = place.expect(engine.parts.TerrainType.DATABASE_INDEX, unreadable)?
-    let at = stats.wrapping_add(exe.sites.after_strength(SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset))
-    let .Some(list) = engine.memory.List.read(at, SubUnitDefinition.UNIT_ADJUSTER_STRIDE) else { return refused("movement terrain array unreadable")? }
+    let .Some(list) = engine.memory.List.read(block.address_of(SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.now()), SubUnitDefinition.UNIT_ADJUSTER_STRIDE) else { return refused("movement terrain array unreadable")? }
     let entry: Option<u64> = if index > 0 { list.element(index.to_u32() - 1, SubUnitDefinition.UNIT_ADJUSTER_STRIDE) } else { .None }
     let .Some(entry) = entry else { return refused("movement terrain index outside stat cache")? }
 
@@ -251,9 +238,9 @@ pub struct SubUnitDefinitionAttackStats {
 pub fn SubUnitDefinition.capture_attack_stats(stats: u64, maxima: Option<DivisionMaxima>) -> SubUnitDefinitionAttackStats needs { engine.memory.Game } fails { engine.memory.Refused } {
     let block = object<SubUnitDefinition>(stats)
     if stats == 0 || !block.is_at(SubUnitDefinition.VTABLE_RVA) { return refused("movement stat block identity mismatch")? }
-    // From the attack at night to the header of the terrain list.
+    // To the header of the terrain list.
     let span: [u8; 200] = [0; 200]
-    if !engine.memory.read_bytes(stats.wrapping_add(exe.sites.after_strength(SubUnitDefinition.ATTACK_NIGHT)), mut span) { return refused("stat block attack operands unreadable")? }
+    if !engine.memory.read_bytes(block.address_of(ATTACK_SPAN.now()), mut span) { return refused("stat block attack operands unreadable")? }
     let fuel_rate = block.expect(SubUnitDefinition.FUEL_RATE, "stat block movement operands unreadable")?
     let air_defense = block.expect(SubUnitDefinition.AIR_DEFENSE, "stat block movement operands unreadable")?
 
@@ -272,7 +259,7 @@ pub fn SubUnitDefinition.capture_attack_stats(stats: u64, maxima: Option<Divisio
         panel[1] = .Some(known.organisation)
     }
 
-    let header = SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset - SubUnitDefinition.ATTACK_NIGHT
+    let header = SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.original - SubUnitDefinition.ATTACK_NIGHT
     let .Some(list) = engine.memory.List.from_header(span[header..], SubUnitDefinition.UNIT_ADJUSTER_STRIDE) else { return refused("stat block terrain adjuster array invalid")? }
     let expected = site(SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, "module address overflow")?
     let terrain: Vec<i64> = []
@@ -297,6 +284,8 @@ pub fn SubUnitDefinition.capture_attack_stats(stats: u64, maxima: Option<Divisio
         air_defense
     }
 }
+/// What is read at once for an attack, from its number at night on.
+priv const ATTACK_SPAN: engine.memory.Moved<SubUnitDefinition, engine.memory.Place> = engine.memory.Moved { original: SubUnitDefinition.ATTACK_NIGHT }
 priv fn attack_word(span: [u8], offset: u64) -> i64 { std.bytes.load_i64_le(span, offset - SubUnitDefinition.ATTACK_NIGHT) }
 
 /// Pushes what each adjuster of a list does to attack and to movement.

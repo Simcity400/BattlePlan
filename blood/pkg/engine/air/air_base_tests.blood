@@ -245,7 +245,8 @@ test "a base that stands as it did is taken over, and one that does not is read"
     let (first, rows) = registered_with(made, false, mut keep)
     assert first.reused_bases == 0
     let (again, same) = registered_with(made, false, mut keep)
-    assert again.reused_bases == 2 && again.outcome == first.outcome && same.registrations == rows.registrations && same.wings == rows.wings
+    // Only the state's base: one on a ship is read each time.
+    assert again.reused_bases == 1 && again.outcome == first.outcome && same.registrations == rows.registrations && same.wings == rows.wings
     // Number 9 stands for another country now, so its room must be looked at again, and is refused.
     let moved = Made { bytes: made.bytes.clone() }
     moved.u32(GAME + 0x4000 + 9 * 4, 1)
@@ -271,7 +272,8 @@ test "the countries at a state's base come in the game's order" {
         AirBase.state_country_order(STATE_BASE, source, countries, mut resolved, mut order)?
         assert order == [CountryOccurrence { country: 9, slot: 2 }, CountryOccurrence { country: 0, slot: 0 }, CountryOccurrence { country: 9, slot: 2 }]
         assert AirBase.verify_country_occurrences(countries, mut resolved, order)
-        assert !AirBase.verify_country_occurrences(countries, mut resolved, [CountryOccurrence { country: 9, slot: 1 }])
+        let other = [CountryOccurrence { country: 9, slot: 1 }]
+        assert !AirBase.verify_country_occurrences(countries, mut resolved, other)
         assert why(try AirBase.state_country_order(STATE_BASE, AirBaseRow { id: 1, ..source }, countries, mut resolved, mut order)) == "state air-base summary identity mismatch"
     }
 }
