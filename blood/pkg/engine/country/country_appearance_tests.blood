@@ -1,0 +1,253 @@
+namespace engine.country
+
+priv const LOOKS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const FIRST_ONE: engine.memory.Country = engine.memory.Country { pointer: 0x3000, canonical_slot: 1, id: 1 }
+
+priv fn looks(dynamic_boundary: u32) -> Vec<AppearanceRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<AppearanceRow> = []
+    Country.walk_appearance(0x1000, dynamic_boundary, mut rows)?
+    rows
+}
+priv fn first_look() -> AppearanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tags = game_tags(0x1000)?
+    read_appearance(FIRST_ONE, NamingContext { tags, dynamic_boundary: 1 })?
+}
+
+test "a country's look keeps the bits of its colours and the bytes of its texts" {
+    let made = named_countries()
+    let rgba: [u32; 4] = [0x7fc0_4321, 0xff80_0000, 0x8000_0000, 0xffff_ffff]
+    let ui_rgba: [u32; 4] = [0x3f80_0000, 0x3f00_0000, 0x7f80_0001, 0x0000_0001]
+    for i in 0u64..4 {
+        made.put_32(0x3000 + Country.COLORS.offset + i * 4, rgba[i])
+        made.put_32(0x3000 + Country.COLORS.offset + UI_COLOR + i * 4, ui_rgba[i])
+    }
+    made.put_text(0x3000 + Country.COSMETIC_TAG.offset, b"BRM_british")
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+        let rows = looks(1)?
+        assert rows.len() == 2
+        assert (rows[0].country, rows[0].rgba, rows[0].ui_rgba) == (1, rgba, ui_rgba)
+        assert rows[0].cosmetic_tag == b"BRM_british"
+        assert rows[0].name_tag == b"GER"
+        assert rows[0].leader_ideology == b"despotism"
+        assert rows[0].graphical_culture == b"western_gfx"
+        assert rows[0].graphical_culture_2d.is_empty()
+        let .Some(old) = rows[0].old_names.clone() else { return }
+        assert old[0] == b"Old Reich"
+        assert old[1].is_empty()
+        assert old[2] == b"the Old Reich"
+        assert (rows[1].country, rows[1].overlord) == (2, 1)
+        assert rows[1].graphical_culture_2d == b"eastern_2d"
+        assert rows[1].old_names.is_none()
+        assert rows[1].cosmetic_tag.is_empty() && rows[1].name_tag.is_empty() && rows[1].leader_ideology.is_empty()
+        assert rows[1].leader_character == .None
+        assert looks(2)?[0].name_tag.is_empty()
+    }
+}
+
+test "long texts are whole" {
+    let made = named_countries()
+    let long: Vec<u8> = Vec.filled(4097, 0xffu8)
+    for address in [0x3000 + Country.COSMETIC_TAG.offset, 0x3000 + Country.GRAPHICAL_CULTURE.offset, 0x3000 + Country.GRAPHICAL_CULTURE_2D.offset, 0x3000 + Country.OLD_NAME.offset, 0xc000 + 2 * engine.memory.Text.STRIDE] {
+        let bytes = made.alloc(long.len() + 1)
+        made.put(bytes, long)
+        made.put_64(address, bytes)
+        made.put_64(address + 16, long.len())
+        made.put_64(address + 24, long.len())
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+        let row = first_look()?
+        assert row.cosmetic_tag == long && row.name_tag == long && row.graphical_culture == long && row.graphical_culture_2d == long
+        let .Some(old) = row.old_names.clone() else { return }
+        assert old[0] == long
+        assert row.leader_ideology == b"despotism"
+    }
+}
+
+test "a leader's character can be missing, and is never 0 instead" {
+    let made = named_countries()
+    let kind = 0xab00 + engine.equipment.Character.TYPE.offset
+    let character = 0xa900 + engine.parts.CountryLeader.CHARACTER.offset
+    for (changed, expected) in [
+        (made.clone(), Option<u32>.Some(777))
+        (made.with_32(0xab00 + engine.equipment.Character.ID.offset, 0), .Some(0))
+        (made.with_32(kind, game.values.native.character.REFERENCE_TYPE + 1), .None)
+        (made.with_64(0xab00, 1), .None)
+        (made.with_64(character, 0), .None)
+        (made.with_64(character, 0xffff_0000), .None)
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+            let row = first_look()?
+            assert row.leader_ideology == b"despotism"
+            assert row.leader_character == expected
+        }
+    }
+    for changed in [
+        made.with_32(0xa400 + engine.equipment.PoliticalParty.COUNTRY_LEADER_COUNT.offset, 0)
+        made.with_64(0xa000 + engine.parts.PoliticalStatus.RULING_PARTY.offset, 0)
+        made.with_64(0x3000 + Country.POLITICAL_STATUS.offset, 0)
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+            let row = first_look()?
+            assert row.leader_ideology.is_empty() && row.leader_character == .None
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(0xa900, 0).image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } { assert why(try first_look()) == NAMING_OBJECT }
+}
+
+test "a look with a text that is not one, or of another country, is refused" {
+    let made = named_countries()
+    let text = 0x3000 + Country.COSMETIC_TAG.offset
+    let tag = "country cosmetic tag unreadable or invalid"
+    made.put_64(text, 0xb000)
+    made.put_64(text + 16, 256)
+    made.put_64(text + 24, 300)
+    made.put(0xb000, Vec.filled(256, 0xffu8))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } { assert first_look()?.cosmetic_tag == Vec.filled(256, 0xffu8) }
+    for (changed, reason) in [
+        (made.with_32(0xb100, 1), tag)
+        (made.with_64(text + 24, 255), tag)
+        (made.with_32(0x3000 + Country.ID.offset, 2), "country appearance identity changed")
+        (made.with_64(0x3000, 0), "country appearance identity changed")
+        (made.until(0x337f), "country appearance colour unreadable")
+        (made.until(0x3000 + Country.COLORS.offset + UI_COLOR + 15), "country appearance colour unreadable")
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+            let naming = NamingContext { tags: engine.memory.List { data: 0xc000, count: 4 }, dynamic_boundary: 1 }
+            assert why(try read_appearance(FIRST_ONE, naming)) == reason
+        }
+    }
+}
+
+test "the original tag is there whether or not it names the country" {
+    for (boundary, names_it) in [(1u32, true), (2, false), (0x8000_0000, true), (0x7fff_ffff, false)] {
+        provide { engine.memory.Memory.Recorded(named_countries().image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+            let rows = looks(boundary)?
+            let names: Vec<u8> = []
+            Country.capture_appearance_original_tags(0x1000, mut rows, mut names)
+            assert rows[0].original_tag == .Some(RelationSubjectName { start: 0, len: 3 })
+            assert rows[1].original_tag == .Some(RelationSubjectName { start: 3, len: 0 })
+            assert names == b"GER"
+            assert rows[0].name_tag.is_empty() == !names_it
+        }
+    }
+    let itself = named_countries()
+    itself.put_text(0xc000 + engine.memory.Text.STRIDE, b"MOD_OWN")
+    itself.put_i32(0x3000 + Country.ORIGINAL_TAG.offset, 1)
+    provide { engine.memory.Memory.Recorded(itself.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+        let rows = looks(3)?
+        let names: Vec<u8> = []
+        Country.capture_appearance_original_tags(0x1000, mut rows, mut names)
+        assert names == b"MOD_OWN"
+        assert (rows[0].original_tag_reference, rows[0].original_tag_failure.is_none()) == (1, true)
+    }
+}
+
+test "a row that is carried over is not read" {
+    provide { engine.memory.Memory.Recorded(named_countries().with_64(0xa900, 0).image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<AppearanceRow> = []
+        Country.walk_appearance_carrying(0x1000, 1, mut rows) { globals, country, mut row =>
+            row.country = country.id + 100
+            country.id == 1 && globals.links.count == 4
+        }?
+        assert [row.country for row in rows] == [101, 2]
+    }
+}
+
+test "the country on this computer has its texts, and nobody is nobody" {
+    let made = named_countries()
+    made.put_text(0x3000 + Country.NAME.offset, b"Germany")
+    made.put_text(0xc000 + engine.memory.Text.STRIDE, b"OWN")
+    made.put_64(0xa400 + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 0xb000)
+    made.put_table(0xb000, engine.parts.IdeologyGroup.VTABLE_RVA)
+    made.put_text(0xb000 + engine.parts.IdeologyGroup.TOKEN.offset, b"fascism")
+    let player = 0x1000 + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset
+    for field in [player, 0x1000 + engine.world.GameState.OBSERVED_COUNTRY.offset] {
+        provide { engine.memory.Memory.Recorded(made.with_32(field, 1).image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
+            assert Country.local_country(0x1000)? == .Some(LocalCountry { name: "Germany", tag: "OWN", cosmetic: "", original_or_own: "GER", group: .Some("fascism") })
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } { assert Country.local_country(0x1000)? == .None }
+    let unreadable = made.with_32(player, 1)
+    unreadable.put_8(0x3000 + Country.NAME.offset, 0xff)
+    provide { engine.memory.Memory.Recorded(unreadable.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } { assert why(try Country.local_country(0x1000)) == "local country text is not UTF-8" }
+}
+
+priv const NAVY: u64 = 0x5000
+priv const NOBODY_HERE: engine.memory.Country = engine.memory.Country { pointer: 0x2000, canonical_slot: 0, id: 0 }
+/// The reserved country at 0x2000 with the states 9, 3 and 9, and a navy with three bases, of which two are one.
+priv fn launching() -> Made {
+    let made = Made.new(0, 0xa000)
+    made.put_list(0x2000 + Country.OWNED_STATES.offset, 0x3000, 3)
+    made.put_list(0x1000 + engine.world.GameState.STATES.offset, 0x3100, 10)
+    for (address, id) in [(0x4000u64, 9u32), (0x4200, 3)] {
+        made.put_table(address, engine.world.State.VTABLE_RVA)
+        made.put_32(address + engine.world.State.ID.offset, id)
+        made.put_64(0x3100 + id.to_u64() * 8, address)
+    }
+    for (i, address) in [(0u64, 0x4000u64), (1, 0x4200), (2, 0x4000)] { made.put_64(0x3000 + i * 8, address) }
+    made.put_list(NAVY + NAVY_BASES.offset, 0x6000, 3)
+    made.put_32(NAVY + engine.parts.NavalBase.HOLDER_COUNTRY.offset, 999)
+    for (address, province) in [(0x7000u64, -3i32), (0x7100, 0)] {
+        made.put_table(address, engine.parts.NavalBase.VTABLE_RVA)
+        made.put_64(address + engine.parts.NavalBase.HOLDER.offset, NAVY)
+        made.put_i32(address + engine.parts.NavalBase.PROVINCE_ID.offset, province)
+    }
+    for (i, address) in [(0u64, 0x7000u64), (1, 0x7100), (2, 0x7000)] { made.put_64(0x6000 + i * 8, address) }
+    made
+}
+priv layer engine.memory.Known.NobodyHere: engine.memory.Known { fn reserved_country(_game_state: u64) -> Option<engine.memory.ReservedCountry> { .Some(engine.memory.ReservedCountry.of(.Ok(NOBODY_HERE))) } }
+priv fn owned_ids() -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ids: Vec<u32> = []
+    ReservedOwnedStates.new(0x1000).capture(0x1000, mut ids)?
+    ids
+}
+
+test "the reserved country's states keep their order, also when its names are refused" {
+    provide { engine.memory.Memory.Recorded(launching().image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } {
+        let names: Vec<u8> = []
+        let walk = Country.read_reserved_naming(0x1000, mut names)
+        assert walk.outcome == .Unavailable("reserved naming pointer unreadable")
+        let .Some(states) = walk.launch_states else { return }
+        let ids: Vec<u32> = []
+        states.capture(0x1000, mut ids)?
+        assert ids == [9, 3, 9]
+    }
+    let count = 0x2000 + Country.OWNED_STATE_COUNT.offset
+    for (made, reason) in [
+        (launching().without(count, 4), "reserved owned state count unreadable")
+        (launching().with_32(count, 0xffff_ffff), "reserved launch state count is negative")
+        (launching().with_32(count, 4), "reserved launch state descriptor invalid")
+        (launching().without(0x4000 + engine.world.State.ID.offset, 4), "reserved launch state body unreadable")
+        (launching().without(0x3100 + 9 * 8, 8), "reserved launch selecting state pointer unreadable")
+        (launching().with_64(0x3100 + 9 * 8, 0x4200), "reserved launch selecting state identity mismatch")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } { assert why(try owned_ids()) == reason }
+    }
+}
+
+test "a navy's bases keep their order, and no navy is not an empty one" {
+    provide { engine.memory.Memory.Recorded(launching().image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } {
+        let bases: Vec<LaunchNavalBase> = []
+        assert CountryLaunchSources.capture_naval_buffer(NAVY, mut bases) == NavalCapture { required: 3, provider: .Ok(.Bases(3)) }
+        assert [(base.base_province.to_i32(), base.country) for base in bases] == [(-3, 999), (0, 999), (-3, 999)]
+        assert CountryLaunchSources.capture_naval_buffer(0, mut bases) == NavalCapture { required: 0, provider: .Ok(.NativeNull) }
+    }
+    let empty = launching().without(NAVY + engine.parts.NavalBase.HOLDER_COUNTRY.offset, 4)
+    empty.put_list(NAVY + NAVY_BASES.offset, 0, 0)
+    provide { engine.memory.Memory.Recorded(empty.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } {
+        let bases: Vec<LaunchNavalBase> = []
+        assert CountryLaunchSources.capture_naval_buffer(NAVY, mut bases).provider == .Ok(.Bases(0))
+    }
+    for (made, reason) in [
+        (launching().with_64(0x6008, 0), "reserved launch object is null")
+        (launching().with_64(0x7000 + engine.parts.NavalBase.HOLDER.offset, NAVY + 0x200), "reserved launch naval base identity or holder mismatch")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } {
+            let bases: Vec<LaunchNavalBase> = []
+            let capture = CountryLaunchSources.capture_naval_buffer(NAVY, mut bases)
+            assert capture.required == 3 && why(capture.provider) == reason
+            assert bases.is_empty()
+            assert owned_ids()? == [9, 3, 9]
+        }
+    }
+}
