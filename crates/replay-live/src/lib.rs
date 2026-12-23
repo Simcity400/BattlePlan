@@ -111,7 +111,7 @@ pub struct Applied<'a> {
 }
 
 pub use recording_format::Revision;
-use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, open_same, path_of, prefix, put_blob, read_records, reading, reading_again, reading_same, require_intact, saved_revision};
+use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, open_same, place_of, prefix, put_blob, read_records, reading, reading_again, reading_same, require_intact, saved_revision};
 
 pub mod encode_report;
 #[cfg(feature = "test-support")]
@@ -471,13 +471,18 @@ impl Wrote {
         Ok(())
     }
 
+    fn held(&self) -> io::Result<&File> {
+        self.file.as_ref().ok_or_else(|| invalid("A run under way writes its file"))
+    }
+
     fn again(&self) -> io::Result<File> {
-        reading_again(self.file.as_ref().ok_or_else(|| invalid("A run under way writes its file"))?)
+        reading_again(self.held()?)
     }
 
     pub fn now(&self) -> Option<PathBuf> {
-        let file = self.file.as_ref()?;
-        Some(path_of(file).or_else(|_| fs::canonicalize(&self.path)).unwrap_or_else(|_| self.path.clone()))
+        let now = place_of(self.file.as_ref()?, &self.path)?;
+        let beside = self.path.parent().zip(now.parent()).is_some_and(|(held, now)| fs::canonicalize(held).is_ok_and(|held| held == now));
+        if beside { now.file_name().map(|name| self.path.with_file_name(name)) } else { Some(now) }
     }
 
     pub fn moved(&mut self, path: &Path) {
@@ -485,14 +490,9 @@ impl Wrote {
     }
 
     pub fn renamed_by_others(&mut self) -> bool {
-        let known = fs::canonicalize(&self.path).ok();
-        let Some(now) = self.now().filter(|now| known.as_ref() != Some(now) && now.is_file()) else { return false };
-        let beside = self.path.parent().zip(now.parent()).is_some_and(|(held, now)| fs::canonicalize(held).is_ok_and(|held| held == now));
-        self.path = match now.file_name() {
-            Some(name) if beside => self.path.with_file_name(name),
-            _ => now,
-        };
-        true
+        let Some(now) = self.now() else { return false };
+        let before = std::mem::replace(&mut self.path, now);
+        before.file_name() != self.path.file_name()
     }
 }
 
@@ -1558,7 +1558,7 @@ impl LiveWriter {
             None => self.started.clone().ok_or_else(|| invalid("A run needs its start"))?,
         };
         let saved = self.file()?.file().revision();
-        let committed = if saved > 0 { Some(open_same(&self.wrote.again()?)?) } else { None };
+        let committed = if saved > 0 { Some(open_same(self.wrote.held()?)?) } else { None };
         if let Some(older) = committed.as_ref().map(|file| file.revision().number).filter(|number| *number != saved) {
             return Err(invalid(format!("{}: revision {saved} was written, but only {older} can be read, so the new run would be linked wrongly", self.wrote.path.display())));
         }

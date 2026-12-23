@@ -99,8 +99,14 @@ pub fn open_same(file: &File) -> io::Result<RecordingFile> {
     Ok(RecordingFile::open(open_pooled(reading_again(file)?)?)?)
 }
 
+pub fn place_of(file: &File, known: &Path) -> Option<PathBuf> {
+    let own = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
+    let deleted = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case("$Recycle.Bin"));
+    path_of(file).into_iter().chain([known.to_owned()]).find(|path| !deleted(path) && same_file::Handle::from_path(path).is_ok_and(|there| there == own))
+}
+
 #[cfg(windows)]
-pub fn path_of(file: &File) -> io::Result<PathBuf> {
+fn path_of(file: &File) -> io::Result<PathBuf> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     let mut name = vec![0u16; 1024];
@@ -118,7 +124,7 @@ pub fn path_of(file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(unix)]
-pub fn path_of(file: &File) -> io::Result<PathBuf> {
+fn path_of(file: &File) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }

@@ -3,6 +3,7 @@ use crate::common::{self, recorder, recovery};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
+use recorder_replay::replay_io::{Destination, Discarded, Live, Naming, finalize_session_ahead};
 use replay::campaign::recorded::Recorded;
 
 const HOURS: i32 = 48;
@@ -141,25 +142,64 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
     answers_as_never_interrupted(&root.0, &campaign, &recovered);
 }
 
-fn written_while(root: &Folder, campaign: &recorder::Campaign, name: &str, meanwhile: &mut dyn FnMut(usize, &mut recorder_replay::replay_io::Live, &Path, &Path)) -> (PathBuf, recorder_replay::replay_io::Finalized) {
-    use recorder_replay::replay_io::{Destination, Live, Naming, finalize_session_ahead};
-    let output = root.0.join(name);
-    let settings = output.join("recorder-settings.json");
-    let session = campaign.spool(&output, (0..60).chain(90..120), true);
-    let naming = Naming { localisation: None, settings: &settings, report: None };
-    let mut live = Live::new(recorder_derive::writers);
-    live.cadence(4, 1);
-    for (step, records) in [40, 40, 4, usize::MAX].into_iter().enumerate() {
+struct Session {
+    output: PathBuf,
+    folder: PathBuf,
+    settings: PathBuf,
+    live: Live,
+}
+
+impl Session {
+    fn begin(root: &Folder, campaign: &recorder::Campaign, name: &str) -> Self {
+        let output = root.0.join(name);
+        let folder = campaign.spool(&output, (0..60).chain(90..120), true);
+        let mut live = Live::new(recorder_derive::writers);
+        live.cadence(4, 1);
+        let mut session = Self { settings: output.join("recorder-settings.json"), output, folder, live };
+        session.go_on(40);
+        assert_eq!(run_starts(&session.now()).len(), 1, "the first run is under way");
+        session
+    }
+
+    fn go_on(&mut self, records: usize) {
         let taken = Cell::new(0_usize);
         let stop = || {
             taken.set(taken.get().saturating_add(1));
             taken.get() > records
         };
-        live.advance(&session, &output, &|_: &str| true, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
-        meanwhile(step, &mut live, &output, &settings);
+        let naming = Naming { localisation: None, settings: &self.settings, report: None };
+        self.live.advance(&self.folder, &self.output, &|_: &str| true, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
     }
-    let ended = finalize_session_ahead(&session, &output, &|| Ok(()), live, naming, &|_| Destination::Recording).unwrap_or_else(|why| panic!("the session could not be ended: {why}"));
-    (output, ended)
+
+    fn saved_at(&mut self, hour: i32, records: usize) {
+        self.live.game_saved(recorder::CAMPAIGN, hour);
+        self.go_on(records);
+    }
+
+    fn now(&self) -> PathBuf {
+        self.live.recordings().remove(recorder::CAMPAIGN).expect("the recorder says where it writes")
+    }
+
+    fn moved_to(&self, folder: &str) -> PathBuf {
+        let there = self.output.join(folder);
+        std::fs::create_dir_all(&there).unwrap();
+        let moved = there.join("moved.battleplan");
+        std::fs::rename(self.now(), &moved).unwrap();
+        moved
+    }
+
+    fn older_copy(&self, of: &Path) -> (PathBuf, Vec<u8>) {
+        let copy = self.output.join("older copy.battleplan");
+        std::fs::copy(of, &copy).unwrap();
+        (copy.clone(), std::fs::read(copy).unwrap())
+    }
+
+    fn end(self) -> PathBuf {
+        let naming = Naming { localisation: None, settings: &self.settings, report: None };
+        let ended = finalize_session_ahead(&self.folder, &self.output, &|| Ok(()), self.live, naming, &|_| Destination::Recording).unwrap_or_else(|why| panic!("the session could not be ended: {why}"));
+        assert!(ended.errors.is_empty() && ended.replays.len() == 1, "the session ends with one recording: {:?} {:?}", ended.replays, ended.errors);
+        ended.replays[0].clone()
+    }
 }
 
 fn run_starts(path: &Path) -> Vec<recording_format::directory::RunStart> {
@@ -167,8 +207,12 @@ fn run_starts(path: &Path) -> Vec<recording_format::directory::RunStart> {
     file.runs().iter().map(|run| file.run_dir(run.run).unwrap().start).collect()
 }
 
-fn live_at(live: &recorder_replay::replay_io::Live) -> PathBuf {
-    live.recordings().remove(recorder::CAMPAIGN).expect("the recorder says where it writes")
+fn hours(path: &Path) -> Option<(i32, i32)> {
+    Recorded::open_path(path).unwrap().hour_span()
+}
+
+fn named(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 #[test]
@@ -179,73 +223,92 @@ fn a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_the_name_it
     app_shell::install();
     let root = Folder::new("renamed-while-written");
     let campaign = recorder::Campaign::new(&root.0);
-    let own = recording_of(recorder::CAMPAIGN);
-    let named = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
-    let hours = |path: &Path| Recorded::open_path(path).unwrap().hour_span();
 
-    let (output, left_alone) = written_while(&root, &campaign, "left alone", &mut |step, live, _, _| {
-        if step == 2 {
-            live.game_saved(recorder::CAMPAIGN, 119);
-        }
-    });
-    assert!(left_alone.errors.is_empty(), "{:?}", left_alone.errors);
-    let settings = replay_settings::recorder_settings::RecorderSettings::load_from(&output.join("recorder-settings.json")).unwrap();
-    assert!(!settings.name_chosen(&output.canonicalize().unwrap(), recorder::CAMPAIGN.as_bytes()), "a name the recorder gave is not a chosen one");
-    let left_alone = left_alone.replays[0].clone();
+    let mut left_alone = Session::begin(&root, &campaign, "left alone");
+    left_alone.saved_at(119, usize::MAX);
+    let (output, settings) = (left_alone.output.canonicalize().unwrap(), left_alone.settings.clone());
+    let left_alone = left_alone.end();
     let expected = run_starts(&left_alone);
     assert!(expected.len() == 2 && expected[1].join.is_some(), "the second run goes on from the first: {expected:?}");
+    let settings = replay_settings::recorder_settings::RecorderSettings::load_from(&settings).unwrap();
+    assert!(!settings.name_chosen(&output, recorder::CAMPAIGN.as_bytes()), "a name the recorder gave is not a chosen one");
+    let written_like_that = |ended: &Path, name: &str| {
+        assert_eq!(named(ended), name, "the name holds when the recording ends");
+        assert_eq!((run_starts(ended), hours(ended)), (expected.clone(), hours(&left_alone)), "and it is written like one left alone");
+    };
 
-    let (_, by_the_app) = written_while(&root, &campaign, "by the app", &mut |step, live, _, settings| match step {
-        0 => {
-            let now = live_at(live);
-            assert_eq!(run_starts(&now).len(), 1, "the first run is under way");
-            assert_eq!(rename(&now, "by the app", &recording_of("another"), settings, campaign_held), Err(OTHER_CAMPAIGN.to_owned()), "a file that holds another campaign than the row is not renamed");
-            let (renamed, _) = rename(&now, "by the app", &own, settings, campaign_held).expect("a campaign can be named while it is recorded");
-            assert_eq!((named(&renamed), now.exists()), ("by the app.battleplan".to_owned(), false));
-        }
-        1 => {
-            assert_eq!(run_starts(&live_at(live)), expected, "the run that began after the rename is linked");
-            live.game_saved(recorder::CAMPAIGN, 95);
-        }
-        2 => assert_eq!(named(&live_at(live)), "by the app.battleplan", "the name holds when the game saves"),
-        _ => {}
-    });
-    let (_, in_explorer) = written_while(&root, &campaign, "in Explorer", &mut |step, live, output, _| match step {
-        0 => {
-            std::fs::rename(live_at(live), output.join("in Explorer.battleplan")).unwrap();
-            live.game_saved(recorder::CAMPAIGN, 50);
-        }
-        1 => assert_eq!(live_at(live), output.join("in Explorer.battleplan"), "a name given outside the app is chosen too, and holds when the game saves"),
-        2 => live.game_saved(recorder::CAMPAIGN, 119),
-        _ => {}
-    });
-    for (ended, name) in [(by_the_app, "by the app.battleplan"), (in_explorer, "in Explorer.battleplan")] {
-        assert_eq!((&ended.errors, ended.replays.iter().map(|path| named(path)).collect::<Vec<_>>()), (&Vec::new(), vec![name.to_owned()]), "the name holds when the recording ends");
-        assert_eq!((run_starts(&ended.replays[0]), hours(&ended.replays[0])), (expected.clone(), hours(&left_alone)), "and it is written like one left alone");
+    let mut by_the_app = Session::begin(&root, &campaign, "by the app");
+    let now = by_the_app.now();
+    assert_eq!(rename(&now, "by the app", &recording_of("another"), &by_the_app.settings, campaign_held), Err(OTHER_CAMPAIGN.to_owned()), "a file that holds another campaign than the row is not renamed");
+    let (renamed, _) = rename(&now, "by the app", &recording_of(recorder::CAMPAIGN), &by_the_app.settings, campaign_held).expect("a campaign can be named while it is recorded");
+    assert_eq!((named(&renamed), now.exists()), ("by the app.battleplan".to_owned(), false));
+    by_the_app.go_on(40);
+    assert_eq!(run_starts(&by_the_app.now()), expected, "the run that began after the rename is linked");
+    by_the_app.saved_at(95, 4);
+    assert_eq!(named(&by_the_app.now()), "by the app.battleplan", "the name holds when the game saves");
+    by_the_app.go_on(usize::MAX);
+    written_like_that(&by_the_app.end(), "by the app.battleplan");
+
+    for (at, given) in [|_: &str| "in Explorer.battleplan".to_owned(), |now: &str| now.to_uppercase()].into_iter().enumerate() {
+        let mut in_explorer = Session::begin(&root, &campaign, &format!("in Explorer {at}"));
+        let now = in_explorer.now();
+        let given = given(&named(&now)).replace(".BATTLEPLAN", ".battleplan");
+        std::fs::rename(&now, now.with_file_name(&given)).unwrap();
+        in_explorer.saved_at(50, 40);
+        assert_eq!(in_explorer.now(), now.with_file_name(&given), "a name given outside the app is chosen too, and holds when the game saves");
+        in_explorer.saved_at(119, usize::MAX);
+        written_like_that(&in_explorer.end(), &given);
     }
 }
 
 #[test]
-fn a_recording_moved_away_while_it_is_written_is_never_mistaken_for_an_older_copy() {
+fn a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_left_alone() {
     app_shell::install();
     let root = Folder::new("moved-while-written");
     let campaign = recorder::Campaign::new(&root.0);
-    let mut copied = Vec::new();
-    let mut moved = PathBuf::new();
-    let (output, ended) = written_while(&root, &campaign, "moved", &mut |step, live, output, _| match step {
-        0 => {
-            moved = output.join("elsewhere").join("moved.battleplan");
-            std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
-            std::fs::rename(live_at(live), &moved).unwrap();
-            copied = std::fs::read(&moved).unwrap();
-            std::fs::write(output.join("older copy.battleplan"), &copied).unwrap();
+
+    let mut session = Session::begin(&root, &campaign, "ended");
+    let moved = session.moved_to("elsewhere");
+    let (copy, copied) = session.older_copy(&moved);
+    session.go_on(40);
+    session.saved_at(119, usize::MAX);
+    let (folder, output) = (session.folder.clone(), session.output.clone());
+    let ended = session.end();
+    assert_eq!(ended.canonicalize().unwrap().parent(), Some(output.join("elsewhere").canonicalize().unwrap().as_path()), "the recording ends where it was moved to");
+    assert!(run_starts(&ended).get(1).is_some_and(|run| run.join.is_some()) && hours(&ended) == Some((0, 119)), "with all its hours and links");
+    let whole = std::fs::read(&ended).unwrap();
+    let again = recorder::command(&root.0).args(["dev", "finalize"]).arg(&folder).arg("--out").arg(&output).output().expect("the program starts");
+    assert!(std::fs::read(&copy).unwrap() == copied && std::fs::read(&ended).unwrap() == whole, "neither the end nor another one changes the copy: {}", String::from_utf8_lossy(&again.stdout));
+    assert_eq!(recovery::published(&output), [copy], "and nothing else turns up in the recordings folder");
+
+    let mut session = Session::begin(&root, &campaign, "discarded");
+    let moved = session.moved_to("elsewhere");
+    let (copy, copied) = session.older_copy(&moved);
+    session.go_on(40);
+    assert!(session.live.discard(&session.folder, &session.output, recorder::CAMPAIGN, Discarded::Session).unwrap_or_else(|why| panic!("{why}")), "the session has a file of its own to discard");
+    assert!(!moved.exists() && std::fs::read(copy).unwrap() == copied, "what is discarded is the file of this session, not the copy");
+}
+
+#[test]
+fn a_campaign_loaded_again_goes_on_in_its_moved_recording_but_not_in_one_that_was_deleted() {
+    app_shell::install();
+    let root = Folder::new("loaded-again");
+    let campaign = recorder::Campaign::new(&root.0);
+    for (folder, followed) in [("elsewhere", true), ("$Recycle.Bin", false)] {
+        let mut session = Session::begin(&root, &campaign, if followed { "moved" } else { "deleted" });
+        let moved = session.moved_to(folder);
+        campaign.load_again(&session.folder, 120..150);
+        session.go_on(usize::MAX);
+        let output = session.output.clone();
+        let ended = session.end();
+        assert_eq!(recovery::published(&output).len(), usize::from(!followed), "{}", ended.display());
+        if followed {
+            assert_eq!((ended.parent().and_then(Path::file_name), hours(&ended)), (moved.parent().and_then(Path::file_name), Some((0, 149))), "there is one recording, with the hours of both loads");
+        } else {
+            assert!(moved.is_file(), "what lies in the recycle bin keeps its name");
+            assert_eq!((hours(&moved), hours(&ended)), (Some((0, 119)), Some((120, 149))), "and the hours of the next load do not go there");
         }
-        1 => live.game_saved(recorder::CAMPAIGN, 95),
-        _ => {}
-    });
-    assert_eq!(std::fs::read(output.join("older copy.battleplan")).unwrap(), copied, "the older copy keeps every byte");
-    assert!(ended.replays.is_empty() && ended.errors.len() == 1, "the end does not report the copy as the finished recording: {:?} {:?}", ended.replays, ended.errors);
-    assert_eq!(run_starts(&moved).len(), 2, "and the hours are in the file that was moved");
+    }
 }
 
 #[test]
