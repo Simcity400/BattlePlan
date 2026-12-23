@@ -38,9 +38,9 @@ pub fn ReferenceRegistry.entry_count(kind: u32) -> u64 needs { engine.memory.Gam
 pub struct ReferenceRegistryHeader { priv entries: u64, priv count: u32, priv mask: u32, priv overflow: u32, priv terminal: u32 }
 
 /// Keeps the four tables that were asked for last.
-pub struct HeaderResolver { priv tables: engine.memory.Recent<u64, ReferenceRegistryHeader> }
+pub struct HeaderResolver { tables: engine.memory.Recent<u64, ReferenceRegistryHeader> = engine.memory.Recent.new(4) }
 
-pub fn HeaderResolver.new() -> HeaderResolver { HeaderResolver { tables: engine.memory.Recent.new(4) } }
+pub fn HeaderResolver.new() -> HeaderResolver { HeaderResolver {} }
 pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { resolver.tables.clear() }
 
 /// Whether the table of this handle is at hand.

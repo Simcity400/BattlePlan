@@ -1,39 +1,45 @@
+/// The orders of army groups, `COrderInstance`: which there are, where they lead, and what each one plans.
+/// `order_instance_plans.blood` reads the plans.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct OrderInstance {}
 
-pub const OrderInstance.ACCUMULATED_PREPARATION: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
-pub const OrderInstance.ASSIGNED_MEMBER_DATA: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0x210 }
-pub const OrderInstance.CONDITION_CACHE: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x11a }
-pub const OrderInstance.ID: engine.memory.Field<OrderInstance, u32> = engine.memory.Field { offset: 0x244 }
+pub const OrderInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a026e8 }
+pub const OrderInstance.PLAN_BATCH: u64 = 16
+pub const OrderInstance.TYPE: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0x30 }
 pub const OrderInstance.OWNER: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0x38 }
 pub const OrderInstance.PATH_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x70 }
-pub const OrderInstance.PLAN_BATCH: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const OrderInstance.TYPE: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0x30 }
-pub const OrderInstance.TYPE_INVASION: i32 = 3
+priv const SEGMENT_START: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0xa0 }
+priv const SEGMENT_END: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0xa4 }
+priv const PARADROP_TARGET: engine.memory.Field<OrderInstance, u32> = engine.memory.Field { offset: 0xb8 }
+pub const OrderInstance.ACCUMULATED_PREPARATION: engine.memory.Field<OrderInstance, i64> = engine.memory.Field { offset: 0xd8 }
+priv const TARGET_STATE_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+pub const OrderInstance.MOVE_SPECIAL: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x118 }
+priv const WITHDRAW: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x119 }
+pub const OrderInstance.CONDITION_CACHE: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x11a }
+/// Where the six names lie, in the order in which they are recorded.
+pub const OrderInstance.NAME_STRINGS: [u64; 6] = [0x1a0, 0x120, 0x140, 0x160, 0x180, 0x1c0]
+pub const OrderInstance.PREDECESSOR_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x1e0 }
+pub const OrderInstance.SUCCESSOR_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x1f8 }
+pub const OrderInstance.ASSIGNED_MEMBER_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x210 }
+pub const OrderInstance.ID: engine.memory.Field<OrderInstance, u32> = engine.memory.Field { offset: 0x244 }
+priv const ACTIVE: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x248 }
+priv const FRONT_BINDING: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0x258 }
+priv const FRONT_SECTION: engine.memory.Field<OrderInstance, u32> = engine.memory.Field { offset: 0x260 }
+priv const FALLBACK: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x298 }
+priv const IS_VIRTUAL: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x299 }
+priv const VIRTUAL_SUCCESSOR_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x2d0 }
+priv const HAS_CHILD: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x370 }
+priv const OWNER_OVERRIDE: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0x378 }
+
+pub const OrderInstance.TYPE_MOVE: i32 = 1
 pub const OrderInstance.TYPE_LINE: i32 = 2
+pub const OrderInstance.TYPE_INVASION: i32 = 3
 pub const OrderInstance.TYPE_PARADROP: i32 = 4
-pub const OrderInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a026e8 }
 
-pub struct AssignedSources {}
-
-@derive(Copy)
-pub enum CensusOrders { Ordered, Table }
-
-pub struct CensusPart { pub walk: PartWalk, pub rows: Vec<OrderInstanceRow>, pub geometry: Vec<u32>, pub visits: Vec<OrderInstanceVisit> }
-
-@derive(Copy, Eq)
-pub struct DivisionOrderTransportInputs {
-    pub naval_weight: Option<i64>
-    pub paradrop_eligible: Option<u8>
-    pub paradrop_modifiers: Option<ParadropTransportModifiers>
-}
-
-@derive(Eq)
-pub struct OrderExecutionInputs { pub route_is_ok: Option<u8>, pub paradrop: Option<ParadropPreparationInputs> }
-
-@derive(Copy, Eq)
+/// An order. The starts are places in the list of provinces and states that the walk pushes onto.
+@derive(Copy, Eq, Default)
 pub struct OrderInstanceRow {
     pub owner_group: u64
     pub instance: u32
@@ -46,111 +52,365 @@ pub struct OrderInstanceRow {
     pub target_start: u64
     pub target_len: u64
 }
+priv fn order_key(group: u64, instance: u32) -> uint.U128 { uint.U128.from_halves(group >> 32, (group << 32) | instance.to_u64()) }
+pub fn OrderInstanceRow.key(row: OrderInstanceRow) -> uint.U128 { order_key(row.owner_group, row.instance) }
 
-pub struct OrderInstanceVisit { pub pointer: u64, pub owner: u64 }
+/// An order that the walk has met: its address, and the place of its group in the list of groups. The orders lie in a
+/// hash table by their address, with a power of two as its size. A slot with the address 0 is empty.
+@derive(Copy)
+pub struct OrderInstanceVisit {
+    pub pointer: u64 = 0
+    pub owner: u64 = 0
+    priv instance: u32 = 0
+    /// How many orders were met before it.
+    priv sequence: u32 = 0
+    /// Which kinds of successors were followed to their end, and whether they are being followed.
+    priv followed: u8 = 0
+    priv is_active: bool = false
+}
+pub fn OrderInstanceVisit.instance(visit: OrderInstanceVisit) -> u32 { visit.instance }
 
-@derive(Eq)
-pub struct OrderInstanceWalk {
-    pub outcome: engine.memory.Outcome
-    pub root_outcome: engine.memory.Outcome
-    pub geometry_len: u64
-    pub required_geometry: u64
-    pub required_groups: u64
-    pub minimum_visits: u64
-    pub visited: u64
+/// The slot of an address, or the empty one where it would go.
+priv fn visit_slot(visits: [OrderInstanceVisit], pointer: u64) -> u64 {
+    if visits.len() == 0 { return 0 }
+    let mixed = (pointer ^ (pointer >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    let mask = visits.len() - 1
+    let slot = (mixed ^ (mixed >> 27)) & mask
+    for _ in 0..visits.len() {
+        if visits[slot].pointer == 0 || visits[slot].pointer == pointer { break }
+        slot = (slot + 1) & mask
+    }
+    slot
+}
+/// The slot of an order that was met.
+priv fn met(visits: [OrderInstanceVisit], pointer: u64) -> Option<u64> {
+    let slot = visit_slot(visits, pointer)
+    if pointer != 0 && slot < visits.len() && visits[slot].pointer == pointer { .Some(slot) } else { .None }
+}
+priv fn clear_visits(mut visits: Vec<OrderInstanceVisit>, size: u64) {
+    let slots = std.num.max(visits.len(), size)
+    visits.clear()
+    visits.reserve(slots)
+    for _ in 0..slots { visits.push(OrderInstanceVisit {}) }
+}
+
+/// The number of an order that a group names.
+pub fn OrderInstance.census_instance(visits: [OrderInstanceVisit], pointer: u64, owner: u64) -> u32 fails { engine.memory.Refused } {
+    if met(visits, pointer) is .Some(slot) && visits[slot].owner == owner { return visits[slot].instance }
+    refuse("root order absent from its group's census")?
+}
+
+/// The slots of the orders in the order in which they were met.
+pub struct SuccessorLists { census: Vec<u32> = [] }
+pub fn SuccessorLists.census(lists: SuccessorLists) -> [u32] from { lists } { lists.census.view_of() }
+pub fn SuccessorLists.allocated_bytes(lists: SuccessorLists) -> u64 { lists.census.cap() * 4 }
+
+priv fn census_of(visits: [OrderInstanceVisit], count: u64) -> Vec<u32> {
+    let slots: Vec<u32> = Vec.filled(count, std.u32.MAX)
+    for slot in 0..visits.len() {
+        if visits[slot].pointer == 0 { continue }
+        let place = visits[slot].sequence.to_u64()
+        if place >= count || slots[place] != std.u32.MAX { return [] }
+        slots[place] = slot.to_u32()
+    }
+    if slots.contains(std.u32.MAX) { [] } else { slots }
+}
+/// The slots to go through: `order`, or without it every slot that holds an order.
+pub fn OrderInstance.census_orders(visits: [OrderInstanceVisit], order: [u32]) -> Vec<u32> {
+    if order.len() > 0 { return order.to_vec() }
+    [slot.to_u32() for slot in 0..visits.len() if visits[slot].pointer != 0]
+}
+
+/// The place of the row with this key, or where it would go. `guess` is looked at first.
+pub fn OrderInstance.keyed_row<T>(rows: [T], guess: Option<u32>, key: uint.U128, key_of: (T) -> uint.U128) -> Result<u64, u64> {
+    if guess is .Some(place) && place.to_u64() < rows.len() && key_of(rows[place.to_u64()]) == key { return .Ok(place.to_u64()) }
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        match key_of(rows[middle]).cmp(key) {
+            .Equal => return .Ok(middle)
+            .Less => low = middle + 1
+            .Greater => high = middle
+        }
+    }
+    .Err(low)
 }
 
 @derive(Eq)
-pub struct ParadropPreparationInputs { pub progress: i64, pub terms: Option<ParadropPreparationTerms> }
+pub struct OrderInstanceWalk { pub outcome: engine.memory.Outcome, pub root_outcome: engine.memory.Outcome, pub geometry_len: u64, pub visited: u64 }
 
+/// Where a part of the census ended: after how many orders, and at which one that it could not enter.
+@derive(Copy)
+priv struct PartFailure { entered: u64, entering: Option<u64> }
+/// The walk over some of the groups. `OrderInstance.stitch_census` joins the parts.
+pub struct PartWalk { pub walk: OrderInstanceWalk, priv failure: Option<PartFailure>, priv is_before_groups: bool }
+pub struct CensusPart { pub walk: PartWalk, pub rows: Vec<OrderInstanceRow>, pub geometry: Vec<u32>, pub visits: Vec<OrderInstanceVisit> }
+
+/// Pushes the orders of all groups by group and number, and onto `geometry` their paths and target states. `groups` gets
+/// the groups and `visits` the orders in place of what was there.
+pub fn OrderInstance.walk_listing_successors(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut groups: Vec<engine.army.OrdersGroupRoot>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } {
+    groups.clear()
+    let read = try engine.army.OrdersGroup.walk_roots(mut groups)
+    let roots = engine.memory.Outcome.of(read, mut groups, 0)
+    OrderInstance.walk_listing_successors_of(mut output, mut geometry, groups, roots, mut visits, mut lists)
+}
+
+/// The same with the groups at hand.
+pub fn OrderInstance.walk_listing_successors_of(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } {
+    lists.census.clear()
+    let geometry_before = geometry.len()
+    let rows: Vec<OrderInstanceRow> = []
+    let part = walk_part(mut rows, mut geometry, groups, root_outcome, 0, root_outcome.count(), mut visits)
+    if part.walk.outcome is .Unavailable(_) { return part.walk }
+    if !sort_orders(mut rows) {
+        geometry.truncate(geometry_before)
+        return OrderInstanceWalk { outcome: .Unavailable("duplicate native army order reference"), root_outcome: root_outcome.clone(), geometry_len: 0, visited: part.walk.visited }
+    }
+    lists.census = census_of(visits, rows.len())
+    output.append_copy(rows)
+    part.walk
+}
+
+/// The same for the groups from `first` to before `end`. The rows stay in the order in which the orders were met.
+pub fn OrderInstance.walk_listing_successors_part(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, first: u64, end: u64, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> PartWalk needs { engine.memory.Game } {
+    lists.census.clear()
+    let part = walk_part(mut output, mut geometry, groups, root_outcome, first, end, mut visits)
+    if part.walk.outcome is .Rows(count) { lists.census = census_of(visits, count) }
+    part
+}
+
+/// The answer without a walk when there are no groups to walk over.
+pub fn OrderInstance.refuse_census(root_outcome: engine.memory.Outcome, mut lists: SuccessorLists) -> Option<OrderInstanceWalk> {
+    if root_outcome is .Rows(_) { return .None }
+    lists.census.clear()
+    .Some(OrderInstanceWalk { outcome: root_outcome.clone(), root_outcome: root_outcome.clone(), geometry_len: 0, visited: 0 })
+}
+
+/// Sorts by key. Answers whether every key is there once.
+priv fn sort_orders(mut rows: Vec<OrderInstanceRow>) -> bool {
+    rows.sort_by { a, b => a.key().cmp(b.key()) }
+    for i in 1..std.num.max(rows.len(), 1) { if rows[i - 1].key() == rows[i].key() { return false } }
+    true
+}
+
+priv fn refused_part(outcome: engine.memory.Outcome, root_outcome: engine.memory.Outcome) -> PartWalk {
+    PartWalk { walk: OrderInstanceWalk { outcome: outcome.clone(), root_outcome: root_outcome.clone(), geometry_len: 0, visited: 0 }, failure: .None, is_before_groups: true }
+}
+
+priv fn walk_part(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, first: u64, end: u64, mut visits: Vec<OrderInstanceVisit>) -> PartWalk needs { engine.memory.Game } {
+    let .Rows(count) = root_outcome else { return refused_part(root_outcome, root_outcome) }
+    if groups.len() < count { return refused_part(.Unavailable("orders group census exceeds its roots"), root_outcome) }
+    if first > end || end > count { return refused_part(.Unavailable("orders census part outside its roots"), root_outcome) }
+    clear_visits(mut visits, 0)
+    let rows_before = output.len()
+    let geometry_before = geometry.len()
+    let census = Census { visited: 0, entering: .None }
+    let read = try {
+        for owner in first..end { visit_group(groups[owner], owner, mut census, mut output, mut geometry, mut visits)? }
+    }
+    if read is .Err(refused) {
+        output.truncate(rows_before)
+        geometry.truncate(geometry_before)
+        let walk = OrderInstanceWalk { outcome: .Unavailable(refused.why.clone()), root_outcome: root_outcome.clone(), geometry_len: 0, visited: census.visited }
+        return PartWalk { walk: move walk, failure: .Some(PartFailure { entered: census.visited, entering: census.entering }), is_before_groups: false }
+    }
+    let walk = OrderInstanceWalk { outcome: .Rows(output.len() - rows_before), root_outcome: root_outcome.clone(), geometry_len: geometry.len() - geometry_before, visited: census.visited }
+    PartWalk { walk: move walk, failure: .None, is_before_groups: false }
+}
+
+/// How many orders were met, and which one is being looked at.
+priv struct Census { visited: u64, entering: Option<u64> }
+
+/// The two kinds of successors.
 @derive(Copy, Eq)
-pub struct ParadropPreparationTerms {
-    pub target: u32
-    pub country_term: i64
-    pub relation_term: Option<i64>
-    pub leader_term: Option<i64>
-    pub days_term: i64
+priv enum Edge { Successor, VirtualSuccessor }
+priv fn Edge.mask(edge: Edge) -> u8 { if edge == .Successor { 1 } else { 2 } }
+priv fn Edge.field(edge: Edge) -> engine.memory.Field<OrderInstance, engine.memory.List> { if edge == .Successor { OrderInstance.SUCCESSOR_DATA } else { VIRTUAL_SUCCESSOR_DATA } }
+priv fn Edge.cycle(edge: Edge) -> str { if edge == .Successor { "army order successor cycle" } else { "army order virtual successor cycle" } }
+
+priv const ORDER_LISTS: str = "army order vector unreadable or invalid"
+priv const ORDER_POINTER: str = "army order pointer unreadable or null"
+
+priv fn order_list<Of>(object: engine.memory.Object<Of>, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(object.address, offset), ORDER_LISTS)?, stride), ORDER_LISTS)?
 }
 
-@derive(Copy, Eq)
-pub struct ParadropTransportModifiers { pub country_term: i64, pub commander_term: Option<i64> }
-
-pub struct PartWalk { pub walk: OrderInstanceWalk }
-
-pub struct PlanOrder {}
-
-pub struct PlanPart {
-    pub walk: PlanWalk
-    pub rows: Vec<PlanRow>
-    pub assigned: Vec<u64>
-    pub links: Vec<u32>
-    pub names: Vec<u8>
-    pub order: PlanOrder
-    pub hosts: Option<AssignedSources>
-    pub orders: Vec<OrderInstanceRow>
+/// Meets the orders of a group: those of its first list with all that follow them, and those of the other two lists.
+priv fn visit_group(group: engine.army.OrdersGroupRoot, owner: u64, mut census: Census, mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at: engine.memory.Object<engine.army.OrdersGroup> = engine.memory.Object { address: group.pointer }
+    let first = engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset
+    for offset in [first, engine.army.OrdersGroup.SECONDARY_ORDER_DATA.offset, engine.army.OrdersGroup.TERTIARY_ORDER_DATA.offset] {
+        let roots = order_list(at, offset, 8)?
+        roots.pages(ORDER_POINTER) { _index, page =>
+            for order in page { if order != 0 { hint_order(order) } }
+            for order in page {
+                if order == 0 { return refuse(ORDER_POINTER)? }
+                if offset == first {
+                    follow(order, .Successor, group, owner, mut census, mut output, mut geometry, mut visits)?
+                    follow(order, .VirtualSuccessor, group, owner, mut census, mut output, mut geometry, mut visits)?
+                } else { let _ = meet(order, .None, group, owner, mut census, mut output, mut geometry, mut visits)? }
+            }
+        }?
+    }
+}
+priv fn hint_order(order: u64) needs { engine.memory.Memory } {
+    engine.memory.Memory.hint(order, OrderInstance.PATH_DATA.offset + 16)
+    engine.memory.Memory.hint(order.wrapping_add(PARADROP_TARGET.offset), TARGET_STATE_DATA.offset + 16 - PARADROP_TARGET.offset)
+    engine.memory.Memory.hint(order.wrapping_add(OrderInstance.SUCCESSOR_DATA.offset), ACTIVE.offset + 1 - OrderInstance.SUCCESSOR_DATA.offset)
+    engine.memory.Memory.hint(order.wrapping_add(VIRTUAL_SUCCESSOR_DATA.offset), 16)
 }
 
-@derive(Eq)
-pub struct PlanRow {
-    pub owner_group: u64
-    pub instance: u32
-    pub front: u64
-    pub front_valid: u8
-    pub section: u32
-    pub segment_start: i32
-    pub segment_end: i32
-    pub blitz: u8
-    pub withdraw: u8
-    pub fallback: u8
-    pub virtual_order: u8
-    pub has_child: u8
-    pub child_fronts: Option<OrderInstanceChildFrontsInputs>
-    pub owner_override: u64
-    pub invasion_transports: Option<i32>
-    pub execution: Option<OrderExecutionInputs>
-    pub assigned_start: u64
-    pub assigned_len: u64
-    pub predecessors_start: u64
-    pub predecessors_len: u64
-    pub successors_start: u64
-    pub successors_len: u64
-    pub names: [(u64, u64); 6]
+/// An order whose successors are being followed, and the next of them.
+@derive(Copy)
+priv struct OrderFrame { order: u64, successors: engine.memory.List, next: u32 }
+
+/// Meets an order and everything that follows it, each order once.
+priv fn follow(root: u64, edge: Edge, group: engine.army.OrdersGroupRoot, owner: u64, mut census: Census, mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entered = meet(root, .Some(edge), group, owner, mut census, mut output, mut geometry, mut visits)?
+    let .Some(successors) = entered else { return }
+    let path: Vec<OrderFrame> = [OrderFrame { order: root, successors, next: 0 }]
+    while path.len() > 0 {
+        let top = path.len() - 1
+        let frame = path[top]
+        if frame.next == frame.successors.count {
+            let slot = visit_slot(visits, frame.order)
+            visits[slot].followed |= edge.mask()
+            visits[slot].is_active = false
+            let _ = path.try_pop()
+            continue
+        }
+        path[top].next = frame.next + 1
+        let at = frame.successors.element(frame.next, 8)
+        let order = if at is .Some(address) { engine.memory.read<u64>(address) ?? 0 } else { 0 }
+        if order == 0 { return refuse(ORDER_POINTER)? }
+        let child = meet(order, .Some(edge), group, owner, mut census, mut output, mut geometry, mut visits)?
+        if child is .Some(list) { path.push(OrderFrame { order, successors: list, next: 0 }) }
+    }
 }
 
-pub struct PlanWalk { pub outcome: engine.memory.Outcome, pub assigned: u64, pub required_assigned: u64, pub links: u64, pub names: u64 }
+/// Pushes an order that was not met before. Answers its successors if they have to be followed.
+priv fn meet(order: u64, edge: Option<Edge>, group: engine.army.OrdersGroupRoot, owner: u64, mut census: Census, mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>) -> Option<engine.memory.List> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if met(visits, order) is .Some(slot) {
+        if visits[slot].owner != owner { return refuse("army order shared across owning groups")? }
+        return begin(slot, edge, mut visits)?
+    }
+    census.entering = .Some(order)
+    if census.visited > std.u32.MAX.to_u64() { return refuse("army order census sequence overflows")? }
+    if census.visited >= visits.len() * 3 / 4 { grow_visits(mut visits) }
+    let row = read_order(order, group, mut geometry)?
+    output.push(row)
+    let slot = visit_slot(visits, order)
+    visits[slot] = OrderInstanceVisit { pointer: order, owner, instance: row.instance, sequence: census.visited.to_u32() }
+    census.visited += 1
+    census.entering = .None
+    begin(slot, edge, mut visits)?
+}
 
-pub struct SuccessorLists {}
+priv fn grow_visits(mut visits: Vec<OrderInstanceVisit>) {
+    let before = std.mem.take(mut visits)
+    clear_visits(mut visits, std.num.max(before.len() * 2, 4))
+    for visit in before { if visit.pointer != 0 { visits[visit_slot(visits, visit.pointer)] = visit } }
+}
 
-pub fn OrderInstance.census_instance(visits: [OrderInstanceVisit], pointer: u64, owner: u64) -> u32 fails { engine.memory.Refused } { sys.missing() }
-pub fn OrderInstance.census_orders(visits: [OrderInstanceVisit], order: [u32]) -> CensusOrders { sys.missing() }
-pub fn OrderInstance.gathered_field<T: engine.memory.Raw>(pointer: u64, offset: u64, record: engine.memory.Held) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OrderInstance.grow_payload<T: std.Default>(mut output: Vec<T>, required: u64, reason: str) fails { engine.memory.Refused } { sys.missing() }
-pub fn OrderInstance.keyed_row<T>(rows: [T], guess: Option<u32>, key: uint.U128, key_of: (T) -> uint.U128) -> Result<u64, u64> { sys.missing() }
-pub fn OrderInstance.plan_field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OrderInstance.refuse_census(root_outcome: engine.memory.Outcome, mut lists: SuccessorLists) -> Option<OrderInstanceWalk> { sys.missing() }
-pub fn OrderInstance.stitch_census(parts: [CensusPart], mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk { sys.missing() }
-pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk { sys.missing() }
-pub fn OrderInstance.walk_listing_successors(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut groups: Vec<engine.army.OrdersGroupRoot>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } { sys.missing() }
-pub fn OrderInstance.walk_listing_successors_of(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } { sys.missing() }
-pub fn OrderInstance.walk_plans_ordered_with_sources(groups: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], lists: SuccessorLists, source: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk needs { engine.memory.Game } { sys.missing() }
-pub fn AssignedSources.try_with_capacity(capacity: u64) -> AssignedSources { sys.missing() }
-pub fn AssignedSources.reset(mut sources: AssignedSources) { sys.missing() }
-pub fn AssignedSources.fail(mut sources: AssignedSources, reason: str) { sys.missing() }
-pub fn AssignedSources.try_grow(mut sources: AssignedSources, capacity: u64) { sys.missing() }
-pub fn AssignedSources.used(sources: AssignedSources) -> u64 { sys.missing() }
-pub fn AssignedSources.required(sources: AssignedSources) -> u64 { sys.missing() }
-pub fn AssignedSources.pointers(sources: AssignedSources) -> [u64] from { sources } { sys.missing() }
-pub fn AssignedSources.allocated_bytes(sources: AssignedSources) -> u64 { sys.missing() }
-pub fn AssignedSources.outcome(sources: AssignedSources) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn PlanOrder.rows(order: PlanOrder) -> [u32] from { order } { sys.missing() }
-pub fn PlanOrder.allocated_bytes(order: PlanOrder) -> u64 { sys.missing() }
-pub fn PlanRow.key(row: PlanRow) -> uint.U128 { sys.missing() }
-pub fn OrderInstanceRow.part_count(row: OrderInstanceRow) -> u64 { sys.missing() }
-pub fn OrderInstanceRow.key(row: OrderInstanceRow) -> uint.U128 { sys.missing() }
-pub fn OrderInstanceRow.start(row: OrderInstanceRow) -> u64 { sys.missing() }
-pub fn OrderInstanceRow.len(row: OrderInstanceRow) -> u64 { sys.missing() }
-pub fn OrderInstanceRow.is_empty(row: OrderInstanceRow) -> bool { sys.missing() }
-pub fn SuccessorLists.allocated_bytes(lists: SuccessorLists) -> u64 { sys.missing() }
-pub fn SuccessorLists.census(lists: SuccessorLists) -> [u32] from { lists } { sys.missing() }
-pub fn SuccessorLists.plan_gathers(lists: SuccessorLists) -> (engine.memory.ReadCounts, u64) { sys.missing() }
-pub fn OrderInstanceVisit.instance(move visit: OrderInstanceVisit) -> u32 { sys.missing() }
+priv fn begin(slot: u64, edge: Option<Edge>, mut visits: Vec<OrderInstanceVisit>) -> Option<engine.memory.List> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(kind) = edge else { return .None }
+    if visits[slot].is_active { return refuse(kind.cycle())? }
+    if visits[slot].followed & kind.mask() != 0 { return .None }
+    let order: engine.memory.Object<OrderInstance> = engine.memory.Object { address: visits[slot].pointer }
+    let successors = order_list(order, kind.field().offset, 8)?
+    visits[slot].is_active = true
+    .Some(successors)
+}
+
+priv fn read_order(pointer: u64, group: engine.army.OrdersGroupRoot, mut geometry: Vec<u32>) -> OrderInstanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let order: engine.memory.Object<OrderInstance> = engine.memory.Object { address: pointer }
+    let expected = need(exe.sites.at(OrderInstance.VTABLE_RVA), "module address overflow")?
+    if plus(pointer, ACTIVE.offset).is_none() { return refuse("army order address overflow")? }
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refuse("army order vtable mismatch")? }
+    if order.expect(OrderInstance.OWNER, "army order owner unreadable")? != group.pointer { return refuse("army order owner backlink mismatch")? }
+    let instance = order.expect(OrderInstance.ID, "army order instance unreadable")?
+    let order_type = order.expect(OrderInstance.TYPE, "army order type unreadable")?
+    let active = order.expect(ACTIVE, "army order active byte unreadable")?
+    let paradrop_target = order.expect(PARADROP_TARGET, "army order paradrop target unreadable")?
+    let path = order_list(order, OrderInstance.PATH_DATA.offset, 4)?
+    let targets = order_list(order, TARGET_STATE_DATA.offset, 4)?
+    let path_start = geometry.len()
+    path.push_numbers(mut geometry, "army order geometry unreadable")?
+    let target_start = geometry.len()
+    targets.push_numbers(mut geometry, "army order geometry unreadable")?
+    OrderInstanceRow {
+        owner_group: group.handle
+        instance
+        country: group.country
+        order_type
+        active
+        paradrop_target
+        path_start
+        path_len: path.count.to_u64()
+        target_start
+        target_len: targets.count.to_u64()
+    }
+}
+
+/// Why a part cannot be joined, and how many of its orders count until then.
+priv struct PartStop { admitted: u64, why: str }
+
+/// The first of a part's orders that an earlier part has met too, or the part's own failure, whichever comes first.
+priv fn stop_of(part: CensusPart, visits: [OrderInstanceVisit]) -> Option<PartStop> {
+    let shared: Option<u64> = .None
+    for visit in part.visits {
+        if visit.pointer == 0 || met(visits, visit.pointer).is_none() { continue }
+        let place = visit.sequence.to_u64()
+        shared = .Some(if shared is .Some(before) { std.num.min(before, place) } else { place })
+    }
+    let twice = "army order shared across owning groups"
+    let .Some(failure) = part.walk.failure else { return if shared is .Some(admitted) { .Some(PartStop { admitted, why: twice }) } else { .None } }
+    if failure.entering is .Some(order) && met(visits, order).is_some() { shared = .Some(if shared is .Some(before) { std.num.min(before, failure.entered) } else { failure.entered }) }
+    if shared is .Some(admitted) && !(failure.entered < admitted || (failure.entered == admitted && failure.entering.is_none())) { return .Some(PartStop { admitted, why: twice }) }
+    let own: str = if part.walk.walk.outcome is .Unavailable(why) { why.clone() } else { "" }
+    .Some(PartStop { admitted: failure.entered, why: own })
+}
+
+/// Joins parts whose groups follow each other. The answer is that of one walk over all of them. Every part's lists hold
+/// nothing but the part.
+pub fn OrderInstance.stitch_census(parts: [CensusPart], mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk {
+    lists.census.clear()
+    if parts.len() == 0 {
+        return OrderInstanceWalk { outcome: .Unavailable("orders census has no parts"), root_outcome: .Unavailable("orders census has no parts"), geometry_len: 0, visited: 0 }
+    }
+    for part in parts { if part.walk.is_before_groups { return part.walk.walk.clone() } }
+    let root_outcome = parts[0].walk.walk.root_outcome.clone()
+    let entered: u64 = 0
+    for part in parts { entered += part.walk.walk.visited }
+    let size: u64 = 4
+    while size < entered * 4 / 3 + 1 { size *= 2 }
+    clear_visits(mut visits, size)
+    let visited: u64 = 0
+    for part in parts {
+        let stop = stop_of(part, visits)
+        let admitted = if stop is .Some(end) { end.admitted } else { std.u64.MAX }
+        for visit in part.visits {
+            if visit.pointer == 0 || visit.sequence.to_u64() >= admitted { continue }
+            let sequence = visited + visit.sequence.to_u64()
+            if sequence > std.u32.MAX.to_u64() { return OrderInstanceWalk { outcome: .Unavailable("army order census sequence overflows"), root_outcome: move root_outcome, geometry_len: 0, visited } }
+            visits[visit_slot(visits, visit.pointer)] = OrderInstanceVisit { pointer: visit.pointer, owner: visit.owner, instance: visit.instance, sequence: sequence.to_u32() }
+        }
+        visited += std.num.min(admitted, part.walk.walk.visited)
+        if stop is .Some(end) { return OrderInstanceWalk { outcome: .Unavailable(end.why.clone()), root_outcome: move root_outcome, geometry_len: 0, visited } }
+    }
+    let geometry_before = geometry.len()
+    let rows: Vec<OrderInstanceRow> = []
+    for part in parts {
+        let base = geometry.len()
+        for row in part.rows { rows.push(OrderInstanceRow { path_start: row.path_start + base, target_start: row.target_start + base, ..row }) }
+        geometry.append_copy(part.geometry)
+    }
+    if !sort_orders(mut rows) {
+        geometry.truncate(geometry_before)
+        return OrderInstanceWalk { outcome: .Unavailable("duplicate native army order reference"), root_outcome: move root_outcome, geometry_len: 0, visited }
+    }
+    lists.census = census_of(visits, rows.len())
+    output.append_copy(rows)
+    OrderInstanceWalk { outcome: .Rows(rows.len()), root_outcome: move root_outcome, geometry_len: geometry.len() - geometry_before, visited }
+}

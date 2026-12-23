@@ -1,64 +1,187 @@
+/// What a country produces, `CProductionStatus`: the way to it, its lists of designs, lines and licences, and its policies.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ProductionStatus {}
 
-pub const ProductionStatus.CONSTRUCTION_LINES: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const ProductionStatus.CONSTRUCTION_LINES_CAPACITY: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
-pub const ProductionStatus.CONSTRUCTION_LINES_COUNT: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x7c }
-pub const ProductionStatus.CONSTRUCTION_POINTER_STRIDE: u64 = 0x8
-pub const ProductionStatus.COUNTRY: engine.memory.Field<ProductionStatus, u64> = engine.memory.Field { offset: 0x2a8 }
-pub const ProductionStatus.FACTORY_ENERGY_FACTOR: engine.memory.Field<ProductionStatus, i64> = engine.memory.Field { offset: 0x558 }
-pub const ProductionStatus.ORGANISATIONS: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x130 }
-pub const ProductionStatus.POLICIES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x148 }
-pub const ProductionStatus.POLICY_TOKEN: u64 = 8
-pub const ProductionStatus.POLICY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ba5a8 }
-pub const ProductionStatus.SPECIAL_PROJECTS: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x460 }
-pub const ProductionStatus.STOCKPILE_POOL: engine.memory.Field<ProductionStatus, u64> = engine.memory.Field { offset: 0x200 }
 pub const ProductionStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ed098 }
+pub const ProductionStatus.LINES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+pub const ProductionStatus.CONSTRUCTION_LINES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const ProductionStatus.CONSTRUCTION_LINES_CAPACITY: engine.memory.Field<ProductionStatus, u32> = engine.memory.Field { offset: 0x78 }
+pub const ProductionStatus.CONSTRUCTION_LINES_COUNT: engine.memory.Field<ProductionStatus, u32> = engine.memory.Field { offset: 0x7c }
+pub const ProductionStatus.CONSTRUCTION_POINTER_STRIDE: u64 = 0x8
+priv const ProductionStatus.AVAILABLE_EQUIPMENT: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
+priv const ProductionStatus.BEST_VARIANT_CANDIDATES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+pub const ProductionStatus.FOREIGN_EQUIPMENT: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+pub const ProductionStatus.ORGANISATIONS: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x130 }
+pub const ProductionStatus.POLICIES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x148 }
+pub const ProductionStatus.POLICY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ba5a8 }
+pub const ProductionStatus.POLICY_TOKEN: u64 = 8
+pub const ProductionStatus.LICENSES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x198 }
+pub const ProductionStatus.LICENSE_RECORDS: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x1c8 }
+pub const ProductionStatus.STOCKPILE_POOL: engine.memory.Field<ProductionStatus, EquipmentVariantPool> = engine.memory.Field { offset: 0x200 }
+/// The items of that pool.
+pub const ProductionStatus.STOCKPILE: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x220 }
+pub const ProductionStatus.COUNTRY: engine.memory.Field<ProductionStatus, u64> = engine.memory.Field { offset: 0x2a8 }
+pub const ProductionStatus.SPECIAL_PROJECTS: engine.memory.Field<ProductionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x460 }
+pub const ProductionStatus.FACTORY_ENERGY_FACTOR: engine.memory.Field<ProductionStatus, i64> = engine.memory.Field { offset: 0x558 }
 
-@derive(Copy, Eq)
+/// The country's production status, once it is seen to be its own.
+pub fn ProductionStatus.manager(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = ProductionStatus.pointer(country.pointer)?
+    if ProductionStatus.country_pointer(status)? != country.pointer { return refuse("production status country mismatch")? }
+    status
+}
+/// The same without a look at it.
+pub fn ProductionStatus.pointer(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.memory.Object<engine.country.Country> { address: country }.read(engine.country.Country.PRODUCTION_STATUS) ?? 0
+    if status == 0 { return refuse("production status pointer unreadable or null")? }
+    status
+}
+/// The country that a production status belongs to.
+pub fn ProductionStatus.country_pointer(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "production status vtable mismatch"
+    if pointer == 0 { return refuse(other)? }
+    check_table(pointer, ProductionStatus.VTABLE_RVA, "module address overflow", other)?
+    engine.memory.Object<ProductionStatus> { address: pointer }.expect(ProductionStatus.COUNTRY, "production status country mismatch")?
+}
+
+/// The list of a country's policies for its industrial organisations. `.None` for a country without production.
+pub fn ProductionStatus.policies_header(country: engine.memory.Country) -> Option<engine.memory.List> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let status: engine.memory.Object<ProductionStatus> = engine.memory.Object { address: owner.expect(engine.country.Country.PRODUCTION_STATUS, "MIO policy production status unreadable")? }
+    if status.address == 0 { return .None }
+    if engine.memory.read<u64>(status.address) != exe.sites.at(ProductionStatus.VTABLE_RVA) { return refuse("MIO policy production status vtable mismatch")? }
+    if status.read(ProductionStatus.COUNTRY) != .Some(country.pointer) { return refuse("MIO policy production status owner mismatch")? }
+    .Some(need(status.list(ProductionStatus.POLICIES, 8), "MIO policy roster unreadable or invalid")?)
+}
+
+@derive(Copy)
+priv struct Policy {}
+priv const POLICY_HEAD: engine.memory.Shape<Policy> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 12 }])
+
+/// Fills `output` with the tokens of the policies. It must have the length of the list.
+pub fn ProductionStatus.read_policies(array: engine.memory.List, mut output: [u32]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if output.len() != array.count.to_u64() { return refuse("MIO policy roster arena capacity exceeded")? }
+    let expected = exe.sites.at(ProductionStatus.POLICY_VTABLE_RVA)
+    array.pages("MIO policy pointer unreadable") { first, page =>
+        let policies = engine.memory.gather(page.to_vec(), POLICY_HEAD)
+        for i in 0..page.len() {
+            let head = need(policies.bytes(i, 0, 12), "MIO policy identity unreadable")?
+            if expected != .Some(std.bytes.load_u64_le(head, 0)) { return refuse("MIO policy vtable mismatch")? }
+            output[first.to_u64() + i] = std.bytes.load_u32_le(head, ProductionStatus.POLICY_TOKEN)
+        }
+    }?
+}
+
+/// Calls `each` with every country and its production status.
+priv fn visit_production(game_state: u64, each: (engine.memory.Country, engine.memory.Object<ProductionStatus>) -> () fails E) -> bool needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        each(country, engine.memory.Object { address: ProductionStatus.manager(country)? })?
+    }
+    has_country
+}
+priv const NO_COUNTRY: str = "country table has no readable countries"
+
+/// Calls `each` with a list's index and the pointer there. A null pointer ends it like one that cannot be read.
+priv fn visit_live(list: engine.memory.List, why: str, each: (u32, u64) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    list.pointers(why) { index, pointer =>
+        if pointer == 0 { return refuse(why)? }
+        each(index, pointer)?
+    }?
+}
+
+/// A design in one of a country's lists: 0 its own, 1 foreign ones, 2 the best of each kind.
+@derive(Copy, Eq, Default)
 pub struct AvailableEquipmentRow { pub country: u32, pub roster_kind: u8, pub ordinal: u32, pub variant: u64 }
 
-@derive(Copy, Eq)
-pub struct FactoryGroup {
-    pub levels: i32
-    pub total_raw: i64
-    pub controlled_raw: i64
-    pub owned_raw: i64
-    pub damaged_raw: i64
-    pub used: i32
-    pub unavailable: i32
-    pub from_subjects: i32
-    pub to_overlord: i32
-    pub from_others: i32
-    pub to_others: i32
+priv fn visit_rosters(game_state: u64, each: (u32, u8, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let _ = visit_production(game_state) { country, status =>
+        let invalid = "equipment roster invalid"
+        each(country.id, 0, need(status.list(ProductionStatus.AVAILABLE_EQUIPMENT, 8), invalid)?)?
+        each(country.id, 1, need(status.list(ProductionStatus.FOREIGN_EQUIPMENT, 8), invalid)?)?
+        each(country.id, 2, need(status.list(ProductionStatus.BEST_VARIANT_CANDIDATES, 8), invalid)?)?
+    }?
 }
 
-@derive(Eq)
-pub struct FactoryRow {
-    pub country: u32
-    pub military: FactoryGroup
-    pub naval: FactoryGroup
-    pub civilian: FactoryGroup
-    pub civilian_license_exports: i32
-    pub civilian_trade_exports: i32
-    pub consumer_goods: i32
-    pub special_projects: i32
-    pub license_imports: i32
-    pub trade_imports: i32
-    pub contract_payments: i32
+pub fn ProductionStatus.count_available_equipment(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: u64 = 0
+    visit_rosters(game_state) { _country, _kind, roster => rows += roster.count.to_u64() }?
+    rows
 }
 
-pub struct WarFactoryTemplates {}
+pub fn ProductionStatus.walk_available_equipment(game_state: u64, mut output: Vec<AvailableEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    visit_rosters(game_state) { country, roster_kind, roster => push_roster(country, roster_kind, roster, mut output)? }?
+}
 
-pub fn ProductionStatus.count_available_equipment(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.country_pointer(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.manager(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.pointer(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.policies_header(country: engine.memory.Country) -> Option<engine.memory.List> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.read_policies(array: engine.memory.List, mut output: [u32]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.walk_available_equipment(game_state: u64, mut output: Vec<AvailableEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.walk_factories(game_state: u64, mut output: Vec<FactoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ProductionStatus.war_overview_factories(countries: engine.country.CountryReader, country: engine.memory.Country, mut templates: WarFactoryTemplates) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WarFactoryTemplates.new() -> WarFactoryTemplates { sys.missing() }
+priv fn push_roster(country: u32, roster_kind: u8, roster: engine.memory.List, mut output: Vec<AvailableEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")?
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < roster.count {
+        let count = std.num.min((roster.count - first).to_u64(), VARIANT_BATCH)
+        fill(need(roster.element(first, 8), "equipment roster index invalid")?, mut page[..count * 8], "equipment roster pointers unreadable")?
+        let pointers = [std.bytes.load_u64_le(page, i * 8) for i in 0..count]
+        if pointers.contains(0) { return refuse("equipment roster pointer null")? }
+        let heads = engine.memory.gather(move pointers, VARIANT_HEAD)
+        for i in 0..count { if !heads.is_whole(i) { return refuse("variant identity unreadable")? } }
+        for i in 0..count {
+            let head: [u8; 16] = [0; 16]
+            sys.bytes.copy(mut head, need(heads.bytes(i, 0, 16), "variant identity unreadable")?)
+            output.push(AvailableEquipmentRow { country, roster_kind, ordinal: first + i.to_u32(), variant: EquipmentVariantIdentity.identity_from_header(expected, head)? })
+        }
+        first += count.to_u32()
+    }
+}
+
+/// Pushes the production lines of all countries.
+pub fn ProductionStatus.walk_lines_buffer(game_state: u64, mut output: Vec<ProductionStatusEquipmentLineRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let defines = LineDefines { values: .None }
+    let has_country = visit_production(game_state) { country, status =>
+        let lines = need(status.list(ProductionStatus.LINES, 8), "production line array unreadable or invalid")?
+        let null = "production line pointer unreadable or null"
+        lines.pages(null) { _first, page =>
+            let live: Vec<u64> = []
+            for pointer in page {
+                if pointer == 0 { break }
+                live.push(pointer)
+            }
+            let is_cut = live.len() < page.len()
+            let rows = engine.memory.gather(move live, LINE_SHAPE)
+            for i in 0..rows.len() { output.push(read_line(rows, i, status.address, country.id, mut defines)?) }
+            if is_cut { return refuse(null)? }
+        }?
+    }?
+    if !has_country { return refuse(NO_COUNTRY)? }
+}
+
+/// A design that a country may build under licence.
+@derive(Copy, Eq, Default)
+pub struct LicenseRow { pub country: u32, pub ordinal: u32, pub variant: u64 }
+
+pub fn ProductionStatus.walk_licenses_buffer(game_state: u64, mut output: Vec<LicenseRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_country = visit_production(game_state) { country, status =>
+        let licenses = need(status.list(ProductionStatus.LICENSES, 8), "production licence array unreadable or invalid")?
+        visit_live(licenses, "production licence pointer unreadable or null") { ordinal, variant =>
+            output.push(LicenseRow { country: country.id, ordinal, variant: EquipmentVariantIdentity.identity(variant)? })
+        }?
+    }?
+    if !has_country { return refuse(NO_COUNTRY)? }
+}
+
+/// Pushes the licences that countries have taken, and onto `handles` the designs of each.
+pub fn ProductionStatus.walk_license_records_buffer(game_state: u64, mut output: Vec<ProductionStatusEquipmentLicenseRow>, mut handles: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_country = visit_production(game_state) { country, status =>
+        let records = need(status.list(ProductionStatus.LICENSE_RECORDS, engine.parts.LicensedProductionStatus.POINTER_STRIDE), "production licence record array unreadable or invalid")?
+        visit_live(records, "production licence record pointer unreadable or null") { ordinal, record =>
+            let row = read_license(country.id, ordinal, record, mut handles)?
+            output.push(row)
+        }?
+    }?
+    if !has_country { return refuse(NO_COUNTRY)? }
+}

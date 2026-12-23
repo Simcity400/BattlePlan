@@ -47,7 +47,7 @@ priv fn text_or(address: u64, why: str) -> Vec<u8> needs { engine.memory.Game } 
     engine.memory.read_text(address) catch { engine.memory.Refused { .. } => refused(why)? }
 }
 
-priv fn AppearanceRow.read(country: engine.memory.Country, naming: NamingContext) -> AppearanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_appearance(country: engine.memory.Country, naming: NamingContext) -> AppearanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("country appearance module address overflow")? }
     if country.pointer == 0 || country.id == 0 || !is_still(country, table) { return refused("country appearance identity changed")? }
     let at = object<Country>(country.pointer)
@@ -122,7 +122,7 @@ pub fn Country.walk_appearance_carrying(game_state: u64, dynamic_boundary: u32, 
         let .Some(country) = countries.at(slot)? else { continue }
         has_country = true
         let row = AppearanceRow.blank()
-        if !carry(globals, country, mut row) { row = AppearanceRow.read(country, globals.naming)? }
+        if !carry(globals, country, mut row) { row = read_appearance(country, globals.naming)? }
         output.push(row)
     }
     if !has_country { return refused(NO_COUNTRIES)? }

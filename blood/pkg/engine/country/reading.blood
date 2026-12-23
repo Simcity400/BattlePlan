@@ -11,6 +11,11 @@ priv fn settled<T: std.Copy>(kept: Result<T, engine.memory.Refused>) -> T fails 
         .Err(refusal) => refused(refusal.why)?
     }
 }
+/// The value of an answer that was asked for before.
+priv fn kept<T: std.Copy>(answer: Option<Result<T, engine.memory.Refused>>) -> T fails { engine.memory.Refused } {
+    let .Some(result) = answer else { return refused("not asked for")? }
+    settled(result)?
+}
 
 priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
 
