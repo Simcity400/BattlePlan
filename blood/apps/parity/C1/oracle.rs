@@ -414,17 +414,22 @@ fn cut_packs(recordings: &[String], out: &Path) {
 }
 /// A small pack with what no recording has: names that come twice, or twice but for their case, an archive among the
 /// layers, layers that are withheld, files over several chunks, and lists that contradict themselves.
-const MADE: [&[u8]; 8] = [b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
+const MADE: [&[u8]; 10] = [b"common/defines/x.lua", b"localisation/english/t.yml", b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
 fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
     fn framed(out: &mut Vec<u8>, bytes: &[u8]) { put(out, bytes) }
-    let files: Vec<Vec<u8>> = (0..9).map(|at| (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect()).collect();
+    let files: Vec<Vec<u8>> = (0..9).map(|at| match at % 3 {
+        // What a file defines counts when it is withheld: keys to a depth, and what `name`, `id`, `token` and `alias` say.
+        0 => format!("Ideas = {{ country = {{ Idea_{at}_{turn} = {{ name = \"Named_{at}\" ID = {at} token = tok{at} alias = {{ One{at} two x = y }} deep = {{ deeper = {{ deepest = 1 }} }} }} }} }}\nNDefines.X{at} = 5\nif a == b then c{at} = 1").into_bytes(),
+        1 => format!("Top{at} = {{ alias = \"line\nbreak\" name = {{ a = b C{at} }} }} # comment = 1\nlocal Word_{at} = {{ Inner = 1 }}").into_bytes(),
+        _ => (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect(),
+    }).collect();
     let all: Vec<u8> = files.concat();
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(if turn == 50 { 3_u32 } else { 1 + (turn % 5 == 4) as u32 }).to_le_bytes());
     manifest.extend_from_slice(&[7; 32]);
     manifest.extend_from_slice(&[8; 32]);
     framed(&mut manifest, if turn == 51 { b"\xff" } else { b"l_german" });
-    let names: [&[u8]; 8] = MADE;
+    let names = MADE;
     let layers = 1 + r.below(5);
     manifest.extend_from_slice(&(layers as u32).to_le_bytes());
     for at in 0..layers {
