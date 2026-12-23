@@ -55,6 +55,10 @@ priv fn print_all(what: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fail
         flush(mut lines)?
         let told = engine.trace.Replay.told()
         std.sys.Stdio.eprintln("reads ${told.reads}, at their place ${told.exact}, from an earlier place ${told.carried}: words confirmed by the next read ${told.confirmed}, changed at the next read ${told.changed_later}, not read again ${told.open}; refused at their place ${told.refused}, at an earlier place ${told.refused_earlier}")
+        for older in engine.trace.Replay.older() {
+            let first = std.text.fmt_hex_u64(older.address, 0)
+            std.sys.Stdio.eprintln("hour ${older.hour}, place ${older.number}: ${older.reads} reads answered from an earlier place, the first of ${older.length} bytes at 0x$first")
+        }
     }
 }
 
